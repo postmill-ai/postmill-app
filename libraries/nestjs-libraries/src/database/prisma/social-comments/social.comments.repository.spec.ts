@@ -897,6 +897,110 @@ describe('SocialCommentsRepository', () => {
     });
   });
 
+  describe('getPostsByCommentQueueTargets', () => {
+    it('decrypts tokens in memory and keeps only posts in the drained chats', async () => {
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+        {
+          id: 'p3',
+          releaseId: '42',
+          integrationId: 'i3',
+          organizationId: 'org3',
+          integration: { token: AuthService.fixedEncryption('-3003') },
+        },
+      ]);
+
+      const result = await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001', '-2002'],
+        ['42'],
+      );
+
+      // `Integration.token` is v2:-encrypted with a random IV, so the query
+      // must not filter on it; matching happens after decryption.
+      expect(mockPost.findMany).toHaveBeenCalledWith({
+        where: {
+          releaseId: { in: ['42'] },
+          deletedAt: null,
+          integration: {
+            is: {
+              providerIdentifier: 'telegram',
+              deletedAt: null,
+            },
+          },
+        },
+        select: {
+          id: true,
+          releaseId: true,
+          integrationId: true,
+          organizationId: true,
+          integration: { select: { token: true } },
+        },
+      });
+      expect(result).toEqual([
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: '-1001' },
+        },
+      ]);
+    });
+
+    it('skips rows whose token cannot be decrypted', async () => {
+      mockPost.findMany.mockResolvedValue([
+        {
+          id: 'p1',
+          releaseId: '42',
+          integrationId: 'i1',
+          organizationId: 'org1',
+          integration: { token: 'not-encrypted' },
+        },
+        {
+          id: 'p2',
+          releaseId: '42',
+          integrationId: 'i2',
+          organizationId: 'org2',
+          integration: { token: AuthService.fixedEncryption('-1001') },
+        },
+      ]);
+
+      const result = await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001'],
+        ['42'],
+      );
+
+      expect(result).toEqual([
+        {
+          id: 'p2',
+          releaseId: '42',
+          integrationId: 'i2',
+          organizationId: 'org2',
+          integration: { token: '-1001' },
+        },
+      ]);
+    });
+
+    it('no-ops on an empty chat or release id list', async () => {
+      expect(
+        await repository.getPostsByCommentQueueTargets('telegram', [], ['42']),
+      ).toEqual([]);
+      expect(
+        await repository.getPostsByCommentQueueTargets('telegram', ['-1001'], []),
+      ).toEqual([]);
+
+      expect(mockPost.findMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe('softDeleteCommentsByIds', () => {
     it('no-ops on an empty id list', async () => {
       const result = await repository.softDeleteCommentsByIds([], 'org-1');
