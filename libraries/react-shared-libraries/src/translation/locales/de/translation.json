@@ -9032,5 +9032,9 @@
   "files_move_result_unknown": "Das Ergebnis des Verschiebens konnte nicht bestätigt werden. Prüfen Sie den Ordner, bevor Sie es erneut versuchen.",
   "failed_to_remove_member": "Team-Mitglied konnte nicht entfernt werden",
   "failed_to_remove_selected_members": "Die ausgewählten Teammitglieder konnten nicht entfernt werden",
-  "failed_to_update_member_role": "Rolle des Mitglieds konnte nicht geändert werden"
+  "failed_to_update_member_role": "Rolle des Mitglieds konnte nicht geändert werden",
+  "no_workspace_pending_media_title": "Einige Uploads wurden noch gespeichert",
+  "no_workspace_pending_media_description_one": "{{count}} Datei wurde noch gespeichert, als sich dein Zugriff auf den Arbeitsbereich geändert hat. Sie wird möglicherweise noch in der Dateibibliothek gespeichert; prüfe sie, wenn dein Zugriff wiederhergestellt wird.",
+  "no_workspace_pending_media_description_other": "{{count}} Dateien wurden noch gespeichert, als sich dein Zugriff auf den Arbeitsbereich geändert hat. Sie werden möglicherweise noch in der Dateibibliothek gespeichert; prüfe sie, wenn dein Zugriff wiederhergestellt wird.",
+  "open_files": "Dateien öffnen"
 }

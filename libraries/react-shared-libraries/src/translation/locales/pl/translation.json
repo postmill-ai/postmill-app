@@ -9210,5 +9210,11 @@
   "files_move_result_unknown": "Nie można potwierdzić wyniku przenoszenia. Sprawdź folder przed ponowną próbą.",
   "failed_to_remove_member": "Nie udało się usunąć członka zespołu",
   "failed_to_remove_selected_members": "Nie udało się usunąć wybranych członków zespołu",
-  "failed_to_update_member_role": "Nie udało się zaktualizować roli członka"
+  "failed_to_update_member_role": "Nie udało się zaktualizować roli członka",
+  "no_workspace_pending_media_title": "Niektóre przesyłane pliki były jeszcze zapisywane",
+  "no_workspace_pending_media_description_one": "{{count}} plik był jeszcze zapisywany, gdy zmienił się Twój dostęp do obszaru roboczego. Może zakończyć zapisywanie w bibliotece plików; sprawdź ją, jeśli dostęp zostanie przywrócony.",
+  "no_workspace_pending_media_description_few": "{{count}} pliki były jeszcze zapisywane, gdy zmienił się Twój dostęp do obszaru roboczego. Mogą zakończyć zapisywanie w bibliotece plików; sprawdź ją, jeśli dostęp zostanie przywrócony.",
+  "no_workspace_pending_media_description_many": "{{count}} plików było jeszcze zapisywanych, gdy zmienił się Twój dostęp do obszaru roboczego. Mogą zakończyć zapisywanie w bibliotece plików; sprawdź ją, jeśli dostęp zostanie przywrócony.",
+  "no_workspace_pending_media_description_other": "{{count}} plików było jeszcze zapisywanych, gdy zmienił się Twój dostęp do obszaru roboczego. Mogą zakończyć zapisywanie w bibliotece plików; sprawdź ją, jeśli dostęp zostanie przywrócony.",
+  "open_files": "Otwórz pliki"
 }

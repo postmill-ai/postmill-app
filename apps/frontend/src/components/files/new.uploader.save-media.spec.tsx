@@ -988,11 +988,16 @@ describe('useUppyUploader settled save-media batches (KAN-1871)', () => {
     await act(async () => {});
 
     addFiles(uppy, ['a.png']);
-    await expect(runBatch(uppy, ['a.png'])).rejects.toBeInstanceOf(Error);
+    await runBatch(uppy, ['a.png']);
 
+    // With every row saved, the uploader keeps the result recoverable via a
+    // sticky Files notice instead of rejecting the completion.
     expect(h.toast).toHaveBeenCalledWith(
-      'The upload finished, but the files could not be added. Check the Files page before trying again.',
-      'warning'
+      'Uploaded 1 file — Saved to Files',
+      'warning',
+      '/files',
+      'Open in Files',
+      true
     );
     expect(h.locked).toBe(false);
   });

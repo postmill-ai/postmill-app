@@ -2,7 +2,9 @@ import { render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import NoWorkspacePage from './page';
 import {
+  NO_WORKSPACE_PENDING_MEDIA_KEY,
   NO_WORKSPACE_SAVED_MEDIA_KEY,
+  stashNoWorkspacePendingMedia,
   stashNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 
@@ -69,6 +71,51 @@ describe('NoWorkspacePage', () => {
 
     expect(
       screen.queryByText('Your upload reached the Files library'),
+    ).toBeNull();
+    expect(screen.queryByText('Some uploads were still saving')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open Files' })).toBeNull();
+  });
+
+  it('warns about saves that were unresolved when the tab left', () => {
+    stashNoWorkspacePendingMedia(2);
+
+    render(<NoWorkspacePage />);
+
+    expect(
+      screen.getByText('Some uploads were still saving'),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        '2 files were still saving when your workspace access changed. They may finish saving to the Files library; check there if your access is restored.',
+      ),
+    ).toBeTruthy();
+    // The uncertain save is not presented as confirmed.
+    expect(
+      screen.queryByText('Your upload reached the Files library'),
+    ).toBeNull();
+    expect(
+      screen.getByRole('link', { name: 'Open Files' }).getAttribute('href'),
+    ).toBe('/files');
+  });
+
+  it('shows both confirmed and unresolved saves and clears both on exit', () => {
+    stashNoWorkspaceSavedMedia(2);
+    stashNoWorkspacePendingMedia(1);
+
+    const { unmount } = render(<NoWorkspacePage />);
+
+    expect(
+      screen.getByText('Your upload reached the Files library'),
+    ).toBeTruthy();
+    expect(screen.getByText('Some uploads were still saving')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open Files' })).toBeTruthy();
+
+    unmount();
+    expect(
+      window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY),
+    ).toBeNull();
+    expect(
+      window.sessionStorage.getItem(NO_WORKSPACE_PENDING_MEDIA_KEY),
     ).toBeNull();
   });
 

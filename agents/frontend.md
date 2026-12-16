@@ -102,8 +102,13 @@ What the fetch wrapper does automatically:
   out performs the redirect (which may be a different, still-healthy batch), so those files are
   reported even though the expired batch never settled. Track that count as each row/output lands,
   not only when the batch returns, and pass the same flusher to
-  `endNoWorkspaceBatch()` so a batch that recovers after the cap cannot leave a stale notice. Do not
-  flush when the consume returns false or when the tab is already on `/no-workspace`.
+  `endNoWorkspaceBatch()` so a batch that recovers after the cap cannot leave a stale notice. The
+  uploader's flusher also reports saves that are still unresolved: the server can commit a
+  `/files/save-media` row after the tab stops observing the response, so `/no-workspace` shows a
+  separate "still saving" notice and an Open Files link instead of presenting the confirmed count as
+  the whole outcome. A late settlement subtracts its share of that uncertain notice before adding the
+  row to the confirmed count, so the two notices never disagree or double count. Do not flush when the
+  consume returns false or when the tab is already on `/no-workspace`.
 - Local (non-Transloadit) uploads need the same treatment because `XHRUpload` talks to
   `/files/upload-server` with its own XMLHttpRequest and never reaches `afterRequest`. The uploader
   begins the batch on `upload-start` and inspects the raw XHR: a `403 NO_WORKSPACE` is read from the

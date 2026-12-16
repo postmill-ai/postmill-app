@@ -9032,5 +9032,9 @@
   "files_move_result_unknown": "Could not confirm the move result. Check the folder before retrying.",
   "failed_to_remove_member": "Failed to remove team member",
   "failed_to_remove_selected_members": "Failed to remove the selected team members",
-  "failed_to_update_member_role": "Failed to update member role"
+  "failed_to_update_member_role": "Failed to update member role",
+  "no_workspace_pending_media_title": "Some uploads were still saving",
+  "no_workspace_pending_media_description_one": "{{count}} file was still saving when your workspace access changed. It may finish saving to the Files library; check there if your access is restored.",
+  "no_workspace_pending_media_description_other": "{{count}} files were still saving when your workspace access changed. They may finish saving to the Files library; check there if your access is restored.",
+  "open_files": "Open Files"
 }

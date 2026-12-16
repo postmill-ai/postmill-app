@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
   NO_WORKSPACE_EXPORT_BATCH_MAX_DEFERRAL_MS,
+  NO_WORKSPACE_PENDING_MEDIA_KEY,
   NO_WORKSPACE_SAVED_MEDIA_KEY,
   beginNoWorkspaceBatch,
   beginNoWorkspaceMediaSaveBatch,
+  clearNoWorkspacePendingMedia,
   clearNoWorkspaceSavedMedia,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceBatch,
@@ -14,9 +16,11 @@ import {
   isNoWorkspaceBatchActive,
   isNoWorkspaceRedirectPending,
   markNoWorkspaceRedirectPending,
+  readNoWorkspacePendingMedia,
   navigateToNoWorkspace,
   readNoWorkspaceSavedMedia,
   shouldDeferNoWorkspaceRedirect,
+  stashNoWorkspacePendingMedia,
   stashNoWorkspaceSavedMedia,
 } from './no.workspace';
 
@@ -635,5 +639,67 @@ describe('NO_WORKSPACE saved-media handoff', () => {
 
       expect(fakeLocation.href).toBe('');
     });
+  });
+});
+
+describe('NO_WORKSPACE pending-media notice', () => {
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  it('stores how many saves were still unresolved', () => {
+    stashNoWorkspacePendingMedia(2);
+
+    expect(readNoWorkspacePendingMedia()?.count).toBe(2);
+    expect(
+      JSON.parse(window.sessionStorage.getItem(NO_WORKSPACE_PENDING_MEDIA_KEY)!),
+    ).toMatchObject({
+      count: 2,
+    });
+  });
+
+  it('merges overlapping batches instead of hiding one', () => {
+    stashNoWorkspacePendingMedia(2);
+    stashNoWorkspacePendingMedia(1);
+
+    expect(readNoWorkspacePendingMedia()?.count).toBe(3);
+  });
+
+  it('ignores a zero or negative count', () => {
+    stashNoWorkspacePendingMedia(0);
+    stashNoWorkspacePendingMedia(-1);
+
+    expect(readNoWorkspacePendingMedia()).toBeNull();
+    expect(
+      window.sessionStorage.getItem(NO_WORKSPACE_PENDING_MEDIA_KEY),
+    ).toBeNull();
+  });
+
+  it('subtracts one settled batch without hiding another', () => {
+    stashNoWorkspacePendingMedia(3);
+    clearNoWorkspacePendingMedia(1);
+
+    expect(readNoWorkspacePendingMedia()?.count).toBe(2);
+  });
+
+  it('clears the notice once the last unresolved save settles', () => {
+    stashNoWorkspacePendingMedia(2);
+    clearNoWorkspacePendingMedia(2);
+
+    expect(readNoWorkspacePendingMedia()).toBeNull();
+    expect(
+      window.sessionStorage.getItem(NO_WORKSPACE_PENDING_MEDIA_KEY),
+    ).toBeNull();
+  });
+
+  it('clears the whole notice when the screen unmounts', () => {
+    stashNoWorkspacePendingMedia(2);
+    clearNoWorkspacePendingMedia();
+
+    expect(readNoWorkspacePendingMedia()).toBeNull();
   });
 });

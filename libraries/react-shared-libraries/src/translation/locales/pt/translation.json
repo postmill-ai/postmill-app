@@ -9040,5 +9040,9 @@
   "files_move_result_unknown": "Não foi possível confirmar o resultado da movimentação. Verifique a pasta antes de tentar novamente.",
   "failed_to_remove_member": "Não foi possível remover o membro da equipe",
   "failed_to_remove_selected_members": "Não foi possível remover os membros da equipe selecionados",
-  "failed_to_update_member_role": "Não foi possível atualizar a função do membro"
+  "failed_to_update_member_role": "Não foi possível atualizar a função do membro",
+  "no_workspace_pending_media_title": "Alguns carregamentos ainda estavam a ser guardados",
+  "no_workspace_pending_media_description_one": "{{count}} ficheiro ainda estava a ser guardado quando o teu acesso à área de trabalho mudou. Pode terminar de ser guardado na biblioteca de ficheiros; verifica-a se o teu acesso for restaurado.",
+  "no_workspace_pending_media_description_other": "{{count}} ficheiros ainda estavam a ser guardados quando o teu acesso à área de trabalho mudou. Podem terminar de ser guardados na biblioteca de ficheiros; verifica-a se o teu acesso for restaurado.",
+  "open_files": "Abrir ficheiros"
 }

@@ -23,6 +23,7 @@ import {
   NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceBatch,
   beginNoWorkspaceSaveBatch,
+  clearNoWorkspacePendingMedia,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceBatch,
   endNoWorkspaceSaveBatch,
@@ -31,6 +32,7 @@ import {
   markNoWorkspaceRedirectPending,
   navigateToNoWorkspace,
   renewNoWorkspaceSaveBatchDeferral,
+  stashNoWorkspacePendingMedia,
   stashNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 import type { DeferredNoWorkspaceRedirectInit, NoWorkspaceSaveBatch } from '@postmill-ai/frontend/components/layout/no.workspace';
@@ -809,6 +811,8 @@ export function useUppyUploader(props: {
       let reportedCount = 0;
       const savedNames: string[] = [];
       let reportedNameCount = 0;
+      let settledCount = 0;
+      let reportedPending = 0;
       const reportSavedMedia = () => {
         const delta = savedCount - reportedCount;
         if (delta <= 0) {
@@ -821,10 +825,18 @@ export function useUppyUploader(props: {
         reportedCount = savedCount;
         reportedNameCount = savedNames.length;
       };
+      const reportBatchNotice = () => {
+        reportSavedMedia();
+        const pending = toSave.length - settledCount;
+        if (pending > 0) {
+          stashNoWorkspacePendingMedia(pending);
+          reportedPending = pending;
+        }
+      };
 
       const batch = beginNoWorkspaceBatch(
         NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
-        reportSavedMedia
+        reportBatchNotice
       );
       try {
       const settled = await Promise.allSettled(
@@ -914,6 +926,8 @@ export function useUppyUploader(props: {
               path,
               order,
             };
+          } finally {
+            settledCount += 1;
           }
         })
       );
@@ -1022,7 +1036,11 @@ export function useUppyUploader(props: {
         lostWorkspace,
       };
       } finally {
-        endNoWorkspaceBatch(reportSavedMedia, batch);
+        endNoWorkspaceBatch(reportBatchNotice, batch);
+      }
+      if (reportedPending > 0) {
+        clearNoWorkspacePendingMedia(reportedPending);
+        reportedPending = 0;
       }
     };
 

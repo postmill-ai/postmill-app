@@ -9032,5 +9032,9 @@
   "files_move_result_unknown": "无法确认移动结果。请先检查文件夹，然后再重试。",
   "failed_to_remove_member": "无法移除团队成员",
   "failed_to_remove_selected_members": "无法移除所选团队成员",
-  "failed_to_update_member_role": "无法更新成员角色"
+  "failed_to_update_member_role": "无法更新成员角色",
+  "no_workspace_pending_media_title": "部分上传仍在保存中",
+  "no_workspace_pending_media_description_one": "工作区权限变更时，仍有 {{count}} 个文件正在保存。它们可能随后保存到文件库；如果权限恢复，请前往文件库查看。",
+  "no_workspace_pending_media_description_other": "工作区权限变更时，仍有 {{count}} 个文件正在保存。它们可能随后保存到文件库；如果权限恢复，请前往文件库查看。",
+  "open_files": "打开文件"
 }

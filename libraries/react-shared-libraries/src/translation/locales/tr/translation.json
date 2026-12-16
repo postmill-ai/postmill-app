@@ -9032,5 +9032,9 @@
   "files_move_result_unknown": "Taşıma sonucu doğrulanamadı. Yeniden denemeden önce klasörü kontrol edin.",
   "failed_to_remove_member": "Ekip üyesi kaldırılamadı",
   "failed_to_remove_selected_members": "Seçilen ekip üyeleri kaldırılamadı",
-  "failed_to_update_member_role": "Üyenin rolü güncellenemedi"
+  "failed_to_update_member_role": "Üyenin rolü güncellenemedi",
+  "no_workspace_pending_media_title": "Bazı yüklemeler hâlâ kaydediliyordu",
+  "no_workspace_pending_media_description_one": "{{count}} dosya, çalışma alanı erişiminiz değiştiğinde hâlâ kaydediliyordu. Dosya kitaplığına kaydı tamamlanabilir; erişiminiz geri verilirse oradan kontrol edin.",
+  "no_workspace_pending_media_description_other": "{{count}} dosya, çalışma alanı erişiminiz değiştiğinde hâlâ kaydediliyordu. Dosya kitaplığına kayıtları tamamlanabilir; erişiminiz geri verilirse oradan kontrol edin.",
+  "open_files": "Dosyaları aç"
 }

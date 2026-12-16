@@ -38,6 +38,14 @@
 /** Session key holding the count of files saved just before the redirect. */
 export const NO_WORKSPACE_SAVED_MEDIA_KEY = 'files:no-workspace-saved-media';
 
+/**
+ * Session key holding the count of files whose save was still unresolved when
+ * the tab left the workspace. The server may commit those rows after the client
+ * stops observing the response, so the user is told to check Files rather than
+ * being left with a count that silently omits them.
+ */
+export const NO_WORKSPACE_PENDING_MEDIA_KEY = 'files:no-workspace-pending-media';
+
 export type DeferredNoWorkspaceRedirectInit = RequestInit & {
   /** Handle the NO_WORKSPACE redirect in the caller instead of `afterRequest`. */
   deferNoWorkspaceRedirect?: boolean;
@@ -49,6 +57,10 @@ const MAX_NOTICE_FILE_NAMES = 12;
 export type NoWorkspaceSavedMediaNotice = {
   count: number;
   names: string[];
+};
+
+export type NoWorkspacePendingMediaNotice = {
+  count: number;
 };
 
 type PendingMediaSaveBatch = {
@@ -635,6 +647,84 @@ export function clearNoWorkspaceSavedMedia(): void {
   }
   try {
     window.sessionStorage.removeItem(NO_WORKSPACE_SAVED_MEDIA_KEY);
+  } catch {
+    // Nothing to clear if storage is unavailable.
+  }
+}
+
+/**
+ * Remember that files were still saving when a NO_WORKSPACE redirect unloaded
+ * the tab. A save can commit server-side after the client stops observing it,
+ * so those files are neither confirmed nor known to be absent. Counts merge so
+ * overlapping batches each contribute their unresolved saves.
+ */
+export function stashNoWorkspacePendingMedia(count: number): void {
+  if (typeof window === 'undefined' || !Number.isFinite(count) || count <= 0) {
+    return;
+  }
+  try {
+    const existing = readNoWorkspacePendingMedia();
+    const notice: NoWorkspacePendingMediaNotice = {
+      count: (existing?.count ?? 0) + count,
+    };
+    window.sessionStorage.setItem(
+      NO_WORKSPACE_PENDING_MEDIA_KEY,
+      JSON.stringify(notice),
+    );
+  } catch {
+    // Storage can be unavailable (private mode, disabled cookies). The
+    // redirect still happens; it just carries no uncertain-file notice.
+  }
+}
+
+/** Read the pending uncertain-media count, if any. */
+export function readNoWorkspacePendingMedia(): NoWorkspacePendingMediaNotice | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(NO_WORKSPACE_PENDING_MEDIA_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(
+      raw,
+    ) as Partial<NoWorkspacePendingMediaNotice> | null;
+    if (!parsed || typeof parsed.count !== 'number' || parsed.count <= 0) {
+      return null;
+    }
+    return { count: parsed.count };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Drop the pending notice, or subtract one batch's share when a batch that
+ * overran its bound settles before the tab actually leaves. Without the count,
+ * the screen clears the whole notice when it unmounts.
+ */
+export function clearNoWorkspacePendingMedia(count?: number): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    if (count === undefined) {
+      window.sessionStorage.removeItem(NO_WORKSPACE_PENDING_MEDIA_KEY);
+      return;
+    }
+    if (!Number.isFinite(count) || count <= 0) {
+      return;
+    }
+    const remaining = (readNoWorkspacePendingMedia()?.count ?? 0) - count;
+    if (remaining > 0) {
+      window.sessionStorage.setItem(
+        NO_WORKSPACE_PENDING_MEDIA_KEY,
+        JSON.stringify({ count: remaining } satisfies NoWorkspacePendingMediaNotice),
+      );
+    } else {
+      window.sessionStorage.removeItem(NO_WORKSPACE_PENDING_MEDIA_KEY);
+    }
   } catch {
     // Nothing to clear if storage is unavailable.
   }

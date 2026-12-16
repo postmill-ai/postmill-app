@@ -9032,5 +9032,9 @@
   "files_move_result_unknown": "Het resultaat van het verplaatsen kon niet worden bevestigd. Controleer de map voordat je het opnieuw probeert.",
   "failed_to_remove_member": "Kan teamlid niet verwijderen",
   "failed_to_remove_selected_members": "Kan de geselecteerde teamleden niet verwijderen",
-  "failed_to_update_member_role": "Kan de rol van het lid niet bijwerken"
+  "failed_to_update_member_role": "Kan de rol van het lid niet bijwerken",
+  "no_workspace_pending_media_title": "Sommige uploads werden nog opgeslagen",
+  "no_workspace_pending_media_description_one": "{{count}} bestand werd nog opgeslagen toen je toegang tot de werkruimte veranderde. Het wordt mogelijk nog in de bestandenbibliotheek opgeslagen; kijk daar als je toegang wordt hersteld.",
+  "no_workspace_pending_media_description_other": "{{count}} bestanden werden nog opgeslagen toen je toegang tot de werkruimte veranderde. Ze worden mogelijk nog in de bestandenbibliotheek opgeslagen; kijk daar als je toegang wordt hersteld.",
+  "open_files": "Bestanden openen"
 }

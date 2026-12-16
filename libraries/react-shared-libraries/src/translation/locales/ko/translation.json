@@ -9032,5 +9032,9 @@
   "files_move_result_unknown": "이동 결과를 확인할 수 없습니다. 다시 시도하기 전에 폴더를 확인하세요.",
   "failed_to_remove_member": "팀 멤버를 제거하지 못했습니다",
   "failed_to_remove_selected_members": "선택한 팀 멤버를 제거하지 못했습니다",
-  "failed_to_update_member_role": "멤버 역할을 업데이트하지 못했습니다"
+  "failed_to_update_member_role": "멤버 역할을 업데이트하지 못했습니다",
+  "no_workspace_pending_media_title": "일부 업로드가 아직 저장 중이었습니다",
+  "no_workspace_pending_media_description_one": "워크스페이스 접근 권한이 변경되었을 때 파일 {{count}}개가 아직 저장 중이었습니다. 파일 라이브러리에 저장이 완료될 수 있으니, 접근 권한이 복구되면 확인하세요.",
+  "no_workspace_pending_media_description_other": "워크스페이스 접근 권한이 변경되었을 때 파일 {{count}}개가 아직 저장 중이었습니다. 파일 라이브러리에 저장이 완료될 수 있으니, 접근 권한이 복구되면 확인하세요.",
+  "open_files": "파일 열기"
 }

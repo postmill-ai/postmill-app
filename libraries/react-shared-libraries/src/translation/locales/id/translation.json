@@ -9032,5 +9032,9 @@
   "files_move_result_unknown": "Hasil pemindahan tidak dapat dikonfirmasi. Periksa folder sebelum mencoba lagi.",
   "failed_to_remove_member": "Gagal menghapus anggota tim",
   "failed_to_remove_selected_members": "Gagal menghapus anggota tim yang dipilih",
-  "failed_to_update_member_role": "Gagal memperbarui peran anggota"
+  "failed_to_update_member_role": "Gagal memperbarui peran anggota",
+  "no_workspace_pending_media_title": "Beberapa unggahan masih disimpan",
+  "no_workspace_pending_media_description_one": "{{count}} file masih disimpan saat akses ruang kerja Anda berubah. File tersebut mungkin selesai disimpan ke pustaka file; periksa di sana jika akses Anda dipulihkan.",
+  "no_workspace_pending_media_description_other": "{{count}} file masih disimpan saat akses ruang kerja Anda berubah. File tersebut mungkin selesai disimpan ke pustaka file; periksa di sana jika akses Anda dipulihkan.",
+  "open_files": "Buka file"
 }

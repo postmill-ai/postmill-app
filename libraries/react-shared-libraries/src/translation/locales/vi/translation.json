@@ -9032,5 +9032,9 @@
   "files_move_result_unknown": "Không thể xác nhận kết quả di chuyển. Hãy kiểm tra thư mục trước khi thử lại.",
   "failed_to_remove_member": "Không thể xóa thành viên nhóm",
   "failed_to_remove_selected_members": "Không thể xóa các thành viên nhóm đã chọn",
-  "failed_to_update_member_role": "Không thể cập nhật vai trò của thành viên"
+  "failed_to_update_member_role": "Không thể cập nhật vai trò của thành viên",
+  "no_workspace_pending_media_title": "Một số tệp tải lên vẫn đang được lưu",
+  "no_workspace_pending_media_description_one": "{{count}} tệp vẫn đang được lưu khi quyền truy cập không gian làm việc của bạn thay đổi. Tệp có thể tiếp tục được lưu vào thư viện tệp; hãy kiểm tra tại đó nếu quyền truy cập được khôi phục.",
+  "no_workspace_pending_media_description_other": "{{count}} tệp vẫn đang được lưu khi quyền truy cập không gian làm việc của bạn thay đổi. Tệp có thể tiếp tục được lưu vào thư viện tệp; hãy kiểm tra tại đó nếu quyền truy cập được khôi phục.",
+  "open_files": "Mở tệp"
 }

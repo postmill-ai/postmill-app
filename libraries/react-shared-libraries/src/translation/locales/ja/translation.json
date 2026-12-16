@@ -9032,5 +9032,9 @@
   "files_move_result_unknown": "移動の結果を確認できませんでした。再試行する前にフォルダーを確認してください。",
   "failed_to_remove_member": "チームメンバーを削除できませんでした",
   "failed_to_remove_selected_members": "選択したチームメンバーを削除できませんでした",
-  "failed_to_update_member_role": "メンバーの役割を更新できませんでした"
+  "failed_to_update_member_role": "メンバーの役割を更新できませんでした",
+  "no_workspace_pending_media_title": "一部のアップロードはまだ保存中でした",
+  "no_workspace_pending_media_description_one": "ワークスペースへのアクセスが変わったとき、{{count}} 個のファイルがまだ保存中でした。ファイルライブラリへの保存が完了する可能性があります。アクセスが復元されたら確認してください。",
+  "no_workspace_pending_media_description_other": "ワークスペースへのアクセスが変わったとき、{{count}} 個のファイルがまだ保存中でした。ファイルライブラリへの保存が完了する可能性があります。アクセスが復元されたら確認してください。",
+  "open_files": "ファイルを開く"
 }

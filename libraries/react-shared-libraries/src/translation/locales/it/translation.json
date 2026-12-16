@@ -9040,5 +9040,9 @@
   "files_move_result_unknown": "Impossibile confermare l'esito dello spostamento. Controlla la cartella prima di riprovare.",
   "failed_to_remove_member": "Impossibile rimuovere il membro del team",
   "failed_to_remove_selected_members": "Impossibile rimuovere i membri del team selezionati",
-  "failed_to_update_member_role": "Impossibile aggiornare il ruolo del membro"
+  "failed_to_update_member_role": "Impossibile aggiornare il ruolo del membro",
+  "no_workspace_pending_media_title": "Alcuni caricamenti erano ancora in salvataggio",
+  "no_workspace_pending_media_description_one": "{{count}} file era ancora in fase di salvataggio quando è cambiato il tuo accesso all’area di lavoro. Potrebbe finire di essere salvato nella libreria dei file; controllala se il tuo accesso verrà ripristinato.",
+  "no_workspace_pending_media_description_other": "{{count}} file erano ancora in fase di salvataggio quando è cambiato il tuo accesso all’area di lavoro. Potrebbero finire di essere salvati nella libreria dei file; controllala se il tuo accesso verrà ripristinato.",
+  "open_files": "Apri file"
 }
