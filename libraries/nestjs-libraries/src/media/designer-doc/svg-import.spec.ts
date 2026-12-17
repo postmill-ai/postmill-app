@@ -541,6 +541,34 @@ describe('parseSvgDocument', () => {
     expect(performance.now() - started).toBeLessThan(50);
   });
 
+  it('scans deeply nested containers in linear time', () => {
+    // A well-formed close matches the top frame. Rebuilding the open-frame
+    // name list on every close made the parse quadratic: tens of thousands of
+    // nested groups took about 2 s. The per-name index keeps it linear.
+    const depth = 22_857;
+    const svg = `<svg viewBox="0 0 10 10">${'<g>'.repeat(depth)}<rect width="5" height="5"/>${'</g>'.repeat(depth)}</svg>`;
+    expect(svg.length).toBeGreaterThanOrEqual(160_000);
+    const started = performance.now();
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(result.skipped).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(400);
+  });
+
+  it('keeps open ancestors when closing tags do not match', () => {
+    const svg = `<svg viewBox="0 0 10 10">${'<g>'.repeat(3_999)}<g transform="translate(0 3)">${'</x>'.repeat(4_000)}<rect width="4" height="4"/></svg>`;
+    const started = performance.now();
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(pathBounds(result.shapes[0].nodes)).toEqual({
+      minX: 0,
+      minY: 3,
+      maxX: 4,
+      maxY: 7,
+    });
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
   it('applies a transform on the shape itself', () => {
     const [shape] = parseSvgDocument(
       '<svg viewBox="0 0 100 100"><rect width="10" height="10" transform="translate(50 20)"/></svg>'

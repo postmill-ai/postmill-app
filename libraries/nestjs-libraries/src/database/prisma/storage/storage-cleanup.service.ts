@@ -1,13 +1,22 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { StorageCleanupRepository } from './storage-cleanup.repository';
+import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import {
+  canonicalizeStoredStorageObjectPath,
+  storageObjectIdentityKeys,
+  unresolvedStorageIdentityKey,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import { isStorageObjectAlreadyAbsent } from './storage-object-absence';
 import { StorageObjectSnapshot, StorageService } from './storage.service';
+import { storagePathForLog } from '../file/file.service';
+import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 
 type StorageCleanupTarget = {
   path: string;
   providerId?: string | null;
   base?: boolean;
+  fileId?: string;
 };
 
 /**
@@ -16,6 +25,7 @@ type StorageCleanupTarget = {
  * storageProviderId (null = platform base), never its current folder.
  */
 function fileStorageTargets(file: {
+  id: string;
   path: string;
   thumbnail?: string | null;
   metadata?: unknown;
@@ -31,7 +41,7 @@ function fileStorageTargets(file: {
   const paths = [file.path, file.thumbnail, generatedPosterUrl];
   return paths
     .filter((path): path is string => typeof path === 'string' && !!path)
-    .map((path) => ({ path, providerId, base }));
+    .map((path) => ({ path, providerId, base, fileId: file.id }));
 }
 
 type PendingTask = {
@@ -63,8 +73,7 @@ const BASE_BACKOFF_SECONDS = 30;
 const MAX_BACKOFF_SECONDS = 7 * 24 * 60 * 60;
 
 const safeError = (error: unknown): string =>
-  ((error as Error)?.message || 'Storage removal failed')
-    .replace(/https?:\/\/\S+/gi, '[url]')
+  (redactErrorForTelemetry(error, 300) || 'Storage removal failed')
     .replace(/data:\S+/gi, '[data]')
     .replace(/v2:\S+/gi, '[encrypted]')
     .replace(/\s+/g, ' ')
@@ -116,6 +125,7 @@ export class StorageCleanupService {
   constructor(
     private readonly _repository: StorageCleanupRepository,
     private readonly _storage: StorageService,
+    private readonly _fileRepository: FileRepository,
   ) {}
 
   /**
@@ -192,7 +202,7 @@ export class StorageCleanupService {
       } catch (error) {
         unreachable.push(target.path);
         this._logger.warn(
-          `Organization ${orgId}: could not resolve the storage adapter for ${target.path}; object was not queued (${safeError(error)})`,
+          `Organization ${orgId}${target.fileId ? ` file=${target.fileId}` : ''}: could not resolve the storage adapter for ${storagePathForLog(target.path)}; object was not queued (${safeError(error)})`,
         );
         continue;
       }
@@ -285,6 +295,13 @@ export class StorageCleanupService {
 
   private async _removeTask(task: PendingTask): Promise<boolean> {
     try {
+      if (await this._isReferencedByAnotherRow(task)) {
+        await this._repository.deleteTask(task.id);
+        this._logger.log(
+          `Storage cleanup ${task.id} (${storagePathForLog(task.path)}) completed without deleting bytes: another File row still references the object`,
+        );
+        return true;
+      }
       await this._storage.removeObjectForSnapshot(
         snapshotOfTask(task),
         task.path,
@@ -300,16 +317,65 @@ export class StorageCleanupService {
         MAX_BACKOFF_SECONDS,
         BASE_BACKOFF_SECONDS * 2 ** Math.min(task.attempts, 20),
       );
-      await this._repository.markFailed(
+      const updated = await this._repository.markFailed(
         task.id,
         safeError(error),
         new Date(Date.now() + delay * 1000),
       );
+      if (updated === 0) {
+        // Another worker already completed and deleted this task while this
+        // attempt was failing; treat it as processed instead of aborting.
+        return true;
+      }
       this._logger.warn(
-        `Storage cleanup ${task.id} (${task.path}) failed; retrying in ${delay}s: ${safeError(error)}`,
+        `Storage cleanup ${task.id} (${storagePathForLog(task.path)}) failed; retrying in ${delay}s: ${safeError(error)}`,
       );
       return false;
     }
+  }
+
+  /**
+   * Shared custom-bucket public URLs mean two organizations can mount the same
+   * object path, while another row can also own the same bytes as its
+   * thumbnail or generated poster. The File index stores canonical identity
+   * keys for all three references across every organization, so resolve the
+   * task path to the same identities and fail closed (keep the task queued) if
+   * the lookup itself errors.
+   */
+  private async _isReferencedByAnotherRow(task: PendingTask): Promise<boolean> {
+    const canonicalPath = canonicalizeStoredStorageObjectPath(task.path);
+    const identityKeys = new Set<string>([
+      ...storageObjectIdentityKeys(task.path, [], task.organizationId, {
+        flatKey: true,
+        resolveDotSegments: true,
+        includeAllSuffixes: true,
+      }),
+      unresolvedStorageIdentityKey(),
+    ]);
+    if (canonicalPath) {
+      identityKeys.add(`path:${canonicalPath}`);
+    }
+
+    const rawPaths = new Set<string>([task.path]);
+    if (canonicalPath) {
+      rawPaths.add(canonicalPath);
+    }
+
+    const referenced = await this._fileRepository.findStorageReference({
+      identityKeys: [...identityKeys],
+      rawPaths: [...rawPaths],
+    });
+    if (!referenced) return false;
+    if (!referenced.matched) {
+      // A stale identity marker or an uncanonicalizable File row anywhere is a
+      // conservative guard, not proof that this object is still referenced.
+      // Keep the durable task queued so bytes are deleted once reconciliation
+      // heals the guard instead of permanently dropping the erasure work.
+      throw new Error(
+        `storage reference lookup guarded by ${referenced.guard} row; retrying after identity reconciliation`
+      );
+    }
+    return true;
   }
 
   private _snapshotForTarget(

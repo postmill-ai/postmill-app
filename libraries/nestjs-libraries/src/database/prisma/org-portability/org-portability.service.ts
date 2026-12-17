@@ -222,32 +222,37 @@ export class OrgPortabilityService {
     // expired and then failed to unlink the file (transient filesystem error) or
     // died between the status write and the unlink; without this backlog those
     // archives would never be selected again.
-    const jobs = await this._repository.expiredArchives();
     const alreadyRemoved = new Set<string>();
     let removed = 0;
     const failures: string[] = [];
-    for (const job of jobs) {
-      if (!job.spoolPath) continue;
-      const resolved = path.resolve(job.spoolPath);
-      try {
-        rmSync(resolved, { force: true });
-        alreadyRemoved.add(resolved);
-        const cleared = await this._repository.clearExpiredArchive(job.id, job.spoolPath);
-        if (cleared.count === 1) removed += 1;
-      } catch (error) {
-        const message = archiveCleanupFailure(error);
-        this._logger.warn(
-          `Organization archive ${job.id} could not be removed; will retry (${message})`,
-        );
+    let cursor: string | undefined;
+    for (;;) {
+      const jobs = await this._repository.expiredArchives(cursor);
+      for (const job of jobs) {
+        if (!job.spoolPath) continue;
+        const resolved = path.resolve(job.spoolPath);
         try {
-          await this._repository.recordExpiredArchiveFailure(job.id, job.spoolPath, message);
-        } catch (recordError) {
-          this._logger.error(
-            `Could not record cleanup failure for organization archive ${job.id}: ${sanitizedError(recordError)}`,
+          rmSync(resolved, { force: true });
+          alreadyRemoved.add(resolved);
+          const cleared = await this._repository.clearExpiredArchive(job.id, job.spoolPath);
+          if (cleared.count === 1) removed += 1;
+        } catch (error) {
+          const message = archiveCleanupFailure(error);
+          this._logger.warn(
+            `Organization archive ${job.id} could not be removed; will retry (${message})`,
           );
+          try {
+            await this._repository.recordExpiredArchiveFailure(job.id, job.spoolPath, message);
+          } catch (recordError) {
+            this._logger.error(
+              `Could not record cleanup failure for organization archive ${job.id}: ${sanitizedError(recordError)}`,
+            );
+          }
+          failures.push(job.id);
         }
-        failures.push(job.id);
       }
+      if (jobs.length < ORG_PORTABILITY_BATCH_SIZE) break;
+      cursor = jobs[jobs.length - 1].id;
     }
     // A job row can disappear without this sweep seeing it (for example an
     // organization cascade from an older release, or a race with completion).
@@ -302,40 +307,55 @@ export class OrgPortabilityService {
 
   async recoverInterruptedExports(): Promise<number> {
     const now = Date.now();
-    const jobs = await this._repository.staleExportJobs(
-      new Date(now - ORG_PORTABILITY_CLAIM_STALE_MS),
-    );
-    if (!jobs.length) return 0;
-    // An export that keeps dying has already consumed its original 24-hour window. Failing it
-    // clears the in-flight archive key and gives the owner an actionable terminal error instead
-    // of re-dispatching the same job forever.
-    const exhausted = jobs.filter((job) => job.expiresAt.getTime() <= now);
-    for (const job of exhausted) {
-      await this._repository.failExportJob(
-        job.id,
-        'Organization export was interrupted and could not be completed. Start a new export.',
-      );
+    const staleBefore = new Date(now - ORG_PORTABILITY_CLAIM_STALE_MS);
+    let failed = 0;
+    let dispatched = 0;
+    let undispatched = 0;
+    let cursor: string | undefined;
+    for (;;) {
+      const jobs = await this._repository.staleExportJobs(staleBefore, cursor);
+      if (!jobs.length) break;
+      // An export that keeps dying has already consumed its original 24-hour window. Failing it
+      // clears the in-flight archive key and gives the owner an actionable terminal error instead
+      // of re-dispatching the same job forever.
+      const exhausted = jobs.filter((job) => job.expiresAt.getTime() <= now);
+      for (const job of exhausted) {
+        await this._repository.failExportJob(
+          job.id,
+          'Organization export was interrupted and could not be completed. Start a new export.',
+        );
+        failed += 1;
+      }
+      const dispatchable = jobs.filter((job) => job.expiresAt.getTime() > now);
+      if (dispatchable.length) {
+        if (!isInngestEnabled()) {
+          undispatched += dispatchable.length;
+        } else {
+          // This runs inside a durable Inngest step: if the send succeeds but the step checkpoint
+          // is lost, the retried sweep reads the same stale rows. Deriving the event id from the
+          // job and its claim updatedAt makes the repeated send idempotent; a new claim bumps
+          // updatedAt, so a later recovery of that claim still gets a fresh id.
+          await inngest.send(dispatchable.map((job) => ({
+            name: ORG_PORTABILITY_EXPORT_EVENT,
+            data: { jobId: job.id },
+            id: `org-portability-export-recovery-${job.id}-${new Date(job.updatedAt).getTime()}`,
+          })));
+          dispatched += dispatchable.length;
+        }
+      }
+      if (jobs.length < ORG_PORTABILITY_BATCH_SIZE) break;
+      cursor = jobs[jobs.length - 1].id;
     }
-    const dispatchable = jobs.filter((job) => job.expiresAt.getTime() > now);
-    if (!dispatchable.length) {
-      this._logger.warn(`Failed ${exhausted.length} interrupted organization export(s) past their 24-hour window`);
-      return 0;
+    if (failed) {
+      this._logger.warn(`Failed ${failed} interrupted organization export(s) past their 24-hour window`);
     }
-    if (!isInngestEnabled()) {
-      this._logger.warn(`Found ${dispatchable.length} interrupted organization export(s) but Inngest is disabled`);
-      return 0;
+    if (undispatched) {
+      this._logger.warn(`Found ${undispatched} interrupted organization export(s) but Inngest is disabled`);
     }
-    // This runs inside a durable Inngest step: if the send succeeds but the step checkpoint is
-    // lost, the retried sweep reads the same stale rows. Deriving the event id from the job and
-    // its claim updatedAt makes the repeated send idempotent; a new claim bumps updatedAt, so a
-    // later recovery of that claim still gets a fresh id.
-    await inngest.send(dispatchable.map((job) => ({
-      name: ORG_PORTABILITY_EXPORT_EVENT,
-      data: { jobId: job.id },
-      id: `org-portability-export-recovery-${job.id}-${new Date(job.updatedAt).getTime()}`,
-    })));
-    this._logger.warn(`Re-dispatched ${dispatchable.length} interrupted organization export(s)`);
-    return dispatchable.length;
+    if (dispatched) {
+      this._logger.warn(`Re-dispatched ${dispatched} interrupted organization export(s)`);
+    }
+    return dispatched;
   }
 
   private _cleanValue(value: any): any {
