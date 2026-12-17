@@ -101,7 +101,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   causes no outbound request. Connect-time: `makeS3StorageModule` and the R2 adapter pass the
   injected `ssrfSafeLookup` (the same lookup `ssrfSafeDispatcher` uses) to the SDK's
   `NodeHttpHandler` agents, pinning DNS and rejecting blocked literal IPs before any SDK request.
-  The platform S3 base (`tenantId` extras) is operator-configured and does not use the tenant gate.
+  The platform S3 base (`tenantId` extras) is operator-configured and does not use the tenant gate,
+  but its SDK transport still enforces finite connection (10 s), overall request (30 min) and
+  socket-inactivity (60 s) timeouts so a stalled operator endpoint cannot hang forever.
 
 ## Media paths — owned rows or safeFetch, never raw user paths
 
@@ -322,8 +324,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 - Frames received while socket authentication and room authorization are pending are buffered in
   arrival order and replayed only after access succeeds; refused sockets discard them without
-  joining a room. The pre-auth buffer is capped at 4 MiB per connection (crossing it closes with
-  `1009`) and is discarded when the client disconnects before authentication resolves.
+  joining a room. The pre-auth buffer is capped at 8 MiB per connection, matching the document and
+  frame limits (crossing it closes with `1009`), and is discarded when the client disconnects
+  before authentication resolves.
   Enforcement: `CollaborationGateway.initialize`, `CollaborationGateway._authorizeRoom`, and the
   authorized message handler in `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 

@@ -371,8 +371,11 @@ export class StorageCleanupService {
       // conservative guard, not proof that this object is still referenced.
       // Keep the durable task queued so bytes are deleted once reconciliation
       // heals the guard instead of permanently dropping the erasure work.
+      // Narrow with `in` rather than the discriminated union because the
+      // backend build compiles with strictNullChecks=false (KAN-2413).
+      const guard = 'guard' in referenced ? referenced.guard : 'unknown';
       throw new Error(
-        `storage reference lookup guarded by ${referenced.guard} row; retrying after identity reconciliation`
+        `storage reference lookup guarded by ${guard} row; retrying after identity reconciliation`
       );
     }
     return true;

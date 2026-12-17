@@ -99,6 +99,69 @@ function makeService(
   return new FileService(fileRepo, storageService as any);
 }
 
+type ReferenceRow = {
+  id?: string;
+  organizationId?: string;
+  path?: string | null;
+  thumbnail?: string | null;
+  metadata?: unknown;
+};
+
+/**
+ * Emulates the repository's global canonical storage-reference guard on the
+ * mocked Prisma model: the stale-marker check returns null, and the main
+ * reference query matches the supplied rows across orgs, path aliases,
+ * identity keys, thumbnails, and generated posters.
+ */
+function mockStorageReferenceRows(
+  model: ReturnType<typeof makeModel>,
+  rows: ReferenceRow[],
+  otherFindFirst?: (args: any) => Promise<unknown> | unknown
+) {
+  model.file.findFirst.mockImplementation(async (args: any) => {
+    const where = args?.where ?? {};
+    if (where.NOT) return null;
+    if (!where.OR) {
+      return otherFindFirst ? otherFindFirst(args) : undefined;
+    }
+    const excludeId = where.id?.not;
+    const identityKeys = new Set<string>();
+    const rawPaths = new Set<string>();
+    for (const clause of where.OR as any[]) {
+      if (clause?.storageIdentityKeys?.hasSome) {
+        for (const key of clause.storageIdentityKeys.hasSome) identityKeys.add(key);
+      }
+      const values = [
+        ...(Array.isArray(clause?.path?.in) ? clause.path.in : []),
+        ...(Array.isArray(clause?.thumbnail?.in) ? clause.thumbnail.in : []),
+        ...(clause?.metadata?.path?.[0] === 'generatedPosterUrl' &&
+        typeof clause.metadata.equals === 'string'
+          ? [clause.metadata.equals]
+          : []),
+      ];
+      for (const value of values) rawPaths.add(value);
+    }
+    const match = rows.find((row) => {
+      if (row.id && row.id === excludeId) return false;
+      const poster = generatedPosterUrlFromMetadata(row.metadata);
+      const references = [row.path, row.thumbnail, poster].filter(
+        (value): value is string => typeof value === 'string' && !!value
+      );
+      if (references.some((reference) => rawPaths.has(reference))) {
+        return true;
+      }
+      const keys = storedFileStorageIdentityKeys(
+        row.organizationId ?? 'org-1',
+        row.path,
+        row.thumbnail,
+        poster
+      );
+      return keys.some((key) => identityKeys.has(key));
+    });
+    return match ? { id: match.id ?? 'referenced-file' } : null;
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -332,6 +395,127 @@ describe('FileService — trashed file lifecycle', () => {
     expect(model.file.delete).not.toHaveBeenCalled();
   });
 
+  it('claims the row before removing objects and refuses restore after a partial delete', async () => {
+    const { fileRepo, model } = makeRepo();
+    const events: string[] = [];
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.findMany.mockResolvedValue([]);
+    model.file.updateMany.mockImplementation(async () => {
+      events.push('claim');
+      return { count: 1 };
+    });
+    const adapter = {
+      removeFile: vi.fn().mockImplementation(async (storagePath: string) => {
+        events.push(`remove:${storagePath}`);
+        if (storagePath === '/uploads/org/video-thumb.jpg') {
+          throw new Error('provider down');
+        }
+      }),
+    };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).rejects.toMatchObject({
+      status: 502,
+    });
+
+    expect(events).toEqual([
+      'claim',
+      'remove:/uploads/org/video.mp4',
+      'remove:/uploads/org/video-thumb.jpg',
+    ]);
+    expect(model.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'file-video-1', organizationId: 'org-1', purgeClaimedAt: null },
+      data: { purgeClaimedAt: expect.any(Date) },
+    });
+    expect(model.file.delete).not.toHaveBeenCalled();
+
+    // The failed delete left the claim persisted, so restore must refuse it.
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      deletedAt: new Date('2026-01-01'),
+      purgeClaimedAt: new Date(),
+    });
+    await expect(service.restore('file-video-1', 'org-1')).rejects.toMatchObject({
+      status: 409,
+      message: 'This file is being permanently deleted and can no longer be restored',
+    });
+  });
+
+  it('returns 404 without removing objects when the row vanishes before the delete claim', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: '/uploads/org/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.findMany.mockResolvedValue([]);
+    model.file.updateMany.mockResolvedValue({ count: 0 });
+    model.file.findFirst.mockResolvedValue(null);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-1')).rejects.toMatchObject({
+      status: 404,
+      message: 'File not found',
+    });
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.delete).not.toHaveBeenCalled();
+  });
+
+  it('retries a manual delete on a row already claimed by an interrupted delete', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.findMany.mockResolvedValue([]);
+    model.file.updateMany.mockResolvedValue({ count: 0 });
+    mockStorageReferenceRows(model, [], async (args: any) => {
+      if (args?.where?.purgeClaimedAt) return { id: 'file-video-1' };
+      return null;
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-video-1', organizationId: 'org-1' },
+    });
+  });
+
   it('still drops the row when thumbnail removal reports ENOENT', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockResolvedValue({
@@ -374,7 +558,7 @@ describe('FileService — trashed file lifecycle', () => {
       thumbnail: '/uploads/org/image.png',
     });
     model.file.delete.mockResolvedValue({ id: 'file-video-1' });
-    model.file.findMany.mockResolvedValue([
+    mockStorageReferenceRows(model, [
       { path: '/uploads/org/image.png', thumbnail: null },
     ]);
     const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
@@ -393,6 +577,140 @@ describe('FileService — trashed file lifecycle', () => {
     expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
   });
 
+  it('preserves an object referenced by another organization through a path alias', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-image-1',
+      folderId: null,
+      path: '/uploads/org/image.png',
+      thumbnail: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-image-1' });
+    mockStorageReferenceRows(model, [
+      {
+        id: 'foreign-row',
+        organizationId: 'org-2',
+        path: '/uploads/org/./image.png?cache=1',
+        thumbnail: null,
+      },
+    ]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-image-1')).resolves.toEqual({
+      id: 'file-image-1',
+    });
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('preserves a generated poster still referenced by another File row', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/custom.png',
+      metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    mockStorageReferenceRows(model, [
+      {
+        id: 'foreign-row',
+        organizationId: 'org-2',
+        path: '/uploads/org/other.mp4',
+        thumbnail: null,
+        metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+      },
+    ]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(2);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/custom.png');
+    expect(adapter.removeFile).not.toHaveBeenCalledWith('/uploads/org/generated.jpg');
+  });
+
+  it('rejects with a retryable error and retains the unclaimed row on a stale-identity guard', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-image-1',
+      folderId: null,
+      path: '/uploads/org/image.png',
+      thumbnail: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-image-1' });
+    model.file.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.NOT) return { id: 'legacy-row' };
+      return null;
+    });
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-image-1')).rejects.toMatchObject({
+      status: 503,
+      message: 'Could not delete the stored file. Please try again later.',
+    });
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.updateMany).not.toHaveBeenCalled();
+    expect(model.file.delete).not.toHaveBeenCalled();
+  });
+
+  it('rejects with a retryable error and retains the unclaimed row on an unresolved-identity guard', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-image-1',
+      folderId: null,
+      path: '/uploads/org/image.png',
+      thumbnail: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-image-1' });
+    model.file.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.NOT) return null;
+      if (args?.where?.storageIdentityKeys?.has === 'unresolved') {
+        return { id: 'unresolved-row' };
+      }
+      return null;
+    });
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-image-1')).rejects.toMatchObject({
+      status: 503,
+      message: 'Could not delete the stored file. Please try again later.',
+    });
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.updateMany).not.toHaveBeenCalled();
+    expect(model.file.delete).not.toHaveBeenCalled();
+  });
+
   it('preserves a primary path still referenced by a trashed File row that can be restored', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockResolvedValue({
@@ -402,7 +720,7 @@ describe('FileService — trashed file lifecycle', () => {
       thumbnail: null,
     });
     model.file.delete.mockResolvedValue({ id: 'file-image-1' });
-    model.file.findMany.mockResolvedValue([
+    mockStorageReferenceRows(model, [
       { path: '/uploads/org/video.mp4', thumbnail: '/uploads/org/image.png' },
     ]);
     const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
@@ -418,9 +736,14 @@ describe('FileService — trashed file lifecycle', () => {
       id: 'file-image-1',
     });
     expect(adapter.removeFile).not.toHaveBeenCalled();
-    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.not.objectContaining({ deletedAt: expect.anything() }),
-    }));
+    const referenceQuery = model.file.findFirst.mock.calls
+      .map(([args]: any[]) => args?.where)
+      .find((where: any) => where?.OR);
+    expect(referenceQuery).toEqual(
+      expect.objectContaining({ id: { not: 'file-image-1' } })
+    );
+    expect(referenceQuery).not.toHaveProperty('organizationId');
+    expect(referenceQuery).not.toHaveProperty('deletedAt');
   });
 
   it('removes a distinct metadata.generatedPosterUrl alongside the custom thumbnail', async () => {
@@ -518,6 +841,16 @@ describe('FileService — trashed file lifecycle', () => {
 describe('FileService — retention hard-purge', () => {
   const cutoff = new Date('2026-09-01T00:00:00Z');
 
+  function mockPurgeFindFirst(
+    model: ReturnType<typeof makeModel>,
+    referenceRows: ReferenceRow[] = []
+  ) {
+    mockStorageReferenceRows(model, referenceRows, async (args: any) => {
+      if (args?.where?.deletedAt) return { id: 'still-trashed' };
+      return null;
+    });
+  }
+
   function makePurgeService(
     removeFile: ReturnType<typeof vi.fn>,
     resolveAdapterForFile = vi
@@ -525,10 +858,11 @@ describe('FileService — retention hard-purge', () => {
       .mockResolvedValue({ adapter: { removeFile }, configId: null })
   ) {
     const { fileRepo, model } = makeRepo();
-    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    const referenceRows: ReferenceRow[] = [];
+    mockPurgeFindFirst(model, referenceRows);
     const storageService = { resolveAdapterForFile };
     const service = new FileService(fileRepo, storageService as any);
-    return { service, model, resolveAdapterForFile };
+    return { service, model, resolveAdapterForFile, referenceRows };
   }
 
   it('removes each storage object before hard-deleting the expired row', async () => {
@@ -589,7 +923,7 @@ describe('FileService — retention hard-purge', () => {
   it('skips removing a shared-base path outside the org namespace and still deletes the row', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
     const { fileRepo, model } = makeRepo();
-    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    mockPurgeFindFirst(model);
     model.file.findMany
       .mockResolvedValueOnce([
         {
@@ -633,7 +967,7 @@ describe('FileService — retention hard-purge', () => {
   it('still removes a legacy BYO-bucket object without an org namespace prefix', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
     const { fileRepo, model } = makeRepo();
-    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    mockPurgeFindFirst(model);
     model.file.findMany
       .mockResolvedValueOnce([
         {
@@ -668,7 +1002,7 @@ describe('FileService — retention hard-purge', () => {
   it('resolves provenance from File.storageProviderId when the row is unfiled', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
     const { fileRepo, model } = makeRepo();
-    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    mockPurgeFindFirst(model);
     model.file.findMany
       .mockResolvedValueOnce([
         {
@@ -835,29 +1169,23 @@ describe('FileService — retention hard-purge', () => {
 
   it('preserves objects referenced as path or thumbnail by another File row during retention purge', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
-    const { service, model } = makePurgeService(removeFile);
-    model.file.findMany.mockImplementation(async (args: any) => {
-      if (args?.where?.deletedAt) {
-        const pageCalls = model.file.findMany.mock.calls.filter(
-          (call: any[]) => call[0]?.where?.deletedAt
-        );
-        if (pageCalls.length > 1) return [];
-        return [
-          {
-            id: 'f1',
-            organizationId: 'org-1',
-            folderId: null,
-            path: '/uploads/org/image.png',
-            thumbnail: '/uploads/org/thumb.jpg',
-            metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
-          },
-        ];
-      }
-      return [
-        { path: '/uploads/org/other.mp4', thumbnail: '/uploads/org/image.png' },
-        { path: '/uploads/org/thumb.jpg', thumbnail: null },
-      ];
-    });
+    const { service, model, referenceRows } = makePurgeService(removeFile);
+    referenceRows.push(
+      { path: '/uploads/org/other.mp4', thumbnail: '/uploads/org/image.png' },
+      { path: '/uploads/org/thumb.jpg', thumbnail: null }
+    );
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/image.png',
+          thumbnail: '/uploads/org/thumb.jpg',
+          metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+        },
+      ])
+      .mockResolvedValue([]);
     model.file.deleteMany.mockResolvedValue({ count: 1 });
 
     await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
@@ -865,6 +1193,98 @@ describe('FileService — retention hard-purge', () => {
     expect(removeFile).toHaveBeenCalledTimes(1);
     expect(removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
     expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a generated poster referenced by an alias row in another organization during retention purge', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model, referenceRows } = makePurgeService(removeFile);
+    referenceRows.push({
+      id: 'foreign-alias-row',
+      organizationId: 'org-2',
+      path: '/uploads/org/other.mp4',
+      thumbnail: null,
+      metadata: {
+        generatedPosterUrl: '/uploads/org/./generated.jpg?cache=1',
+      },
+    });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/thumb.jpg',
+          metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(removeFile).toHaveBeenCalledTimes(2);
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/thumb.jpg');
+    expect(removeFile).not.toHaveBeenCalledWith('/uploads/org/generated.jpg');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the row unclaimed and undeleted during retention purge on a stale-identity guard', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.deletedAt) return { id: 'still-trashed' };
+      if (args?.where?.NOT) return { id: 'legacy-row' };
+      return null;
+    });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/image.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(model.file.updateMany).not.toHaveBeenCalled();
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps the row unclaimed and undeleted during retention purge on an unresolved-identity guard', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.deletedAt) return { id: 'still-trashed' };
+      if (args?.where?.NOT) return null;
+      if (args?.where?.storageIdentityKeys?.has === 'unresolved') {
+        return { id: 'unresolved-row' };
+      }
+      return null;
+    });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/image.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(model.file.updateMany).not.toHaveBeenCalled();
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
   });
 
   it('keeps the row when thumbnail removal fails during retention purge', async () => {
@@ -975,9 +1395,11 @@ describe('FileService — retention hard-purge', () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
     const { service, model } = makePurgeService(removeFile);
     model.file.updateMany.mockResolvedValue({ count: 0 });
-    model.file.findFirst
-      .mockResolvedValueOnce({ id: 'still-trashed' })
-      .mockResolvedValueOnce({ id: 'f1' });
+    mockStorageReferenceRows(model, [], async (args: any) => {
+      if (args?.where?.purgeClaimedAt) return { id: 'f1' };
+      if (args?.where?.deletedAt) return { id: 'still-trashed' };
+      return null;
+    });
     model.file.findMany
       .mockResolvedValueOnce([
         { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
@@ -994,9 +1416,11 @@ describe('FileService — retention hard-purge', () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
     const { service, model } = makePurgeService(removeFile);
     model.file.updateMany.mockResolvedValue({ count: 0 });
-    model.file.findFirst
-      .mockResolvedValueOnce({ id: 'still-trashed' })
-      .mockResolvedValueOnce(null);
+    mockStorageReferenceRows(model, [], async (args: any) => {
+      if (args?.where?.purgeClaimedAt) return null;
+      if (args?.where?.deletedAt) return { id: 'still-trashed' };
+      return null;
+    });
     model.file.findMany
       .mockResolvedValueOnce([
         { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },

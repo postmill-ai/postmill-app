@@ -229,6 +229,21 @@ export class MediaJobsActivity {
       this.logger.warn(`Extra-artifact batch resume failed: ${(err as Error).message}`);
     }
 
+    // Failed Bulk Create jobs whose rollback lease was still held when the
+    // bounded sweep wait expired are retried here without blocking this pass.
+    try {
+      const resume = (
+        this._designBulkCreateService as unknown as {
+          resumeStuckBulkCreateCleanups?: () => Promise<number>;
+        }
+      ).resumeStuckBulkCreateCleanups;
+      if (typeof resume === 'function') {
+        await resume.call(this._designBulkCreateService);
+      }
+    } catch (err) {
+      this.logger.warn(`Bulk Create cleanup retry failed: ${(err as Error).message}`);
+    }
+
     try {
       const pending = await this._aiSettings.getPendingMediaJobs(100);
       const localJobs: typeof pending = [];

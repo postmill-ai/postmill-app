@@ -242,9 +242,9 @@ model File {
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   deletedAt          DateTime?
-  // Set durably before a retention purge touches any storage object. Once set
-  // the row can no longer be restored (the purge may have removed some bytes);
-  // it is left for the next purge sweep to finish.
+  // Set durably before a retention purge or manual permanent delete touches any
+  // storage object. Once set the row can no longer be restored (some bytes may
+  // already be gone); a failed delete/purge leaves it for retry.
   purgeClaimedAt     DateTime?
   fileSize           Int                 @default(0)
   type               String              @default("image")
@@ -894,6 +894,11 @@ model NotificationDigestQueue {
   // Set once the provider accepted this delivery's digest email. Retries that
   // only need to finish cleanup must not send it again.
   deliveryEnqueuedAt  DateTime?
+  // Single-owner claim lease for the in-progress batch. The token identifies
+  // the caller that owns the claim; leaseUntil lets exactly one retry take over
+  // an abandoned claim after it expires. Both null once the claim is released.
+  deliveryClaimToken  String?
+  deliveryLeaseUntil  DateTime?
   user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 

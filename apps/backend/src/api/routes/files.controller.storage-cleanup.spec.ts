@@ -22,6 +22,7 @@ function makePrismaModel(overrides: Record<string, any> = {}) {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
       findMany: vi.fn().mockResolvedValue([]),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       delete: vi.fn(),
       update: vi.fn(),
       create: vi.fn(),

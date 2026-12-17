@@ -1,5 +1,6 @@
 import {
   AnalyticsData,
+  AnalyticsWindowOptions,
   AuthTokenDetails,
   ClientInformation,
   PostDetails,
@@ -15,6 +16,7 @@ import {
   BadBody,
   SocialAbstract,
   ValidityMedia,
+  isRefreshTokenError,
 } from '../social-base';
 import { InstagramDto } from '../social-dtos';
 import { Integration } from '@prisma/client';
@@ -22,6 +24,7 @@ import { Rules } from '../social-rules-decorator';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
 import { isMetaGraphTokenError } from '../meta-graph-errors';
+import { redactError } from '../media-guards';
 
 /** Maximum number of status checks while waiting for a single media upload to finish. */
 export const INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS = 60;
@@ -29,6 +32,13 @@ export const INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS = 60;
 export const INSTAGRAM_MAX_CAROUSEL_CONTAINER_POLL_ATTEMPTS = 60;
 /** Maximum pagination depth for page / Business Manager discovery. */
 export const INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH = 100;
+/**
+ * Maximum days-back window a single analytics() call fetches. total_value
+ * metrics require one Graph request per day, so callers fetch older history
+ * through offset windows / durable backfill batches instead of one 90–400 day
+ * sequential burst.
+ */
+export const INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS = 30;
 
 /**
  * Facebook-login Instagram stores its credential as `pageToken___userToken`
@@ -86,6 +96,7 @@ export class InstagramProvider
     'instagram_manage_insights',
   ];
   override maxConcurrentJob = 400;
+  analyticsMaxWindowDays = INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS;
   editor = 'normal' as const;
   dto = InstagramDto;
   private readonly logger = new Logger(InstagramProvider.name);
@@ -1046,30 +1057,53 @@ export class InstagramProvider
     id: string,
     token: string,
     date: number,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    options?: AnalyticsWindowOptions
   ): Promise<AnalyticsData[]> {
     const graphHost = clientInformation?.instanceUrl || 'graph.facebook.com';
-    const [accessToken, userToken] = token.split('___');
-    const until = dayjs().startOf('day').unix();
-    const since = dayjs().subtract(date, 'day').unix();
+    const [accessToken] = token.split('___');
+    // Bound every call to a small window of day requests. Callers that need
+    // older history pass options.offsetDays (durable backfill batches),
+    // instead of one 90–400 day sequential Graph burst.
+    const requestedDays = Number.isFinite(date) ? Math.max(0, Math.floor(date)) : 0;
+    const days = Math.min(requestedDays, INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS);
+    const offsetDays = Number.isFinite(options?.offsetDays)
+      ? Math.max(0, Math.floor(options!.offsetDays!))
+      : 0;
+    const end = dayjs().startOf('day').subtract(offsetDays, 'day');
+    const start = end.subtract(days, 'day');
+    const until = end.unix();
+    const since = start.unix();
 
-    const { data, ...all } = await (
-      await this.fetch(
-        `https://${graphHost}/v21.0/${id}/insights?metric=follower_count,reach&access_token=${accessToken}&period=day&since=${since}&until=${until}`
-      )
-    ).json();
+    const analytics: AnalyticsData[] = [];
+    try {
+      const { data } = await (
+        await this.fetch(
+          `https://${graphHost}/v21.0/${id}/insights?metric=follower_count,reach&access_token=${accessToken}&period=day&since=${since}&until=${until}`,
+          {},
+          `instagram analytics series (${id})`
+        )
+      ).json();
 
-    const analytics = [];
-
-    analytics.push(
-      ...(data?.map((d: any) => ({
-        label: this.setTitle(d.name),
-        data: d.values.map((v: any) => ({
-          total: v.value,
-          date: dayjs(v.end_time).format('YYYY-MM-DD'),
-        })),
-      })) || [])
-    );
+      analytics.push(
+        ...(data?.map((d: any) => ({
+          label: this.setTitle(d.name),
+          data: d.values.map((v: any) => ({
+            total: v.value,
+            date: dayjs(v.end_time).format('YYYY-MM-DD'),
+          })),
+        })) || [])
+      );
+    } catch (err) {
+      // Auth failures must bubble up so the caller refreshes/reconnects the
+      // channel. Non-auth failures return whatever was already collected.
+      if (isRefreshTokenError(err)) throw err;
+      this.logger.warn('Instagram analytics series request failed', {
+        integrationId: id,
+        error: redactError((err as Error)?.message ?? '', 240),
+      });
+      return analytics;
+    }
 
     // likes/views/comments/shares/saves/replies are total_value-only metrics
     // on this endpoint: a multi-day request returns ONE aggregate for the whole
@@ -1079,27 +1113,40 @@ export class InstagramProvider
       string,
       { label: string; data: { total: string; date: string }[] }
     >();
-    let cursor = dayjs().subtract(date, 'day').startOf('day');
-    const end = dayjs().startOf('day');
+    let cursor = start;
     while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
-      const { data: totals } = await (
-        await this.fetch(
-          `https://${graphHost}/v21.0/${id}/insights?metric_type=total_value&metric=likes,views,comments,shares,saves,replies&access_token=${accessToken}&period=day&since=${cursor
-            .startOf('day')
-            .unix()}&until=${cursor.endOf('day').unix()}`
-        )
-      ).json();
+      try {
+        const { data: totals } = await (
+          await this.fetch(
+            `https://${graphHost}/v21.0/${id}/insights?metric_type=total_value&metric=likes,views,comments,shares,saves,replies&access_token=${accessToken}&period=day&since=${cursor
+              .startOf('day')
+              .unix()}&until=${cursor.endOf('day').unix()}`,
+            {},
+            `instagram analytics daily (${id}) ${cursor.format('YYYY-MM-DD')}`
+          )
+        ).json();
 
-      const day = cursor.format('YYYY-MM-DD');
-      for (const d of totals || []) {
-        const label = this.setTitle(d.name);
-        if (!label || d.total_value?.value === undefined) continue;
-        const entry = dailyTotals.get(label) || { label, data: [] };
-        entry.data.push({
-          total: String(d.total_value.value),
-          date: day,
+        const day = cursor.format('YYYY-MM-DD');
+        for (const d of totals || []) {
+          const label = this.setTitle(d.name);
+          if (!label || d.total_value?.value === undefined) continue;
+          const entry = dailyTotals.get(label) || { label, data: [] };
+          entry.data.push({
+            total: String(d.total_value.value),
+            date: day,
+          });
+          dailyTotals.set(label, entry);
+        }
+      } catch (err) {
+        if (isRefreshTokenError(err)) throw err;
+        // Keep every day already fetched (and the series data) instead of
+        // discarding the whole window because one day was throttled/failed.
+        this.logger.warn('Instagram analytics daily request failed', {
+          integrationId: id,
+          day: cursor.format('YYYY-MM-DD'),
+          error: redactError((err as Error)?.message ?? '', 240),
         });
-        dailyTotals.set(label, entry);
+        break;
       }
 
       cursor = cursor.add(1, 'day');

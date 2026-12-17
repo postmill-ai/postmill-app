@@ -15,9 +15,15 @@ export async function acquireLockWithOwner(key: string, ttlSec: number): Promise
   return result === 'OK' ? token : null;
 }
 
+// Compare-and-delete in one atomic Redis step so a lock that expired and was
+// re-acquired by another owner between a GET and a DEL is never released by the
+// stale owner.
+const RELEASE_LOCK_SCRIPT =
+  "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
+
 export async function releaseLock(key: string, token: string): Promise<void> {
   if (!process.env.REDIS_URL) return;
-  if (await ioRedis.get(key) === token) await ioRedis.del(key);
+  await ioRedis.eval(RELEASE_LOCK_SCRIPT, 1, key, token);
 }
 
 export async function acquireLock(key: string, ttlSec: number): Promise<boolean> {

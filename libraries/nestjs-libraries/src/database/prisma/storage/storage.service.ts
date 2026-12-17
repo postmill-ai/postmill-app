@@ -1058,7 +1058,7 @@ export class StorageService {
     orgId: string,
     configId?: string | null
   ): Promise<void> {
-    const capBytes = await this.#hostedStorageCap(orgId, configId);
+    const { capBytes } = await this.#hostedStorageMeter(orgId, configId);
     if (capBytes === null) {
       return;
     }
@@ -1078,12 +1078,17 @@ export class StorageService {
     incomingBytes: number,
     configId?: string | null
   ): Promise<void> {
-    const capBytes = await this.#hostedStorageCap(orgId, configId);
+    const { capBytes, byoEntitled } = await this.#hostedStorageMeter(
+      orgId,
+      configId
+    );
     if (capBytes === null) {
       return;
     }
     await this._fileRepository.lockOrgQuota(tx, orgId);
-    const used = await this._fileRepository.getStorageBytes(orgId, tx);
+    const used = await this._fileRepository.getStorageBytes(orgId, tx, {
+      byoEntitled,
+    });
     if (used + incomingBytes > capBytes) {
       throw this.#hostedQuotaError();
     }

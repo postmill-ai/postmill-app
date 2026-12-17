@@ -63,6 +63,15 @@ export function setSocialFetchPorts(p: SocialFetchPorts): void {
 }
 
 /**
+ * True for the port-injected RefreshTokenError (dead/revoked credentials).
+ * Providers use this to keep auth failures fatal while treating other
+ * provider-side failures (throttling, transient errors) as partial-data cases.
+ */
+export function isRefreshTokenError(err: unknown): boolean {
+  return !!_ports?.RefreshTokenError && err instanceof _ports.RefreshTokenError;
+}
+
+/**
  * Port-bound `safeFetch`. Provider packages import this from the kernel instead
  * of `@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch`, so the heavy SSRF
  * primitives (`webhook.url.validator` with its class-validator deps and the

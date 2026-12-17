@@ -2,15 +2,21 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildOAuthState,
   claimOAuthState,
+  clearOAuthPkceChallenge,
+  getOAuthPkceChallenge,
+  isValidOAuthPkceChallenge,
+  isValidOAuthPkceVerifier,
   OAUTH_STATE_COOKIE,
   OAUTH_STATE_MAX_LENGTH,
   OAUTH_STATE_TTL_SECONDS,
+  oauthPkceKey,
   oauthProviderFromState,
   oauthStateFromAuthorizeUrl,
   oauthStateKey,
   oauthStateMatchesCookie,
   parseOAuthState,
   requiresBrowserBoundOAuthState,
+  storeOAuthPkceChallenge,
   storeOAuthState,
 } from './oauth.state';
 
@@ -21,6 +27,11 @@ function makeRedis() {
     set: vi.fn(async (key: string, value: string, ..._args: unknown[]) => {
       store.set(key, value);
       return 'OK';
+    }),
+    get: vi.fn(async (key: string) => store.get(key) ?? null),
+    del: vi.fn(async (key: string) => {
+      const existed = store.delete(key);
+      return existed ? 1 : 0;
     }),
     getdel: vi.fn(async (key: string) => {
       const value = store.get(key) ?? null;
@@ -202,5 +213,49 @@ describe('one-time login state store', () => {
     await expect(
       claimOAuthState(redis, 'GENERIC', 'abcdefghijklmnop')
     ).resolves.toBe(false);
+  });
+});
+
+describe('native OAuth PKCE store', () => {
+  const state = 'postmill:google:abcdefghijklmnop';
+  const challenge = 'a'.repeat(43);
+
+  it('validates PKCE challenge and verifier shapes', () => {
+    expect(isValidOAuthPkceChallenge(challenge)).toBe(true);
+    expect(isValidOAuthPkceChallenge('short')).toBe(false);
+    expect(isValidOAuthPkceVerifier('a'.repeat(43))).toBe(true);
+    expect(isValidOAuthPkceVerifier('a'.repeat(128))).toBe(true);
+    expect(isValidOAuthPkceVerifier('a'.repeat(42))).toBe(false);
+    expect(isValidOAuthPkceVerifier('a'.repeat(129))).toBe(false);
+    expect(isValidOAuthPkceVerifier('not valid!')).toBe(false);
+  });
+
+  it('stores the challenge under the provider state with the login TTL', async () => {
+    const redis = makeRedis();
+
+    await storeOAuthPkceChallenge(redis, 'GOOGLE', state, challenge);
+
+    expect(oauthPkceKey('GOOGLE', state)).toBe(
+      `login:google:native:pkce:${state}`
+    );
+    expect(redis.set).toHaveBeenCalledWith(
+      oauthPkceKey('GOOGLE', state),
+      challenge,
+      'EX',
+      OAUTH_STATE_TTL_SECONDS
+    );
+    await expect(getOAuthPkceChallenge(redis, 'GOOGLE', state)).resolves.toBe(
+      challenge
+    );
+    await expect(getOAuthPkceChallenge(redis, 'GITHUB', state)).resolves.toBeNull();
+  });
+
+  it('clears a challenge once the native exchange completes', async () => {
+    const redis = makeRedis();
+    await storeOAuthPkceChallenge(redis, 'GOOGLE', state, challenge);
+
+    await clearOAuthPkceChallenge(redis, 'GOOGLE', state);
+
+    await expect(getOAuthPkceChallenge(redis, 'GOOGLE', state)).resolves.toBeNull();
   });
 });

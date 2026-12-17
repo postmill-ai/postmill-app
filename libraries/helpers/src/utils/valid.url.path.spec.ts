@@ -127,6 +127,8 @@ describe('ValidUrlImportExtension', () => {
     'https://example.com/image.webp?x=1',
     'https://example.com/image.avif',
     'https://example.com/cover.BMP',
+    'https://example.com/scan.tif',
+    'https://example.com/SCAN.TIFF',
     'https://example.com/clip.mp4',
     'https://example.com/CLIP.MP4',
   ])('accepts %s', (path) => {
@@ -138,8 +140,6 @@ describe('ValidUrlImportExtension', () => {
     'https://example.com/image.svg',
     'https://example.com/document.pdf',
     'https://example.com/voice.mp3',
-    'https://example.com/cover.tif',
-    'https://example.com/cover.tiff',
     'https://example.com/clip.webm',
     'https://example.com/clip.mov',
     'https://example.com/no-extension',
@@ -156,5 +156,7 @@ describe('ValidUrlImportExtension', () => {
     for (const extension of URL_IMPORT_MEDIA_EXTENSIONS) {
       expect(message).toContain(`.${extension}`);
     }
+    expect(message).toContain('.tif');
+    expect(message).toContain('.tiff');
   });
 });

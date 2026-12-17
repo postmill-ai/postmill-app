@@ -481,6 +481,47 @@ describe('CollaborationGateway socket auth', () => {
     peer.socket.close();
   });
 
+  it('applies a 5 MiB state frame sent before authentication completes', async () => {
+    let resolveDelayedUser!: (user: ReturnType<typeof makeUser>) => void;
+    const delayedUser = new Promise<ReturnType<typeof makeUser>>((resolve) => {
+      resolveDelayedUser = resolve;
+    });
+    users.getUserById.mockImplementation((id: string) =>
+      id === 'user-editor'
+        ? delayedUser
+        : Promise.resolve(makeUser({ id }))
+    );
+    orgs.getOrgsByUserId.mockImplementation((id: string) =>
+      Promise.resolve([makeOrg('org-1', { userId: id })])
+    );
+
+    const early = connect({
+      token: 'editor-token',
+      room: 'design_design-1',
+    });
+    await new Promise<void>((resolve) => early.socket.once('open', resolve));
+
+    const stateDoc = new Y.Doc();
+    stateDoc.getText('content').insert(0, 'x'.repeat(5_000_000));
+    const stateUpdate = Y.encodeStateAsUpdate(stateDoc);
+    stateDoc.destroy();
+    expect(stateUpdate.byteLength).toBeGreaterThan(4 * 1024 * 1024);
+    expect(stateUpdate.byteLength).toBeLessThanOrEqual(MAX_DOCUMENT_BYTES);
+    early.socket.send(stateUpdate);
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    resolveDelayedUser(makeUser({ id: 'user-editor' }));
+
+    const outcome = await Promise.race([
+      early.firstMessage.then(() => 'joined'),
+      early.closed.then(({ code }) => `closed:${code}`),
+    ]);
+    expect(outcome).toBe('joined');
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').length).toBe(5_000_000);
+    early.socket.close();
+  });
+
   it('closes a connection that exceeds the pre-authentication buffer cap', async () => {
     let resolveDelayedUser!: (user: ReturnType<typeof makeUser>) => void;
     const delayedUser = new Promise<ReturnType<typeof makeUser>>((resolve) => {
@@ -502,8 +543,8 @@ describe('CollaborationGateway socket auth', () => {
     socket.on('error', (): void => {});
     await new Promise<void>((resolve) => socket.once('open', resolve));
 
-    // Four full megabytes fit; the fifth crosses MAX_PENDING_BYTES.
-    for (let i = 0; i < 5; i += 1) {
+    // Eight full megabytes fit; the ninth crosses MAX_PENDING_BYTES.
+    for (let i = 0; i < 9; i += 1) {
       socket.send(Buffer.alloc(1024 * 1024));
     }
 
