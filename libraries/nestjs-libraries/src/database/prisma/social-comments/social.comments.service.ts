@@ -2095,12 +2095,13 @@ Return valid JSON matching the requested schema.`,
       const hasMissingId = results.some((result) => !result?.platformCommentId);
 
       if (!created.length) {
-        if (partialFailure || hasMissingId) {
-          throw new UnprocessableEntityException(
-            partialFailure ||
-              'The reply was posted, but the channel did not return its comment id. Check the post before trying again.'
-          );
+        if (partialFailure) {
+          throw new UnprocessableEntityException(partialFailure);
         }
+        // A single empty-id DTO is how several providers report a swallowed
+        // failure, and a response without an id cannot confirm a public reply
+        // exists. Keep the neutral failed-reply message instead of claiming
+        // the reply was posted.
         throw new BadRequestException('Failed to post reply — please try again');
       }
 

@@ -4041,6 +4041,44 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
+    it('reports a single empty-id provider result as a failed reply without claiming it was posted', async () => {
+      const provider = {
+        createComment: vi
+          .fn()
+          .mockResolvedValue({ ...posted, platformCommentId: '' }),
+        replyToComment: vi.fn(),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      repository.upsertComment = vi.fn();
+      const webhooks = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+      (service as any)._webhooksService = webhooks;
+      const onOutboundWritten = vi.fn().mockResolvedValue(undefined);
+
+      let failure: unknown;
+      try {
+        await service.replyToPost(
+          'org-1',
+          'user-1',
+          'post-1',
+          'hello',
+          false,
+          onOutboundWritten
+        );
+      } catch (err) {
+        failure = err;
+      }
+
+      expect(failure).toBeInstanceOf(BadRequestException);
+      expect((failure as Error).message).toBe(
+        'Failed to post reply — please try again'
+      );
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+      expect(webhooks.dispatchEvent).not.toHaveBeenCalled();
+      expect(onOutboundWritten).not.toHaveBeenCalled();
+    });
+
     it('keeps a first-target rate limit retriable instead of converting it to a failed reply', async () => {
       const provider = {
         createComment: vi
