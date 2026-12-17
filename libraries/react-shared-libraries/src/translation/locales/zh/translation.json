@@ -9089,5 +9089,8 @@
   "designer_blend_subtract": "减去",
   "designer_blend_divide": "划分",
   "designer_blend_darker_color": "较暗颜色",
-  "designer_blend_lighter_color": "较亮颜色"
+  "designer_blend_lighter_color": "较亮颜色",
+  "generator_media_load_failed_title": "无法加载生成的媒体",
+  "generator_media_load_failed_description": "无法加载此帖子附加的图片。请重试，或继续而不添加图片。",
+  "continue_without_media": "继续但不添加媒体"
 }

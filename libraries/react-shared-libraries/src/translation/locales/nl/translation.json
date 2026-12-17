@@ -9089,5 +9089,8 @@
   "designer_blend_subtract": "Aftrekken",
   "designer_blend_divide": "Delen",
   "designer_blend_darker_color": "Donkerdere kleur",
-  "designer_blend_lighter_color": "Lichtere kleur"
+  "designer_blend_lighter_color": "Lichtere kleur",
+  "generator_media_load_failed_title": "Gegenereerde media konden niet worden geladen",
+  "generator_media_load_failed_description": "De afbeeldingen bij dit bericht konden niet worden geladen. Probeer het opnieuw of ga verder zonder afbeeldingen.",
+  "continue_without_media": "Doorgaan zonder media"
 }

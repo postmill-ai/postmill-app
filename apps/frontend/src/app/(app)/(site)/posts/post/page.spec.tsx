@@ -63,6 +63,7 @@ vi.mock('swr', () => ({
 }));
 
 import CreatePostPage from './page';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import { saveGeneratorHandoff } from '@postmill-ai/frontend/components/launches/generator/generator.handoff';
 
 function stubSWR({
@@ -70,18 +71,27 @@ function stubSWR({
   isLoading = false,
   media,
   isMediaLoading = false,
+  mediaError,
+  mediaMutate = vi.fn(),
 }: {
   data?: unknown[];
   isLoading?: boolean;
   media?: unknown;
   isMediaLoading?: boolean;
+  mediaError?: unknown;
+  mediaMutate?: ReturnType<typeof vi.fn>;
 } = {}) {
   mockUseSWR.mockImplementation((key: unknown) => {
     if (key === null) {
       return { data: undefined, isLoading: false, mutate: vi.fn() };
     }
     if (Array.isArray(key) && key[0] === 'composer-handoff-media') {
-      return { data: media, isLoading: isMediaLoading, mutate: vi.fn() };
+      return {
+        data: media,
+        error: mediaError,
+        isLoading: isMediaLoading,
+        mutate: mediaMutate,
+      };
     }
     return { data, isLoading, mutate: vi.fn() };
   });
@@ -207,6 +217,132 @@ describe('CreatePostPage', () => {
     expect(h.fetch).toHaveBeenCalledWith(
       `/files/by-ids?ids=${encodeURIComponent(h.params.image)}`
     );
+  });
+
+  it('throws a status-tagged error when the media lookup is not OK', async () => {
+    h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
+    h.fetch.mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({ message: 'unavailable' }),
+    });
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    render(<CreatePostPage />);
+
+    const loader = handoffLoader();
+    expect(loader).toBeTypeOf('function');
+    await expect(loader!()).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('throws a status-tagged error when the media lookup returns malformed JSON', async () => {
+    h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
+    h.fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected token');
+      },
+    });
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    render(<CreatePostPage />);
+
+    const loader = handoffLoader();
+    await expect(loader!()).rejects.toMatchObject({ status: 200 });
+  });
+
+  it('throws a status-tagged error when the media lookup body has no results array', async () => {
+    h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
+    h.fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ unexpected: true }),
+    });
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    render(<CreatePostPage />);
+
+    const loader = handoffLoader();
+    await expect(loader!()).rejects.toMatchObject({ status: 200 });
+  });
+
+  it('uses the standard read-retry policy for the media lookup', () => {
+    h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
+    stubSWR({ data: [{ id: 'int-1' }] });
+
+    render(<CreatePostPage />);
+
+    const call = mockUseSWR.mock.calls.find(
+      ([key]) => Array.isArray(key) && key[0] === 'composer-handoff-media'
+    );
+    expect(call?.[2]).toEqual(
+      expect.objectContaining({ shouldRetryOnError: shouldRetryReadError })
+    );
+  });
+
+  it('blocks the composer with a recoverable error when the media lookup fails', () => {
+    h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
+    const mediaMutate = vi.fn();
+    stubSWR({
+      data: [{ id: 'int-1' }],
+      mediaError: Object.assign(new Error('failed'), { status: 500 }),
+      mediaMutate,
+    });
+
+    render(<CreatePostPage />);
+
+    expect(screen.queryByTestId('composer')).toBeNull();
+    expect(screen.getByText("Couldn't load generated media")).toBeTruthy();
+    expect(screen.getByText('Retry')).toBeTruthy();
+    fireEvent.click(screen.getByText('Retry'));
+    expect(mediaMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a media-free composer only after the user chooses to continue without media', () => {
+    h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
+    stubSWR({
+      data: [{ id: 'int-1' }],
+      mediaError: Object.assign(new Error('failed'), { status: 500 }),
+    });
+
+    render(<CreatePostPage />);
+
+    expect(screen.queryByTestId('composer')).toBeNull();
+    fireEvent.click(screen.getByText('Continue without media'));
+
+    expect(screen.getByTestId('composer')).toBeTruthy();
+    expect(h.composerProps.onlyValues).toEqual([
+      { content: 'hello', id: 'new' },
+    ]);
+  });
+
+  it('keeps the media-free composer mounted when a background media retry starts', () => {
+    h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
+    stubSWR({
+      data: [{ id: 'int-1' }],
+      mediaError: Object.assign(new Error('failed'), { status: 503 }),
+    });
+
+    const { rerender } = render(<CreatePostPage />);
+    fireEvent.click(screen.getByText('Continue without media'));
+    const seeded = h.composerProps.onlyValues;
+    expect(screen.getByTestId('composer')).toBeTruthy();
+
+    // SWR's bounded retry runs while no media data is cached; the bypassed
+    // lookup must not swap the composer back to the loading view.
+    stubSWR({
+      data: [{ id: 'int-1' }],
+      isMediaLoading: true,
+    });
+    rerender(<CreatePostPage />);
+
+    expect(screen.getByTestId('composer')).toBeTruthy();
+    expect(screen.queryByTestId('loading')).toBeNull();
+    expect(h.composerProps.onlyValues).toBe(seeded);
+    expect(h.composerProps.onlyValues).toEqual([
+      { content: 'hello', id: 'new' },
+    ]);
   });
 
   it('waits for the media lookup before opening the composer', () => {

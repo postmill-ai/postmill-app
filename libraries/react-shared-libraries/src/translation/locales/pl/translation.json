@@ -9269,5 +9269,8 @@
   "designer_blend_subtract": "Odejmowanie",
   "designer_blend_divide": "Dzielenie",
   "designer_blend_darker_color": "Ciemniejszy kolor",
-  "designer_blend_lighter_color": "Jaśniejszy kolor"
+  "designer_blend_lighter_color": "Jaśniejszy kolor",
+  "generator_media_load_failed_title": "Nie udało się wczytać wygenerowanych multimediów",
+  "generator_media_load_failed_description": "Nie udało się wczytać obrazów dołączonych do tego posta. Spróbuj ponownie lub kontynuuj bez nich.",
+  "continue_without_media": "Kontynuuj bez multimediów"
 }

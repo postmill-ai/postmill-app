@@ -9433,5 +9433,8 @@
   "designer_blend_subtract": "طرح",
   "designer_blend_divide": "تقسيم",
   "designer_blend_darker_color": "لون أغمق",
-  "designer_blend_lighter_color": "لون أفتح"
+  "designer_blend_lighter_color": "لون أفتح",
+  "generator_media_load_failed_title": "تعذر تحميل الوسائط المنشأة",
+  "generator_media_load_failed_description": "تعذر تحميل الصور المرفقة بهذه المنشور. أعد المحاولة أو تابع بدونها.",
+  "continue_without_media": "المتابعة بدون وسائط"
 }

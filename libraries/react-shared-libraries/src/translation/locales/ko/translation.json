@@ -9089,5 +9089,8 @@
   "designer_blend_subtract": "빼기",
   "designer_blend_divide": "나누기",
   "designer_blend_darker_color": "더 어두운 색",
-  "designer_blend_lighter_color": "더 밝은 색"
+  "designer_blend_lighter_color": "더 밝은 색",
+  "generator_media_load_failed_title": "생성된 미디어를 불러오지 못했습니다",
+  "generator_media_load_failed_description": "이 게시물에 첨부된 이미지를 불러오지 못했습니다. 다시 시도하거나 이미지 없이 계속하세요.",
+  "continue_without_media": "미디어 없이 계속"
 }

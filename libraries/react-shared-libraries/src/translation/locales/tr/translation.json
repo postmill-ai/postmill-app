@@ -9089,5 +9089,8 @@
   "designer_blend_subtract": "Çıkarma",
   "designer_blend_divide": "Bölme",
   "designer_blend_darker_color": "Daha Koyu Renk",
-  "designer_blend_lighter_color": "Daha Açık Renk"
+  "designer_blend_lighter_color": "Daha Açık Renk",
+  "generator_media_load_failed_title": "Oluşturulan medya yüklenemedi",
+  "generator_media_load_failed_description": "Bu gönderiye eklenen görseller yüklenemedi. Yeniden deneyin veya onlar olmadan devam edin.",
+  "continue_without_media": "Medyasız devam et"
 }

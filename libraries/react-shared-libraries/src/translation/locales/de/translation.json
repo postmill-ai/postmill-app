@@ -9089,5 +9089,8 @@
   "designer_blend_subtract": "Subtrahieren",
   "designer_blend_divide": "Dividieren",
   "designer_blend_darker_color": "Dunklere Farbe",
-  "designer_blend_lighter_color": "Hellere Farbe"
+  "designer_blend_lighter_color": "Hellere Farbe",
+  "generator_media_load_failed_title": "Generierte Medien konnten nicht geladen werden",
+  "generator_media_load_failed_description": "Die Bilder dieses Beitrags konnten nicht geladen werden. Versuche es erneut oder fahre ohne sie fort.",
+  "continue_without_media": "Ohne Medien fortfahren"
 }

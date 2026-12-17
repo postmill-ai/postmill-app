@@ -9089,5 +9089,8 @@
   "designer_blend_subtract": "Kurangi",
   "designer_blend_divide": "Bagi",
   "designer_blend_darker_color": "Warna Lebih Gelap",
-  "designer_blend_lighter_color": "Warna Lebih Terang"
+  "designer_blend_lighter_color": "Warna Lebih Terang",
+  "generator_media_load_failed_title": "Tidak dapat memuat media yang dihasilkan",
+  "generator_media_load_failed_description": "Gambar yang dilampirkan pada postingan ini tidak dapat dimuat. Coba lagi, atau lanjutkan tanpanya.",
+  "continue_without_media": "Lanjutkan tanpa media"
 }

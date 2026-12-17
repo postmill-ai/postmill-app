@@ -9097,5 +9097,8 @@
   "designer_blend_subtract": "Soustraire",
   "designer_blend_divide": "Diviser",
   "designer_blend_darker_color": "Couleur plus sombre",
-  "designer_blend_lighter_color": "Couleur plus claire"
+  "designer_blend_lighter_color": "Couleur plus claire",
+  "generator_media_load_failed_title": "Impossible de charger les médias générés",
+  "generator_media_load_failed_description": "Les images associées à cette publication n'ont pas pu être chargées. Réessayez ou continuez sans elles.",
+  "continue_without_media": "Continuer sans médias"
 }

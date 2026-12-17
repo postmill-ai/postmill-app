@@ -9097,5 +9097,8 @@
   "designer_blend_subtract": "Sottrai",
   "designer_blend_divide": "Dividi",
   "designer_blend_darker_color": "Colore più scuro",
-  "designer_blend_lighter_color": "Colore più chiaro"
+  "designer_blend_lighter_color": "Colore più chiaro",
+  "generator_media_load_failed_title": "Impossibile caricare i media generati",
+  "generator_media_load_failed_description": "Non è stato possibile caricare le immagini associate a questo post. Riprova oppure continua senza di esse.",
+  "continue_without_media": "Continua senza media"
 }
