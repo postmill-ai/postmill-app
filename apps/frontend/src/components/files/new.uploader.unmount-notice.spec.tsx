@@ -144,10 +144,12 @@ const response = (body: unknown) => ({
 const rendered = (
   active = true,
   cancelOnUnmount?: boolean,
-  onUploadFinished?: (...args: any[]) => any
+  onUploadFinished?: (...args: any[]) => any,
+  options: { onLateSavedMedia?: ReturnType<typeof vi.fn> } = {}
 ) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
+  const onLateSavedMedia = options.onLateSavedMedia;
   type HostProps = {
     active: boolean;
     folderId: string | null;
@@ -164,6 +166,7 @@ const rendered = (
     (props: HostProps) =>
       useUppyUploader({
         onUploadSuccess,
+        ...(onLateSavedMedia ? { onLateSavedMedia } : {}),
         ...(onUploadFinished ? { onUploadFinished } : {}),
         onFileUploadSuccess,
         onStart: vi.fn(),
@@ -185,6 +188,7 @@ const rendered = (
     },
     uppy: h.instances[h.instances.length - 1],
     onUploadSuccess,
+    onLateSavedMedia,
     onFileUploadSuccess,
   };
 };
@@ -325,6 +329,32 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     ]);
   });
 
+  it('forwards a closed picker local save to onLateSavedMedia', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets / Logos';
+    h.folderHref = '/files/Brand%20assets/Logos';
+    const onLateSavedMedia = vi.fn();
+    const { uppy, onUploadSuccess, rerender } = rendered(
+      true,
+      undefined,
+      undefined,
+      { onLateSavedMedia }
+    );
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    rerender({ active: false });
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
+    });
+
+    expect(onLateSavedMedia).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png', folderId: 'folder-1' }),
+    ]);
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+  });
+
   it('reports unsaved files when a closed picker batch finishes mixed', async () => {
     h.folderId = 'folder-1';
     h.folderName = 'Brand assets / Logos';
@@ -415,7 +445,13 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     h.folderId = 'folder-1';
     h.folderName = 'Brand assets';
     h.folderHref = '/files/Brand%20assets';
-    const { uppy, onUploadSuccess, onFileUploadSuccess, rerender } = rendered();
+    const onLateSavedMedia = vi.fn();
+    const { uppy, onUploadSuccess, onFileUploadSuccess, rerender } = rendered(
+      true,
+      undefined,
+      undefined,
+      { onLateSavedMedia }
+    );
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
@@ -428,6 +464,9 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     expect(h.fetch).toHaveBeenCalledWith('/files/save-media', expect.anything());
     expect(onFileUploadSuccess).not.toHaveBeenCalled();
     expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onLateSavedMedia).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png', folderId: 'folder-1' }),
+    ]);
     expect(h.toasts).toEqual([
       [
         'The upload finished after this page closed. Your files were saved to “Brand assets”.',
@@ -544,7 +583,13 @@ describe('useUppyUploader when the open folder changes mid-batch', () => {
     h.folderId = 'folder-1';
     h.folderName = 'Brand assets';
     h.folderHref = '/files/Brand%20assets';
-    const { uppy, onUploadSuccess, rerender } = rendered();
+    const onLateSavedMedia = vi.fn();
+    const { uppy, onUploadSuccess, rerender } = rendered(
+      true,
+      undefined,
+      undefined,
+      { onLateSavedMedia }
+    );
     await act(async () => {});
 
     const id = queue(uppy, 'a.png');
@@ -559,6 +604,9 @@ describe('useUppyUploader when the open folder changes mid-batch', () => {
     });
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onLateSavedMedia).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png', folderId: 'folder-1' }),
+    ]);
     expect(h.toasts).toEqual([
       [
         'The upload finished after this page closed. Your files were saved to “Brand assets”.',

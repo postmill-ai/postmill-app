@@ -294,8 +294,9 @@ export function useUppyUploader(props: {
   onUploadSuccess: (files: UploadedFile[]) => void | Promise<void>;
   /**
    * Rows that were already persisted to Files when a save settled after this
-   * host unmounted. The uploader still shows its own sticky Files notice; this
-   * lets the host record a durable in-app notification for the same rows.
+   * host unmounted, closed, or moved to another folder. The uploader still
+   * shows its own sticky Files notice; this lets the host record a durable
+   * in-app notification (and any host-owned receipt) for the same rows.
    */
   onLateSavedMedia?: (files: UploadedFile[]) => void;
   /**

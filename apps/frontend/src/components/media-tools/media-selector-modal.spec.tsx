@@ -209,6 +209,7 @@ vi.mock('@postmill-ai/frontend/components/files/file-manager', () => ({
 }));
 
 import { MediaSelectorModal } from './media-selector-modal';
+import { useMediaPicker } from './use-media-picker';
 
 const noop = () => {};
 
@@ -929,6 +930,99 @@ describe('MediaSelectorModal upload destination receipt', () => {
     // Not a toast: switching tabs does not erase where the upload went.
     expect(screen.getByText('Files uploaded to "Brand assets"')).toBe(receipt);
     expect(screen.getByRole('button', { name: 'Open folder' })).toBeTruthy();
+  });
+
+  const PickerHost = () => {
+    const picker = useMediaPicker({ title: 'Pick media' });
+    return (
+      <>
+        <button type="button" onClick={picker.open}>
+          Open picker
+        </button>
+        {picker.element}
+      </>
+    );
+  };
+
+  it('records the durable notice and receipt when a late batch settles after the picker closes', async () => {
+    render(<PickerHost />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    const lateSavedMedia = mockUploaderProps.current.onLateSavedMedia;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close media selector' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    act(() => {
+      lateSavedMedia([savedRow('saved-1', 'first.png', 'd1')]);
+    });
+
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(
+          ([url]) => url === '/notifications/upload-complete'
+        )
+      ).toBe(true)
+    );
+    const call = mockFetch.mock.calls.find(
+      ([url]) => url === '/notifications/upload-complete'
+    );
+    expect(call?.[1]).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(call?.[1].body)).toEqual({
+      destinations: [{ folderId: 'd1', fileCount: 1 }],
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    expect(
+      await screen.findByText('Files uploaded to "Brand assets"')
+    ).toBeTruthy();
+  });
+
+  it('keeps a late receipt for the root folder on reopen', async () => {
+    render(<PickerHost />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    const lateSavedMedia = mockUploaderProps.current.onLateSavedMedia;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close media selector' }));
+    act(() => {
+      lateSavedMedia([savedRow('saved-1', 'first.png', null)]);
+    });
+
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(
+          ([url]) => url === '/notifications/upload-complete'
+        )
+      ).toBe(true)
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    expect(
+      await screen.findByText('Files uploaded to "All Files"')
+    ).toBeTruthy();
+  });
+
+  it('keeps a dismissed late receipt cleared on reopen', async () => {
+    render(<PickerHost />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    const lateSavedMedia = mockUploaderProps.current.onLateSavedMedia;
+    fireEvent.click(screen.getByRole('button', { name: 'Close media selector' }));
+
+    act(() => {
+      lateSavedMedia([savedRow('saved-1', 'first.png', 'd1')]);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    await screen.findByText('Files uploaded to "Brand assets"');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Dismiss upload notice' })
+    );
+    expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close media selector' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
   });
 
   it('opens the destination in the embedded file manager', async () => {

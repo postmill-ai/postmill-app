@@ -201,6 +201,15 @@ export interface MediaSelectorModalProps {
   requireFile?: boolean;
   /** File name used when `requireFile` imports a stock pick. */
   importName?: string;
+  /**
+   * Controlled destination receipts for the in-picker upload notice.
+   * `useMediaPicker` owns this state so a late save that settles after the
+   * modal unmounts is restored the next time the picker opens.
+   */
+  uploadDestinations?: (string | null)[];
+  onUploadDestinationsChange?: React.Dispatch<
+    React.SetStateAction<(string | null)[]>
+  >;
 }
 
 export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
@@ -218,6 +227,8 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   excludeTabs,
   requireFile,
   importName,
+  uploadDestinations: controlledUploadDestinations,
+  onUploadDestinationsChange,
 }) => {
   const t = useT();
   const i18next = useTranslationSettings();
@@ -269,8 +280,15 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   );
   // Folders an upload landed in while another folder was on screen. Kept in
   // state, not a toast, so the receipt outlives the folder change that hid the
-  // saved rows. `null` is All Files.
-  const [uploadDestinations, setUploadDestinations] = useState<(string | null)[]>([]);
+  // saved rows. `null` is All Files. `useMediaPicker` supplies this state so it
+  // also outlives the modal closing before a late save settles.
+  const [localUploadDestinations, setLocalUploadDestinations] = useState<
+    (string | null)[]
+  >([]);
+  const uploadDestinations =
+    controlledUploadDestinations ?? localUploadDestinations;
+  const setUploadDestinations =
+    onUploadDestinationsChange ?? setLocalUploadDestinations;
   const [folderRequest, setFolderRequest] = useState<FolderRequest | null>(null);
   const folderRequestNonce = useRef(0);
   // The tree `FileManager` fetched, so a saved row's folder id can be named
@@ -291,12 +309,21 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   }, [open]);
 
   // Opening the folder a batch landed in makes its rows visible, so its
-  // receipt has done its job. Receipts for other destinations stay.
+  // receipt has done its job. Receipts for other destinations stay. Only a
+  // folder change counts as opening it: the initial mount while a picker
+  // reopens must not discard a late receipt for the root folder (which is
+  // also the picker's initial folder id).
+  const previousFolderIdRef = useRef<string | null>(myFilesFolderId);
   useEffect(() => {
-    setUploadDestinations((previous) =>
-      previous.filter((destination) => destination !== myFilesFolderId)
-    );
-  }, [myFilesFolderId]);
+    if (previousFolderIdRef.current === myFilesFolderId) return;
+    previousFolderIdRef.current = myFilesFolderId;
+    setUploadDestinations((previous) => {
+      const next = previous.filter(
+        (destination) => destination !== myFilesFolderId
+      );
+      return next.length === previous.length ? previous : next;
+    });
+  }, [myFilesFolderId, setUploadDestinations]);
 
   // Keep active tab valid when kinds filter changes the tab list.
   useEffect(() => {
@@ -312,6 +339,26 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
 
   const notifyUploadComplete = useUploadCompletionNotice();
 
+  const recordUploadDestinations = useCallback(
+    (savedFiles: UploadedFile[]) => {
+      const destinations = savedFiles
+        .map((savedFile) => {
+          if (!savedFile?.id) return undefined;
+          return savedFile.folderId ?? null;
+        })
+        .filter((destination): destination is string | null => destination !== undefined);
+      if (destinations.length === 0) return;
+      setUploadDestinations((previous) => {
+        const next = [...previous];
+        for (const destination of destinations) {
+          if (!next.includes(destination)) next.push(destination);
+        }
+        return next.length === previous.length ? previous : next;
+      });
+    },
+    [setUploadDestinations]
+  );
+
   const uppy = useUppyUploader({
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     folderId: myFilesFolderId,
@@ -326,6 +373,13 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
       // landed in the notification bell as well, so closing the picker (or
       // switching folders) cannot hide the destination.
       notifyUploadComplete(files as unknown as UploadedFile[]);
+    },
+    onLateSavedMedia: (files) => {
+      // The picker is closed or showing another folder/folder tab, so neither
+      // host callback will run. Keep both the durable notification and the
+      // in-picker destination receipt for the rows that landed off-screen.
+      notifyUploadComplete(files as unknown as UploadedFile[]);
+      recordUploadDestinations(files as UploadedFile[]);
     },
     onStart: () => {},
     onEnd: () => {},

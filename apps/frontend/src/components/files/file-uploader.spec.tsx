@@ -7,8 +7,18 @@ const uppyProps = vi.hoisted(() => ({
   addFile: vi.fn(),
 }));
 
+const mockFetch = vi.fn();
+const mockMutate = vi.fn();
+
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
+}));
+vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
+  useFetch: () => mockFetch,
+}));
+vi.mock('swr', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('swr')>()),
+  useSWRConfig: () => ({ mutate: mockMutate }),
 }));
 vi.mock('@postmill-ai/frontend/components/files/new.uploader', () => ({
   useUppyUploader: (props: any) => {
@@ -28,6 +38,9 @@ import { FileUploader } from './file-uploader';
 beforeEach(() => {
   uppyProps.current = null;
   uppyProps.addFile.mockReset();
+  mockFetch.mockReset();
+  mockMutate.mockReset();
+  mockFetch.mockResolvedValue({ ok: true });
   cleanup();
 });
 
@@ -70,6 +83,34 @@ describe('FileUploader', () => {
     uppyProps.current.onUploadSuccess(undefined);
 
     await waitFor(() => expect(onUploadComplete).toHaveBeenCalledWith([]));
+  });
+
+  it('records the durable upload notice when a late save skips the host callback', async () => {
+    const onUploadComplete = vi.fn();
+    render(
+      <FileUploader folderId="folder-b" onUploadComplete={onUploadComplete} />
+    );
+
+    uppyProps.current.onLateSavedMedia([
+      { id: 'file-1', folderId: 'folder-a' },
+      { id: 'file-2', folderId: 'folder-a' },
+    ]);
+
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(
+          ([url]) => url === '/notifications/upload-complete'
+        )
+      ).toBe(true)
+    );
+    const call = mockFetch.mock.calls.find(
+      ([url]) => url === '/notifications/upload-complete'
+    );
+    expect(call?.[1]).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(call?.[1].body)).toEqual({
+      destinations: [{ folderId: 'folder-a', fileCount: 2 }],
+    });
+    expect(onUploadComplete).not.toHaveBeenCalled();
   });
 
   it('adds every chosen file to the uploader from the hidden input', () => {
