@@ -26,6 +26,7 @@ const { FakeWebSocket, sockets } = vi.hoisted(() => {
 vi.mock('ws', () => ({ default: FakeWebSocket }));
 
 import {
+  SocialCommentPartialError,
   SocialRateLimitError,
   setSocialFetchPorts,
 } from '@postmill-ai/provider-kernel';
@@ -1233,6 +1234,26 @@ describe('RedditProvider.createComment', () => {
     expect(commentCalls).toBe(0);
   });
 
+  it('keeps a first-target rate limit retriable when no comment is live yet', async () => {
+    setupPorts(async (url) => {
+      if (url.includes('/api/comment')) {
+        return jsonResponse({
+          json: {
+            errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await new RedditProvider()
+      .createComment('id', 'token', 'aaa', 'hello', {} as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+    expect(error).not.toBeInstanceOf(SocialCommentPartialError);
+  });
+
   it('does not repeat the first root comment when a later subreddit is ratelimited', async () => {
     const thingIds: string[] = [];
     setupPorts(async (url, init) => {
@@ -1259,8 +1280,33 @@ describe('RedditProvider.createComment', () => {
       .catch((err) => err);
 
     expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
-    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).toBeInstanceOf(SocialCommentPartialError);
     expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    expect(error.comments.map((c: any) => c.platformCommentId)).toEqual(['c1']);
+    expect(error.totalTargets).toBe(2);
     expect(error.message).toContain('later one failed');
+    expect(error.message).toContain('1 of 2');
+  });
+
+  it('carries the first created comment when a later target returns no comment id', async () => {
+    let calls = 0;
+    setupPorts(async (url) => {
+      if (url.includes('/api/comment')) {
+        calls += 1;
+        if (calls === 1) {
+          return jsonResponse(successBody(1));
+        }
+        return jsonResponse({ json: { data: { things: [] } } });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await new RedditProvider()
+      .createComment('id', 'token', 'aaa,bbb', 'hello', {} as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentPartialError);
+    expect(error.comments.map((c: any) => c.platformCommentId)).toEqual(['c1']);
+    expect(error.message).toContain('did not return the created comment id');
   });
 });

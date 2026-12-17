@@ -17,6 +17,7 @@ import {
   ProviderVersionRetiredError,
   ContentPackDailyCapError,
   ProviderUpstreamError,
+  SocialRateLimitError,
   redactError,
 } from '@postmill-ai/provider-kernel';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
@@ -67,9 +68,24 @@ function sanitizeBadBodyMessage(message: string): string {
   return redactError(cleaned, 500);
 }
 
+const RATE_LIMIT_FALLBACK_MESSAGE =
+  'The connected channel is rate-limiting requests. Wait a moment, then try again.';
+
+function sanitizeRateLimitMessage(message: string): string {
+  const cleaned = (message || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === 'Unknown Error') {
+    return RATE_LIMIT_FALLBACK_MESSAGE;
+  }
+  return redactError(cleaned, 500);
+}
+
 @Catch(
   BadBodyError,
   RefreshTokenError,
+  SocialRateLimitError,
   ProviderUpstreamError,
   ProviderVersionRetiredError,
   ProviderVersionDeprecatedForWriteError,
@@ -101,6 +117,11 @@ export class ProviderExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof BadBodyError) {
       this._badBody(exception, response);
+      return;
+    }
+
+    if (exception instanceof SocialRateLimitError) {
+      this._rateLimit(exception, response);
       return;
     }
 
@@ -157,6 +178,17 @@ export class ProviderExceptionFilter implements ExceptionFilter {
       statusCode: HttpStatus.UNPROCESSABLE_ENTITY,
       error: 'BadBodyError',
       message: sanitizeBadBodyMessage(exception.message),
+    });
+  }
+
+  // A provider kept throttling after transport retries. 422 (not 429) keeps
+  // the frontend from misattributing it to Postmill's own request throttler,
+  // and matching it here keeps the deliberate provider refusal out of Sentry.
+  private _rateLimit(exception: SocialRateLimitError, response: Response) {
+    response.status(HttpStatus.UNPROCESSABLE_ENTITY).json({
+      statusCode: HttpStatus.UNPROCESSABLE_ENTITY,
+      error: 'SocialRateLimitError',
+      message: sanitizeRateLimitMessage(exception.message),
     });
   }
 

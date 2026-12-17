@@ -19,6 +19,7 @@ import {
   BadBody,
   RefreshToken,
   SocialAbstract,
+  SocialCommentPartialError,
   SocialRateLimitError,
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
@@ -1127,7 +1128,7 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
 
     const valueArray: SocialCommentDTO[] = [];
     for (const singlePostId of postIds) {
-      const createRootComment = async () => {
+      const createRootComment = async (): Promise<SocialCommentDTO> => {
         // A root comment targets the link post (t3_), never a comment (t1_).
         const thingId = singlePostId.startsWith('t3_')
           ? singlePostId
@@ -1158,19 +1159,31 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         }
 
         const commentData = response?.json?.data?.things?.[0]?.data;
+        if (!commentData?.id) {
+          // The POST may have created the comment but did not return its id.
+          // Treat it as a write-boundary failure instead of fabricating an
+          // empty-id DTO that downstream persistence could not identify.
+          throw new BadBody(
+            this.identifier,
+            JSON.stringify(response ?? {}),
+            '{}',
+            'Reddit did not return the created comment id',
+            200
+          );
+        }
 
         return {
-          platformCommentId: commentData?.id || '',
+          platformCommentId: commentData.id,
           author: {
-            id: commentData?.author || '',
-            name: commentData?.author || '',
-            username: commentData?.author,
-            profileUrl: commentData?.author
+            id: commentData.author || '',
+            name: commentData.author || '',
+            username: commentData.author,
+            profileUrl: commentData.author
               ? `https://www.reddit.com/user/${commentData.author}/`
               : undefined,
           },
           content: message,
-          createdAt: commentData?.created_utc
+          createdAt: commentData.created_utc
             ? new Date(commentData.created_utc * 1000).toISOString()
             : new Date().toISOString(),
           likeCount: 0,
@@ -1180,15 +1193,39 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       };
 
       // Only the first comment may surface a retriable throttle. Once one is
-      // live, a retry would comment on that subreddit again, so fence the rest.
-      valueArray.push(
-        valueArray.length
+      // live, a retry would comment on that subreddit again, so fence the rest
+      // and carry the already-created comments on a partial failure.
+      try {
+        const created = valueArray.length
           ? await this.fetchAfterWrite(
               createRootComment,
               'Reddit published the comment on an earlier subreddit, but a later one failed'
             )
-          : await createRootComment()
-      );
+          : await createRootComment();
+        valueArray.push(created);
+      } catch (err) {
+        if (!valueArray.length) {
+          throw err;
+        }
+        const status =
+          err instanceof SocialRateLimitError
+            ? err.status
+            : (err as { status?: number })?.status;
+        const detail =
+          err instanceof Error &&
+          err.message &&
+          err.message !== 'Unknown Error' &&
+          !/published the comment on an earlier subreddit/i.test(err.message)
+            ? `: ${err.message}`
+            : '';
+        throw new SocialCommentPartialError(
+          this.identifier,
+          valueArray,
+          postIds.length,
+          status,
+          `Reddit published the comment on an earlier subreddit, but a later one failed (${valueArray.length} of ${postIds.length} subreddits succeeded)${detail}`
+        );
+      }
     }
 
     return valueArray;

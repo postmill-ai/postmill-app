@@ -20,6 +20,10 @@ import {
 } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
+import {
+  SocialCommentPartialError,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 
 describe('SocialCommentsService — controller-moved logic', () => {
@@ -3906,7 +3910,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(webhooks.dispatchEvent).toHaveBeenCalledTimes(2);
     });
 
-    it('records the receipt before failing to persist a later created root comment', async () => {
+    it('records all created root comments before failing to persist a later one', async () => {
       const second = {
         ...posted,
         platformCommentId: 'comment-2',
@@ -3935,8 +3939,140 @@ describe('SocialCommentsService — controller-moved logic', () => {
         )
       ).rejects.toThrow('db down');
 
-      expect(onOutboundWritten).toHaveBeenCalledWith(posted);
+      expect(onOutboundWritten).toHaveBeenNthCalledWith(1, posted, {
+        results: [posted, second],
+      });
+      expect(onOutboundWritten).toHaveBeenNthCalledWith(
+        2,
+        posted,
+        expect.objectContaining({
+          results: [posted, second],
+          partialError: expect.stringContaining('saving it locally failed'),
+        })
+      );
       expect(repository.upsertComment).toHaveBeenCalledTimes(2);
+    });
+
+    it('persists created comments carried by a partial fan-out error and surfaces the failure', async () => {
+      const provider = {
+        createComment: vi
+          .fn()
+          .mockRejectedValue(
+            new SocialCommentPartialError(
+              'reddit',
+              [posted],
+              2,
+              429,
+              'Reddit published the comment on an earlier subreddit, but a later one failed (1 of 2 subreddits succeeded)'
+            )
+          ),
+        replyToComment: vi.fn(),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      repository.upsertComment = vi.fn().mockResolvedValue(undefined);
+      const webhooks = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+      (service as any)._webhooksService = webhooks;
+      const onOutboundWritten = vi.fn().mockResolvedValue(undefined);
+
+      await expect(
+        service.replyToPost(
+          'org-1',
+          'user-1',
+          'post-1',
+          'hello',
+          false,
+          onOutboundWritten
+        )
+      ).rejects.toBeInstanceOf(UnprocessableEntityException);
+
+      expect(repository.upsertComment).toHaveBeenCalledTimes(1);
+      expect(repository.upsertComment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          platformCommentId: 'comment-1',
+          parentPlatformCommentId: undefined,
+        })
+      );
+      expect(webhooks.dispatchEvent).toHaveBeenCalledTimes(1);
+      expect(onOutboundWritten).toHaveBeenCalledWith(
+        posted,
+        expect.objectContaining({
+          results: [posted],
+          partialError: expect.stringContaining('later one failed'),
+        })
+      );
+    });
+
+    it('persists valid results and surfaces a partial failure when one result has an empty id', async () => {
+      const provider = {
+        createComment: vi
+          .fn()
+          .mockResolvedValue([posted, { ...posted, platformCommentId: '' }]),
+        replyToComment: vi.fn(),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      repository.upsertComment = vi.fn().mockResolvedValue(undefined);
+      const webhooks = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+      (service as any)._webhooksService = webhooks;
+      const onOutboundWritten = vi.fn().mockResolvedValue(undefined);
+
+      await expect(
+        service.replyToPost(
+          'org-1',
+          'user-1',
+          'post-1',
+          'hello',
+          false,
+          onOutboundWritten
+        )
+      ).rejects.toThrow('missing its comment id');
+
+      expect(repository.upsertComment).toHaveBeenCalledTimes(1);
+      expect(webhooks.dispatchEvent).toHaveBeenCalledTimes(1);
+      expect(onOutboundWritten).toHaveBeenCalledWith(
+        posted,
+        expect.objectContaining({
+          results: [posted],
+          partialError: expect.stringContaining('missing its comment id'),
+        })
+      );
+    });
+
+    it('keeps a first-target rate limit retriable instead of converting it to a failed reply', async () => {
+      const provider = {
+        createComment: vi
+          .fn()
+          .mockRejectedValue(
+            new SocialRateLimitError(
+              'reddit',
+              429,
+              'Reddit is rate-limiting requests: you are doing that too much'
+            )
+          ),
+        replyToComment: vi.fn(),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      repository.upsertComment = vi.fn();
+      const onOutboundWritten = vi.fn().mockResolvedValue(undefined);
+
+      await expect(
+        service.replyToPost(
+          'org-1',
+          'user-1',
+          'post-1',
+          'hello',
+          false,
+          onOutboundWritten
+        )
+      ).rejects.toBeInstanceOf(SocialRateLimitError);
+
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+      expect(onOutboundWritten).not.toHaveBeenCalled();
     });
   });
 });
@@ -3956,7 +4092,10 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
 
   let replyService: SocialCommentsService;
   let replyRepository: any;
-  let replyProvider: { replyToComment: ReturnType<typeof vi.fn> };
+  let replyProvider: {
+    replyToComment: ReturnType<typeof vi.fn>;
+    createComment?: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -4054,6 +4193,122 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
       ),
     ).resolves.toEqual(reply);
     expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('records created root comments and keeps the claim when a later fan-out target fails', async () => {
+    const created = {
+      platformCommentId: 'comment-1',
+      content: 'hi',
+      author: { id: 'a', name: 'A', username: 'a', picture: '' },
+    };
+    replyProvider.createComment = vi.fn().mockRejectedValueOnce(
+      new SocialCommentPartialError(
+        'reddit',
+        [created],
+        2,
+        429,
+        'Reddit published the comment on an earlier subreddit, but a later one failed (1 of 2 subreddits succeeded)',
+      ),
+    );
+    replyRepository.upsertComment = vi.fn().mockResolvedValue(undefined);
+    const webhooks = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+    (replyService as any)._webhooksService = webhooks;
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toThrow('later one failed');
+
+    expect(replyProvider.createComment).toHaveBeenCalledTimes(1);
+    expect(replyRepository.upsertComment).toHaveBeenCalledTimes(1);
+    expect(replyRepository.upsertComment).toHaveBeenCalledWith(
+      expect.objectContaining({ platformCommentId: 'comment-1' }),
+    );
+    expect(webhooks.dispatchEvent).toHaveBeenCalledTimes(1);
+    expect(mockRedisDel).not.toHaveBeenCalled();
+    const receiptCall = mockRedisSet.mock.calls
+      .filter((call) => call[0] === 'idem:org-1:k')
+      .pop();
+    expect(JSON.parse(receiptCall![1])).toMatchObject({
+      result: created,
+      results: [created],
+      partialError: expect.stringContaining('later one failed'),
+    });
+    const storedReceipt = receiptCall![1];
+
+    mockRedisSet.mockResolvedValueOnce(null);
+    mockRedisGet.mockResolvedValueOnce(storedReceipt);
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toThrow('later one failed');
+    expect(replyProvider.createComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('records all created targets when a later local upsert fails and the retry surfaces a partial failure', async () => {
+    const first = {
+      platformCommentId: 'comment-1',
+      content: 'hi',
+      author: { id: 'a', name: 'A', username: 'a', picture: '' },
+    };
+    const second = { ...first, platformCommentId: 'comment-2' };
+    replyProvider.createComment = vi.fn().mockResolvedValue([first, second]);
+    replyRepository.upsertComment = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toThrow('db down');
+
+    expect(mockRedisDel).not.toHaveBeenCalled();
+    const receiptCall = mockRedisSet.mock.calls
+      .filter((call) => call[0] === 'idem:org-1:k')
+      .pop();
+    expect(JSON.parse(receiptCall![1])).toMatchObject({
+      result: first,
+      results: [first, second],
+      partialError: expect.stringContaining('saving it locally failed'),
+    });
+    const storedReceipt = receiptCall![1];
+
+    mockRedisSet.mockResolvedValueOnce(null);
+    mockRedisGet.mockResolvedValueOnce(storedReceipt);
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toBeInstanceOf(UnprocessableEntityException);
+    expect(replyProvider.createComment).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the claim and replays the receipt after a refresh-token retry in replyToCommentGuarded', async () => {
