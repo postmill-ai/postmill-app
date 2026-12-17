@@ -17,7 +17,8 @@ describe('UsersRepository email verification', () => {
       { model: { user: { update, updateMany } } } as any,
       { model: { session: {} } } as any,
       { model: { userProfile: {} } } as any,
-      { model: { userOrganization: {} } } as any
+      { model: { userOrganization: {} } } as any,
+      {} as any
     );
   });
 
