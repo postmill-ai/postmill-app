@@ -277,4 +277,4 @@ active, the calendar grid, cards, post details, drag-and-drop, Best time, and th
 picker all use it, and times also show the matching "your time" value. Posts are still saved in
 UTC, so the publishing moment does not change.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

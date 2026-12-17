@@ -1,6 +1,6 @@
 # Glossary
 
-> Verified against v1.7.0
+> Verified against v2.0.0
 
 Terminology reference for the Postmill platform.
 

@@ -415,4 +415,4 @@ Every billing mutation requires the `billing:manage` RBAC permission. Billing-st
 - [Settings](../user-guide/settings.md) — the Team & Roles tab where the `billing:manage` permission is granted
 - [Subscription & Billing](../user-guide/subscription-and-billing.md) — end-user guide to plans, add-ons, and the `/billing` UI
 
-> Verified against v1.7.0
+> Verified against v2.0.0

@@ -72,4 +72,4 @@ card). That path needs no federation at all and works for instances unreachable 
 the store backend. Format v2 bundles are self-contained (media + fonts included), so
 a downloaded file imports cleanly into any org.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

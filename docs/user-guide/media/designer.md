@@ -567,4 +567,4 @@ fails, the whole batch rolls back without partial designs, editable files, sourc
 Batches heartbeat while running and stop if the job is cancelled or swept as stale.
 
 ---
-> Verified against v1.7.0
+> Verified against v2.0.0

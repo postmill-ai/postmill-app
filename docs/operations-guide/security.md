@@ -291,9 +291,9 @@ refresh cookie); when neither identifies a session, all sessions are revoked.
 
 ## Lifetime AGENCY audit
 
-`POST /enterprise/create-user` is an optional external provisioning hook. Before v1.7.0 it
+`POST /enterprise/create-user` is an optional external provisioning hook. Before v2.0.0 it
 accepted any HS256 token signed with `JWT_SECRET`, so a caller's own session, reset,
-activation or invite token could create a lifetime AGENCY organization. v1.7.0 requires a
+activation or invite token could create a lifetime AGENCY organization. v2.0.0 requires a
 dedicated `ENTERPRISE_PROVISIONING_SECRET` and a purpose-scoped token (see
 [Configuration](./configuration.md)), and disables provisioning when the secret is unset.
 
@@ -508,4 +508,4 @@ fields on all DTOs. Declare new optional fields explicitly on their DTO.
 - [Configuration](./configuration.md) — `ENCRYPTION_KEY`, `SSRF_ALLOWED_PRIVATE_CIDRS`,
   `INTEGRATION_RETURN_URL_ALLOWLIST`, `NOT_SECURED`
 
-> Verified against v1.7.0
+> Verified against v2.0.0

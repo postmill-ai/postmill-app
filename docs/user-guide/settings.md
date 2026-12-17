@@ -620,4 +620,4 @@ plan with API access. Changing anything in a section needs that resource's write
 member whose role lacks it receives **HTTP 403**. An org can grant these permissions to a custom
 role. Billing management is owner-only.
 
-> Verified against v1.7.0
+> Verified against v2.0.0
