@@ -159,4 +159,4 @@ Tool dispatch is whitelisted: only methods decorated with `@Tool` plus the speci
 - [Public API](./public-api.md)
 - [Operations: configuration](../operations-guide/configuration.md)
 
-> Verified against v1.7.0
+> Verified against v2.0.0

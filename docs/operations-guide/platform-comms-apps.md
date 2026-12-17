@@ -249,4 +249,4 @@ Create a separate bot with @BotFather for chat.
   platform apps the comms apps reuse
 - [Configuration](./configuration.md#channel-oauth-apps-platform-click-connect) — the full env var table
 
-> Verified against v1.7.0
+> Verified against v2.0.0

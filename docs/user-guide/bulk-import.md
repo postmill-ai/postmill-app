@@ -102,4 +102,4 @@ creation. This means:
 - **Date formats** — ISO 8601 (`2026-06-09T14:30:00Z`) is required. Include timezone offsets to
   avoid ambiguity; a time without an offset is treated as UTC.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

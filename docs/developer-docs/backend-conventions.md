@@ -244,4 +244,4 @@ Resolution is through `ProviderResolutionService` — the kernel is the sole res
 
 See [Architecture](./architecture.md) and [Provider Framework](./provider-framework.md).
 
-> Verified against v1.7.0
+> Verified against v2.0.0

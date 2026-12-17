@@ -178,4 +178,4 @@ the post detail modal with the comments section.
 
 See [Schedule](./calendar.md) for details on post cards and the post detail modal.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

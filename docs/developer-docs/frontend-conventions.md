@@ -195,4 +195,4 @@ Reuse the `StudioErrorBoundary` pattern for new canvas tools rather than adding 
 - **No `dangerouslySetInnerHTML` without DOMPurify sanitization.**
 - Access `localStorage` / `sessionStorage` through `apps/frontend/src/lib/safe-storage.ts` (`storageGet` / `storageSet` / `storageRemove` / `getStorage`, keyed by `'local' | 'session'`) — storage can throw when site data is blocked or in private mode.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

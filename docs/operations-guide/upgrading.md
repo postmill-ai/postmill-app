@@ -33,8 +33,8 @@ docker exec postmill-postgres pg_dump -U postmill-user postmill-db-local > pre_u
 # docker-compose.yaml or your deployment config
 services:
   postmill:
-    image: ghcr.io/postmill-ai/postmill-app:v1.7.0  # pin a specific tag, not :latest
-    # image: postmillai/postmill-app:v1.7.0         # the same image on Docker Hub
+    image: ghcr.io/postmill-ai/postmill-app:v2.0.0  # pin a specific tag, not :latest
+    # image: postmillai/postmill-app:v2.0.0         # the same image on Docker Hub
 ```
 
 Pinning specific tags gives you a known rollback target. Using `:latest` means every restart may
@@ -112,13 +112,15 @@ CHANGELOG carefully, take a backup, and follow the expand-contract path document
 Check the CHANGELOG for any new env vars required by the release. Add them to your `.env` file,
 Docker Compose environment, or deployment config, then redeploy if needed.
 
-## v1.7.0
+## v2.0.0
 
-- **Migrations.** v1.7.0 adds twenty-three additive migrations since v1.6.0. None drops or rewrites
-  existing data or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically before it
-  starts serving traffic; if one fails it exits rather than serving the v1.6.x schema. Run the
-  duplicate release-id check below before you upgrade, and see
-  [Verify migrations](#_5-verify-migrations) for the log line and manual recovery commands.
+- **Migrations.** v2.0.0 adds sixty-nine migrations since v1.6.0. They are schema-additive or
+  scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
+  without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
+  before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
+  Take a full backup before upgrading, run the duplicate release-id check below, review the data
+  migrations listed here, and see [Verify migrations](#_5-verify-migrations) for the log line and
+  manual recovery commands.
   - `20261204172758_template_store_pairing` creates `TemplateStoreRegistration` and
     `TemplateStorePairing` for Template Store pairing.
   - `20261204182512_template_store_submissions` creates `TemplateStoreSubmission` for Sell Design
@@ -154,14 +156,127 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `Subscription.staleStripeCheckedAt`.
   - `20261208222653_inbox_phase1` adds nullable `SocialComment.handledAt` and `handledById` and
     creates `InboxSavedReply`.
-  - Six index-only migrations use `CREATE INDEX CONCURRENTLY`:
+  - `20261210121500_repeat_execution_claims` adds `Post.repeatGeneration` (default `0`) and nullable
+    `Post.lastRepeatOccurrence`.
+  - `20261210123200_add_comment_digest_high_water` adds nullable
+    `Organization.commentDigestLastNotifiedAt`.
+  - `20261210124000_resume_dispatch_recovery` adds nullable `Organization.resumeDispatchPausedAt`,
+    `resumeDispatchPendingAt`, and `resumeDispatchClaimedAt`.
+  - `20261210150000_oauth_refresh_token_reuse` adds nullable `OAuthAuthorization.previousRefreshToken`
+    plus an index for refresh-token reuse detection.
+  - `20261210180957_add_template_store_cleanup_error_code` adds nullable
+    `TemplateStoreSubmission.cleanupErrorCode`.
+  - `20261210195000_video_render_idempotency` adds nullable `AIMediaJob.idempotencyKey` and a unique
+    `(organizationId, idempotencyKey)` index.
+  - `20261210200000_rename_reserved_custom_role_keys` renames existing custom roles whose keys collide
+    with reserved system keys (`owner`, `admin`, `editor`, `member`, `viewer`) to `custom-<key>`
+    (adding a numeric suffix on an organization collision); see Permission changes below.
+  - `20261211000000_add_integration_comments_refresh_needed` adds `Integration.commentsRefreshNeeded`
+    (default `false`) and an index.
+  - `20261211120000_used_codes_unique_code` deletes duplicate `UsedCodes` rows (keeping the earliest
+    redemption per code), drops the old non-unique lookup index, and makes `UsedCodes.code` unique.
+  - `20261211150000_add_publish_claim_marker` adds nullable `Post.publishClaimedAt`, `Post.publishRunId`,
+    and `Post.publishAttemptedAt`.
+  - `20261211170000_redeemed_lifetime_code` creates `RedeemedLifetimeCode` and backfills every code
+    previously recorded in `UsedCodes` with its earliest redemption time.
+  - `20261212000000_add_file_storage_provider` adds nullable `File.storageProviderId` with a foreign
+    key to `StorageProviderConfig` (`ON DELETE SET NULL`) so each File records the storage provider
+    holding its bytes.
+  - `20261212000000_reconcile_system_roles` collapses duplicate system roles per key onto the oldest
+    row (merging grants and moving memberships), then adds a partial unique index on
+    `AppRole(key) WHERE organizationId IS NULL AND isSystem = true`.
+  - `20261212000001_ai_rag_source_version` creates `AIRagSourceVersion` for ordering concurrent
+    Knowledge index jobs.
+  - `20261212000001_file_storage_provider_backfill` backfills `File.storageProviderId` from the
+    closest ancestor folder's storage-provider mount; generated media rows are repaired on boot from
+    their stored URL by `BackfillService`.
+  - `20261212000002_design_template_preview_revision` adds `DesignTemplate.previewRevision` (default
+    `0`).
+  - `20261212000002_file_storage_provider_concurrent_idx` builds the `File.storageProviderId` index
+    with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
+  - `20261212000003_storage_cleanup_tasks` creates `StorageCleanupTask` for retrying failed
+    storage-object deletions after organization/account erasure. (Renamed from
+    `20261212000000_storage_cleanup_tasks` before release to avoid a timestamp collision.)
+  - `20261212000004_user_provider_identity_unique` normalizes blank `User.providerId` to `NULL`,
+    unlinks duplicate provider identities (keeping the oldest account linked and setting newer
+    duplicates to `NULL`), and adds a unique `(providerName, providerId)` index. (Renamed from
+    `20261212000000_user_provider_identity_unique` before release to avoid a timestamp collision.)
+  - `20261212020000_provider_config_single_active` locks `AIOrgProviderConfig`, `MediaProviderConfig`,
+    and `OrgShortLinkConfig`, deactivates duplicate active configs per organization (keeping the most
+    recently updated row), and adds partial unique indexes on active configs for each table.
+  - `20261212020001_add_digest_delivery_retry` adds nullable `NotificationDigestQueue.deliveryId` and
+    `deliveryEnqueuedAt` plus an index on `deliveryId`.
+  - `20261212083130_timeline_job_design_scope` adds nullable `AIMediaJob.designId` and
+    `AIMediaJob.designTarget` plus an `(organizationId, designId, createdAt)` index.
+  - `20261212090000_add_payment_event_lease` adds nullable `StripeEvent.leaseUntil`.
+  - `20261212090000_add_post_additional_releases` adds nullable `Post.additionalReleases` JSONB for
+    posts published to several destinations.
+  - `20261212091500_instance_identity_singleton` keeps the oldest `InstanceIdentity` as the single
+    signing identity (other rows stay with `singletonKey = NULL` and are ignored), adds
+    `singletonKey` with default `'instance'`, and a unique index.
+  - `20261212100000_template_store_reserved_artifact_bytes` adds
+    `TemplateStoreSubmission.reservedBytes` (default `0`).
+  - `20261212120000_add_user_email_verified` adds `User.emailVerified` (default `false`). There is no
+    prior stored proof, so existing accounts start unverified; provider assertions and activation
+    flows set it explicitly.
+  - `20261212120000_analytics_org_cascade` deletes orphan `AnalyticsShare` and `AnalyticsAlertRule`
+    rows whose organization no longer exists, and makes their organization foreign keys
+    `ON DELETE CASCADE`.
+  - `20261212120000_manual_org_customer_ids` rewrites existing manual-billing organization
+    `paymentId` values to the org-unique form `manual:<orgId>` (idempotent).
+  - `20261212120000_subscription_provider_subscription_ref` adds nullable
+    `Subscription.providerSubscriptionRef` and backfills PayPal, Apple and Google rows from
+    `Organization.paymentId`; Stripe rows learn it from their next vendor event.
+  - `20261212120001_notification_recipients` makes `NotificationRead.readAt` nullable, adds
+    `deletedAt`, and materializes `NotificationRead` rows for every current organization member for
+    existing notifications.
+  - `20261212120002_add_ai_budget_reservations` creates `AIBudgetReservation` for in-flight AI budget
+    leases.
+  - `20261212120003_template_store_submission_destination` adds nullable
+    `TemplateStoreSubmission.storeOrigin` and `storeAccountId`, backfilling them from each
+    organization's current `TemplateStorePairing`.
+  - `20261212120004_remove_whisper_text_defaults` deletes stored `whisper-1` AI text defaults from
+    `OrgDefaultModel` and clears `defaultModel`/`reasoningModel` on `AIOrgProviderConfig` rows that
+    reference `whisper-1`.
+  - `20261212120005_backfill_upvote_ratio_percent` multiplies historical `upvote_ratio` values that
+    are still in the old 0–1 range by 100 in `PostAnalyticsSnapshot`, `AnalyticsSnapshot`, and
+    `AnalyticsAnomaly`.
+  - `20261212130000_brand_default_singleton` keeps the earliest default brand per organization,
+    demotes extra defaults, and promotes the earliest brand for organizations with brands but no
+    default.
+  - `20261213120000_campaign_copy_idempotency` adds `Campaign.copyIdempotencyKey` and
+    `copyCompletedAt` plus a unique `(organizationId, copyIdempotencyKey)` index so copied campaigns
+    are idempotent across retries.
+  - `20261213150000_notification_target_user` adds nullable `Notifications.targetUserId` and an
+    `(organizationId, targetUserId, createdAt)` index.
+  - `20261214100000_audit_log_org_deletion_tombstone` drops `NOT NULL` from `AuditLog.organizationId`
+    so an organization-deletion tombstone can be inserted.
+  - `20261215000000_media_job_credit_metering` adds nullable `AIMediaJob.creditDueAt` and
+    `Credits.jobId`, an index on `(status, creditDueAt)`, and a unique `(jobId, type)` index on
+    `Credits`.
+  - `20261215120000_file_storage_identity_keys` adds `File.storageIdentityKeys` (`TEXT[]`, default
+    empty) for indexed refused-save reference lookups; `BackfillService` populates it on boot.
+  - `20261215120100_file_storage_identity_keys_gin_idx` builds a concurrent GIN index on
+    `File.storageIdentityKeys`.
+  - `20261215120200_file_path_idx` and `20261215120300_file_thumbnail_idx` build concurrent indexes on
+    `File.path` and `File.thumbnail`.
+  - `20261216000000_file_storage_identity_keys_empty_idx` builds a concurrent partial index over rows
+    with an empty `storageIdentityKeys` array for the fail-closed legacy lookup.
+  - `20261216000001_media_job_extra_artifact_batch` adds nullable `AIMediaJob.extraArtifactsJson`,
+    `extraBatchPending` (default `false`) and an `(extraBatchPending, updatedAt)` index for
+    crash-recovery of extra-artifact fan-out.
+  - Eleven index-only migrations use `CREATE INDEX CONCURRENTLY`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
-    unique index),
-    `20261208120001_file_org_last_used_concurrent_idx` (`File_organizationId_lastUsedAt_idx`),
-    `20261208120002_file_org_usage_count_concurrent_idx` (`File_organizationId_usageCount_idx`),
-    `20261208120004_design_folderId_concurrent_idx` (`Design_folderId_idx`) and
-    `20261208223000_inbox_handled_by_concurrent_idx` (`SocialComment_handledById_idx`).
+    unique index), `20261208120001_file_org_last_used_concurrent_idx`
+    (`File_organizationId_lastUsedAt_idx`), `20261208120002_file_org_usage_count_concurrent_idx`
+    (`File_organizationId_usageCount_idx`), `20261208120004_design_folderId_concurrent_idx`
+    (`Design_folderId_idx`), `20261208223000_inbox_handled_by_concurrent_idx`
+    (`SocialComment_handledById_idx`), `20261212000002_file_storage_provider_concurrent_idx`
+    (`File_storageProviderId_idx`), `20261215120100_file_storage_identity_keys_gin_idx`
+    (`File_storageIdentityKeys_idx`), `20261215120200_file_path_idx` (`File_path_idx`),
+    `20261215120300_file_thumbnail_idx` (`File_thumbnail_idx`) and
+    `20261216000000_file_storage_identity_keys_empty_idx` (`File_storageIdentityKeys_empty_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the
@@ -173,12 +288,12 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   WHERE "integrationId" IS NOT NULL AND "releaseId" IS NOT NULL AND "releaseId" <> 'missing'
   GROUP BY 1, 2 HAVING count(*) > 1;
   ```
-  If it returns rows, don't redeploy with the v1.7.0 image yet. Deleting one of the posts in the app does not
+  If it returns rows, don't redeploy with the v2.0.0 image yet. Deleting one of the posts in the app does not
   help, because deletion is a soft delete and the row still counts. Postmill has no built-in cleanup
   for duplicate release ids, so
   [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
   upgrade.
-- **Concurrent index builds.** The six index migrations do not block writes to `Post`, `File`,
+- **Concurrent index builds.** The eleven index migrations do not block writes to `Post`, `File`,
   `Design` or `SocialComment`, but they take longer on large tables (`Post` is usually the largest),
   and the new container serves nothing until every migration, including these index builds, has
   finished, so redeploy in a maintenance window. `CONCURRENTLY` cannot run inside a transaction, so
@@ -187,8 +302,8 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   ```sql
   SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
   ```
-  Three of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
-  other three would fail because the index already exists. In either case, drop the index named above,
+  Eight of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
+  other three fail because the index already exists. In either case, drop the index named above,
   mark the migration rolled back, then rerun [Verify migrations](#_5-verify-migrations). For example:
   ```bash
   docker exec postmill-postgres psql -U postmill-user postmill-db-local \
@@ -235,7 +350,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 - **DesignerDoc v18.** v18 adds optional vertical text orientation (`textOrientation`) to static text
   and video clips, and new designs are stamped v18. The v1.6.0 notes on v17 apply again: upgrade the
   frontend and backend together, treat rollback as forward-only for v18 documents (a pre-v18 image
-  rejects them), and import organization archives that contain v18 documents only into a v1.7.0
+  rejects them), and import organization archives that contain v18 documents only into a v2.0.0
   destination.
 - **Re-sync the Inngest app.** Three new functions must register: the daily cron
   `payments-renewal-reminders` (`TZ=UTC 45 3 * * *`), `template-store-submission` (event
@@ -254,7 +369,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   emails → Upcoming renewal events** to 7 days. PayPal, App Store and Google Play subscriptions use the
   daily `payments-renewal-reminders` job instead. If a provider also sends its own reminder emails,
   customers get both. See [Subscriptions → Renewal reminders](./subscriptions.md#renewal-reminders).
-- **Reconcile add-on subscriptions orphaned before v1.7.0.** v1.7.0 cancels an organization's add-on
+- **Reconcile add-on subscriptions orphaned before v2.0.0.** v2.0.0 cancels an organization's add-on
   subscriptions when its base subscription ends, but organizations whose base ended before the
   upgrade can still have live add-ons that keep billing. After upgrading, list them with the one-off
   operator tool — from a source checkout, or inside the running container with
@@ -272,8 +387,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `BILLING_CONTACT_EMAIL` shows a billing-contact email link on `/billing` and Settings →
     Subscription. Unset = no contact line.
   - `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default `1800000`, 30 minutes) fails a Sell Design submission
-    that no Inngest handler has made progress on, with `handler_unavailable`. This covers an unconsumed
-    `queued` intent and a video intent still `rendering` after all its renders finished.
+    that no Inngest handler has claimed, with `handler_unavailable`.
   - `FILE_USAGE_EVENT_RETENTION_DAYS` (default `30`) sets how long `retention-purge` keeps
     `FileUsageEvent` rows.
   - Template store (Sell Design): `TEMPLATE_STORE_URL` (default `https://templates.postmill.ai`),
@@ -283,6 +397,14 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     against a loopback HTTP `TEMPLATE_STORE_URL`. Public HTTP origins are still rejected.
   - `TEMPLATE_RESEED_BACKUP_DIRECTORY` (default `postmill-template-reseed` in the system temp
     directory) is where the template-format reseed command backs up documents before rewriting them.
+  - `SENTRY_RELEASE` (optional, recommended) tags backend and source-built frontend Sentry events with
+    the deployed SHA or release tag. It must change on every deploy; see `CONTRIBUTING.md` § Releasing.
+  - `MEDIA_MCP_ARTIFACTS_PATH` (default `./artifacts`) is the relative local artifact path for the
+    pinned media MCP server, and `MEDIA_MCP_MAX_BODY_BYTES` (default `52428800`) caps `/media-mcp`
+    request bodies.
+  - `AI_PROVIDER_BUDGET_ENFORCE` (default on), `AI_BUDGET_RESERVATION_USD` (default `1`) and
+    `AI_BUDGET_RESERVATION_TTL_MS` (default `1800000`) control AI budget enforcement and in-flight
+    leases; budget windows are UTC.
 - **Larger default image uploads.** The default per-image upload limit rose from 10 MB to 50 MB;
   `UPLOAD_IMAGE_MAX_BYTES` still overrides it. A reverse proxy with a smaller body limit returns 413
   on large images. The bundled nginx allows 2 GB.
@@ -310,13 +432,21 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `GET /settings/team` now requires `members:read` instead of `settings:read`. Custom roles holding
     settings read but not member read lose the roster (and the teammate email/account metadata it
     returns); `members:manage` still implies read access.
+  - Public API API-key and OAuth credentials now enforce the granting member's current RBAC
+    permissions (and OAuth scopes) on every route that declares one; role changes apply without
+    reissuing credentials. Every `/public/v1` route outside `/public/v1/analytics/*` requires the
+    plan's API entitlement, as do API-key creation and rotation; keys remain listable and revocable.
+    Analytics keeps its throttled read parity with entitlement waived on reads.
+  - Media Defaults and Content Packs require `media-config:manage`; stock-import controls require
+    `media:create`; campaign Files controls and Designer brand overrides enforce their resource
+    permissions, and agent/comms tools enforce per-tool RBAC.
 - **Reddit asks for a new `edit` scope.** Postmill uses it to delete published posts from Reddit.
-  Reddit channels connected before v1.7.0 were authorized without it, so platform deletion fails for
+  Reddit channels connected before v2.0.0 were authorized without it, so platform deletion fails for
   them until they are reconnected. Posting is unaffected. See
   [Platform channel apps → Reddit](./platform-channel-apps.md#reddit).
 - **Threads asks for a new `threads_delete` permission.** Postmill uses it to delete published posts
   from Threads. Add it to the Threads use case of your Meta app before upgrading. Threads channels
-  connected before v1.7.0 were authorized without it, so platform deletion fails for them until they
+  connected before v2.0.0 were authorized without it, so platform deletion fails for them until they
   are reconnected. Posting is unaffected. See
   [Platform channel apps → Threads](./platform-channel-apps.md#threads).
 - **Blank-canvas sweep follows the name flag.** `retention-purge` now soft-deletes content-free
@@ -331,6 +461,47 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   old behaviour. See [Video rendering](./video-rendering.md).
 - **Build from source as the service user.** See [Building from source](#building-from-source) for
   the `EACCES` recovery when a build ran as root.
+- **Email readiness and SES webhooks.** Email is treated as off unless an adapter is configured,
+  `EMAIL_FROM_ADDRESS` and `EMAIL_FROM_NAME` are set, and `USE_INNGEST=true`; otherwise LOCAL users
+  activate automatically without an activation mail. `EMAIL_WEBHOOK_SECRET` must now hold the SNS
+  `TopicArn` for SES, and SES webhooks fail closed when it is unset. See
+  [Configuration → Email](./configuration.md#email).
+- **Slack comment sync needs history scopes.** Slack now requests `channels:history` and
+  `groups:history`. Existing Slack channels must reconnect before comment sync and inbox replies
+  resume; publishing continues meanwhile. A missing scope marks the channel `commentsRefreshNeeded`
+  and surfaces a reconnect prompt.
+- **In-app notifications are recipient-scoped.** New notifications are visible only to their actual
+  recipients (personal job notices go to the initiating member); the migration backfills
+  `NotificationRead` rows for every current organization member so existing notifications keep their
+  previous visibility. Broadcasts override both category and master channel toggles.
+- **Storage requirements and quotas.** Storj now requires a Public URL like R2 and MediaLocker.
+  Per-organization `LOCAL` storage can no longer be mounted (the platform base remains available via
+  `STORAGE_PROVIDER=local`). Hosted-storage quota is enforced before generated artifacts and
+  synchronous voiceovers are written, and a BYO storage waiver applies only to files written into
+  that connected bucket. See [Storage Setup](./storage.md).
+- **Session invalidation.** Logout now revokes only the current device's session. Password reset
+  revokes every session, and password change keeps only the identified current session. Purpose-scoped
+  reset/activation tokens can no longer act as login sessions, and OAuth refresh tokens without an
+  expiry are rejected.
+- **Self-service leave and last-owner protection.** Any member can leave an organization through
+  `POST /settings/team/leave`; leaving retires that membership's OAuth authorizations, federation
+  grants, active organization API keys and queued digest rows for that organization. The last
+  enabled Owner cannot leave or delete their own account. Inviting or creating a member at the
+  team-seat limit now reports the limit instead of succeeding silently. See
+  [Team and roles](../user-guide/team-and-roles.md).
+- **Legacy AGENCY audit.** Instances that exposed `/enterprise/create-user` before the
+  provisioning-secret fix should run the read-only audit in
+  [Security → Lifetime AGENCY audit](./security.md#lifetime-agency-audit).
+- **SDK 3.0.0 (independent package).** `@postmill-ai/postmill-sdk` 3.0.0 now rejects non-2xx API
+  responses with `PostmillApiError` (except `deletePost`, which returns the raw `Response`) instead
+  of resolving with the error body. The browser extension is versioned independently (2.0.1).
+- **Template Store cleanup repair.** The `cleanupErrorCode` migration and one-time boot backfill
+  repair failed submissions whose error code was previously overwritten by `cleanup_pending`; no
+  manual SQL is needed. See [Inngest & Cron → Repairing submissions](./inngest-and-cron.md).
+- **`SENTRY_RELEASE` and production checks.** Set `SENTRY_RELEASE` in the backend environment on
+  deploy so `tools/release/verify-deploy.mjs` can verify the running revision. `NOT_SECURED` no
+  longer bypasses the production fail-fast configuration exit, and a production browser-extension
+  build requires `NEXT_PUBLIC_BACKEND_URL`.
 
 ## v1.6.0
 
@@ -614,4 +785,4 @@ If an upgrade causes issues:
 - [Backup & Retention](./backup-and-retention.md) — backup before upgrade
 - [Developer Docs: Database](../developer-docs/database.md) — schema management and safety
 
-> Verified against v1.7.0
+> Verified against v2.0.0
