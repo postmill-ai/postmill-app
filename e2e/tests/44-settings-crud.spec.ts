@@ -303,13 +303,13 @@ test('settings CRUD completeness + Teams deep-dive', async ({ page }) => {
       });
       if (editViewCount === 0) results.headlineGaps.push('TEAMS GAP: no edit / view-profile action on members');
 
-      // (d) clickable profile: try clicking the first member name/row, record any reaction.
+      // (d) clickable profile: try clicking the first member row, record any reaction.
       try {
         const beforeUrl = page.url();
-        // The name cell is plain text; click the first member-ish text node.
-        const memberName = page
-          .getByText(/@|\badmin\b|\buser\b|\bmember\b|super admin/i)
-          .first();
+        // Target an actual member cell (the row subtitle is the member email). Matching
+        // generic "member" text would hit the page-level "Invite Member" button and open
+        // the invite dialog instead of a profile.
+        const memberName = page.getByText(/@/).first();
         if (await memberName.isVisible({ timeout: 1500 }).catch(() => false)) {
           await memberName.click({ timeout: 3000 }).catch(() => {});
           await page.waitForTimeout(900);
