@@ -1632,8 +1632,16 @@ describe('AnalyticsActivity', () => {
         );
         expect(dayjs().diff(dailyCutoff, 'day')).toBe(30);
       } finally {
-        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
+        if (prevDaily === undefined) {
+          delete process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
+        }
+        if (prevPost === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
+        }
       }
     });
 
@@ -1651,7 +1659,11 @@ describe('AnalyticsActivity', () => {
         expect(dayjs().diff(dailyCutoff, 'day')).toBeGreaterThanOrEqual(547);
         expect(dayjs().diff(dailyCutoff, 'day')).toBeLessThanOrEqual(549);
       } finally {
-        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
+        }
       }
     });
 
@@ -1674,8 +1686,16 @@ describe('AnalyticsActivity', () => {
         );
       } finally {
         vi.useRealTimers();
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
-        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
+        if (prevPost === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
+        }
+        if (prevDaily === undefined) {
+          delete process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
+        }
       }
     });
 
@@ -1768,7 +1788,11 @@ describe('AnalyticsActivity', () => {
         );
         expect(dayjs.utc(deleteCutoff).format('YYYY-MM-DD')).toBe('2026-05-18');
       } finally {
-        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
+        }
         vi.useRealTimers();
       }
     });
