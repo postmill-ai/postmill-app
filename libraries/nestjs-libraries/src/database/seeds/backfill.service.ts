@@ -2212,6 +2212,7 @@ export class BackfillService {
         publicUrl: true,
         bucket: true,
         region: true,
+        endpoint: true,
       },
     });
     const resolve = createStorageProvenanceResolver(

@@ -236,7 +236,7 @@ const withoutTrailingSlash = (value: string) => {
  * Returning undefined means no reachable public reference can be derived; the
  * adapter rejects such a config before any upload can run.
  */
-const resolveS3PublicBaseUrl = ({
+export const resolveS3PublicBaseUrl = ({
   type,
   region,
   bucket,

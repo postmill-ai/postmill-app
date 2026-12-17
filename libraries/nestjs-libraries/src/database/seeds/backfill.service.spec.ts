@@ -3179,6 +3179,55 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
     expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
   });
 
+  it('selects endpoint and repairs rows moved to/from a custom-endpoint S3 provider', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    const tx = makeTx();
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'byo-1',
+        organizationId: 'org-1',
+        type: 'S3_COMPATIBLE',
+        publicUrl: null,
+        bucket: 'media',
+        region: 'us-east-1',
+        endpoint: 'https://minio.example.com',
+      },
+    ] as any);
+    tx.file.findMany
+      .mockResolvedValueOnce([
+        // Generated on platform, then moved to the custom-endpoint bucket.
+        {
+          id: 'a',
+          organizationId: 'org-1',
+          path: 'https://minio.example.com/media/org-1/video.mp4',
+          storageProviderId: null,
+        },
+        // Generated on the custom endpoint, then moved back to platform storage.
+        {
+          id: 'b',
+          organizationId: 'org-1',
+          path: 'https://app.example.com/uploads/org-1/moved.png',
+          storageProviderId: 'byo-1',
+        },
+      ] as any)
+      .mockResolvedValueOnce([]);
+
+    await (makeService(tx) as any).backfillFileStorageProvenance(tx);
+
+    expect(tx.storageProviderConfig.findMany).toHaveBeenCalledWith({
+      select: expect.objectContaining({ endpoint: true }),
+    });
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'a', storageProviderId: null },
+      data: { storageProviderId: 'byo-1' },
+    });
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'b', storageProviderId: 'byo-1' },
+      data: { storageProviderId: null },
+    });
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
+  });
+
   it('continues past a vanished row when writing provenance', async () => {
     process.env.FRONTEND_URL = 'https://app.example.com';
     const tx = makeTx();

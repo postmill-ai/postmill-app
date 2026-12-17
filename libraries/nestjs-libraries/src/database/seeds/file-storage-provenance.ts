@@ -1,4 +1,5 @@
 import { StorageProviderType } from '@prisma/client';
+import { resolveS3PublicBaseUrl } from '@postmill-ai/provider-kernel';
 
 export interface StorageProvenanceConfig {
   id: string;
@@ -7,6 +8,7 @@ export interface StorageProvenanceConfig {
   publicUrl: string | null;
   bucket: string | null;
   region: string | null;
+  endpoint: string | null;
 }
 
 export interface StorageProvenancePlatform {
@@ -20,6 +22,15 @@ interface PrefixBinding {
 }
 
 const trimSlash = (value: string) => value.replace(/\/+$/, '');
+
+// R2 and MediaLocker use bespoke adapters whose persisted references do not
+// follow the S3StorageBase public-base contract (R2 falls back to root-relative
+// keys, MediaLocker may presign). Every other non-LOCAL type is an S3-family
+// adapter that persists resolveS3PublicBaseUrl(...) + '/' + encoded key.
+const isS3FamilyConfig = (type: StorageProviderType) =>
+  type !== StorageProviderType.LOCAL &&
+  type !== StorageProviderType.CLOUDFLARE_R2 &&
+  type !== StorageProviderType.MEDIALOCKER;
 
 /**
  * Build a `(organizationId, path) => providerId | null | undefined` resolver for
@@ -69,16 +80,22 @@ export function createStorageProvenanceResolver(
       if (config.publicUrl) {
         bindings.push({ prefix: `${trimSlash(config.publicUrl)}/`, providerId: config.id });
       } else if (
+        isS3FamilyConfig(config.type) &&
         config.bucket &&
-        config.region &&
-        (config.type === StorageProviderType.S3 ||
-          config.type === StorageProviderType.S3_COMPATIBLE)
+        (config.endpoint || config.region)
       ) {
-        // Default S3 virtual-hosted URL, mirroring getOrgStoragePublicPrefixes.
-        bindings.push({
-          prefix: `https://${config.bucket}.s3.${config.region}.amazonaws.com/`,
-          providerId: config.id,
+        // Mirror the adapter's persisted public base: custom endpoints are
+        // path-style `<endpoint>/<encoded bucket>`, and only native AWS S3
+        // (no publicUrl, no endpoint) uses the virtual-hosted amazonaws.com URL.
+        const base = resolveS3PublicBaseUrl({
+          type: config.type,
+          region: config.region ?? '',
+          bucket: config.bucket,
+          endpoint: config.endpoint ?? undefined,
         });
+        if (base) {
+          bindings.push({ prefix: `${trimSlash(base)}/`, providerId: config.id });
+        }
       }
     }
 
