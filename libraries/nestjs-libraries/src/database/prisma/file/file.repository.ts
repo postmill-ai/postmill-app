@@ -12,6 +12,9 @@ import {
   generatedPosterUrlFromMetadata,
   STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   storedFileStorageIdentityKeys,
+  storedStorageIdentityKeys,
+  storagePathVariants,
+  unresolvedStorageIdentityKey,
 } from './storage-object-path';
 
 // Resolve a (possibly user-influenced) path and confine it to `root`, returning the
@@ -651,17 +654,20 @@ export class FileRepository {
   }
 
   /**
-   * Bounded, indexed reference lookup for save-media source/refusal cleanup.
-   * Matches persisted storage-object identity keys (GIN-indexed; normalized at
-   * write time so query/fragment/dot-segment/percent-encoded/alias/flat-key
-   * variants share identities for path, thumbnail and generated poster) plus
-   * raw path/thumbnail equality (B-tree indexed). The exact
+   * Bounded, indexed reference lookup for save-media source/refusal cleanup,
+   * permanent file deletion, and retention purge. Matches persisted
+   * storage-object identity keys (GIN-indexed; normalized at write time so
+   * query/fragment/dot-segment/percent-encoded/alias/flat-key variants share
+   * identities for path, thumbnail and generated poster) plus raw
+   * path/thumbnail equality (B-tree indexed). The exact
    * metadata.generatedPosterUrl predicate keeps poster protection for legacy
    * rows whose identity keys predate poster-identity persistence. Every arm of
    * the main OR is indexed, so PostgreSQL can satisfy it with a BitmapOr
    * instead of scanning the File table. No organization or deletedAt filter:
    * custom storage can be shared across organizations and a trashed row still
-   * owns its restore bytes.
+   * owns its restore bytes. Callers removing a specific row pass
+   * `excludeFileId` so that row neither blocks itself nor trips the legacy
+   * check while it is still present.
    *
    * Fails closed while any File row lacks the current identity schema marker
    * (for example before the boot backfill finishes, when seed-on-init is
@@ -673,22 +679,32 @@ export class FileRepository {
   async findStorageReference(candidate: {
     identityKeys: string[];
     rawPaths: string[];
+    excludeFileId?: string;
   }) {
     const marker = Prisma.raw(
       `ARRAY['${STORAGE_IDENTITY_KEYS_SCHEMA_KEY.replace(/'/g, "''")}']::text[]`,
     );
+    const excludeFileId = candidate.excludeFileId;
     const stale =
       typeof this._file.$queryRaw === 'function'
-        ? await this._file.$queryRaw<Array<{ id: string }>>`
-            SELECT "id" FROM "File"
-            WHERE NOT ("storageIdentityKeys" @> ${marker})
-            LIMIT 1
-          `
+        ? excludeFileId
+          ? await this._file.$queryRaw<Array<{ id: string }>>`
+              SELECT "id" FROM "File"
+              WHERE NOT ("storageIdentityKeys" @> ${marker})
+                AND "id" <> ${excludeFileId}
+              LIMIT 1
+            `
+          : await this._file.$queryRaw<Array<{ id: string }>>`
+              SELECT "id" FROM "File"
+              WHERE NOT ("storageIdentityKeys" @> ${marker})
+              LIMIT 1
+            `
         : await this._file.model.file.findFirst({
             where: {
               NOT: {
                 storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
               },
+              ...(excludeFileId ? { id: { not: excludeFileId } } : {}),
             },
             select: { id: true },
           });
@@ -720,7 +736,10 @@ export class FileRepository {
       return Promise.resolve(null);
     }
     return this._file.model.file.findFirst({
-      where: { OR: or },
+      where: {
+        ...(excludeFileId ? { id: { not: excludeFileId } } : {}),
+        OR: or,
+      },
       select: { id: true },
     });
   }
@@ -764,35 +783,43 @@ export class FileRepository {
   }
 
   /**
-   * Of `storagePaths`, return the ones still referenced as the primary path or
-   * thumbnail of another File row in the organization. Trashed rows are
-   * included because they can still be restored; only `excludeFileId` is
-   * excluded.
+   * Of `storagePaths`, return the ones still referenced by another File row as
+   * its primary path, thumbnail, or `metadata.generatedPosterUrl` — live or
+   * trashed, in any organization, through any path spelling or persisted
+   * storage-object identity alias. Only `excludeFileId` (the row being removed)
+   * is excluded. Uses the same global canonical storage-reference guard as
+   * refused-save cleanup, so unindexed/legacy rows fail closed until the
+   * identity backfill catches up and shared-bucket bytes are never unlinked.
    */
   async findReferencedStoragePaths(
     org: string,
     excludeFileId: string,
     storagePaths: string[]
   ): Promise<Set<string>> {
-    if (!storagePaths.length) return new Set();
-    const rows =
-      (await this._file.model.file.findMany({
-        where: {
-          organizationId: org,
-          id: { not: excludeFileId },
-          OR: [
-            { path: { in: storagePaths } },
-            { thumbnail: { in: storagePaths } },
-          ],
-        },
-        select: { path: true, thumbnail: true },
-      })) ?? [];
-    const candidates = new Set(storagePaths);
+    const candidates = [
+      ...new Set(storagePaths.filter((path): path is string => !!path)),
+    ];
+    if (!candidates.length) return new Set();
+
     const referenced = new Set<string>();
-    for (const row of rows) {
-      if ((row as { id?: string }).id === excludeFileId) continue;
-      if (candidates.has(row.path)) referenced.add(row.path);
-      if (row.thumbnail && candidates.has(row.thumbnail)) referenced.add(row.thumbnail);
+    for (const storagePath of candidates) {
+      const variants = storagePathVariants(storagePath);
+      const identityKeys = new Set<string>([unresolvedStorageIdentityKey()]);
+      for (const variant of [...variants, storagePath]) {
+        for (const key of storedStorageIdentityKeys(org, variant)) {
+          if (key !== unresolvedStorageIdentityKey()) {
+            identityKeys.add(key);
+          }
+        }
+      }
+      const match = await this.findStorageReference({
+        identityKeys: [...identityKeys],
+        rawPaths: [...new Set([...variants, storagePath])],
+        excludeFileId,
+      });
+      if (match) {
+        referenced.add(storagePath);
+      }
     }
     return referenced;
   }

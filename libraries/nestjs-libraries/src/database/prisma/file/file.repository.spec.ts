@@ -1533,50 +1533,121 @@ describe('FileRepository — getFiles highlight pin', () => {
 });
 
 describe('FileRepository — referenced storage paths', () => {
-  it('finds other org rows (including trashed ones) referencing candidates as path or thumbnail', async () => {
-    const { repo, model } = makeRepo();
-    model.file.findMany.mockResolvedValue([
-      { path: '/uploads/org/image.png', thumbnail: null },
-      { path: '/uploads/org/other.mp4', thumbnail: '/uploads/org/generated.jpg' },
-      { path: '/uploads/org/unrelated.png', thumbnail: '/uploads/org/unrelated-thumb.png' },
-    ]);
+  it('uses the global canonical guard across orgs, path variants, identity keys, and generated posters', async () => {
+    const { model } = makeRepo();
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const repo = new FileRepository(
+      { model, $queryRaw: queryRaw } as any,
+      { model } as any
+    );
+    const canonical =
+      'https://app.example.com/uploads/org-1/2026/01/15/image.png';
+    const aliased =
+      'https://app.example.com/uploads/org-1/./2026/01/15/image.png?x=1';
+    const poster = 'https://cdn.example.com/shared/poster.jpg';
+    model.file.findFirst
+      .mockResolvedValueOnce({ id: 'file-other-org' })
+      .mockResolvedValueOnce(null);
 
-    const referenced = await repo.findReferencedStoragePaths('org-1', 'file-1', [
-      '/uploads/org/image.png',
-      '/uploads/org/generated.jpg',
-      '/uploads/org/own.png',
-    ]);
+    const referenced = await repo.findReferencedStoragePaths(
+      'org-1',
+      'file-1',
+      [aliased, poster, aliased]
+    );
+
+    expect(referenced).toEqual(new Set([aliased]));
+    expect(model.file.findMany).not.toHaveBeenCalled();
+    expect(model.file.findFirst).toHaveBeenCalledTimes(2);
+    const firstWhere = model.file.findFirst.mock.calls[0][0].where;
+    expect(firstWhere).not.toHaveProperty('organizationId');
+    expect(firstWhere).not.toHaveProperty('deletedAt');
+    expect(firstWhere.id).toEqual({ not: 'file-1' });
+    expect(firstWhere.OR).toEqual(
+      expect.arrayContaining([
+        {
+          storageIdentityKeys: {
+            hasSome: expect.arrayContaining([
+              `path:${canonical}`,
+              'flat:image.png',
+              'key:2026/01/15/image.png',
+              'unresolved',
+            ]),
+          },
+        },
+        { path: { in: expect.arrayContaining([aliased, canonical]) } },
+        { thumbnail: { in: expect.arrayContaining([aliased, canonical]) } },
+        {
+          metadata: {
+            path: ['generatedPosterUrl'],
+            equals: canonical,
+          },
+        },
+      ])
+    );
+    const posterWhere = model.file.findFirst.mock.calls[1][0].where;
+    expect(posterWhere.id).toEqual({ not: 'file-1' });
+    expect(posterWhere.OR).toEqual(
+      expect.arrayContaining([
+        {
+          metadata: {
+            path: ['generatedPosterUrl'],
+            equals: poster,
+          },
+        },
+        { path: { in: expect.arrayContaining([poster]) } },
+      ])
+    );
+  });
+
+  it('fails closed and protects every candidate while legacy identity rows remain unbackfilled', async () => {
+    const { model } = makeRepo();
+    const queryRaw = vi.fn().mockResolvedValue([{ id: 'legacy-row' }]);
+    const repo = new FileRepository(
+      { model, $queryRaw: queryRaw } as any,
+      { model } as any
+    );
+
+    const referenced = await repo.findReferencedStoragePaths(
+      'org-1',
+      'file-1',
+      ['/uploads/org/a.png', '/uploads/org/b.png']
+    );
 
     expect(referenced).toEqual(
-      new Set(['/uploads/org/image.png', '/uploads/org/generated.jpg'])
+      new Set(['/uploads/org/a.png', '/uploads/org/b.png'])
     );
-    expect(model.file.findMany).toHaveBeenCalledWith({
+    expect(queryRaw).toHaveBeenCalledTimes(2);
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('excludes the row being deleted from both the legacy check and reference lookup', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null);
+
+    const referenced = await repo.findReferencedStoragePaths(
+      'org-1',
+      'file-1',
+      ['/uploads/org/a.png']
+    );
+
+    expect(referenced).toEqual(new Set());
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(1, {
       where: {
-        organizationId: 'org-1',
+        NOT: {
+          storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
+        },
         id: { not: 'file-1' },
-        OR: [
-          {
-            path: {
-              in: [
-                '/uploads/org/image.png',
-                '/uploads/org/generated.jpg',
-                '/uploads/org/own.png',
-              ],
-            },
-          },
-          {
-            thumbnail: {
-              in: [
-                '/uploads/org/image.png',
-                '/uploads/org/generated.jpg',
-                '/uploads/org/own.png',
-              ],
-            },
-          },
-        ],
       },
-      select: { path: true, thumbnail: true },
+      select: { id: true },
     });
+    expect(model.file.findFirst.mock.calls[1][0].where).toEqual(
+      expect.objectContaining({
+        id: { not: 'file-1' },
+        OR: expect.any(Array),
+      })
+    );
   });
 
   it('returns an empty set without querying when there are no candidate paths', async () => {
@@ -1585,6 +1656,6 @@ describe('FileRepository — referenced storage paths', () => {
     await expect(repo.findReferencedStoragePaths('org-1', 'file-1', [])).resolves.toEqual(
       new Set()
     );
-    expect(model.file.findMany).not.toHaveBeenCalled();
+    expect(model.file.findFirst).not.toHaveBeenCalled();
   });
 });
