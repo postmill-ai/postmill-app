@@ -145,6 +145,7 @@ describe('GenerateImageTool', () => {
         category: 'media',
         link: '/billing',
         targetUserIds: [user.id],
+        inAppTargetUserId: user.id,
         metadata: expect.objectContaining({
           reason: 'storage-quota',
           requestedBy: user.id,

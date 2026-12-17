@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToString } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,8 +20,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 
 import { AfterActivate } from './after.activate';
 
-const submitWithActivation = async (result: { can: boolean; reason?: string }) => {
-  mocks.fetch.mockResolvedValue({ json: async () => result });
+const submitActivation = async () => {
   const { container } = render(<AfterActivate />);
   const [password, repeat] = Array.from(
     container.querySelectorAll('input[type="password"]')
@@ -29,6 +28,15 @@ const submitWithActivation = async (result: { can: boolean; reason?: string }) =
   fireEvent.change(password, { target: { value: 'new-password' } });
   fireEvent.change(repeat, { target: { value: 'new-password' } });
   fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+};
+
+const submitWithActivation = async (result: { can: boolean; reason?: string }) => {
+  mocks.fetch.mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: async () => result,
+  });
+  await submitActivation();
   await waitFor(() => expect(mocks.fetch).toHaveBeenCalled());
 };
 
@@ -66,5 +74,94 @@ describe('AfterActivate', () => {
 
     await screen.findByText(/This user is already activated/);
     expect(screen.queryByText(/This activation link is invalid/)).toBeNull();
+  });
+
+  it('allows retry after a network failure', async () => {
+    mocks.fetch.mockRejectedValueOnce(new Error('offline'));
+    await submitActivation();
+
+    await screen.findByText('An error occurred. Please try again.');
+    const button = screen.getByRole('button', { name: 'Activate' });
+    expect(button.getAttribute('aria-busy')).not.toBe('true');
+    expect(button.hasAttribute('disabled')).toBe(false);
+    expect(screen.queryByRole('link', { name: 'Resend Activation Email' })).toBeNull();
+
+    mocks.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ can: true }),
+    });
+    fireEvent.click(button);
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Activate' }).getAttribute('aria-busy')
+      ).toBe('true')
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    [
+      'a non-OK response',
+      {
+        ok: false,
+        status: 502,
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      },
+    ],
+    [
+      'a non-JSON response',
+      {
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      },
+    ],
+    [
+      'a response without an activation outcome',
+      { ok: true, status: 200, json: async () => ({}) },
+    ],
+  ])('resets submission and shows a retryable error after %s', async (_name, response) => {
+    mocks.fetch.mockResolvedValueOnce(response);
+    await submitActivation();
+
+    await screen.findByText('An error occurred. Please try again.');
+    const button = screen.getByRole('button', { name: 'Activate' });
+    expect(button.getAttribute('aria-busy')).not.toBe('true');
+    expect(button.hasAttribute('disabled')).toBe(false);
+    expect(screen.queryByRole('link', { name: 'Resend Activation Email' })).toBeNull();
+    expect(screen.queryByText(/This activation link is invalid/)).toBeNull();
+  });
+
+  it('keeps the button busy after a successful activation', async () => {
+    let resolveJson: (value: unknown) => void = () => {};
+    const json = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveJson = resolve;
+        })
+    );
+    mocks.fetch.mockResolvedValueOnce({ ok: true, status: 200, json });
+    await submitActivation();
+
+    await waitFor(() => expect(json).toHaveBeenCalled());
+    expect(
+      screen.getByRole('button', { name: 'Activate' }).getAttribute('aria-busy')
+    ).toBe('true');
+
+    await act(async () => {
+      resolveJson({ can: true });
+    });
+
+    expect(
+      screen.getByRole('button', { name: 'Activate' }).getAttribute('aria-busy')
+    ).toBe('true');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

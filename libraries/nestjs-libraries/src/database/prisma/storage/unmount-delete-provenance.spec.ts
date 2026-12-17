@@ -62,8 +62,9 @@ function makeHarness() {
   const model = {
     file: {
       findUnique: vi.fn(),
-      findFirst: vi.fn().mockResolvedValue(null),
+      findFirst: vi.fn(),
       findMany: vi.fn().mockResolvedValue([]),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       delete: vi.fn(),
     },
     fileFolder: {},

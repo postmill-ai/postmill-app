@@ -1280,11 +1280,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
           );
           return;
         }
+        // The post request never started, so the payload is no longer frozen:
+        // a later upload can still attach instead of being diverted to Files.
+        setSubmissionPending(false);
         toaster.show(t('failed_to_save_post', 'Failed to save your post'), 'warning');
         setLoading(false);
       }
     },
-    [channelPickerOpen, mutate, submit, t, toaster]
+    [channelPickerOpen, mutate, setSubmissionPending, submit, t, toaster]
   );
 
   const renderTags = useCallback(

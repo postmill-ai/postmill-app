@@ -185,6 +185,24 @@ describe('ApiKeysRepository', () => {
     });
   });
 
+  describe('findOwned', () => {
+    it('scopes ownership lookup to the id, user, and org regardless of revocation', async () => {
+      prisma.apiKey.findFirst.mockResolvedValue({ id: 'old-key-id' });
+
+      const result = await repository.findOwned('old-key-id', 'user-1', 'org-1');
+
+      expect(prisma.apiKey.findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 'old-key-id',
+          userId: 'user-1',
+          organizationId: 'org-1',
+        },
+        select: { id: true },
+      });
+      expect(result).toEqual({ id: 'old-key-id' });
+    });
+  });
+
   describe('findOwnedExpiry', () => {
     it('scopes the read to the owner, org, and an active key', async () => {
       await repository.findOwnedExpiry('old-key-id', 'user-1', 'org-1');

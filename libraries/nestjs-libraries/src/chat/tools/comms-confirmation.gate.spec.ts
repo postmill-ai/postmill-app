@@ -16,6 +16,10 @@ const makeRedis = () => {
       return 'OK';
     }),
     del: vi.fn(async (k: string) => (store.delete(k) ? 1 : 0)),
+    compareAndDelete: vi.fn(async (k: string, expected: string) => {
+      if (store.get(k) !== expected) return false;
+      return store.delete(k);
+    }),
   };
 };
 
@@ -336,6 +340,52 @@ describe('CommsConfirmationGate', () => {
       { requestContext: rc, confirmedAction: pending },
     );
     expect(result).toMatchObject({ output: ['post-1'] });
+  });
+
+  it('allows only one concurrent consume to win using the actual in-process Redis fallback', async () => {
+    const savedRedisUrl = process.env.REDIS_URL;
+    delete process.env.REDIS_URL;
+    try {
+      vi.resetModules();
+      const { RedisService } = await import(
+        '@postmill-ai/nestjs-libraries/redis/redis.service'
+      );
+      const fallbackRedis = new RedisService();
+      const fallbackGate = new CommsConfirmationGate(fallbackRedis);
+
+      // The fallback's DEL must report whether it actually removed a key.
+      await fallbackRedis.set('mock:del-check', 'value');
+      expect(await fallbackRedis.del('mock:del-check')).toBe(1);
+      expect(await fallbackRedis.del('mock:del-check')).toBe(0);
+
+      const tool = outwardTool();
+      const wrapped = fallbackGate.wrap('integrationSchedulePostTool', tool);
+      const parked = await wrapped.execute(
+        { socialPost: [{ integrationId: 'a' }] },
+        ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+      );
+
+      const results = await Promise.all([
+        fallbackGate.consumeUiPending(parked.confirmationId, 'org-1', 'user-1'),
+        fallbackGate.consumeUiPending(parked.confirmationId, 'org-1', 'user-1'),
+      ]);
+      const consumed = results.filter((action) => action !== null);
+      expect(consumed).toHaveLength(1);
+      expect(results.filter((action) => action === null)).toHaveLength(1);
+
+      const rc = ctx({
+        access: JSON.stringify({ mode: 'user', confirmed: parked.confirmationId }),
+        ui: 'false',
+      }).requestContext;
+      await Promise.all(
+        consumed.map((action) => fallbackGate.executeConfirmed(action!, rc)),
+      );
+      expect(tool.execute).toHaveBeenCalledTimes(1);
+    } finally {
+      if (savedRedisUrl === undefined) delete process.env.REDIS_URL;
+      else process.env.REDIS_URL = savedRedisUrl;
+      vi.resetModules();
+    }
   });
 
   it('refuses a comms call without a thread and does not execute', async () => {

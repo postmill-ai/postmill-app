@@ -89,6 +89,7 @@ function makeActivity(opts: {
   };
   const designBulkCreate = {
     failStuckBulkCreate: vi.fn(async () => true),
+    resumeStuckBulkCreateCleanups: vi.fn(async () => 0),
   };
   const activity = new MediaJobsActivity(
     lifecycle as any,
@@ -124,6 +125,17 @@ describe('MediaJobsActivity', () => {
     await activity.processPendingMediaJobs();
 
     expect(lifecycle.resumePendingExtraArtifactBatches).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries queued Bulk Create cleanup without letting a failure abort the sweep', async () => {
+    const { activity, designBulkCreate, lifecycle, aiSettings } = makeActivity({ pending: [] });
+    designBulkCreate.resumeStuckBulkCreateCleanups.mockRejectedValueOnce(new Error('cleanup boom'));
+
+    await expect(activity.processPendingMediaJobs()).resolves.toMatchObject({ processed: 0 });
+
+    expect(designBulkCreate.resumeStuckBulkCreateCleanups).toHaveBeenCalled();
+    expect(lifecycle.reclaimStaleLandingJobs).toHaveBeenCalled();
+    expect(aiSettings.getPendingMediaJobs).toHaveBeenCalled();
   });
 
   it('fans out one media/poll-job event per non-local pending job', async () => {
