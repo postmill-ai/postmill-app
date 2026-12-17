@@ -398,10 +398,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   in another org does not count. Consent and install also resolve the granting member's **current**
   `media:create`/`media:manage` through `RolesService` (the `OrgRbacGuard` path), so a read-only member
   cannot grant it and a later role downgrade or removed/disabled membership closes existing tokens
-  (`403 access_denied`). Admin removal (`OrganizationRepository.deleteTeamMember`) also deletes that
-  membership's OAuth authorizations and federation grants in the same transaction as the membership;
-  self-leave is covered by the fail-closed membership checks even before its grant rows are cleaned up.
-  (`FederationRepository.findByAccessToken`).
+  (`403 access_denied`). Admin removal (`OrganizationRepository.deleteTeamMember`) and self-service
+  leave (`OrganizationRepository.leaveOrganization`) also delete that membership's OAuth
+  authorizations and federation grants and revoke its active org API keys in the same transaction as
+  the membership, so a re-invite cannot resurrect old credentials.
 - `email_verified` is an **explicit stored proof** (`User.emailVerified`), never
   `User.activated`: OAuth users are created activated, LOCAL users auto-activate when email
   delivery is off, and an email-less provider lets the user type any address. True only after
@@ -873,17 +873,20 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   this invariant.
 - The leave transaction also deletes that user's `NotificationDigestQueue` rows for the
   organization (other organizations' rows stay), so a re-invite cannot deliver notifications
-  queued before the leave. The controller then moves the `showorg` cookie to the caller's next
-  active organization, or clears it so the app lands on **No active workspace**.
+  queued before the leave. It retires the membership's OAuth authorizations, federation grants, and
+  active API keys for that organization (matching `deleteTeamMember`); credentials for the user's
+  other organizations stay untouched, and a re-invite cannot resurrect the old rows. The controller
+  then moves the `showorg` cookie to the caller's next active organization, or clears it so the app
+  lands on **No active workspace**.
 
 ## Team membership mutations
 
 - `DELETE /settings/team/:id` requires `members:manage`, but that permission cannot target the
   caller: `OrganizationService.deleteTeamMember` rejects `actorId === userId` with 403 before any
   membership read, so clearing a bulk selection can never delete the caller or strand the
-  organization without an owner. There is no self-service leave flow: a member leaves an
-  organization only when another member with `members:manage` removes them, or by deleting their
-  account (`DELETE /user/me`).
+  organization without an owner. A member leaves an organization through the self-service leave
+  flow above, when another member with `members:manage` removes them, or by deleting their account
+  (`DELETE /user/me`).
 - The Team table offers row selection only for rows `canManageMember` allows (not yourself; owners
   only when the actor is an owner), and Select all skips the rest. Bulk removal filters the
   selection through the same predicate again before issuing any DELETE.

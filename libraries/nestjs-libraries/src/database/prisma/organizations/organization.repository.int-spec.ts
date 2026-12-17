@@ -576,6 +576,52 @@ describe('OrganizationRepository leaveOrganization (integration)', () => {
         ],
       });
 
+      for (const organizationId of [leftOrgId, keptOrgId]) {
+        const app = await prisma.oAuthApp.create({
+          data: {
+            organizationId,
+            name: 'Leave test app',
+            redirectUrl: 'https://client.example.com/cb',
+            clientId: `leave-client-${organizationId}`,
+            clientSecret: `leave-secret-${organizationId}`,
+          },
+        });
+        await prisma.oAuthAuthorization.create({
+          data: {
+            oauthAppId: app.id,
+            userId: leaverId,
+            organizationId,
+            accessToken: `leave-token-${organizationId}`,
+          },
+        });
+        await prisma.federationGrant.create({
+          data: {
+            userId: leaverId,
+            organizationId,
+            redirectUri: 'https://store.example.com/cb',
+            accessToken: `leave-federation-${organizationId}`,
+          },
+        });
+        await prisma.apiKey.create({
+          data: {
+            organizationId,
+            userId: leaverId,
+            name: `leave-key-${organizationId}`,
+            hashedKey: `leave-hash-${organizationId}`,
+            prefix: 'pm_lv',
+          },
+        });
+      }
+      await prisma.apiKey.create({
+        data: {
+          organizationId: leftOrgId,
+          userId: ownerId,
+          name: 'owner-left-key',
+          hashedKey: `leave-owner-hash-${suffix}`,
+          prefix: 'pm_ow',
+        },
+      });
+
       await repository.leaveOrganization(leftOrgId, leaverId);
 
       expect(
@@ -601,6 +647,65 @@ describe('OrganizationRepository leaveOrganization (integration)', () => {
       expect(
         await prisma.notificationDigestQueue.count({
           where: { userId: ownerId, organizationId: leftOrgId },
+        })
+      ).toBe(1);
+
+      // Credentials for the left membership are retired; other orgs' and other
+      // members' credentials stay active.
+      expect(
+        await prisma.oAuthAuthorization.count({
+          where: { userId: leaverId, organizationId: leftOrgId },
+        })
+      ).toBe(0);
+      expect(
+        await prisma.federationGrant.count({
+          where: { userId: leaverId, organizationId: leftOrgId },
+        })
+      ).toBe(0);
+      expect(
+        await prisma.apiKey.count({
+          where: {
+            userId: leaverId,
+            organizationId: leftOrgId,
+            revokedAt: null,
+          },
+        })
+      ).toBe(0);
+      expect(
+        await prisma.apiKey.count({
+          where: {
+            userId: leaverId,
+            organizationId: leftOrgId,
+            revokedAt: { not: null },
+          },
+        })
+      ).toBe(1);
+      expect(
+        await prisma.oAuthAuthorization.count({
+          where: { userId: leaverId, organizationId: keptOrgId },
+        })
+      ).toBe(1);
+      expect(
+        await prisma.federationGrant.count({
+          where: { userId: leaverId, organizationId: keptOrgId },
+        })
+      ).toBe(1);
+      expect(
+        await prisma.apiKey.count({
+          where: {
+            userId: leaverId,
+            organizationId: keptOrgId,
+            revokedAt: null,
+          },
+        })
+      ).toBe(1);
+      expect(
+        await prisma.apiKey.count({
+          where: {
+            userId: ownerId,
+            organizationId: leftOrgId,
+            revokedAt: null,
+          },
         })
       ).toBe(1);
 
