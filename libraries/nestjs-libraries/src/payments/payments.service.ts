@@ -1381,6 +1381,19 @@ export class PaymentsService {
         return result;
       }
       case 'subscription.past_due': {
+        const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
+        // A delayed past_due for subscription A must not open grace, end the
+        // live subscription B's trial, or notify while B is the org's live row.
+        if (this._isStaleSubscriptionEvent(dbSub, event.providerSubscriptionRef)) {
+          this._warnStaleSubscriptionEvent(
+            providerId,
+            event.type,
+            event.customerRef,
+            dbSub!,
+            event.providerSubscriptionRef
+          );
+          return { ok: false };
+        }
         const result = await this._enterGracePeriod(
           providerId,
           cap,
@@ -1397,7 +1410,7 @@ export class PaymentsService {
         }
         return result;
       }
-      case 'payment.failed':
+      case 'payment.failed': {
         if (event.isAddon) {
           await this._notifyPaymentFailed(
             providerId,
@@ -1406,7 +1419,22 @@ export class PaymentsService {
           );
           return { ok: true };
         }
+        const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
+        // A delayed failed invoice for subscription A must not open grace or
+        // notify while B is the org's live subscription on the shared customer.
+        // Add-on failures carry the add-on subscription ref, not the base row's.
+        if (this._isStaleSubscriptionEvent(dbSub, event.providerSubscriptionRef)) {
+          this._warnStaleSubscriptionEvent(
+            providerId,
+            event.type,
+            event.customerRef,
+            dbSub!,
+            event.providerSubscriptionRef
+          );
+          return { ok: false };
+        }
         return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
+      }
       case 'subscription.canceled': {
         const dbSub = org
           ? await this._subscriptionService.getSubscription(org.id)
