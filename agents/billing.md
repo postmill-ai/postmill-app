@@ -69,7 +69,12 @@ inserts through the lock's transaction client. Never add a bare
 `assertWithinQuota`-then-insert pair — concurrent uploads will overshoot the cap.
 Organization import also checks the archive's File + font bytes through
 `withHostedStorageQuota` before staging; the commit request returns 402 and the
-background run rechecks before writing when over the effective cap.
+background run rechecks before writing when over the effective cap. Because
+assets are staged outside a DB transaction, the import's row-insert transaction
+takes the same per-org advisory lock first
+(`lockHostedStorageQuotaInTransaction`) and re-runs the quota check
+(`assertHostedStorageQuotaInTransaction`) immediately before inserting File
+rows, then cleans staged assets on refusal.
 
 Callers that must decide **before** spending money (the AI Designer asset agent) use
 `StorageService.hasHostedStorageHeadroom(orgId, incomingBytes)` — a non-throwing probe of the same

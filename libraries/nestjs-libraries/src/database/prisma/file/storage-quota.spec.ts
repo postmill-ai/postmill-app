@@ -194,6 +194,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
     };
     const fileRepository = {
       getStorageBytes: vi.fn().mockResolvedValue(0),
+      lockOrgQuota: vi.fn().mockResolvedValue(undefined),
       withOrgQuotaLock: vi
         .fn()
         .mockImplementation(async (_org: string, fn: (tx?: unknown) => Promise<unknown>) =>
@@ -793,6 +794,67 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         { byoEntitled: true }
       );
       expect(write).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('StorageService hosted quota in an existing transaction', () => {
+    const gb = 1024 * 1024 * 1024;
+
+    it('hands out the same per-org lock inside the caller transaction', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, fileRepository } = buildStorageService();
+      const tx = { file: {} } as any;
+
+      await expect(
+        service.lockHostedStorageQuotaInTransaction(tx, 'org-1')
+      ).resolves.toBeUndefined();
+
+      expect(fileRepository.lockOrgQuota).toHaveBeenCalledWith(tx, 'org-1');
+    });
+
+    it('re-reads usage through the caller transaction and throws 402 over the cap', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, fileRepository } = buildStorageService();
+      const tx = { file: {} } as any;
+      fileRepository.getStorageBytes.mockResolvedValue(gb);
+
+      const err = await service
+        .assertHostedStorageQuotaInTransaction(tx, 'org-1', 1)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(HttpException);
+      expect(err.getStatus()).toBe(402);
+      expect(fileRepository.lockOrgQuota).toHaveBeenCalledWith(tx, 'org-1');
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', tx);
+    });
+
+    it('passes when usage plus incoming bytes fits under the cap', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, fileRepository } = buildStorageService();
+      const tx = { file: {} } as any;
+      fileRepository.getStorageBytes.mockResolvedValue(gb - 10);
+
+      await expect(
+        service.assertHostedStorageQuotaInTransaction(tx, 'org-1', 10)
+      ).resolves.toBeUndefined();
+      expect(fileRepository.lockOrgQuota).toHaveBeenCalledWith(tx, 'org-1');
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', tx);
+    });
+
+    it('skips the lock and usage read when billing is disabled', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      const { service, fileRepository } = buildStorageService();
+      const tx = { file: {} } as any;
+
+      await expect(
+        service.lockHostedStorageQuotaInTransaction(tx, 'org-1')
+      ).resolves.toBeUndefined();
+      await expect(
+        service.assertHostedStorageQuotaInTransaction(tx, 'org-1', gb)
+      ).resolves.toBeUndefined();
+
+      expect(fileRepository.lockOrgQuota).not.toHaveBeenCalled();
+      expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
     });
   });
 
