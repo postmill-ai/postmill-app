@@ -386,3 +386,54 @@ describe('FacebookProvider.post — multiple stories in one call', () => {
     expect(publishCalls).toHaveLength(4);
   });
 });
+
+
+describe('FacebookProvider.likeComment — KAN-2455', () => {
+  const integration = {
+    internalId: 'page-1',
+    name: 'Test Page',
+    profile: 'testpage',
+    picture: 'https://cdn.example.com/page.jpg',
+  } as any;
+
+  it('passes a credential-free identifier so timeout errors cannot leak the access token', async () => {
+    setupPorts(() => {
+      throw Object.assign(new Error('The operation was aborted'), {
+        name: 'TimeoutError',
+      });
+    });
+    const provider = new FacebookProvider();
+    const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+    const err = await provider
+      .likeComment('page-1', 'secret-token', 'post-1', 'comment-1', true, integration)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.name).toBe('TimeoutError');
+    expect(err.message).toContain('Outbound request to facebook timed out');
+    expect(err.message).not.toContain('secret-token');
+    expect(loggerError).toHaveBeenCalledTimes(1);
+    expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+  });
+
+  it('redacts credentials in logged errors and rethrows the original error', async () => {
+    const provider = new FacebookProvider();
+    const original = new Error(
+      'request failed: https://graph.facebook.com/v20.0/comment-1/likes?access_token=secret-token'
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw original;
+    });
+    const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+    const err = await provider
+      .likeComment('page-1', 'secret-token', 'post-1', 'comment-1', false, integration)
+      .catch((e) => e);
+
+    expect(err).toBe(original);
+    expect(loggerError).toHaveBeenCalledTimes(1);
+    expect(loggerError.mock.calls[0][0]).toContain('access_token=[REDACTED]');
+    expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+  });
+});
