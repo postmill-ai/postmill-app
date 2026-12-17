@@ -62,6 +62,43 @@ export class CampaignsRepository {
     });
   }
 
+  // KAN-2368: abandon an unfinished idempotent copy and release its claim so a
+  // same-key retry starts cleanly instead of hitting 409 forever. The partial
+  // campaign is soft-deleted along with any drafts it already cloned; copied
+  // CampaignItem tags are removed. `staleBefore` guards recovery of a claim
+  // left behind by a crashed process: the conditional update only releases the
+  // row when it is still incomplete and older than the cutoff, so concurrent
+  // recovery attempts cannot both win. Returns whether this caller released it.
+  releaseIncompleteCopy(
+    id: string,
+    organizationId: string,
+    staleBefore?: Date,
+  ) {
+    return this._prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const { count } = await tx.campaign.updateMany({
+        where: {
+          id,
+          organizationId,
+          deletedAt: null,
+          copyCompletedAt: null,
+          ...(staleBefore ? { createdAt: { lt: staleBefore } } : {}),
+        },
+        data: { deletedAt: now, copyIdempotencyKey: null },
+      });
+      if (count === 0) return false;
+
+      await tx.post.updateMany({
+        where: { campaignId: id, organizationId, deletedAt: null },
+        data: { deletedAt: now },
+      });
+      await tx.campaignItem.deleteMany({
+        where: { campaignId: id, organizationId },
+      });
+      return true;
+    });
+  }
+
   /**
    * Enable sharing only while the campaign has no usable link. The conditional
    * write makes concurrent enable requests converge on the first persisted

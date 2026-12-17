@@ -144,6 +144,80 @@ describe('CampaignsRepository', () => {
       ).rejects.toBe(error);
     });
   });
+
+  describe('releaseIncompleteCopy', () => {
+    function makeReleaseRepository(count: number) {
+      const campaignUpdateMany = vi.fn().mockResolvedValue({ count });
+      const postUpdateMany = vi.fn().mockResolvedValue({ count: 2 });
+      const campaignItemDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
+      const tx = {
+        campaign: { updateMany: campaignUpdateMany },
+        post: { updateMany: postUpdateMany },
+        campaignItem: { deleteMany: campaignItemDeleteMany },
+      };
+      const repository = new CampaignsRepository({
+        $transaction: vi.fn(async (work: (client: typeof tx) => Promise<boolean>) => work(tx)),
+      } as any);
+      return { repository, campaignUpdateMany, postUpdateMany, campaignItemDeleteMany };
+    }
+
+    it('soft-deletes the partial campaign and its drafts/tags and releases the key', async () => {
+      const {
+        repository,
+        campaignUpdateMany,
+        postUpdateMany,
+        campaignItemDeleteMany,
+      } = makeReleaseRepository(1);
+      const staleBefore = new Date('2026-12-17T10:00:00.000Z');
+
+      await expect(
+        repository.releaseIncompleteCopy('copy-1', 'org-1', staleBefore)
+      ).resolves.toBe(true);
+
+      expect(campaignUpdateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'copy-1',
+          organizationId: 'org-1',
+          deletedAt: null,
+          copyCompletedAt: null,
+          createdAt: { lt: staleBefore },
+        },
+        data: { deletedAt: expect.any(Date), copyIdempotencyKey: null },
+      });
+      expect(postUpdateMany).toHaveBeenCalledWith({
+        where: { campaignId: 'copy-1', organizationId: 'org-1', deletedAt: null },
+        data: { deletedAt: expect.any(Date) },
+      });
+      expect(campaignItemDeleteMany).toHaveBeenCalledWith({
+        where: { campaignId: 'copy-1', organizationId: 'org-1' },
+      });
+    });
+
+    it('leaves drafts/tags alone when the conditional release does not match', async () => {
+      const {
+        repository,
+        campaignUpdateMany,
+        postUpdateMany,
+        campaignItemDeleteMany,
+      } = makeReleaseRepository(0);
+
+      await expect(
+        repository.releaseIncompleteCopy('copy-1', 'org-1')
+      ).resolves.toBe(false);
+
+      expect(campaignUpdateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'copy-1',
+          organizationId: 'org-1',
+          deletedAt: null,
+          copyCompletedAt: null,
+        },
+        data: { deletedAt: expect.any(Date), copyIdempotencyKey: null },
+      });
+      expect(postUpdateMany).not.toHaveBeenCalled();
+      expect(campaignItemDeleteMany).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('CampaignsRepository.findActiveCampaigns', () => {

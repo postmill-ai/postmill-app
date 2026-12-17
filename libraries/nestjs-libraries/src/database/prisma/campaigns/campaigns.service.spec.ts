@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { CampaignsService } from './campaigns.service';
+import { CampaignsService, COPY_CLAIM_STALE_MS } from './campaigns.service';
 
 function makeService(overrides: any = {}) {
   const campaignsRepository = {
@@ -17,6 +17,7 @@ function makeService(overrides: any = {}) {
     findByOrg: vi.fn().mockResolvedValue([]),
     findByCopyIdempotencyKey: vi.fn().mockResolvedValue(null),
     markCopyCompleted: vi.fn().mockResolvedValue({ id: 'c1' }),
+    releaseIncompleteCopy: vi.fn().mockResolvedValue(true),
     enableShare: vi.fn().mockResolvedValue({ count: 1 }),
     getEngagement: vi.fn().mockResolvedValue({ totalComments: 0 }),
     getPostStateCounts: vi.fn().mockResolvedValue({}),
@@ -1092,13 +1093,14 @@ describe('CampaignsService', () => {
     expect(audit.create).not.toHaveBeenCalled();
   });
 
-  it('refuses to replay an interrupted copy as success', async () => {
+  it('refuses to replay an interrupted copy as success while its claim is live', async () => {
     const existing = {
       id: 'copy-partial',
       organizationId: 'org1',
       name: 'Source (Copy)',
       copyIdempotencyKey: 'stored-fingerprint',
       copyCompletedAt: null,
+      createdAt: new Date(),
     };
     const { service, campaignsRepository, campaignTagService } = makeService({
       campaignsRepository: {
@@ -1111,10 +1113,44 @@ describe('CampaignsService', () => {
     });
 
     expect(campaignsRepository.create).not.toHaveBeenCalled();
+    expect(campaignsRepository.releaseIncompleteCopy).not.toHaveBeenCalled();
     expect(campaignTagService.copyTags).not.toHaveBeenCalled();
   });
 
-  it('treats an incomplete winner of the unique-key race as in progress', async () => {
+  it('reclaims a stale interrupted copy claim and creates a fresh copy', async () => {
+    const existing = {
+      id: 'copy-stale',
+      organizationId: 'org1',
+      name: 'Source (Copy)',
+      copyIdempotencyKey: 'stored-fingerprint',
+      copyCompletedAt: null,
+      createdAt: new Date(Date.now() - COPY_CLAIM_STALE_MS - 1000),
+    };
+    const releaseIncompleteCopy = vi.fn().mockResolvedValue(true);
+    const { service, campaignsRepository } = makeService({
+      campaignsRepository: {
+        findByCopyIdempotencyKey: vi.fn().mockResolvedValueOnce(existing),
+        releaseIncompleteCopy,
+      },
+    });
+
+    const result = await service.copy('src', 'org1', 'u2', {}, 'retry-key');
+
+    expect(result.id).toBe('c1');
+    expect(releaseIncompleteCopy).toHaveBeenCalledWith(
+      'copy-stale',
+      'org1',
+      expect.any(Date)
+    );
+    const staleBefore = releaseIncompleteCopy.mock.calls[0][2] as Date;
+    expect(Date.now() - staleBefore.getTime()).toBeGreaterThanOrEqual(
+      COPY_CLAIM_STALE_MS - 100
+    );
+    expect(campaignsRepository.create).toHaveBeenCalledTimes(1);
+    expect(campaignsRepository.markCopyCompleted).toHaveBeenCalledWith('c1', 'org1');
+  });
+
+  it('treats a live incomplete winner of the unique-key race as in progress', async () => {
     const create = vi
       .fn()
       .mockRejectedValue(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }));
@@ -1125,6 +1161,7 @@ describe('CampaignsService', () => {
           id: 'copy-partial',
           organizationId: 'org1',
           copyCompletedAt: null,
+          createdAt: new Date(),
         }),
       },
     });
@@ -1167,6 +1204,40 @@ describe('CampaignsService', () => {
       'transient tag failure'
     );
     expect(campaignsRepository.markCopyCompleted).not.toHaveBeenCalled();
+    expect(campaignsRepository.releaseIncompleteCopy).toHaveBeenCalledWith('c1', 'org1');
+    expect(campaignTagService.copyTags).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a failed copy claim so the same key retries cleanly', async () => {
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce({ id: 'copy-partial', name: 'Source (Copy)' })
+      .mockResolvedValueOnce({ id: 'copy-retry', name: 'Source (Copy)' });
+    const copyTags = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('transient tag failure'))
+      .mockResolvedValueOnce(undefined);
+    const releaseIncompleteCopy = vi.fn().mockResolvedValue(true);
+    const { service, campaignsRepository, audit } = makeService({
+      campaignsRepository: { create, releaseIncompleteCopy },
+      campaignTagService: { copyTags },
+    });
+
+    await expect(
+      service.copy('src', 'org1', 'u2', {}, 'client-key')
+    ).rejects.toThrow('transient tag failure');
+
+    expect(releaseIncompleteCopy).toHaveBeenCalledWith('copy-partial', 'org1');
+    expect(campaignsRepository.markCopyCompleted).not.toHaveBeenCalled();
+    expect(audit.create).not.toHaveBeenCalled();
+
+    const result = await service.copy('src', 'org1', 'u2', {}, 'client-key');
+
+    expect(result.id).toBe('copy-retry');
+    expect(campaignsRepository.findByCopyIdempotencyKey).toHaveBeenCalledTimes(2);
+    expect(copyTags).toHaveBeenCalledTimes(2);
+    expect(campaignsRepository.markCopyCompleted).toHaveBeenCalledWith('copy-retry', 'org1');
+    expect(audit.create).toHaveBeenCalledTimes(1);
   });
 
   it('stores a source-scoped fingerprint, never the raw key, when copying', async () => {
