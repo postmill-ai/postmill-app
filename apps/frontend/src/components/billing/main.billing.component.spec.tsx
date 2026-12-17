@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission, mockSearchParam } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission, mockSearchParam, mockCapabilities } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
@@ -13,6 +13,9 @@ const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mo
   mockTranslations: {} as Record<string, string>,
   mockHasPermission: vi.fn(),
   mockSearchParam: vi.fn(),
+  mockCapabilities: {
+    periodEndCancel: true, promoCodes: false, planChange: true, portal: true, proration: false,
+  },
 }));
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mockFetch }));
@@ -83,9 +86,7 @@ beforeEach(() => {
   mockDeleteDialog.mockResolvedValue(true);
   mockOpenFeedback.mockResolvedValue({});
   mockBillingConfig.mockReturnValue({
-    data: { org: { checkoutMode: 'embedded', capabilities: {
-      periodEndCancel: true, promoCodes: false, planChange: true, portal: true,
-    } } },
+    data: { org: { checkoutMode: 'embedded', capabilities: mockCapabilities } },
   });
   mockHasPermission.mockReturnValue(true);
   mockSearchParam.mockReturnValue(null);
@@ -333,6 +334,52 @@ describe('MainBillingComponent retention discount', () => {
     warn.mockRestore();
   });
 
+  it('does not duplicate the shared rate-limit notice when the discount is throttled', async () => {
+    await openDiscountOffer();
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      json: vi.fn().mockResolvedValue({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+
+    const apply = screen.getByRole('button', { name: 'Apply 50% discount for 3 months' });
+    fireEvent.click(apply);
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/billing/apply-discount', { method: 'POST' })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // LayoutContext.afterRequest already showed the shared localized notice.
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(mockCloseAll).not.toHaveBeenCalled();
+    // The offer stays retryable rather than latching the loading spinner on.
+    expect(apply.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('does not duplicate the shared rate-limit notice when the discount is throttled', async () => {
+    await openDiscountOffer();
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      json: vi.fn().mockResolvedValue({ message: 'ThrottlerException: Too Many Requests' }),
+    });
+
+    const apply = screen.getByRole('button', { name: 'Apply 50% discount for 3 months' });
+    fireEvent.click(apply);
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/billing/apply-discount', { method: 'POST' })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // LayoutContext.afterRequest already showed the shared localized notice.
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(mockCloseAll).not.toHaveBeenCalled();
+    // The offer stays retryable rather than latching the loading spinner on.
+    expect(apply.getAttribute('aria-busy')).toBeNull();
+  });
+
   it('shows a generic error and re-enables the action when the request rejects', async () => {
     await openDiscountOffer();
     mockFetch.mockRejectedValueOnce(new Error('Network unavailable'));
@@ -527,5 +574,34 @@ describe('MainBillingComponent pending downgrade', () => {
       'Downgrades keep your current billing period. Switch the billing period after the downgrade takes effect.',
       'warning'
     );
+  });
+});
+
+describe('MainBillingComponent plan changes with a scheduled cancellation', () => {
+  afterEach(() => {
+    mockCapabilities.proration = false;
+  });
+
+  it('offers plan purchases while the subscription is active', async () => {
+    mockCapabilities.proration = true;
+    mockFetch.mockResolvedValue({ json: vi.fn().mockResolvedValue({ price: 5 }) });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(screen.getAllByRole('button', { name: 'Purchase' }).length).toBeGreaterThan(0);
+    await waitFor(
+      () => expect(mockFetch).toHaveBeenCalledWith('/billing/prorate', expect.anything()),
+      { timeout: 1500 }
+    );
+  });
+
+  it('hides plan changes and points to Resume when cancelled', async () => {
+    mockCapabilities.proration = true;
+    mockFetch.mockResolvedValue({ json: vi.fn().mockResolvedValue({ price: 5 }) });
+    render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
+
+    expect(screen.getByRole('button', { name: 'Reactivate subscription' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(mockFetch).not.toHaveBeenCalledWith('/billing/prorate', expect.anything());
   });
 });

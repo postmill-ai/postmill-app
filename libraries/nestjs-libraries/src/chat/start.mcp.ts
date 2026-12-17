@@ -7,16 +7,25 @@ import { MCPServer } from '@mastra/mcp';
 import { randomUUID, createHash } from 'crypto';
 import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { ApiKeysService } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-keys.service';
+import { resolveApiKeyRole } from '@postmill-ai/nestjs-libraries/database/prisma/api-keys/api-key.membership';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { resolveClientIp } from '@postmill-ai/nestjs-libraries/utils/client-ip';
 import { runWithContext } from './async.storage';
 import { createOAuthMiddleware } from './oauth-middleware';
 import {
+  buildMediaMcpServerConfig,
+  findFreeMediaMcpPort,
+  proxyMediaMcpRequest,
+} from './media-mcp';
+import {
+  MEDIA_MCP_AUDIT_CONFIG,
   MEDIA_MCP_RATE_LIMIT,
   MEDIA_MCP_RBAC_CONFIG,
+  MEDIA_MCP_REQUIRED_PERMISSION,
   authorizeMediaMcpRequest,
 } from './media-mcp-security';
 import type { AuthStrategy, AuthResult, AuthContext } from '@reaatech/a2a-reference-auth';
@@ -40,6 +49,34 @@ declare module 'express' {
 
 const logger = new Logger('startMcp');
 
+// The pinned media server owns a loopback listener; keep a handle so it can be
+// stopped explicitly (tests, graceful shutdown) instead of outliving the app.
+let mediaMcpRuntime: {
+  stop: () => Promise<void>;
+  forceClose?: () => void;
+} | null = null;
+
+export async function stopMediaMcpServer(timeoutMs = 5_000): Promise<void> {
+  const runtime = mediaMcpRuntime;
+  mediaMcpRuntime = null;
+  if (!runtime) return;
+  // The pinned stop() waits for open HTTP connections; a client that has not
+  // closed its Streamable HTTP keep-alive would block shutdown. Drop them first
+  // and never let cleanup hang the process.
+  try {
+    runtime.forceClose?.();
+  } catch {
+    // ignore — stop() still runs
+  }
+  await Promise.race([
+    runtime.stop().catch(() => undefined),
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      timer.unref?.();
+    }),
+  ]);
+}
+
 const fixAcceptHeader = (req: Request) => {
   const value = 'application/json, text/event-stream';
   req.headers.accept = value;
@@ -62,7 +99,9 @@ function noteRedisFallback(err: unknown) {
   );
 }
 
-async function checkMcpAccess(
+// Exported for the subscription-liveness unit tests (same precedent as
+// mcpRateLimitKey below); not part of the HTTP surface.
+export async function checkMcpAccess(
   subscriptionService: SubscriptionService,
   organizationId: string
 ): Promise<{ allowed: boolean; reason?: string }> {
@@ -71,11 +110,15 @@ async function checkMcpAccess(
   }
   const subscription =
     await subscriptionService.getSubscriptionByOrganizationId(organizationId);
+  // A soft-deleted, grace-lapsed or past-cancelAt row is no longer an
+  // entitlement (KAN-1353): downgrade it to STARTER exactly like the dashboard
+  // gates and PublicAuthMiddleware instead of reading its raw paid tier.
+  const effective = isSubscriptionLive(subscription) ? subscription : null;
   // Reached only when Stripe IS configured (self-host returned above), so a
   // subscription-less hosted org must fail closed to STARTER (mcp:false) — mirrors
   // permissions.service.ts and users.controller.ts. Do NOT fall back to SELF_HOST_PLAN
   // here or every subscription-less hosted org would get free AGENCY-tier MCP access.
-  const tier = subscription?.subscriptionTier || 'STARTER';
+  const tier = effective?.subscriptionTier || 'STARTER';
   const plan = pricing[tier];
   if (!plan) {
     return { allowed: false, reason: 'Unknown subscription tier' };
@@ -442,12 +485,13 @@ export const startMcp = async (app: INestApplication) => {
     const hash = createHash('sha256').update(token).digest('hex');
     const apiKey = await apiKeysService.findActiveByHash(hash);
     if (!apiKey) return null;
+    // Fail closed when the granting user's membership in the key's org is
+    // removed or disabled — no synthetic role fallback.
+    const role = resolveApiKeyRole(apiKey);
+    if (!role) return null;
     const userOrg = apiKey.user.organizations?.find(
       (o) => o.organizationId === apiKey.organizationId,
     );
-    const role =
-      userOrg?.roleRef?.key ??
-      (apiKey.user.isSuperAdmin ? 'owner' : 'member');
     const scopes = orgApiKeyMcpScopes(userOrg?.roleRef, apiKey.user.isSuperAdmin);
     return {
       auth: apiKey.organization,
@@ -784,12 +828,11 @@ export const startMcp = async (app: INestApplication) => {
       res.status(401).json({ error: 'unauthorized', error_description: 'Invalid API Key' });
       return;
     }
-    const userOrg = apiKey.user.organizations?.find(
-      (o) => o.organizationId === apiKey.organizationId,
-    );
-    const role =
-      userOrg?.roleRef?.key ??
-      (apiKey.user.isSuperAdmin ? 'owner' : 'member');
+    const role = resolveApiKeyRole(apiKey);
+    if (!role) {
+      res.status(401).json({ error: 'unauthorized', error_description: 'Invalid API Key' });
+      return;
+    }
     req.auth = { org: apiKey.organization, userId: apiKey.user.id, role, callerId: apiKey.id };
 
     // NOTE: The raw API key from the URL param is passed as `Bearer ${id}` to
@@ -882,12 +925,11 @@ export const startMcp = async (app: INestApplication) => {
       res.status(401).json({ error: 'unauthorized', error_description: 'Invalid API Key' });
       return;
     }
-    const sseUserOrg = apiKey.user.organizations?.find(
-      (o) => o.organizationId === apiKey.organizationId,
-    );
-    const sseRole =
-      sseUserOrg?.roleRef?.key ??
-      (apiKey.user.isSuperAdmin ? 'owner' : 'member');
+    const sseRole = resolveApiKeyRole(apiKey);
+    if (!sseRole) {
+      res.status(401).json({ error: 'unauthorized', error_description: 'Invalid API Key' });
+      return;
+    }
     req.auth = { org: apiKey.organization, userId: apiKey.user.id, role: sseRole, callerId: apiKey.id };
 
     const authResult = await scopeStrategy.authenticate({
@@ -949,8 +991,7 @@ export const startMcp = async (app: INestApplication) => {
     try {
       const {
         MCPServer: MediaMCPServer,
-        ProviderRegistry: MediaProviderRegistry,
-        loadConfig,
+        validateConfig: validateMediaServerConfig,
       } = await import('@reaatech/media-pipeline-mcp-server' as any).catch(() => null as any);
       const {
         createRBACMiddleware,
@@ -958,168 +999,171 @@ export const startMcp = async (app: INestApplication) => {
         createAuditLogger,
       } = await import('@reaatech/media-pipeline-mcp-security' as any).catch(() => null as any);
 
-      if (MediaMCPServer && MediaProviderRegistry) {
-        const mediaRegistry = new MediaProviderRegistry();
-        const mediaServerConfig = loadConfig?.({
-          port: 0,
-          host: '0.0.0.0',
-          features: {
-            idempotency: true,
-            budgetCaps: true,
-            multiTenant: true,
-            provenance: false,
-            streaming: true,
-            safetyGate: true,
-            routing: false,
-            variants: false,
-            batch: false,
-            subtitles: false,
-            contentCache: false,
-            resumablePipelines: false,
-            dryRun: false,
-            webhooks: false,
-            runContext: false,
-            mcpResources: false,
-            sttStream: false,
-          },
-          multiTenant: {
-            enabled: true,
-            resolver: 'header',
-            defaultBudgetCaps: { dailyUsd: 10, monthlyUsd: 100 },
-            allowAdminOverride: true,
-          },
-          budget: {
-            dailyUsd: 10,
-            monthlyUsd: 100,
-          },
-        }) || {};
-
+      // The pinned @reaatech/media-pipeline-mcp-server (0.3.x) has no
+      // startHTTP(req, res); it owns an HTTP listener via start()/stop().
+      // Detect the supported API on the prototype before validateConfig()/the
+      // constructor run (the constructor allocates storage and starts a
+      // cleanup timer), then start it on a loopback-only ephemeral port and
+      // reverse-proxy /media-mcp to it below.
+      if (
+        !MediaMCPServer ||
+        typeof MediaMCPServer.prototype?.start !== 'function' ||
+        typeof validateMediaServerConfig !== 'function'
+      ) {
+        logger.warn(
+          '[startMcp] Pinned media MCP server does not expose start()/validateConfig() — /media-mcp not mounted',
+        );
+      } else if (createRBACMiddleware && createRateLimiter && createAuditLogger) {
+        const mediaPort = await findFreeMediaMcpPort();
+        const mediaServerConfig = buildMediaMcpServerConfig({
+          port: mediaPort,
+          validateConfig: validateMediaServerConfig,
+        });
         const mediaServer = new MediaMCPServer(mediaServerConfig);
-
-        // Wire up security middleware
-        if (createRBACMiddleware && createRateLimiter && createAuditLogger) {
-          // Postmill authenticates the opaque API key / OAuth token above; the
-          // pinned RBAC middleware is used for authorization only (it cannot
-          // verify an opaque token as a JWT). Options match the pinned
-          // @reaatech/media-pipeline-mcp-security@0.3.x contract — see
-          // media-mcp-security.ts (KAN-1165).
-          const rbac = createRBACMiddleware(MEDIA_MCP_RBAC_CONFIG);
-          const rateLimiter = createRateLimiter(MEDIA_MCP_RATE_LIMIT);
-          const auditLogger = createAuditLogger({
-            exporters: [{ type: 'file', config: { path: process.env.MEDIA_MCP_AUDIT_LOG_PATH || '/tmp/media-mcp-audit.log' } }],
-          });
-
-          app.use('/media-mcp', async (req: Request, res: Response) => {
-            setCorsHeaders(res, req);
-            if (req.method === 'OPTIONS') {
-              res.sendStatus(200);
-              return;
-            }
-
-            // The master switch applies to every mounted entrypoint, including
-            // this one: disabling MCP stops /media-mcp even if mediaEnabled is
-            // still true.
-            const currentMediaSettings = await getMcpSettings();
-            if (currentMediaSettings?.enabled === false) {
-              res.status(403).json({
-                error: 'mcp_disabled',
-                error_description: 'MCP server is disabled',
-              });
-              return;
-            }
-
-            // mediaEnabled is live: a governance save disables or re-enables
-            // this surface without waiting for a restart (once it was mounted).
-            if (currentMediaSettings?.mediaEnabled !== true) {
-              res.status(403).json({
-                error: 'media_mcp_disabled',
-                error_description: 'Media MCP server is disabled',
-              });
-              return;
-            }
-
-            // Auth check via API key (same as /mcp/:id)
-            const authHeader = req.headers.authorization;
-            if (authHeader) {
-              const token = stripBearerScheme(authHeader);
-
-              // Apply the same scope ceiling and floor as every other MCP
-              // entrypoint. Media pipelines spend money, so require the write
-              // scope too: a read-only OAuth consent or a token whose scopes
-              // the super-admin ceiling stripped must not reach the RBAC gate.
-              const authResult = await scopeStrategy.authenticate({
-                headers: { authorization: `Bearer ${token}` },
-              });
-              if (!authResult.authenticated) {
-                res.status(403).json({
-                  error: 'insufficient_scope',
-                  error_description: authResult.reason,
-                });
-                return;
-              }
-              if (!requireScopes(authResult, ['mcp:read', 'mcp:posts:write'])) {
-                res.status(403).json({
-                  error: 'insufficient_scope',
-                  error_description: 'Requires mcp:read, mcp:posts:write',
-                });
-                return;
-              }
-
-              const resolved = await resolveAuth(token);
-              if (!resolved) {
-                res.status(401).json({ error: 'unauthorized', error_description: 'Invalid token' });
-                return;
-              }
-              (req as any).auth = resolved;
-
-              const authorization = authorizeMediaMcpRequest(rbac, {
-                userId: resolved.userId ?? resolved.org.id,
-                organizationId: resolved.org.id,
-                role: resolved.role,
-              });
-              if (!authorization.authorized) {
-                res.status(403).json({ error: 'forbidden', error_description: 'Insufficient permissions' });
-                return;
-              }
-
-              const rateResult = rateLimiter.checkLimit(resolved.org.id, 'media-mcp');
-              if (!rateResult.allowed) {
-                res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
-                return;
-              }
-
-              const mcpAccess = await checkMcpAccess(subscriptionService, resolved.org.id);
-              if (!mcpAccess.allowed) {
-                res.status(402).json({
-                  statusCode: 402,
-                  error: 'PaymentRequired',
-                  message: mcpAccess.reason,
-                });
-                return;
-              }
-            } else {
-              res.status(401).json({ error: 'unauthorized', error_description: 'Missing Authorization header' });
-              return;
-            }
-
-            await mediaServer.startHTTP({
-              url: new URL('/media-mcp', backendUrl),
-              httpPath: '/media-mcp',
-              options: { sessionIdGenerator: () => randomUUID(), enableJsonResponse: true },
-              req: req as any,
-              res: res as any,
-            });
-          });
-
-          logger.log('[startMcp] Media MCP server mounted at /media-mcp');
-        } else {
-          logger.warn(
-            '[startMcp] Media MCP server packages installed but security middleware unavailable — /media-mcp not mounted',
-          );
+        try {
+          await mediaServer.start();
+        } catch (err) {
+          await Promise.resolve((mediaServer as any).stop?.()).catch(() => undefined);
+          throw err;
         }
+        mediaMcpRuntime = {
+          stop: async () => (mediaServer as any).stop(),
+          forceClose: () => (mediaServer as any).httpServer?.closeAllConnections?.(),
+        };
+
+        // Postmill authenticates the opaque API key / OAuth token above; the
+        // pinned RBAC middleware is used for authorization only (it cannot
+        // verify an opaque token as a JWT). Options match the pinned
+        // @reaatech/media-pipeline-mcp-security@0.3.x contract — see
+        // media-mcp-security.ts (KAN-1165).
+        const rbac = createRBACMiddleware(MEDIA_MCP_RBAC_CONFIG);
+        const rateLimiter = createRateLimiter(MEDIA_MCP_RATE_LIMIT);
+        const auditLogger = createAuditLogger(MEDIA_MCP_AUDIT_CONFIG);
+
+        app.use('/media-mcp', async (req: Request, res: Response) => {
+          setCorsHeaders(res, req);
+          if (req.method === 'OPTIONS') {
+            res.sendStatus(200);
+            return;
+          }
+
+          // The master switch applies to every mounted entrypoint, including
+          // this one: disabling MCP stops /media-mcp even if mediaEnabled is
+          // still true.
+          const currentMediaSettings = await getMcpSettings();
+          if (currentMediaSettings?.enabled === false) {
+            res.status(403).json({
+              error: 'mcp_disabled',
+              error_description: 'MCP server is disabled',
+            });
+            return;
+          }
+
+          // mediaEnabled is live: a governance save disables or re-enables
+          // this surface without waiting for a restart (once it was mounted).
+          if (currentMediaSettings?.mediaEnabled !== true) {
+            res.status(403).json({
+              error: 'media_mcp_disabled',
+              error_description: 'Media MCP server is disabled',
+            });
+            return;
+          }
+
+          const clientIp = resolveClientIp(req.headers['x-forwarded-for'], req.ip ?? 'unknown');
+          let mediaTenantId = '';
+
+          // Auth check via API key (same as /mcp/:id)
+          const authHeader = req.headers.authorization;
+          if (authHeader) {
+            const token = stripBearerScheme(authHeader);
+
+            // Apply the same scope ceiling and floor as every other MCP
+            // entrypoint. Media pipelines spend money, so require the write
+            // scope too: a read-only OAuth consent or a token whose scopes
+            // the super-admin ceiling stripped must not reach the RBAC gate.
+            const authResult = await scopeStrategy.authenticate({
+              headers: { authorization: `Bearer ${token}` },
+            });
+            if (!authResult.authenticated) {
+              // The strategy resolves the token itself. An unknown token has
+              // no principal; a resolved token lacking mcp:read carries one.
+              if (authResult.principal) {
+                auditLogger.logAuthorizationFailure(authResult.principal, 'media-mcp', 'mcp:read');
+              } else {
+                auditLogger.logAuthentication('unknown', 'unknown@postmill.local', false, clientIp);
+              }
+              res.status(403).json({
+                error: 'insufficient_scope',
+                error_description: authResult.reason,
+              });
+              return;
+            }
+            if (!requireScopes(authResult, ['mcp:read', 'mcp:posts:write'])) {
+              auditLogger.logAuthorizationFailure(authResult.principal!, 'media-mcp', 'mcp:posts:write');
+              res.status(403).json({
+                error: 'insufficient_scope',
+                error_description: 'Requires mcp:read, mcp:posts:write',
+              });
+              return;
+            }
+
+            const resolved = await resolveAuth(token);
+            if (!resolved) {
+              auditLogger.logAuthentication('unknown', 'unknown@postmill.local', false, clientIp);
+              res.status(401).json({ error: 'unauthorized', error_description: 'Invalid token' });
+              return;
+            }
+            (req as any).auth = resolved;
+
+            const principalId = resolved.userId ?? resolved.org.id;
+            const authorization = authorizeMediaMcpRequest(rbac, {
+              userId: principalId,
+              organizationId: resolved.org.id,
+              role: resolved.role,
+            });
+            if (!authorization.authorized) {
+              auditLogger.logAuthorizationFailure(principalId, 'media-mcp', MEDIA_MCP_REQUIRED_PERMISSION);
+              res.status(403).json({ error: 'forbidden', error_description: 'Insufficient permissions' });
+              return;
+            }
+            auditLogger.logAuthentication(principalId, `${principalId}@postmill.local`, true, clientIp);
+
+            const rateResult = rateLimiter.checkLimit(resolved.org.id, 'media-mcp');
+            if (!rateResult.allowed) {
+              auditLogger.logRateLimitExceeded(resolved.org.id, 'media-mcp');
+              res.status(429).json({ error: 'too_many_requests', error_description: 'Rate limit exceeded' });
+              return;
+            }
+
+            const mcpAccess = await checkMcpAccess(subscriptionService, resolved.org.id);
+            if (!mcpAccess.allowed) {
+              res.status(402).json({
+                statusCode: 402,
+                error: 'PaymentRequired',
+                message: mcpAccess.reason,
+              });
+              return;
+            }
+            mediaTenantId = resolved.org.id;
+          } else {
+            auditLogger.logAuthentication('unknown', 'unknown@postmill.local', false, clientIp);
+            res.status(401).json({ error: 'unauthorized', error_description: 'Missing Authorization header' });
+            return;
+          }
+
+          await proxyMediaMcpRequest({
+            port: mediaPort,
+            req,
+            res,
+            tenantId: mediaTenantId,
+            clientIp,
+          });
+        });
+
+        logger.log(`[startMcp] Media MCP server mounted at /media-mcp (loopback 127.0.0.1:${mediaPort})`);
       } else {
         logger.warn(
-          '[startMcp] @reaatech/media-pipeline-mcp-server not available — /media-mcp not mounted',
+          '[startMcp] Media MCP server packages installed but security middleware unavailable — /media-mcp not mounted',
         );
       }
     } catch (err) {

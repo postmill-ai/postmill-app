@@ -20,8 +20,11 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 
 ## `notify()` API
 
-`notify(options: NotifyOptions): Promise<void>` — `notification.service.ts:105`.
-`NotifyOptions` (:19-31):
+`notify(options: NotifyOptions): Promise<NotifyResult>` — `notification.service.ts:105`.
+`NotifyResult` is `{ inApp: boolean }`: it is `true` only when at least one targeted
+recipient passed the in-app gate and the shared row was actually stored. `notify` still
+resolves without a row (and `inApp: false`) when every recipient has the channel off, so
+a caller that promises a persistent receipt must check it. `NotifyOptions` (:19-31):
 
 | Field | Type | Required | Effect |
 |---|---|---|---|
@@ -33,10 +36,15 @@ LLM-facing ruleset for user-facing notifications in the Postmill monorepo. Cross
 | `metadata` | `Record<string, any>` | no | Stored on the in-app row; stringified into push `data`. |
 | `channels` | `Partial<ChannelToggles> & { comms?: boolean }` | no | Caller cap per channel; merged over `{ email: true, push: true, inApp: true, comms: true }`. |
 | `digest` | `boolean` | no | `true` ⇒ email obeys per-user `digestFrequency` (see Digest). Default `false`. |
-| `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`). Default `false`. |
+| `override` | `boolean` | no | `true` ⇒ skip all preference gates (used by `broadcast`, the transactional cancellation email, and the confirmed-action comms receipt). Default `false`. |
 | `targetUserIds` | `string[]` | no | Restrict fan-out to these members. |
 | `inAppTargetUserId` | `string` | no | Address the shared in-app row to one member (list, unread count, read/delete). Use for personal activity; email/push still follow `targetUserIds`. |
 | `html` | `string` | no | Trusted, already-escaped HTML body for the email (immediate or digest-queue). When omitted, `message` is escaped and used. |
+
+Reads/counts/feeds in `NotificationsRepository` filter to
+`targetUserId IS NULL OR targetUserId = caller`; the org-wide feed
+(`getNotificationsPaginatedForOrg`) and public API only see untargeted rows, and
+mark-read/delete apply the same visibility clause.
 
 Fan-out mechanics (`notify`, :105-194):
 1. `OrganizationRepository.getTeam(orgId)`; members with `disabled` membership or
@@ -48,8 +56,10 @@ Fan-out mechanics (`notify`, :105-194):
    circuits to enabled; an unknown/legacy category gates on the master only.
 4. In-app: ONE shared `Notification` row created only if ≥1 in-app recipient,
    with one `NotificationRead` delivery row per recipient (:160-171; see
-   "Recipient-scoped in-app state"). Email: immediate or digest-routed. Push:
-   per-user FCM send.
+   "Recipient-scoped in-app state"). When `inAppTargetUserId` survived the
+   fan-out filters, `Notifications.targetUserId` is also stored so the row is
+   addressed only to that member; it is never stored for a filtered-out target.
+   Email: immediate or digest-routed. Push: per-user FCM send.
 5. **Comms (4th bucket)**: when `channels.comms`, the active-member ids are handed to
    `CommsDeliveryService.sendToUsers` (`libraries/nestjs-libraries/src/comms/`), which DMs
    linked chat apps (Slack/Telegram/Discord/Matrix/LINE). Gating is **only** each
@@ -57,6 +67,9 @@ Fan-out mechanics (`notify`, :105-194):
    `NotificationPreference` masters/categories deliberately play NO part; `override` bypasses
    the checkboxes (broadcasts). Delivery failures are logged redacted and swallowed — a dead
    bot never fails `notify()`. See `agents/providers/comms.md`.
+6. `notify` returns `{ inApp }` — whether step 4 actually stored the in-app row. Callers that
+   must guarantee a persistent notice (the confirmed-action comms receipt) check it instead of
+   assuming success because the call resolved.
 
 ### Recipient-scoped in-app state
 
@@ -74,27 +87,58 @@ is the authorization boundary.
 Convenience senders already on the service — use them when they fit instead of raw
 `notify`: `notifyPostPublishFailure`, `notifyPostPublishOutcomeUnknown` (neutral review
 notice for an unknown publish outcome; sends no `post.failed` webhook), `notifyPostPublished`
-(digest), `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
+(digest), `notifyPostRescheduleFailure`, `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyGeneratedImageSaved`, `notifyAnalyticsAnomaly` (digest),
+`notifyMediaSaved`, `notifyGeneratedImageSaved`, `notifyMediaSaveFailed`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
+`notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
-`_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`. Also `broadcast(orgId,
+`_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`,
+`notifyUploadComplete` (personal, `inAppTargetUserId` + `media` category, in-app only,
+links to the destination folder). Also `broadcast(orgId,
 BroadcastNotificationDto)` (:201-240): `announcements` category, `override: true`,
 optional `targetUserIds`/`targetRoles` filters.
 
+`notifyMediaSaved({ orgId, userId, files, total? })` is the client-report companion to a
+partially failed `/files/save-media` batch: it records the rows that did persist as one
+in-app `media` notice for the uploader and links to `/files`. Email, push, and comms are
+off because this is a library-state receipt, not a campaign; file names are HTML-escaped
+before interpolation. The in-app row is addressed to the uploader with
+`inAppTargetUserId`, so `Notifications.targetUserId` scopes it to that user. It is called
+through `POST /notifications/media-saved`, which is rate-limited and reports only to the
+caller's own user id.
+
 `notifyGeneratedImageSaved(orgId, userId, file)` covers synchronous generation routes whose
-caller may have left before the response: it addresses the in-app row to the requesting user
-(`inAppTargetUserId`), uses `media`, is in-app only, and links to `/files?fileId=<id>` (the Files
-page opens that file's preview). Callers treat it as best-effort — the saved file is already the
-durable result.
+caller may have left before the response: it addresses its in-app row to the requesting user
+(`inAppTargetUserId`), uses `media`, is in-app only, and links to `/files?fileId=<id>` (the
+Files page resolves that file and opens its preview, even when the file is not on the current
+grid page). Callers treat it as best-effort — the saved file is already the durable result.
+
+`notifyMediaSaveFallback({ orgId, userId, names, folderId })` is the durable receipt for a paid
+export that could not be copied into the selected folder and was filed at its owning storage root
+instead. It targets only the uploading user, uses the `media` category, links to `/files`, and caps
+delivery to in-app (`email`/`push`/`comms` off) so the transient uploader warning is backed by a
+record that survives a reload or a later toast. A bulk save writes row-by-row, so a failed sibling
+does not roll back the rows that committed; the sender still runs for those saved rows (and only
+those) before the batch's error is returned.
 
 `notifyMediaProviderQuota(orgId, provider)` targets only active organization owners, uses the
 `media` category, links to `/settings/content/ai-media`, and respects normal delivery preferences
-(no `override`). `notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
+(no `override`). It sends each owner a separate in-app row addressed with `inAppTargetUserId`, so
+the quota alert never appears for non-owners and owners have independent read state.
+`notifyDesignerExportCompleted(orgId, userId, count)` addresses its in-app row to
 the user who closed the export dialog (`inAppTargetUserId`), uses `media`, links to `/files`, and
 caps delivery to in-app only; its self-scoped `POST /notifications/designer-export-complete` route
-backs the Designer's late-completion notice. A targeted row is returned by the list/unread queries
-only for its addressee; org-wide rows (`targetUserId = NULL`) stay visible to every member. The
+backs the Designer's late-completion notice. The composer's late saved-media notice (`POST /files/saved-notice` → `FileService.notifySavedMedia`) uses the same uploader-addressed, in-app-only `inAppTargetUserId` pattern for File rows that finish saving after the editor is gone. `notifyUploadComplete(orgId, userId, folderName,
+link, fileCount)` addresses its in-app row to the uploader (`inAppTargetUserId`), uses the
+`media` category, links to the destination folder (or `/files` for All Files), and caps delivery
+to in-app only; its self-scoped `POST /notifications/upload-complete` route folds duplicate
+destinations, resolves folder names through the org-scoped files service, and is gated on
+`media/create`. A targeted row is returned by the list/unread queries
+only for its addressee; org-wide rows (`targetUserId = NULL`) stay visible to every member.
+The async `.pdesign` export job (`DesignExportService`) likewise sends the initiating member a
+best-effort personal in-app-only `media` notice (`email: false`, `push: false`, `comms: false`,
+linked to `/files` on completion) and on terminal failure/payload expiry/sweep timeout;
+notification failures never change the job outcome. The
 media-job lifecycle claims a Redis `SET NX EX` marker per org + provider for 24 hours before
 calling it, including when the ordinary failure notification is suppressed with `notify: false`.
 Redis and notification errors are best-effort and must not change job completion or failure
@@ -102,18 +146,117 @@ behavior.
 
 Media-job lifecycle success notices are in-app only (`email: false`, `push: false`). A multi-artifact
 generation keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
-`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
-`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
-`completeJob` returned true; a fan-out that stores nothing sends no notice.
+`landExtraArtifacts` sends **one** aggregate `media` in-app notice (`AI <operation> batch ready`,
+with `link: '/files'` and metadata `{ extraCount, batchPrimaryJobId, mediaJobId, operation }`) naming
+how many extra files were stored, so the paid extras are not discoverable only by browsing Files. It
+counts only siblings whose `completeJob` returned true; a fan-out that stores nothing sends no
+notice. The notice is sent once per primary job — the completion claim short-circuits re-runs. The
+post generator's `AgentGraphService.uploadPictures` likewise sends one aggregate in-app `media`
+notice addressed to the requesting user (`targetUserIds` and `inAppTargetUserId`), linking to
+`/files?highlight=<first saved file id>`, after it saves one or more generated pictures
+(best-effort; a failed notice never fails the generation).
+
+The agent chat/MCP `runGenerator` tool calls `notifyGeneratedPicturesSaved` after saving one or more
+paid generated pictures to Files, sending one aggregate in-app `media` notice addressed to the
+requesting member (`inAppTargetUserId` + `targetUserIds`, metadata `{ fileIds, operation: 'generator' }`)
+linking to `/files?highlight=<first saved file id>`. It also returns `filesUrl` in its tool result so
+the chat card can show a direct "View in library" link and MCP callers get the same link. Delivery is
+best-effort: a notice failure is logged and never fails the tool or discards the saved picture ids.
 
 Dropped multi-artifact batches take the plain `notify` path: `MediaJobLifecycleService.landExtraArtifacts`
-aggregates every terminally failed sibling into one in-app-only `media` notification (title/count,
-first failure reason, `/media/queue?job=<primary>` link, `attemptedArtifacts`/`savedArtifacts`/
-`droppedArtifacts` metadata) so a paid batch never silently loses images. `savedArtifacts` counts
-only completions that returned true; a failed completion whose row cannot be re-read is reported as
-dropped with a generic reason rather than counted as saved. Successful siblings are covered by the
-aggregate batch-ready notice above and send no individual notice; still-retryable siblings do not
+aggregates every terminally failed sibling — and every artifact beyond the `MAX_EXTRA_ARTIFACTS`
+fan-out cap, which is reported with a capped-batch reason instead of silently skipped — into one
+in-app-only `media` notification (title/count, the first storage reason plus a bounded capped-batch
+sentence when both kinds of loss occur, `/media/queue?job=<primary>` link,
+`attemptedArtifacts`/`savedArtifacts`/`droppedArtifacts` metadata). `attemptedArtifacts` covers the
+primary plus the whole provider-returned batch, so a capped batch states how many paid artifacts were
+not stored even when every attempted sibling saved or when storage failures also occurred.
+`savedArtifacts` counts only completions that returned true; a failed completion whose row cannot be
+re-read is retried as an unknown state while a durable plan remains (bounded by
+`MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS`) and, once exhausted or on a non-durable fan-out, reported as
+dropped with a generic reason rather than counted as saved. Successful in-cap siblings and still-retryable siblings do not
 notify.
+
+The fan-out is crash-safe. The batch plan (`urls` + metadata + the full provider-returned count) is
+persisted on the primary `AIMediaJob` in the same write that marks it `completed`
+(`extraArtifactsJson` / `extraBatchPending`), before the first sibling is created. A process death
+before or during the fan-out therefore leaves an outstanding plan that
+`resumePendingExtraArtifactBatches` finishes on the media-jobs sweep: already-landed extras are
+counted (never re-downloaded), the remaining paid extras are landed, and the batch notices are sent
+only after every attemptable sibling is terminal. The plan is cleared only after every notice
+succeeds, so a failed notification is retried instead of lost; the CAS that elects the notifier
+prevents a live fan-out racing the sweep from sending duplicate notices. A sibling that is still in
+flight (or awaiting the stale-`landing` reclaim) keeps the plan outstanding and is never reported as
+lost. The stale-`landing` reclaim resets a sibling still referenced by an outstanding plan back to
+`pending` (no failure, spend reversal, or per-sibling notice) so the batch resume re-downloads it
+from the plan URL — or, if the crashed completion had already stored its File, completes the
+sibling from that File without re-downloading, duplicating it, or sending a per-sibling notice.
+A thrown sibling read/create/claim is an unknown state, not a confirmed loss:
+the plan stays outstanding and the next sweep retries that sibling. Retries are bounded
+(`MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS` resume passes), after which the unknown state is reported in the
+batch notice and the plan is released, so a permanently failing batch cannot occupy the sweep
+forever. The durable plan governs resumability, not whether the live fan-out notifies: a direct
+caller whose best-effort plan write fails still sends the batch notice for the extras it landed
+(there is no persisted state to claim or clear, and the sweep cannot discover that batch), and
+reports any sibling it could not confirm as not saved in the same pass.
+
+`notifyMagicGrabBackgroundNotSaved(orgId, userId, reason)` is the durable record for a Magic Grab
+run whose background was reconstructed and billed by the inpainting provider but could not be
+filed: `storage-quota` (hosted cap reached; links to `/billing`) or `save-failed` (links to
+`/files`). It uses the `media` category, is in-app only, and is addressed to the requesting user via
+`targetUserIds` + `inAppTargetUserId` (so the shared row is only visible to that member), with
+`metadata.requestedBy`. `AiMediaService.magicGrab` calls it when assembling or
+filing the reconstructed background fails after the paid provider call — a failure before the
+paid call must not claim a loss. The caller treats it as best-effort: the original error is
+rethrown regardless, so the notice never masks it.
+
+`notifyGeneratedImageNotSaved(orgId, userId, reason)` records an in-app-only notice addressed to the
+requester (`media` category, no email/push/comms) for a synchronous generation that was billed but
+could not be filed: `storage-quota` (hosted cap reached; links to `/billing`) or `download-failed` /
+`save-failed` (links to `/files`). The controller's notice call is best-effort; it must never mask the
+original generation/save error.
+
+Media-job ready/failure notices (`MediaJobLifecycleService._notify`) target only the initiating
+member via `targetUserIds: [job.userId]` — never the whole organization, since failure text names
+the operation, provider and provider error. Every authenticated entry point that can start an async
+media job must record the request user on the job (`createPendingJob({ userId })`), including the
+public API (`POST /public/v1/generate-video`): the middleware stamps the API-key/OAuth caller on
+the request and the route threads it through. Jobs with no initiating user (template previews,
+template-store submissions, system renders) skip the notice rather than falling back to an
+org-wide fan-out.
+
+`notifyMediaSaveFailed(orgId, userId, files, total?, status?)` records the uploader's
+client-observed `/files/save-media` refusals as one durable in-app `media` notification
+for that user (link `/files`; email/push/comms off). The uploader calls it after a
+non-2xx, a body without a persisted File row, or a dropped connection — failures the
+server never sees, such as the billing guard's 402. The short toast is immediate
+feedback only; this row is what survives a reload or a later toast.
+
+`notifyMediaSaveFailed({ orgId, userId?, fileName, path, status?, detail?, removed? })` is the
+durable record for a refused `POST /files/save-media`. The assembly was already produced (and paid
+for) but no `File` row was written, so `FilesController` persists one in-app `media` row naming the
+file, the refusal reason, and where the object remains (or that cleanup removed it when
+`discardUntrackedStorageObject` succeeded) (link `/files`; email, push, and comms off;
+`targetUserIds` and `inAppTargetUserId` limited to the uploader). It runs in the controller's catch
+block after the best-effort cleanup, and a notification failure is logged rather than allowed to
+mask the original save error. The uploader additionally refuses to hand a non-2xx/error-envelope
+response to its host.
+
+Media-job lifecycle notices (ready/failure and the `AI <operation> batch ready` aggregate) are
+in-app only (`email: false`, `push: false`) and addressed to the initiating member via both
+`targetUserIds: [job.userId]` and `inAppTargetUserId: job.userId`. Jobs without an initiating user
+skip the notice rather than falling back to an org-wide row. The synchronous `Voiceover ready`
+(`textToSpeechAndSave`) and `Transcript ready` (`storeTranscript`) notices use the same targeting
+for the requesting user and likewise skip when no requester is known. A multi-artifact generation
+keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
+`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
+`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
+`completeJob` returned true; a fan-out that stores nothing sends no notice. Every authenticated
+media/render route (`MediaController` generate/edit/video routes, `DesignController.renderVideo`,
+Deepgram transcript save) captures `@GetUserFromRequest()` and threads that requester id through
+the defaults/media/job services into `createPendingJob`; template-store video renders attribute
+their jobs to `submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated
+previews) intentionally have no requester and therefore stay silent.
 
 ## The 10 categories — three lockstep places
 
@@ -154,6 +297,25 @@ write would restore fields the earlier one changed. Any new writer to
 `NotificationPreference` must take the same lock (and merge only its own patch) or it can
 reintroduce the lost-update race.
 
+Digest routing is the other side of that decision: `_routeDigestEmails` reads
+`digestFrequency` and inserts `NotificationDigestQueue` rows under the same per-user lock
+(`NotificationPreferenceService.withUserLocks`, locks acquired in sorted order). The
+callback receives the transaction client, and both the frequency read and the queue insert
+run on it, so a routing pass holds one pooled connection rather than borrowing a second
+while it waits. A frequency change therefore cannot commit between the read and the
+enqueue.
+
+The change handler's queue reconciliation is split so the locked window stays DB-only. A
+`beforePersist` callback — after the committed frequency is read, before the upsert —
+performs the discards (`→ never`, and `instant`/`never` → batched) on the transaction
+client; it observes rows queued by a routing pass that held the lock first. The
+`daily`/`weekly` → `instant` flush runs as an `afterCommit` callback, after the preference
+write commits and the advisory lock is released, because it calls the email provider. If
+that flush fails, the write rejects and `restoreDigestFrequency` puts the previous frequency
+back (when the row still holds the value this write persisted), leaving the queued rows for
+a retry. Instant routing sends also happen after the lock releases, so no provider I/O runs
+inside either critical section.
+
 ## Channel routing & digest
 
 - Channel selection is per user: master toggle AND category toggle (see fan-out step
@@ -167,22 +329,71 @@ reintroduce the lost-update race.
   undeliverable links must not keep an org-wide AI job alive on their own.
 - Digest (`digest: true`, email channel only) — `_routeDigestEmails` (:242-279):
   per-user `digestFrequency` (`'instant' | 'daily' | 'weekly' | 'never'`,
-  `NotificationPreferenceService.getDigestFrequencies`):
-  - `never` → skipped; `instant` → sent immediately via `sendEmail`;
+  `NotificationPreferenceService.getDigestFrequencies`), read and applied under the same
+  per-user advisory lock as preference saves:
+  - `never` → skipped; `instant` → sent immediately via `sendEmail` after the lock releases;
   - `daily`/`weekly` → `NotificationDigestService.enqueueMany` writes
-    `notificationDigestQueue` rows
-    (`libraries/nestjs-libraries/src/database/prisma/notifications/notification-digest.service.ts:35-51`).
+    `notificationDigestQueue` rows while the lock is held
+    (`libraries/nestjs-libraries/src/database/prisma/notifications/notification-digest.service.ts`).
 - Queue drain (Inngest, see `agents/jobs.md`):
   `apps/backend/src/inngest/functions/digest-email-daily.ts` (cron
   `TZ=America/New_York 0 9 * * *`) and `digest-email-weekly.ts` fetch targets
   (`DigestActivity.getPendingDigestTargets`), then fan out `digest/send-one` events
   with id `` `digest:{daily|weekly}:{userId}:{orgId}:{YYYY-MM-DD}` `` →
   `DigestActivity.sendOneDigest` claims the user/org's unclaimed rows as one durable
-  delivery (`NotificationDigestQueue.deliveryId`), enqueues `email/send` with the
-  stable event id `digest_delivery_{deliveryId}`, marks `deliveryEnqueuedAt`, then
-  deletes that batch. A retry reuses the claimed batch; once enqueueing succeeded it
-  only finishes cleanup, so a delete failure across a minute boundary cannot enqueue
-  the same digest again. Rows queued after the claim belong to the next delivery.
+  delivery (`NotificationDigestQueue.deliveryId`) and delivers synchronously through
+  `EmailService.sendEmailSync` with `digest_delivery_{deliveryId}` as the provider
+  idempotency key; it marks `deliveryEnqueuedAt` after the provider reports `sent`,
+  then deletes that batch. A provider error or a skipped send leaves the batch claimed
+  for the retry or the next sweep; a retry that only has to finish cleanup does not
+  send again. Rows queued after the claim belong to the next delivery. Digest mail
+  does not use the `email/send` path.
+  - **Instant leftovers are swept by the daily run.** If the process dies after a
+    daily/weekly → instant preference commit but before its post-commit flush, the
+    user is on `instant` with queued rows that no scheduled cadence owns. The daily
+    cron also fetches `getPendingDigestTargets('instant')` and fans out one
+    `[Postmill] Notifications digest` as a one-off, with id
+    `` `digest:instant:{userId}:{orgId}:{YYYY-MM-DD}` ``. Only the daily run does
+    this, so the weekly run cannot fan out the same leftovers. The preference query
+    is narrowed to instant users who actually have queued rows. Delivery uses the
+    same claim/delivery-id protocol as a scheduled digest, so a retry or the next
+    day's sweep does not send a completed batch again.
+  - **Drain-time eligibility is re-checked** (enqueue-time checks are not
+    authoritative): `getOrganizationIdsForUser` only returns queued organizations
+    where the user still has an enabled membership on an activated account, and
+    `sendOneDigest` re-reads current `NotificationPreference` **before claiming** the
+    batch. No email master ⇒ the organization's queue rows are discarded; a changed
+    digest frequency is left for the matching run (never sent on the wrong schedule).
+    A category whose email toggle is now off is omitted from the email, and its
+    withheld items are deleted together with the claimed batch. This prevents mail to
+    former members or to users who opted out after the item was queued.
+- **Frequency transitions reconcile the queue** (`NotificationService.updatePreferences`,
+  the preference POST route): switching daily/weekly → instant flushes pending rows as a
+  final digest email per organization through the same claim protocol and drain-time
+  gates as `sendOneDigest` (no email master discards the queue; disabled categories are
+  withheld and deleted with the batch). It sends synchronously through `sendEmailSync`
+  with the `digest_delivery_{deliveryId}` delivery key, so a batch an in-flight cron
+  delivery already claimed is reused and sent once, repeating until no rows are left;
+  a skipped send keeps the claimed batch and stops for that organization. Switching
+  any → never discards them; daily ↔ weekly keeps them for the newly selected cadence;
+  instant/never → daily/weekly deletes stale rows so old content cannot resurface.
+  Discards run inside the locked preference transaction; the daily/weekly → instant
+  flush runs after the frequency write commits, outside the lock and the transaction's
+  5 s timeout. If the flush fails, the write rejects and compensates by restoring the
+  previous frequency, so the old cadence and the queued rows remain for a retry. Together
+  with the routing lock this means an item emitted during a batched→instant switch is
+  either delivered instantly (the change committed first) or flushed with the queue
+  (routing committed first); it cannot be stranded in a frequency no cron drains, and if
+  the process dies between that commit and the flush, the next daily run sweeps the
+  leftovers as a one-off digest. `NotificationDigestQueue` deliberately stores no
+  frequency: rows are always interpreted under the user's current cadence, and a
+  batched→instant switch is the only transition that consumes them immediately.
+- Queue rows are membership-scoped. Removing a member
+  (`OrganizationRepository.deleteTeamMember`) and self-service leave
+  (`OrganizationRepository.leaveOrganization`) both delete the member's
+  `notificationDigestQueue` rows for that organization in the same transaction
+  as the membership, so re-inviting or re-joining cannot deliver items queued
+  before the removal or leave. Rows for the user's other organizations are kept.
 
 ## Email delivery path
 
@@ -207,7 +418,8 @@ step retries are deduplicated by providers that support idempotency (Resend).
 Enqueue is gated on the complete delivery path — a configured adapter plus
 `EMAIL_FROM_ADDRESS`/`EMAIL_FROM_NAME` and `USE_INNGEST=true` — so
 `EmailService.hasProvider()` is false (and `sendEmail()` returns `skipped`) when any
-piece is missing. `sendEmailSync` also no-ops if the sender env disappears before the
+piece is missing. When it is false, LOCAL signups are created activated and a pending LOCAL account is
+activated on its next successful password login. `sendEmailSync` also no-ops if the sender env disappears before the
 worker runs. Recipient addresses are never logged — only a truncated sha256
 (`_redactedId`).
 
@@ -223,6 +435,11 @@ escapes it only where it becomes the `<h1>` heading (KAN-1133) and uses it verba
 for the SMTP subject/header and log. In-app, push, and comms receive the raw
 title/message. Queued digest titles/messages are stored raw and escaped by
 `DigestActivity` when they become digest HTML.
+
+In-app rows store the raw `message`; `NotificationRow` renders it as plain text
+after decoding HTML entities, so no markup survives (KAN-1539). User-controlled
+names and post text must render literally, with no elements, links or remote
+images.
 
 ### Transactional cancellation email
 
@@ -297,7 +514,7 @@ rows merge over the new default automatically (`toData`).
 - [ ] Feature code calls `NotificationService.notify` (or a convenience sender) — never `EmailService` directly.
 - [ ] Category used is one of the 10 declared in `NOTIFICATION_CATEGORIES`.
 - [ ] `channels` cap set deliberately (e.g. push off for high-frequency categories).
-- [ ] `digest: true` only for digest-eligible, non-urgent items; `override` left `false` except broadcasts and the dedicated transactional cancellation sender.
+- [ ] `digest: true` only for digest-eligible, non-urgent items; `override` left `false` except broadcasts, the dedicated transactional cancellation sender, and the confirmed-action comms receipt.
 - [ ] User-controlled strings escaped before entering email HTML.
 - [ ] New category added in all three lockstep places (DTO, `DEFAULT_CATEGORY_TOGGLES`, frontend panel).
 - [ ] No quiet-hours/per-user-timezone behavior assumed — digests run on the fixed server cron.

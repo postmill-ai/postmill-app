@@ -101,6 +101,40 @@ describe('RagController Brand Kit contract', () => {
     expect(result).not.toHaveProperty('autoIndexSources');
   });
 
+  it('returns the configured RAG embedding model', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: { enabled: true, embeddingModel: 'text-embedding-3-large' },
+    });
+    ragService.getStatus.mockResolvedValueOnce({ enabled: true, organizationEnabled: true });
+
+    const result = await controller.getSettings(org, superAdmin);
+
+    expect(result).toMatchObject({ embeddingModel: 'text-embedding-3-large' });
+  });
+
+  it('exposes an empty embedding model when the override is unset', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: { enabled: true },
+    });
+    ragService.getStatus.mockResolvedValueOnce({ enabled: true, organizationEnabled: true });
+
+    const result = await controller.getSettings(org, superAdmin);
+
+    expect(result).toMatchObject({ embeddingModel: '' });
+  });
+
+  it('persists a trimmed embedding model override and clears it on empty', async () => {
+    await controller.saveSettings(superAdmin, { embeddingModel: '  text-embedding-3-small  ' });
+    expect(settingsService.upsertSystemSettings.mock.calls.at(-1)[0].ragSettings).toMatchObject({
+      embeddingModel: 'text-embedding-3-small',
+    });
+
+    await controller.saveSettings(superAdmin, { embeddingModel: '   ' });
+    expect(settingsService.upsertSystemSettings.mock.calls.at(-1)[0].ragSettings).not.toHaveProperty(
+      'embeddingModel',
+    );
+  });
+
   it('does not persist auto-index fields when saving settings', async () => {
     await controller.saveSettings(superAdmin, {
       enabled: true,
@@ -108,7 +142,7 @@ describe('RagController Brand Kit contract', () => {
       autoIndexSources: ['https://example.test/blog/*'],
     });
 
-    const saved = settingsService.upsertSystemSettings.mock.calls[0][0];
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
     expect(saved.ragSettings).not.toHaveProperty('autoIndex');
     expect(saved.ragSettings).not.toHaveProperty('autoIndexSources');
   });
@@ -327,5 +361,93 @@ describe('RagController Brand Kit contract', () => {
     const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
     expect(saved.secretSettings.pineconeApiKey).toBe('');
     expect(saved.ragSettings).not.toHaveProperty('pineconeApiKey');
+  });
+
+  it('tests with a legacy plaintext secret that runtime indexing still uses', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: {
+        enabled: true,
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantApiKey: 'legacy-key',
+        pgUrl: 'postgres://legacy',
+        pineconeApiKey: 'legacy-pine',
+      },
+    });
+
+    await controller.testConnection(superAdmin, { vectorStore: 'qdrant' });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: 'legacy-key',
+      pgUrl: 'postgres://legacy',
+      pineconeApiKey: 'legacy-pine',
+    });
+  });
+
+  it('prefers encrypted stored secrets over legacy plaintext ones', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: {
+        qdrantApiKey: 'encrypted-key',
+        pgUrl: 'postgres://encrypted',
+        pineconeApiKey: 'encrypted-pine',
+      },
+      ragSettings: {
+        enabled: true,
+        vectorStore: 'qdrant',
+        qdrantUrl: 'http://qdrant:6333',
+        qdrantApiKey: 'legacy-key',
+        pgUrl: 'postgres://legacy',
+        pineconeApiKey: 'legacy-pine',
+      },
+    });
+
+    await controller.testConnection(superAdmin, { vectorStore: 'qdrant' });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: 'encrypted-key',
+      pgUrl: 'postgres://encrypted',
+      pineconeApiKey: 'encrypted-pine',
+    });
+  });
+
+  it('uses a secret supplied for this test over either stored source', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      secretSettings: { qdrantApiKey: 'encrypted-key' },
+      ragSettings: { enabled: true, qdrantApiKey: 'legacy-key' },
+    });
+
+    await controller.testConnection(superAdmin, {
+      vectorStore: 'qdrant',
+      qdrantApiKey: 'candidate-key',
+    });
+
+    expect(ragService.testConnection.mock.calls.at(-1)[0]).toMatchObject({
+      qdrantApiKey: 'candidate-key',
+    });
+  });
+
+  it('preserves unrelated encrypted settings while migrating missing legacy secrets', async () => {
+    settingsManager.getSettings.mockResolvedValueOnce({
+      ragSettings: {
+        enabled: true,
+        qdrantApiKey: 'legacy-qdrant-key',
+        pgUrl: 'postgres://legacy@db.example.test/postmill',
+      },
+      secretSettings: {
+        qdrantApiKey: 'encrypted-qdrant-key',
+        otelHeaders: '{"x-api-key":"secret"}',
+      },
+    });
+
+    await controller.saveSettings(superAdmin, { enabled: true });
+
+    const saved = settingsService.upsertSystemSettings.mock.calls.at(-1)[0];
+    expect(saved.secretSettings).toEqual({
+      qdrantApiKey: 'encrypted-qdrant-key',
+      otelHeaders: '{"x-api-key":"secret"}',
+      pgUrl: 'postgres://legacy@db.example.test/postmill',
+    });
+    expect(saved.ragSettings).not.toHaveProperty('qdrantApiKey');
+    expect(saved.ragSettings).not.toHaveProperty('pgUrl');
   });
 });

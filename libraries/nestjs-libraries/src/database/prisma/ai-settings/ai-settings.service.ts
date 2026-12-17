@@ -242,6 +242,7 @@ export class AiSettingsService {
   // ── AISpendLog ──
 
   createSpendLog(data: {
+    id?: string;
     organizationId?: string;
     userId?: string;
     provider: string;
@@ -621,6 +622,27 @@ export class AiSettingsService {
     return this._repository.getMediaJobByIdempotencyKey(organizationId, idempotencyKey);
   }
 
+  createMediaJobWithinVideoExportLimit(data: {
+    organizationId: string;
+    userId?: string;
+    provider: string;
+    operation: string;
+    status?: string;
+    artifactUrl?: string;
+    provenance?: string;
+    costUsd?: number;
+    creditType?: string;
+    error?: string;
+    folderId?: string | null;
+    model?: string | null;
+    version?: string | null;
+    inputJson?: string | null;
+    designId?: string | null;
+    designTarget?: string | null;
+  }) {
+    return this._repository.createMediaJobWithinVideoExportLimit(data);
+  }
+
   updateMediaJob(
     organizationId: string,
     id: string,
@@ -634,7 +656,10 @@ export class AiSettingsService {
       model?: string | null;
       version?: string | null;
       inputJson?: string | null;
+      extraArtifactsJson?: string | null;
+      extraBatchPending?: boolean;
       creditType?: string | null;
+      updatedAt?: Date;
     },
   ) {
     return this._repository.updateMediaJob(organizationId, id, data);
@@ -647,7 +672,12 @@ export class AiSettingsService {
   async getMediaJobsWithCounts(
     organizationId: string,
     limit = 20,
-    opts: { status?: string; provider?: string; cursor?: string } = {}
+    opts: {
+      status?: string;
+      provider?: string;
+      cursor?: string;
+      designId?: string;
+    } = {}
   ) {
     const [jobs, counts] = await Promise.all([
       this._repository.getMediaJobs(organizationId, limit, opts),
@@ -672,8 +702,19 @@ export class AiSettingsService {
   }
 
   // §3.1: atomic status-transition claim — see AiSettingsRepository.claimMediaJobStatus.
-  claimMediaJobStatus(organizationId: string, id: string, from: string[], to: string) {
-    return this._repository.claimMediaJobStatus(organizationId, id, from, to);
+  claimMediaJobStatus(
+    organizationId: string,
+    id: string,
+    from: string[],
+    to: string,
+    patch?: {
+      artifactUrl?: string | null;
+      error?: string | null;
+      inputJson?: string | null;
+      folderId?: string | null;
+    },
+  ) {
+    return this._repository.claimMediaJobStatus(organizationId, id, from, to, patch);
   }
 
   getPendingMediaJobs(limit = 100) {
@@ -693,6 +734,30 @@ export class AiSettingsService {
   // Clear the credit-due flag once the credit is durably recorded (idempotent).
   clearMediaJobCreditDue(organizationId: string, id: string) {
     return this._repository.clearMediaJobCreditDue(organizationId, id);
+  }
+
+  // §6.2 crash-recovery: completed primary jobs whose extra-artifact fan-out never finished.
+  getPendingExtraArtifactBatches(limit = 20) {
+    return this._repository.getPendingExtraArtifactBatches(limit);
+  }
+
+  // §6.2 crash-recovery: CAS on the durable batch plan — exactly one caller advances it.
+  claimExtraArtifactBatchState(
+    organizationId: string,
+    id: string,
+    expectedJson: string,
+    nextJson: string,
+  ) {
+    return this._repository.claimExtraArtifactBatchState(
+      organizationId,
+      id,
+      expectedJson,
+      nextJson,
+    );
+  }
+
+  clearExtraArtifactBatch(organizationId: string, id: string) {
+    return this._repository.clearExtraArtifactBatch(organizationId, id);
   }
 
   // §3.1 crash-recovery: list rows stranded in the transient `landing` state the

@@ -108,6 +108,8 @@ describe('PostActivity.searchForMissingThreeHoursPosts recovery id (0.8)', () =>
     };
     const { activity } = build({
       _postService: {
+        flagAgedOutQueueAsError: vi.fn().mockResolvedValue(0),
+        flagAgedOutPublishingAsError: vi.fn().mockResolvedValue(0),
         recoverStalePublishing: vi.fn().mockResolvedValue({
           reset: 0,
           flagged: [],
@@ -137,8 +139,20 @@ describe('PostActivity.searchForMissingThreeHoursPosts recovery id (0.8)', () =>
 });
 
 describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 follow-up)', () => {
-  it('recovers stale PUBLISHING posts BEFORE querying for missing QUEUE posts', async () => {
+  it('flags aged-out rows, then recovers stale PUBLISHING posts, BEFORE querying for missing QUEUE posts', async () => {
     const order: string[] = [];
+    const flagAgedOutQueueAsError = vi
+      .fn()
+      .mockImplementation(async () => {
+        order.push('flag-queue');
+        return 1;
+      });
+    const flagAgedOutPublishingAsError = vi
+      .fn()
+      .mockImplementation(async () => {
+        order.push('flag-publishing');
+        return 1;
+      });
     const recoverStalePublishing = vi
       .fn()
       .mockImplementation(async () => {
@@ -153,6 +167,8 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
       });
     const { activity } = build({
       _postService: {
+        flagAgedOutQueueAsError,
+        flagAgedOutPublishingAsError,
         recoverStalePublishing,
         searchForMissingThreeHoursPosts,
       },
@@ -160,11 +176,14 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
 
     await activity.searchForMissingThreeHoursPosts();
 
-    // Recovery must run first so a post orphaned in PUBLISHING is back to QUEUE by
-    // the time the finder queries (finder matches QUEUE only), and is recovered this
-    // same sweep rather than sitting stuck for another hour.
+    // Aged-out rows become retryable ERROR first, then the remaining stale
+    // PUBLISHING rows are reset so the finder can recover them this same sweep
+    // (finder matches QUEUE only). A queued row older than the window is never
+    // dispatched by the finder that runs last.
+    expect(flagAgedOutQueueAsError).toHaveBeenCalledTimes(1);
+    expect(flagAgedOutPublishingAsError).toHaveBeenCalledTimes(1);
     expect(recoverStalePublishing).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(['recover', 'find']);
+    expect(order).toEqual(['flag-queue', 'flag-publishing', 'recover', 'find']);
   });
 
   it('cancels lingering runs and sends a neutral review notice for rows whose publish outcome is unknown (KAN-948)', async () => {
@@ -173,6 +192,8 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
     const dispatchEvent = vi.fn().mockResolvedValue(undefined);
     const { activity } = build({
       _postService: {
+        flagAgedOutQueueAsError: vi.fn().mockResolvedValue(0),
+        flagAgedOutPublishingAsError: vi.fn().mockResolvedValue(0),
         recoverStalePublishing: vi.fn().mockResolvedValue({
           reset: 0,
           flagged: [
@@ -359,6 +380,70 @@ describe('postSocial poll mapping + capability guard (2.2)', () => {
       )
     ).rejects.toThrow(/does not support polls/);
     expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it('prefers the occurrence publish time over the row publishDate (KAN-1472)', async () => {
+    const rowPublishDate = '2026-12-12T10:00:00.000Z';
+    const occurrencePublishDate = '2026-12-13T18:45:00.000Z';
+    const post = {
+      id: 'p1',
+      content: 'Hello',
+      campaignId: null,
+      image: '[]',
+      settings: '{}',
+      publishDate: new Date(rowPublishDate),
+    };
+    const postSpy = vi.fn().mockResolvedValue([{ postId: 'x1', id: 'p1' }]);
+    const commentSpy = vi.fn().mockResolvedValue([{ postId: 'x2', id: 'p1' }]);
+    const { activity } = build({
+      ...baseDeps(post),
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({
+          editor: 'normal',
+          post: postSpy,
+          comment: commentSpy,
+        }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+    const integration = {
+      id: 'int-1',
+      organizationId: 'org-1',
+      providerIdentifier: 'x',
+    } as any;
+
+    await activity.postSocial(
+      integration,
+      [post as any],
+      occurrencePublishDate
+    );
+    await activity.postComment(
+      'root-release-id',
+      undefined,
+      integration,
+      [post as any],
+      occurrencePublishDate
+    );
+    await activity.postFirstComment(
+      'root-release-id',
+      integration,
+      'first!',
+      {},
+      occurrencePublishDate
+    );
+    // Direct callers that supply no occurrence time still get the row's date.
+    await activity.postSocial(integration, [post as any]);
+
+    expect(postSpy.mock.calls[0][2][0].publishedAt).toBe(
+      occurrencePublishDate
+    );
+    expect(commentSpy.mock.calls[0][4][0].publishedAt).toBe(
+      occurrencePublishDate
+    );
+    expect(commentSpy.mock.calls[1][4][0].publishedAt).toBe(
+      occurrencePublishDate
+    );
+    expect(postSpy.mock.calls[1][2][0].publishedAt).toBe(rowPublishDate);
   });
 });
 
@@ -994,6 +1079,84 @@ describe('PostActivity.postThreadFinisher', () => {
   });
 });
 
+describe('PostActivity provider acceptance guard', () => {
+  const post = {
+    id: 'p1',
+    content: 'hello',
+    campaignId: null,
+    image: '[]',
+    settings: '{}',
+  };
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'kick',
+    internalId: '123',
+    token: 'TOKEN',
+  } as any;
+
+  const buildWithProvider = (method: 'post' | 'comment', response: any) =>
+    build({
+      _postService: {
+        updateTags: vi.fn().mockResolvedValue([post]),
+        updateMedia: vi.fn().mockResolvedValue([]),
+      },
+      _integrationManager: {
+        getSocialIntegration: vi.fn().mockResolvedValue({
+          editor: 'normal',
+          [method]: vi.fn().mockResolvedValue(response),
+        }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+    });
+
+  it('postSocial rejects a provider status error before it can be persisted', async () => {
+    const { activity } = buildWithProvider('post', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'error',
+        error: 'Kick rejected the chat message',
+      },
+    ]);
+
+    await expect(
+      activity.postSocial(integration, [post as any])
+    ).rejects.toThrow('Kick rejected the chat message');
+  });
+
+  it('postComment rejects a provider status failed response', async () => {
+    const { activity } = buildWithProvider('comment', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'failed',
+      },
+    ]);
+
+    await expect(
+      activity.postComment('root-id', undefined, integration, [post as any])
+    ).rejects.toThrow('Provider kick did not publish the post (status: failed)');
+  });
+
+  it('postFirstComment rejects a provider status error response', async () => {
+    const { activity } = buildWithProvider('comment', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'error',
+      },
+    ]);
+
+    await expect(
+      activity.postFirstComment('root-id', integration, 'first comment')
+    ).rejects.toThrow('Provider kick did not publish the post (status: error)');
+  });
+});
+
 describe('PostActivity._maybeAppendUtm query placement (KAN-1089)', () => {
   it('adds UTM before the fragment and preserves it', async () => {
     const findById = vi
@@ -1049,6 +1212,64 @@ describe('PostActivity._maybeAppendUtm query placement (KAN-1089)', () => {
     );
 
     expect(result).toBe(`Read ${url}`);
+  });
+});
+
+describe('PostActivity._maybeAppendUtm trailing punctuation (KAN-1091)', () => {
+  it('keeps sentence punctuation outside the tagged destination URL', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+    const utm = 'utm_campaign=my-campaign&utm_source=x&utm_medium=social';
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'Read https://example.com/promo. Also https://example.com/promo, and (https://example.com/promo).',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      `Read https://example.com/promo?${utm}. Also https://example.com/promo?${utm}, and (https://example.com/promo?${utm}).`
+    );
+  });
+
+  it('keeps punctuation outside an existing query string', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'See https://example.com/promo?ref=news.',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      'See https://example.com/promo?ref=news&utm_campaign=my-campaign&utm_source=x&utm_medium=social.'
+    );
+  });
+
+  it('keeps ! and ? outside URLs and balanced parentheses inside', async () => {
+    const findById = vi
+      .fn()
+      .mockResolvedValue({ utmEnabled: true, name: 'My Campaign' });
+    const { activity } = build({ _campaignsRepository: { findById } });
+    const utm = 'utm_campaign=my-campaign&utm_source=x&utm_medium=social';
+
+    const result = await (activity as any)._maybeAppendUtm(
+      'Wow https://example.com/promo! Seen https://example.com/promo? See https://en.wikipedia.org/wiki/Mercury_(planet)',
+      'camp-1',
+      'org-1',
+      'x'
+    );
+
+    expect(result).toBe(
+      `Wow https://example.com/promo?${utm}! Seen https://example.com/promo?${utm}? See https://en.wikipedia.org/wiki/Mercury_(planet)?${utm}`
+    );
   });
 });
 

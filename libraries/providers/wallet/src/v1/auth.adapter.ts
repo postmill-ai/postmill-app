@@ -27,8 +27,12 @@ interface RedisLike {
 
 const WALLET_CHALLENGE_TTL_SECONDS = 60;
 
-function walletChallengeKey(publicKey: string): string {
-  return `wallet:${publicKey}`;
+// The challenge is part of the key so consuming one signed payload can never
+// delete a newer challenge issued for the same wallet. A single
+// `wallet:<publicKey>` key would make a stale replay GETDEL the replacement
+// challenge before noticing the value does not match.
+function walletChallengeKey(publicKey: string, challenge: string): string {
+  return `wallet:${publicKey}:${challenge}`;
 }
 
 interface WalletPayload {
@@ -37,13 +41,50 @@ interface WalletPayload {
   signature: string;
 }
 
-function parsePayload(code: string): WalletPayload {
-  return JSON.parse(Buffer.from(code, 'base64').toString());
+/**
+ * Decode the callback `code`. It is attacker-controlled, so every failure —
+ * non-base64, non-JSON, JSON null/primitives, or missing/blank identity
+ * fields — is "cannot verify this caller" (`null`) rather than a
+ * SyntaxError/TypeError escaping as a 500 (KAN-1629).
+ */
+function parseWalletPayload(code: string): WalletPayload | null {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(Buffer.from(code ?? '', 'base64').toString());
+  } catch {
+    return null;
+  }
+
+  // JSON.parse accepts `null` and primitives; reading fields off those would
+  // throw a TypeError. Only a plain object can carry the callback fields.
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return null;
+  }
+
+  const { publicKey, challenge, signature } = payload as Record<
+    string,
+    unknown
+  >;
+  if (
+    typeof publicKey !== 'string' ||
+    !publicKey.trim() ||
+    typeof challenge !== 'string' ||
+    !challenge.trim() ||
+    typeof signature !== 'string' ||
+    !signature.trim()
+  ) {
+    return null;
+  }
+
+  return { publicKey, challenge, signature };
 }
 
 function hexToUint8Array(hex: string): Uint8Array {
   if (hex.startsWith('0x')) {
     hex = hex.slice(2);
+  }
+  if (!/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error('Invalid hex string. It must contain only hexadecimal characters.');
   }
   if (hex.length % 2 !== 0) {
     throw new Error('Invalid hex string. It must have an even length.');
@@ -65,7 +106,7 @@ class WalletAuthCapability implements AuthCapability {
     }
     const challenge = randomBytes(32).toString('hex');
     await this._redis.set(
-      walletChallengeKey(params.publicKey),
+      walletChallengeKey(params.publicKey, challenge),
       challenge,
       'EX',
       WALLET_CHALLENGE_TTL_SECONDS,
@@ -74,31 +115,39 @@ class WalletAuthCapability implements AuthCapability {
   }
 
   async getToken(code: string): Promise<string> {
-    const { publicKey, challenge, signature } = parsePayload(code);
-
-    if (!publicKey || !challenge || !signature) {
+    // A callback payload is attacker-controlled: non-base64, non-JSON,
+    // non-object and malformed hex must fail closed as '' (a recoverable 400
+    // in checkExists), never escape as a SyntaxError/TypeError/500 to Sentry
+    // (KAN-1349).
+    const payload = parseWalletPayload(code);
+    if (!payload) {
       return '';
     }
 
-    const redisGet = await this._redis.get(walletChallengeKey(publicKey));
+    const { publicKey, challenge, signature } = payload;
+
+    const redisGet = await this._redis.get(
+      walletChallengeKey(publicKey, challenge),
+    );
     if (redisGet !== challenge) {
       return '';
     }
 
-    const publicKeyUint8 = bs58.decode(publicKey);
-    const messageUint8 = new TextEncoder().encode(challenge);
-    const signatureUint8 = hexToUint8Array(signature);
-    const isValid = nacl.sign.detached.verify(
-      messageUint8,
-      signatureUint8,
-      publicKeyUint8,
-    );
-
-    if (!isValid) {
+    // A malformed key/signature (bad base58, odd-length or non-hex hex, wrong
+    // byte length) is an unverifiable caller, not a server failure: fail closed
+    // so checkExists answers 400 instead of surfacing a 500 to Sentry.
+    let isValid = false;
+    try {
+      isValid = nacl.sign.detached.verify(
+        new TextEncoder().encode(challenge),
+        hexToUint8Array(signature),
+        bs58.decode(publicKey),
+      );
+    } catch {
       return '';
     }
 
-    return code;
+    return isValid ? code : '';
   }
 
   /**
@@ -107,32 +156,49 @@ class WalletAuthCapability implements AuthCapability {
    * callback URL lifted from history/logs cannot mint another session before
    * the 60-second TTL expires.
    *
-   * Called by AuthService only when this exchange actually authenticates (and
-   * before the session JWT is minted), not on the intermediate
-   * checkExists → register hop.
+   * Called by AuthService.checkExists after the signature is verified, before
+   * it mints a session JWT (existing account) or a login ticket (new
+   * account). The register/login hop only redeems that ticket and never calls
+   * this.
    */
   async consumeToken(providerToken: string): Promise<void> {
-    const { publicKey, challenge } = parsePayload(providerToken);
-    if (!publicKey || !challenge) {
+    const payload = parseWalletPayload(providerToken);
+    if (!payload) {
       throw new Error('Invalid wallet login payload');
     }
 
-    const stored = await this._redis.getdel(walletChallengeKey(publicKey));
+    const { publicKey, challenge } = payload;
+    const stored = await this._redis.getdel(
+      walletChallengeKey(publicKey, challenge),
+    );
     if (stored !== challenge) {
       throw new Error('Wallet login challenge was already used or expired');
     }
   }
 
-  async getUser(providerToken: string): Promise<AuthUserInfo> {
+  async getUser(providerToken: string): Promise<AuthUserInfo | false> {
+    // Fail closed: a missing/replayed/bad signature has no identity. Returning
+    // a truthy { id: '', email: '' } here resolved to one shared account that
+    // anyone could log into (KAN-1332).
+    if (!providerToken) {
+      return false;
+    }
     if ((await this.getToken(providerToken)) === '') {
-      return { id: '', email: '' };
+      return false;
     }
 
-    const { publicKey } = parsePayload(providerToken);
+    const payload = parseWalletPayload(providerToken);
+    if (!payload) {
+      return false;
+    }
+
+    const { publicKey } = payload;
 
     return {
       id: String(`wallet_${publicKey}`),
       email: String(`wallet_${publicKey}`),
+      // Wallet identities have no inbox at all — never verified.
+      emailVerified: false,
     };
   }
 

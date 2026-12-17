@@ -53,6 +53,10 @@ import {
   isSubscriptionLive,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import { isWebhookVerificationError } from './payments.errors';
+import {
+  acquireLockWithOwner,
+  releaseLock,
+} from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 
 /** A `Subscription.provider` value that no kernel module answers to (lifetime codes, admin grants). */
 export const MANUAL_PROVIDER = 'manual';
@@ -64,6 +68,13 @@ export const MANUAL_PROVIDER = 'manual';
  * running. A crashed delivery is retried once the lease expires.
  */
 const WEBHOOK_CLAIM_LEASE_MS = 10 * 60_000;
+
+// Add-on vendors create a recurring subscription per item. Serialize the whole
+// check-create/write-through sequence per org+type so two first purchases cannot
+// both observe "none" and each create a separate Stripe subscription.
+const ADDON_LOCK_TTL_SECONDS = 120;
+const ADDON_LOCK_RETRY_MS = 250;
+const ADDON_LOCK_RETRIES = 20;
 
 interface Binding {
   providerId: string;
@@ -102,6 +113,10 @@ type UpcomingPaymentEvent = Extract<NormalizedPaymentEvent, { type: 'subscriptio
 @Injectable()
 export class PaymentsService {
   private readonly _logger = new Logger(PaymentsService.name);
+  // In-process queue behind the Redis lock. Development (no REDIS_URL) grants
+  // every distributed lock, so this is what still serializes two requests in a
+  // single replica; production gets both layers.
+  private readonly _addonLocks = new Map<string, Promise<void>>();
   // Dunning grace window (C2): how long after a payment failure we keep channels live
   // before the terminal cancellation teardown.
   private readonly GRACE_PERIOD_DAYS = 7;
@@ -625,6 +640,187 @@ export class PaymentsService {
     return { cancelled: true };
   }
 
+  /**
+   * Operator plan grant (`POST /billing/add-subscription`). A manual plan must
+   * not leave a live vendor subscription behind: the vendor would keep charging
+   * the card while Postmill has rebound the org to a fake `manual` customer ref,
+   * so later vendor events resolve to nothing. Cancel the vendor subscription
+   * first (immediately, not at period end) and refuse the grant with an operator
+   * error when the provider cannot cancel it. An unbound org makes no vendor
+   * call.
+   */
+  async grantSubscription(organizationId: string, userId: string, tier: BillingTier) {
+    const org = await this._org(organizationId);
+    // Snapshot the plan/vendor before the grant rewrites both: the audit trail
+    // explicitly needs the previous vendor and tier, not just the new plan.
+    const previous = await this._subscriptionService.getSubscription(organizationId);
+    if (previous?.isLifetime) {
+      // A lifetime row cannot be modified (`modifySubscription` returns false), so
+      // the grant would only rebind the org to `manual` while the audit row claimed
+      // a tier the org never received. Refuse before any vendor read or write.
+      throw new BadRequestException(
+        'The organization has a lifetime plan, which an operator grant cannot replace.'
+      );
+    }
+    const cancelledVendor = await this._cancelVendorSubscriptionForGrant(org);
+    const result = await this._subscriptionService.addSubscription(
+      organizationId,
+      userId,
+      tier
+    );
+    await this._auditSubscriptionGranted({
+      organizationId,
+      userId,
+      tier,
+      previousTier: previous?.subscriptionTier ?? null,
+      previousProvider: previous?.provider ?? org.paymentProvider ?? null,
+      cancelledVendor,
+    });
+    return result;
+  }
+
+  private async _cancelVendorSubscriptionForGrant(
+    org: Organization
+  ): Promise<{ provider: string; customerRef: string } | null> {
+    const providerId = org.paymentProvider;
+    const customerRef = org.paymentId;
+    if (!providerId || providerId === MANUAL_PROVIDER || !customerRef) {
+      return null;
+    }
+
+    const capability = this._config.tryResolve(providerId);
+    if (!capability) {
+      // The binding outlived its provider configuration. If a row still points
+      // at that vendor we cannot prove it is dead, so make the operator cancel
+      // it rather than risk an untracked charge.
+      const subscription = await this._subscriptionService.getSubscription(org.id);
+      if (subscription && subscription.provider === providerId && !subscription.deletedAt) {
+        throw new BadRequestException(
+          `The organization has a ${providerId} subscription that cannot be cancelled because the provider is no longer configured. Cancel it at ${providerId} before granting a plan.`
+        );
+      }
+      return null;
+    }
+
+    const liveState = await this._vendorSubscriptionStateForGrant(
+      org,
+      providerId,
+      customerRef,
+      capability
+    );
+    if (liveState === 'none') {
+      return null;
+    }
+    if (liveState === 'canceled') {
+      this._warnStaleVendorRow(org, providerId);
+      return null;
+    }
+
+    const cancelNow = capability.cancelNow;
+    if (!cancelNow) {
+      // Store subscriptions are billed by the store; only the customer can turn
+      // them off, and auto-renew off still reads as live until expiry.
+      throw new BadRequestException(
+        `The organization has a live ${providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${providerId} subscription settings; grant the plan after it has expired.`
+      );
+    }
+    let result: Awaited<ReturnType<NonNullable<PaymentsCapability['cancelNow']>>>;
+    try {
+      result = await cancelNow.call(capability, customerRef);
+    } catch (err) {
+      throw new BadRequestException(
+        `Failed to cancel the organization's ${providerId} subscription: ${
+          (err as Error)?.message ?? String(err)
+        }. Cancel it at ${providerId} before granting a plan.`
+      );
+    }
+    if (result && result.canceled === false) {
+      this._warnStaleVendorRow(org, providerId);
+      return null;
+    }
+    this._logger.log(
+      `Cancelled live ${providerId} subscription ${customerRef} before granting a manual plan to org ${org.id}`
+    );
+    return { provider: providerId, customerRef };
+  }
+
+  /**
+   * The vendor's view of the subscription a grant would replace.
+   * `canceled` means the vendor confirmed it is already gone, so the local row
+   * is stale. `live` includes dunning states that must still be torn down.
+   */
+  private async _vendorSubscriptionStateForGrant(
+    org: Organization,
+    providerId: string,
+    customerRef: string,
+    capability: PaymentsCapability
+  ): Promise<'live' | 'canceled' | 'none'> {
+    if (capability.fetchSubscriptionState) {
+      try {
+        const state = await capability.fetchSubscriptionState({ customerRef });
+        if (state) {
+          // A state that is not canceled (active, trialing, past_due, incomplete)
+          // can still bill.
+          return state.status === 'canceled' ? 'canceled' : 'live';
+        }
+        // `null` means the adapter found no active/trialing base subscription.
+        // That is not enough: Stripe's live read deliberately excludes past_due,
+        // whose dunning retries can still charge. Fall back to our own row.
+        const subscription = await this._subscriptionService.getSubscription(org.id);
+        return this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none';
+      } catch (err) {
+        this._logger.warn(
+          `Could not read ${providerId} subscription state for org ${org.id} before a plan grant: ${
+            (err as Error)?.message ?? String(err)
+          }`
+        );
+        // The read failed, not the subscription. Treat a surviving row as
+        // potentially billable; cancelNow below either resolves the vendor or
+        // surfaces the auth/network error and refuses the grant.
+        const subscription = await this._subscriptionService.getSubscription(org.id);
+        return subscription?.provider === providerId && !subscription.deletedAt
+          ? 'live'
+          : 'none';
+      }
+    }
+    // Provider without a live-state read: fall back to the row.
+    const subscription = await this._subscriptionService.getSubscription(org.id);
+    return this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none';
+  }
+
+  /**
+   * A missed `customer.subscription.deleted` webhook left a live-looking local
+   * row while the vendor has nothing left to cancel. Do not run the normal
+   * cancellation teardown: that would prune the org to Starter (disabling
+   * channels and members) before the grant reapplies its tier. The grant's
+   * `addSubscription` upsert rewrites the stale row in place.
+   */
+  private _warnStaleVendorRow(org: Organization, providerId: string) {
+    this._logger.warn(
+      `Vendor ${providerId} reports no live subscription for org ${org.id}; the manual plan grant replaces the stale local row`
+    );
+  }
+
+  private _rowCanStillBeBilled(
+    subscription:
+      | {
+          provider?: string | null;
+          deletedAt?: Date | null;
+          gracePeriodEnd?: Date | null;
+          cancelAt?: Date | null;
+        }
+      | null
+      | undefined,
+    providerId: string
+  ): boolean {
+    if (!subscription || subscription.provider !== providerId || subscription.deletedAt) {
+      return false;
+    }
+    // Live access, or a dunning marker (including one whose grace already
+    // lapsed) — the vendor may still recover or retry the open invoice.
+    return isSubscriptionLive(subscription) || !!subscription.gracePeriodEnd;
+  }
+
   async finishTrial(org: Organization) {
     // The return URL keeps `?finishTrial=true`, so a reload or second tab posts
     // again after the webhook cleared `isTrailing`; there is nothing left to end.
@@ -728,49 +924,115 @@ export class PaymentsService {
 
   // ---------------------------------------------------------------- add-ons
 
+  /**
+   * In-process FIFO for a lock key. Each caller links a fresh gate after the
+   * previous tail and waits for it, so only one action runs locally at a time.
+   */
+  private async _queueAddonLock(lockKey: string): Promise<() => void> {
+    const previous = this._addonLocks.get(lockKey) ?? Promise.resolve();
+    let releaseLocal!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseLocal = resolve;
+    });
+    const tail = previous.then(() => held);
+    this._addonLocks.set(lockKey, tail);
+    await previous;
+    return () => {
+      releaseLocal();
+      if (this._addonLocks.get(lockKey) === tail) {
+        this._addonLocks.delete(lockKey);
+      }
+    };
+  }
+
+  /**
+   * Serialize add-on mutations per organization + type across replicas. The
+   * locks are held through the vendor call and the local quantity write-through,
+   * so a duplicate request waits and then converges on the subscription the
+   * winner created instead of creating a second recurring charge.
+   */
+  private async _withAddonLock<T>(
+    organizationId: string,
+    type: AddonType,
+    action: () => Promise<T>
+  ): Promise<T> {
+    const lockKey = `billing:addon:${organizationId}:${type}`;
+    const releaseLocal = await this._queueAddonLock(lockKey);
+    try {
+      let owner = await acquireLockWithOwner(lockKey, ADDON_LOCK_TTL_SECONDS);
+      for (let attempt = 0; !owner && attempt < ADDON_LOCK_RETRIES; attempt++) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, ADDON_LOCK_RETRY_MS));
+        owner = await acquireLockWithOwner(lockKey, ADDON_LOCK_TTL_SECONDS);
+      }
+      if (!owner) {
+        // Never fall through to an unlocked vendor call: creating a second
+        // subscription is worse than making the client retry.
+        throw new ConflictException('An add-on update is already in progress for this organization');
+      }
+      try {
+        return await action();
+      } finally {
+        try {
+          await releaseLock(lockKey, owner);
+        } catch (err) {
+          // The lock expires on its own; a release failure must not mask the result.
+          this._logger.warn(
+            `Failed to release add-on lock ${lockKey}: ${(err as Error)?.message ?? err}`
+          );
+        }
+      }
+    } finally {
+      releaseLocal();
+    }
+  }
+
   async createOrUpdateAddon(organizationId: string, type: AddonType, packs: number) {
-    const org = await this._org(organizationId);
-    // Add-ons are separate vendor subscriptions that ride on a base
-    // subscription. Without one (never subscribed, base torn down, or a
-    // lifetime/manual grant) there is no local row to hold the extra*
-    // capacity, so the purchase would bill for nothing and create an orphan.
-    const subscription = await this._subscriptionService.getSubscription(organizationId);
-    if (!subscription) {
-      throw new BadRequestException('Add-ons require an active subscription');
-    }
-    if (subscription.isLifetime || subscription.provider === MANUAL_PROVIDER) {
-      throw new BadRequestException('Add-ons are not available for this subscription');
-    }
-    // A scheduled cancellation ends the base subscription (and its add-ons) at
-    // the period end. Buying or changing an add-on now would clear that
-    // scheduled cancellation and keep billing the customer past the date they
-    // asked to stop, so refuse it until the cancellation is undone.
-    if (subscription?.cancelAt) {
-      throw new ConflictException(
-        'Add-ons cannot be changed while the subscription is scheduled to cancel'
-      );
-    }
-    const binding = await this._bind(org);
-    const customerRef = await this._ensureCustomer(org, binding);
-    await this._require(binding, 'upsertAddon')(customerRef!, this._addon(type), packs);
-    // Write-through so the purchased capacity reflects immediately; the vendor
-    // webhook stays the reconciler. Idempotent.
-    await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
-    return { ok: true };
+    return this._withAddonLock(organizationId, type, async () => {
+      const org = await this._org(organizationId);
+      // Add-ons are separate vendor subscriptions that ride on a base
+      // subscription. Without one (never subscribed, base torn down, or a
+      // lifetime/manual grant) there is no local row to hold the extra*
+      // capacity, so the purchase would bill for nothing and create an orphan.
+      const subscription = await this._subscriptionService.getSubscription(organizationId);
+      if (!subscription) {
+        throw new BadRequestException('Add-ons require an active subscription');
+      }
+      if (subscription.isLifetime || subscription.provider === MANUAL_PROVIDER) {
+        throw new BadRequestException('Add-ons are not available for this subscription');
+      }
+      // A scheduled cancellation ends the base subscription (and its add-ons) at
+      // the period end. Buying or changing an add-on now would clear that
+      // scheduled cancellation and keep billing the customer past the date they
+      // asked to stop, so refuse it until the cancellation is undone.
+      if (subscription?.cancelAt) {
+        throw new ConflictException(
+          'Add-ons cannot be changed while the subscription is scheduled to cancel'
+        );
+      }
+      const binding = await this._bind(org);
+      const customerRef = await this._ensureCustomer(org, binding);
+      await this._require(binding, 'upsertAddon')(customerRef!, this._addon(type), packs);
+      // Write-through so the purchased capacity reflects immediately; the vendor
+      // webhook stays the reconciler. Idempotent.
+      await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
+      return { ok: true };
+    });
   }
 
   async cancelAddon(organizationId: string, type: AddonType) {
-    const org = await this._org(organizationId);
-    const binding = await this.resolveOrgProvider(org);
-    // Cancelling never creates a vendor customer. An org that never subscribed,
-    // or holds a manual/lifetime grant, has no add-on to cancel.
-    const customerRef = binding?.customerRef;
-    if (!binding || !customerRef) {
+    return this._withAddonLock(organizationId, type, async () => {
+      const org = await this._org(organizationId);
+      const binding = await this.resolveOrgProvider(org);
+      // Cancelling never creates a vendor customer. An org that never subscribed,
+      // or holds a manual/lifetime grant, has no add-on to cancel.
+      const customerRef = binding?.customerRef;
+      if (!binding || !customerRef) {
+        return { ok: true };
+      }
+      await this._require(binding, 'cancelAddon')(customerRef, type);
+      await this.syncAddonQuantities(binding.providerId, customerRef, binding.capability);
       return { ok: true };
-    }
-    await this._require(binding, 'cancelAddon')(customerRef, type);
-    await this.syncAddonQuantities(binding.providerId, customerRef, binding.capability);
-    return { ok: true };
+    });
   }
 
   async syncAddonQuantities(providerId: string, customerRef: string, capability?: PaymentsCapability) {
@@ -1011,6 +1273,31 @@ export class PaymentsService {
         if (state.status === 'incomplete') {
           return { ok: false };
         }
+        const dbSub =
+          event.type === 'subscription.updated' || state.cancelAt
+            ? await this._subscriptionService.getSubscription(org.id)
+            : null;
+        // Vendor events are unordered snapshots. An update for an old
+        // subscription that lands after the org resubscribed must not overwrite
+        // the live row (that would also resurrect its stale pending downgrade).
+        // Only a row this provider bills can be replaced: an update over a
+        // manual (admin-granted) or lifetime row is the checkout that supersedes
+        // it, and may arrive before its `created` event.
+        if (
+          event.type === 'subscription.updated' &&
+          dbSub?.provider === providerId &&
+          this._isStaleSubscriptionEvent(dbSub, state.providerSubscriptionRef, state.identifier)
+        ) {
+          this._warnStaleSubscriptionEvent(
+            providerId,
+            event.type,
+            event.customerRef,
+            dbSub!,
+            state.providerSubscriptionRef,
+            state.identifier
+          );
+          return { ok: false };
+        }
         if (event.requiresCardCheck && org.allowTrial && cap.capabilities.cardCheck && cap.verifyPaymentMethod) {
           // `false` is a definitive card rejection (the adapter has already
           // cancelled the vendor subscription). A thrown error is transient: let
@@ -1027,18 +1314,36 @@ export class PaymentsService {
         // recovery — never on unpaid/canceled, which would grant permanent access.
         // A re-bind (a lapsed org's fresh purchase) upserts the SAME row, whose
         // lapsed grace marker and deferred downgrade would otherwise survive and
-        // keep the newly paying org downgraded.
+        // keep the newly paying org downgraded. An update is different: a vendor
+        // can redeliver an older active snapshot after a newer failure, so its
+        // payload alone is not a recovery — confirm the live subscription is
+        // still paid first, and only when there is a marker to clear.
         const paid = state.status === 'active' || state.status === 'trialing';
-        if (paid && (event.type === 'subscription.updated' || rebound)) {
+        if (paid && rebound) {
           await this._paymentEventRepository.setGracePeriod(event.customerRef, providerId, null);
+        } else if (paid && event.type === 'subscription.updated') {
+          const graceMarker = await this._paymentEventRepository.getGracePeriod(
+            event.customerRef,
+            providerId
+          );
+          if (
+            graceMarker &&
+            (await this._liveSubscriptionIsPaid(
+              cap,
+              event.customerRef,
+              state.providerSubscriptionRef
+            ))
+          ) {
+            await this._paymentEventRepository.setGracePeriod(event.customerRef, providerId, null);
+          }
         }
         // An adapter echoing pendingTier === tier is "no downgrade pending"; a
         // re-bound zombie row must not keep its old deferred downgrade either way.
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
         }
-        const previous = await this._subscriptionService.getSubscription(org.id);
-        const previousCancelAt = previous?.cancelAt ?? null;
+        const previous = dbSub ?? (await this._subscriptionService.getSubscription(org.id));
+        const previousCancelAt = state.cancelAt ? previous?.cancelAt ?? null : null;
         // A snapshot that raises the tier means the customer upgraded. That
         // abandons a scheduled downgrade — even when a stale provider snapshot
         // still carries the old pending marker (upgrades unset it provider-side,
@@ -1062,6 +1367,7 @@ export class PaymentsService {
           {
             trialEndsAt: state.trialEndsAt ?? null,
             currentPeriodEnd: state.currentPeriodEnd ?? state.expiresAt ?? null,
+            providerSubscriptionRef: state.providerSubscriptionRef,
           }
         );
         if (isUpgrade) {
@@ -1074,9 +1380,37 @@ export class PaymentsService {
         }
         return result;
       }
-      case 'subscription.past_due':
-        return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
-      case 'payment.failed':
+      case 'subscription.past_due': {
+        const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
+        // A delayed past_due for subscription A must not open grace, end the
+        // live subscription B's trial, or notify while B is the org's live row.
+        if (this._isStaleSubscriptionEvent(dbSub, event.providerSubscriptionRef)) {
+          this._warnStaleSubscriptionEvent(
+            providerId,
+            event.type,
+            event.customerRef,
+            dbSub!,
+            event.providerSubscriptionRef
+          );
+          return { ok: false };
+        }
+        const result = await this._enterGracePeriod(
+          providerId,
+          cap,
+          event.customerRef,
+          event.providerSubscriptionRef
+        );
+        // A trial that ends unpaid is over, even though the subscription is not
+        // cancelled: clear the org's trial marker so the finish-trial gate
+        // (`GET /billing/is-trial-finished`) stops polling for the whole dunning
+        // window. Only when dunning actually engaged — a delayed past_due
+        // processed after recovery must not end a genuinely running trial.
+        if (org && result.grace) {
+          await this._subscriptionService.endTrial(org.id);
+        }
+        return result;
+      }
+      case 'payment.failed': {
         if (event.isAddon) {
           await this._notifyPaymentFailed(
             providerId,
@@ -1085,8 +1419,39 @@ export class PaymentsService {
           );
           return { ok: true };
         }
+        const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
+        // A delayed failed invoice for subscription A must not open grace or
+        // notify while B is the org's live subscription on the shared customer.
+        // Add-on failures carry the add-on subscription ref, not the base row's.
+        if (this._isStaleSubscriptionEvent(dbSub, event.providerSubscriptionRef)) {
+          this._warnStaleSubscriptionEvent(
+            providerId,
+            event.type,
+            event.customerRef,
+            dbSub!,
+            event.providerSubscriptionRef
+          );
+          return { ok: false };
+        }
         return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
+      }
       case 'subscription.canceled': {
+        const dbSub = org
+          ? await this._subscriptionService.getSubscription(org.id)
+          : null;
+        // A delayed teardown for subscription A must not delete the org's live
+        // subscription B (and prune it to STARTER limits).
+        if (this._isStaleSubscriptionEvent(dbSub, event.providerSubscriptionRef, event.identifier)) {
+          this._warnStaleSubscriptionEvent(
+            providerId,
+            event.type,
+            event.customerRef,
+            dbSub!,
+            event.providerSubscriptionRef,
+            event.identifier
+          );
+          return { ok: false };
+        }
         // The BASE subscription ended (an add-on's own end arrives as
         // `addons.changed`). Cancel every remaining add-on too, or a
         // dunning-exhausted / dashboard-cancelled plan keeps charging for extras.
@@ -1105,6 +1470,19 @@ export class PaymentsService {
         if (event.isAddon) {
           return { ok: true };
         }
+        const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
+        // A delayed sale for a replaced subscription must not clear the live
+        // row's grace marker, commit its pending tier or record a purchase.
+        if (this._isStaleSubscriptionEvent(dbSub, event.providerSubscriptionRef)) {
+          this._warnStaleSubscriptionEvent(
+            providerId,
+            event.type,
+            event.customerRef,
+            dbSub!,
+            event.providerSubscriptionRef
+          );
+          return { ok: false };
+        }
         // A payment only proves the charge, not the subscription's current
         // state: vendors can deliver a sale late, after a newer suspension.
         // Recover or apply a deferred tier only when the adapter says the
@@ -1113,7 +1491,6 @@ export class PaymentsService {
         if (recovered) {
           await this._paymentEventRepository.setGracePeriod(event.customerRef, providerId, null);
         }
-        const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
         // Conversion tracking wants the real charge; an adapter that cannot
         // normalize the amount (Google RTDN) skips it rather than attributing the
         // list price to a prorated or discounted payment.
@@ -1372,6 +1749,43 @@ export class PaymentsService {
   }
 
   /**
+   * True when an event names a different subscription than the org's live row.
+   * The stored vendor ref is authoritative; a row created before it was stored
+   * falls back to the app purchase id both the adapter and the row carry.
+   */
+  private _isStaleSubscriptionEvent(
+    subscription: { providerSubscriptionRef?: string | null; identifier?: string | null } | null,
+    providerSubscriptionRef?: string,
+    identifier?: string
+  ): boolean {
+    if (!subscription) {
+      return false;
+    }
+    if (providerSubscriptionRef && subscription.providerSubscriptionRef) {
+      return providerSubscriptionRef !== subscription.providerSubscriptionRef;
+    }
+    if (identifier && subscription.identifier) {
+      return identifier !== subscription.identifier;
+    }
+    return false;
+  }
+
+  private _warnStaleSubscriptionEvent(
+    providerId: string,
+    eventType: string,
+    customerRef: string,
+    subscription: { providerSubscriptionRef?: string | null; identifier?: string | null },
+    providerSubscriptionRef?: string,
+    identifier?: string
+  ) {
+    const liveRef = subscription.providerSubscriptionRef ?? subscription.identifier ?? 'unknown';
+    const eventRef = providerSubscriptionRef ?? identifier ?? 'unknown';
+    this._logger.warn(
+      `Ignoring stale ${providerId} ${eventType} for customer ${customerRef}: event subscription ${eventRef} does not match the live row's ${liveRef} — a delayed event for a replaced subscription`
+    );
+  }
+
+  /**
    * Which org a vendor event belongs to. By customer ref (scoped to the
    * provider) first. Otherwise, and only for `subscription.activated`, by the
    * org id the vendor echoed back — which binds the org to this ref.
@@ -1456,6 +1870,27 @@ export class PaymentsService {
     }
   }
 
+  /**
+   * True only when the vendor's LIVE subscription is still paid. Webhook events
+   * are unordered snapshots, so an older `active` update can arrive after a
+   * newer failure; clearing grace from it would restore access while the vendor
+   * still reports `past_due`/`canceled`. A lookup rejection propagates so the
+   * webhook stays retryable instead of recording a recovery we could not verify.
+   */
+  private async _liveSubscriptionIsPaid(
+    cap: PaymentsCapability,
+    customerRef: string,
+    providerSubscriptionRef: string
+  ): Promise<boolean> {
+    if (!cap.fetchSubscriptionState) {
+      // No live hook: the vendor's signed event is the only signal (historical
+      // contract; every shipped payments provider implements the hook).
+      return true;
+    }
+    const live = await cap.fetchSubscriptionState({ customerRef, providerSubscriptionRef });
+    return live?.status === 'active' || live?.status === 'trialing';
+  }
+
   // Dunning (C2): a past-due subscription enters a grace window + notifies the org
   // instead of tearing down channels. The terminal cancellation still downgrades.
   private async _enterGracePeriod(
@@ -1533,6 +1968,37 @@ export class PaymentsService {
           (err as Error)?.message ?? String(err)
         }`
       );
+    }
+  }
+
+  // Operator plan grants are privileged billing changes: record who granted
+  // what (and which vendor subscription, if any, the grant cancelled) even
+  // though Organization.paymentId now only holds the org-scoped manual ref.
+  private async _auditSubscriptionGranted(data: {
+    organizationId: string;
+    userId: string;
+    tier: BillingTier;
+    previousTier: string | null;
+    previousProvider: string | null;
+    cancelledVendor: { provider: string; customerRef: string } | null;
+  }) {
+    try {
+      await this._audit.record({
+        orgId: data.organizationId,
+        userId: data.userId,
+        action: 'billing.subscription.granted',
+        resource: 'subscription',
+        resourceId: data.organizationId,
+        resourceName: data.tier,
+        metadata: {
+          tier: data.tier,
+          previousTier: data.previousTier,
+          previousProvider: data.previousProvider,
+          cancelledVendorSubscription: data.cancelledVendor,
+        },
+      });
+    } catch {
+      /* non-fatal: a completed grant must not be rolled back by the audit table */
     }
   }
 

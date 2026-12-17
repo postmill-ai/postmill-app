@@ -18,7 +18,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { CreateTagDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.tag.dto';
 import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
-import type { SocialPublishedPost } from '@postmill-ai/provider-kernel';
+import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
+import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
@@ -32,6 +33,17 @@ dayjs.extend(utc);
 // attempted is safe to re-queue.
 export const STALE_PUBLISHING_REVIEW_MESSAGE =
   'Publish outcome unknown: the publish run ended after claiming this post. Verify the channel before rescheduling.';
+
+// KAN-1084: automatic recovery is age-bounded in both directions. A QUEUE row
+// older than the 2-day window is not dispatched automatically (the user may have
+// re-posted it by hand already), and a PUBLISHING row past the same window can no
+// longer be re-queued safely. Both become retryable ERROR rows instead of staying
+// misleadingly nonterminal forever.
+export const AGED_OUT_QUEUE_ERROR =
+  'This post missed its scheduled time by more than 2 days and was not published automatically. Verify the channel, then retry this post.';
+
+export const AGED_OUT_PUBLISHING_ERROR =
+  'Publishing was interrupted and could not be recovered automatically after 2 days. Verify the channel, then retry this post.';
 
 export interface StalePublishingFlag {
   id: string;
@@ -637,6 +649,37 @@ export class PostsRepository {
     return { count, post: posts[0] ?? null, posts };
   }
 
+  /**
+   * Hard-delete imported snapshots in a group. Imported rows hold content and
+   * media URLs obtained from the platform, so legal data-deletion requests must
+   * remove them instead of soft-deleting them (which would keep the payload).
+   *
+   * Dependents without an `onDelete: Cascade` relation are removed first so the
+   * post rows can be deleted; comments/analytics/comment-reads cascade.
+   */
+  async deleteImportedPostsByGroup(orgId: string, group: string) {
+    return this._transaction.model.$transaction(async (tx) => {
+      const posts = await tx.post.findMany({
+        where: {
+          organizationId: orgId,
+          group,
+          creationMethod: CreationMethod.IMPORT,
+        },
+        select: { id: true },
+      });
+      const ids = posts.map((post) => post.id);
+      if (!ids.length) {
+        return { count: 0, ids };
+      }
+
+      await tx.comments.deleteMany({ where: { postId: { in: ids } } });
+      await tx.errors.deleteMany({ where: { postId: { in: ids } } });
+      await tx.tagsPosts.deleteMany({ where: { postId: { in: ids } } });
+      const { count } = await tx.post.deleteMany({ where: { id: { in: ids } } });
+      return { count, ids };
+    });
+  }
+
   // Publish-time delete guard: cheap deletedAt re-read by primary key. A group
   // delete landing after the atomic publish claim (state PUBLISHING) is
   // otherwise never re-checked before postSocial/postComment publish.
@@ -722,7 +765,14 @@ export class PostsRepository {
     return decryptPostIntegrationTokens(post);
   }
 
-  updatePost(id: string, postId: string, releaseURL: string, orgId: string, settings?: Record<string, any>) {
+  updatePost(
+    id: string,
+    postId: string,
+    releaseURL: string,
+    orgId: string,
+    settings?: Record<string, any>,
+    additionalReleases?: PostRelease[]
+  ) {
     return this._post.model.post.update({
       where: {
         id,
@@ -735,6 +785,12 @@ export class PostsRepository {
         releaseURL,
         releaseId: postId,
         ...(settings !== undefined ? { settings: JSON.stringify(settings) } : {}),
+        additionalReleases: additionalReleases?.length
+          ? (additionalReleases.map((release) => ({
+              postId: release.postId,
+              releaseURL: release.releaseURL ?? null,
+            })) as Prisma.InputJsonValue)
+          : Prisma.DbNull,
       },
     });
   }
@@ -975,6 +1031,67 @@ export class PostsRepository {
       where: { id, organizationId: orgId, deletedAt: null },
       select: { state: true, pausedAt: true },
     });
+  }
+
+  // KAN-1084: QUEUE rows older than the finder's 2-day window are not recovered
+  // automatically. Surface them as a retryable failure so the user (who may have
+  // re-posted by hand already) decides whether to publish; never dispatch an
+  // unexpected months-old post on the first sweep after an outage or upgrade.
+  async flagAgedOutQueueAsError(): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        state: 'QUEUE',
+        deletedAt: null,
+        integrationId: { not: null },
+        pausedAt: null,
+        organization: { pausedAt: null },
+        parentPostId: null,
+        publishDate: {
+          lt: dayjs.utc().subtract(2, 'day').toDate(),
+        },
+      },
+      data: {
+        state: 'ERROR',
+        error: AGED_OUT_QUEUE_ERROR,
+      },
+    });
+    return count;
+  }
+
+  // KAN-1084: older PUBLISHING rows fall outside recoverStalePublishing's 2-day
+  // floor. They may already have been accepted by the provider, so putting them
+  // back on the automatic publish path would risk a double post. Mark them ERROR
+  // with an actionable message so they stop being misleadingly nonterminal and
+  // the normal Retry path (ERROR only) can reschedule them.
+  //
+  // Staleness is also measured from updatedAt, not only publishDate: the finder
+  // dispatches an overdue row with `postNow: true`, and the claim flips it to
+  // PUBLISHING without changing publishDate. A recovered run can queue behind
+  // per-organization concurrency for a while, so publishDate alone would flag a
+  // live run at the next sweep. `updatedAt` is bumped by the claim and by every
+  // later write, so only rows untouched for the same 3-hour grace the recovery
+  // uses are treated as orphaned.
+  async flagAgedOutPublishingAsError(): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        state: 'PUBLISHING',
+        deletedAt: null,
+        integrationId: { not: null },
+        pausedAt: null,
+        organization: { pausedAt: null },
+        publishDate: {
+          lt: dayjs.utc().subtract(2, 'day').toDate(),
+        },
+        updatedAt: {
+          lt: dayjs.utc().subtract(3, 'hour').toDate(),
+        },
+      },
+      data: {
+        state: 'ERROR',
+        error: AGED_OUT_PUBLISHING_ERROR,
+      },
+    });
+    return count;
   }
 
   // 0.7 follow-up: recover posts orphaned in PUBLISHING by a terminal Inngest run
@@ -2211,6 +2328,8 @@ export class PostsRepository {
    * without one — carry no stored approval status. The campaign UI and the
    * scheduling gate already treat those as pending, so the dashboard must too;
    * a plain (non-campaign) draft has no approval flow and stays excluded.
+   * Drafts attached to soft-deleted campaigns are also excluded because those
+   * campaigns are no longer listed or actionable under /campaigns.
    */
   private _pendingApprovalWhere(orgId: string): Prisma.PostWhereInput {
     return {
@@ -2227,8 +2346,15 @@ export class PostsRepository {
         },
         {
           OR: [
+            { campaignId: null },
+            { campaign: { deletedAt: null, organizationId: orgId } },
+          ],
+        },
+        {
+          campaignId: { not: null },
+          OR: [
             { approvalStatus: 'pending' },
-            { approvalStatus: null, campaignId: { not: null } },
+            { approvalStatus: null },
           ],
         },
       ],
@@ -2423,7 +2549,10 @@ export class PostsRepository {
       operations.push(
         this._post.model.post.updateMany({
           where: { organizationId: orgId, group: root.group, deletedAt: null },
-          data: { campaignId },
+          data: {
+            campaignId,
+            ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+          },
         })
       );
     }
@@ -2453,7 +2582,10 @@ export class PostsRepository {
   async setPostCampaign(id: string, orgId: string, campaignId: string | null) {
     return this._post.model.post.updateMany({
       where: { id, organizationId: orgId },
-      data: { campaignId },
+      data: {
+        campaignId,
+        ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+      },
     });
   }
 

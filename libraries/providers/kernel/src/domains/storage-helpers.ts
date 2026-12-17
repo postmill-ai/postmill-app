@@ -236,7 +236,7 @@ const withoutTrailingSlash = (value: string) => {
  * Returning undefined means no reachable public reference can be derived; the
  * adapter rejects such a config before any upload can run.
  */
-const resolveS3PublicBaseUrl = ({
+export const resolveS3PublicBaseUrl = ({
   type,
   region,
   bucket,
@@ -260,6 +260,129 @@ const resolveS3PublicBaseUrl = ({
   }
   return undefined;
 };
+
+const IDRIVE_E2_REGION_CODES = new Set([
+  'us-west-1',
+  'us-west-2',
+  'us-west-3',
+  'us-west-4',
+  'us-southwest-1',
+  'us-midwest-1',
+  'us-central-1',
+  'us-east-1',
+  'us-southeast-1',
+  'ca-east-1',
+  'eu-west-1',
+  'eu-west-2',
+  'eu-west-3',
+  'eu-west-4',
+  'eu-central-1',
+  'eu-central-2',
+  'eu-south-1',
+  'ap-southeast-1',
+  'ap-southeast-2',
+  'ap-northeast-1',
+]);
+
+/**
+ * Resolve the region an S3-family adapter actually uses when the stored config
+ * leaves it blank. Shared by the provider modules and the provenance backfill
+ * so persisted URLs and their ownership prefixes cannot drift.
+ */
+export function resolveS3StorageRegion(
+  type: string,
+  region: string | undefined,
+): string | undefined {
+  const resolved = region || undefined;
+  switch (type) {
+    case 'DIGITALOCEAN_SPACES':
+      return resolved || 'nyc3';
+    case 'HETZNER':
+      return resolved || 'fsn1';
+    case 'SCALEWAY':
+      return resolved || 'fr-par';
+    case 'STORJ':
+      return resolved || 'us-1';
+    case 'VULTR':
+      return resolved || 'ewr1';
+    case 'S3_COMPATIBLE':
+    case 'LINODE':
+    case 'WASABI':
+      return resolved || 'us-east-1';
+    default:
+      return resolved;
+  }
+}
+
+// IDrive e2 publishes one S3 service endpoint per bucket region. When the
+// operator leaves the optional custom endpoint blank we derive the documented
+// hostname from the region code instead of guessing a vendor domain.
+// https://www.idrive.com/s3-storage-e2/e2-endpoint-urls
+export function resolveIdriveE2Endpoint(
+  region: string | undefined,
+  endpoint: string | undefined,
+): string {
+  const customEndpoint = endpoint?.trim();
+  if (customEndpoint) return customEndpoint;
+
+  const normalizedRegion = region?.trim().toLowerCase();
+  if (normalizedRegion && IDRIVE_E2_REGION_CODES.has(normalizedRegion)) {
+    return `https://s3.${normalizedRegion}.idrivee2.com`;
+  }
+
+  // Refuse before any outbound request: an unrecognised/blank region has no
+  // safe endpoint to infer, and deriving a made-up host would silently send
+  // credentials to a non-IDrive domain.
+  throw new Error(
+    'IDrive e2 requires a documented region code (for example us-east-1) ' +
+      'or an explicit custom endpoint URL (for example ' +
+      'https://s3.us-east-1.idrivee2.com).',
+  );
+}
+
+/**
+ * Resolve the effective endpoint an S3-family adapter uses. Explicit custom
+ * endpoints win; each vendor otherwise derives its documented default from the
+ * resolved region. Throws for configs the adapter itself rejects before any
+ * upload can persist a URL.
+ */
+export function resolveS3StorageEndpoint(
+  type: string,
+  region: string | undefined,
+  endpoint: string | undefined,
+): string | undefined {
+  switch (type) {
+    case 'S3_COMPATIBLE':
+      if (!endpoint) {
+        throw new Error(
+          'A generic S3-compatible provider requires a custom endpoint URL ' +
+            '(e.g. https://s3.example.com).',
+        );
+      }
+      return endpoint;
+    case 'IDRIVE_E2':
+      return resolveIdriveE2Endpoint(region, endpoint);
+    case 'BACKBLAZE_B2':
+      return endpoint || `https://s3.${region}.backblazeb2.com`;
+    case 'DIGITALOCEAN_SPACES':
+      return endpoint || `https://${region}.digitaloceanspaces.com`;
+    case 'HETZNER':
+      return endpoint || `https://${region}.your-objectstorage.com`;
+    case 'LINODE':
+      return endpoint || `https://${region}.linodeobjects.com`;
+    case 'SCALEWAY':
+      return endpoint || `https://s3.${region}.scw.cloud`;
+    case 'STORJ':
+      return endpoint || 'https://gateway.storjshare.io';
+    case 'VULTR':
+      return endpoint || `https://${region}.vultrobjects.com`;
+    case 'WASABI':
+      return endpoint || `https://s3.${region}.wasabisys.com`;
+    case 'S3':
+    default:
+      return endpoint || undefined;
+  }
+}
 
 const encodeStorageKey = (key: string) =>
   key.split('/').map((segment) => encodeURIComponent(segment)).join('/');
@@ -297,14 +420,14 @@ const ALLOWED_MIME_TYPES = new Set<string>([
   'font/woff2',
 ]);
 
-// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts. It is a
-// superset of the upload allowlist above: it adds video/x-m4v, audio/mp3 and
-// application/zip. PDFs and the upload text types are included so a library file can
-// be moved between storage providers without losing its MIME. This blocks a provider
-// from landing `text/html` (or any other active type) in the org bucket, where it
-// could be served and executed. Types without
-// dependable magic bytes use the caller's declared content-type only after passing
-// this allowlist.
+// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts
+// and cross-provider save copies. It is a superset of the upload allowlist above:
+// it adds video/x-m4v, audio/mp3 and application/zip, and includes PDFs and the
+// upload text types so a library file can be moved between storage providers
+// without losing its MIME. This blocks a provider from landing `text/html` (or
+// any other active type) in the org bucket, where it could be served and
+// executed. Types without dependable magic bytes use the caller's declared
+// content-type only after passing this allowlist.
 export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
   'image/jpeg',
   'image/png',
@@ -514,6 +637,10 @@ export class S3StorageBase implements StorageCapability {
 
   protected objectKey(pathOrKey: string): string | undefined {
     return stripQueryStringAndExtractKey(pathOrKey);
+  }
+
+  resolveStorageObjectKey(pathOrKey: string): string | undefined {
+    return this.objectKey(pathOrKey);
   }
 
   protected listPrefix(prefix?: string): string | undefined {
@@ -993,10 +1120,10 @@ export function makeS3StorageModule(
         const extras = (this.ctx.extras || {}) as Record<string, any>;
         const region = cfg.resolveRegion
           ? cfg.resolveRegion(extras.region)
-          : extras.region;
+          : resolveS3StorageRegion(cfg.type, extras.region);
         const endpoint = cfg.resolveEndpoint
           ? cfg.resolveEndpoint(region, extras.endpoint)
-          : extras.endpoint;
+          : resolveS3StorageEndpoint(cfg.type, region, extras.endpoint);
         const credentialMap = cfg.credentialMap || {
           accessKeyId: 'accessKeyId',
           secretAccessKey: 'secretAccessKey',
@@ -1065,6 +1192,9 @@ export function makeS3StorageModule(
     }
     writeFileStream(path: string, contentType?: string) {
       return this.a.writeFileStream(path, contentType);
+    }
+    resolveStorageObjectKey(pathOrKey: string) {
+      return this.a.resolveStorageObjectKey(pathOrKey);
     }
     readFile(pathOrKey: string) {
       return this.a.readFile(pathOrKey);

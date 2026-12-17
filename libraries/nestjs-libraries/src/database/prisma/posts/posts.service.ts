@@ -26,6 +26,7 @@ import { AnalyticsRepository } from '@postmill-ai/nestjs-libraries/database/pris
 import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaigns.repository';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { effectivePlanLimits } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
@@ -41,6 +42,7 @@ import { GetPostsListDto } from '@postmill-ai/nestjs-libraries/dtos/posts/get.po
 import { shuffle } from 'lodash';
 import { CreateGeneratedPostsDto } from '@postmill-ai/nestjs-libraries/dtos/generator/create.generated.posts.dto';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
+import type { PostRelease } from '@postmill-ai/provider-kernel';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -172,6 +174,7 @@ export class PostsService {
     @Inject(forwardRef(() => SubscriptionService))
     private _subscriptionService: SubscriptionService,
     private _brandsService: BrandsService,
+    private _notificationService: NotificationService,
     private _channelEgressService?: ChannelEgressService,
   ) {}
 
@@ -201,14 +204,37 @@ export class PostsService {
     return this._postRepository.searchForMissingThreeHoursPosts();
   }
 
+  // KAN-1084: rows past the automatic recovery window become retryable ERROR.
+  flagAgedOutQueueAsError() {
+    return this._postRepository.flagAgedOutQueueAsError();
+  }
+
+  flagAgedOutPublishingAsError() {
+    return this._postRepository.flagAgedOutPublishingAsError();
+  }
+
   // 0.7 follow-up + KAN-948: recover posts orphaned in the PUBLISHING claim
   // without re-queueing ones that may already have published (see repository).
   recoverStalePublishing() {
     return this._postRepository.recoverStalePublishing();
   }
 
-  updatePost(id: string, postId: string, releaseURL: string, orgId: string, settings?: Record<string, any>) {
-    return this._postRepository.updatePost(id, postId, releaseURL, orgId, settings);
+  updatePost(
+    id: string,
+    postId: string,
+    releaseURL: string,
+    orgId: string,
+    settings?: Record<string, any>,
+    additionalReleases?: PostRelease[]
+  ) {
+    return this._postRepository.updatePost(
+      id,
+      postId,
+      releaseURL,
+      orgId,
+      settings,
+      additionalReleases
+    );
   }
 
   updatePostSettings(id: string, settings: string, orgId: string) {
@@ -1132,8 +1158,53 @@ export class PostsService {
 
   async deletePost(orgId: string, group: string) {
     await this._assertGroupNotImported(orgId, group);
-    const { count, posts } = await this._postRepository.deletePost(orgId, group);
+    return this._deletePostGroup(orgId, group);
+  }
 
+  /**
+   * Legal data-deletion path. Imported snapshots are Meta-derived content, not
+   * restorable user drafts, so they are hard-deleted here instead of hitting
+   * the read-only guard. Everything else keeps the normal soft-delete
+   * behaviour. A partial imported delete throws so the caller can report
+   * `failed` rather than a false `completed`.
+   */
+  async deletePostForDataDeletion(orgId: string, group: string) {
+    const posts = await this._postRepository.getPostsByGroupIncludingDeleted(
+      orgId,
+      group
+    );
+    const imported = posts.filter(
+      (post) => post.creationMethod === CreationMethod.IMPORT
+    );
+
+    if (imported.length) {
+      const { count } = await this._postRepository.deleteImportedPostsByGroup(
+        orgId,
+        group
+      );
+      if (count !== imported.length) {
+        throw new Error(
+          `Deleted ${count} of ${imported.length} imported posts in group ${group}`
+        );
+      }
+    }
+
+    const { error } = await this._deletePostGroup(orgId, group);
+    // A group made only of imported snapshots legitimately matches no rows in
+    // the soft-delete pass; it is not a failure.
+    return { error: error && imported.length === 0 };
+  }
+
+  private async _deletePostGroup(orgId: string, group: string) {
+    const { count, posts } = await this._postRepository.deletePost(orgId, group);
+    await this._cancelPendingPublishes(posts);
+
+    // Was an unconditional `{ error: true }` — every successful delete reported
+    // failure to the caller. Report whether the soft-delete actually matched.
+    return { error: count === 0 };
+  }
+
+  private async _cancelPendingPublishes(posts: Array<{ id: string }>) {
     // One pending publish run per parent (channel) post — cancel them all.
     for (const post of posts) {
       try {
@@ -1155,10 +1226,6 @@ export class PostsService {
         );
       }
     }
-
-    // Was an unconditional `{ error: true }` — every successful delete reported
-    // failure to the caller. Report whether the soft-delete actually matched.
-    return { error: count === 0 };
   }
 
   /**
@@ -2461,8 +2528,10 @@ export class PostsService {
   }
 
   async promoteDrafts(orgId: string, campaignId: string, postIds: string[], promotedById?: string) {
+    // A repeated id is the same draft: count and promote it once (KAN-1373).
+    const uniquePostIds = [...new Set(postIds)];
     const posts = [];
-    for (const id of postIds) {
+    for (const id of uniquePostIds) {
       posts.push(await this._postRepository.getPostById(id, orgId));
     }
     // Count only drafts that can actually be promoted: a draft whose date has
@@ -2493,7 +2562,7 @@ export class PostsService {
     await this.enforcePostsBudget(orgId, eligibleCount);
 
     const results: Array<{ id: string; status: 'promoted' | 'blocked' | 'not_found'; reason?: string }> = [];
-    for (const id of postIds) {
+    for (const id of uniquePostIds) {
       const post = await this._postRepository.getPostById(id, orgId);
       if (!post || post.state !== 'DRAFT' || post.campaignId !== campaignId) {
         results.push({ id, status: 'not_found' });
@@ -2532,7 +2601,7 @@ export class PostsService {
         entity: 'campaign',
         entityId: campaignId,
         entityName: campaign?.name || undefined,
-        details: JSON.stringify({ count: promotedCount, postIds }),
+        details: JSON.stringify({ count: promotedCount, postIds: uniquePostIds }),
       });
     }
 
@@ -2620,13 +2689,18 @@ export class PostsService {
         id,
         date
       );
-      await this.startRepeatWorkflow(
-        getPostById.integration.providerIdentifier,
-        id,
-        orgId,
-        newDate.publishDate.toISOString(),
-        getPostById.integration.providerVersion ?? undefined
-      );
+      try {
+        await this.startRepeatWorkflow(
+          getPostById.integration.providerIdentifier,
+          id,
+          orgId,
+          newDate.publishDate.toISOString(),
+          getPostById.integration.providerVersion ?? undefined
+        );
+      } catch (err) {
+        await this._recoverFailedHeldRepeatReschedule(orgId, id, err);
+        throw err;
+      }
       return newDate;
     }
 
@@ -2678,6 +2752,48 @@ export class PostsService {
     }
 
     return newDate;
+  }
+
+  /**
+   * A held recurring series is moved by clearing `pausedAt` and then dispatching
+   * the replacement run. If that dispatch fails, the date write is already
+   * committed. Re-hold the series so the published-post guard accepts another
+   * schedule attempt and the held/missed list keeps a durable record, then leave
+   * an in-app notification because the request's error toast is transient.
+   */
+  private async _recoverFailedHeldRepeatReschedule(
+    orgId: string,
+    postId: string,
+    err: unknown
+  ) {
+    Logger.error(
+      `Failed to restart recurring series for rescheduled post ${postId}: ${
+        (err as Error)?.message ?? String(err)
+      }`,
+      PostsService.name
+    );
+
+    try {
+      await this._postRepository.markPostPaused(postId, orgId, new Date());
+    } catch (pauseErr) {
+      Logger.error(
+        `Failed to re-hold recurring series ${postId} after a reschedule dispatch failure: ${
+          (pauseErr as Error)?.message ?? String(pauseErr)
+        }`,
+        PostsService.name
+      );
+    }
+
+    try {
+      await this._notificationService.notifyPostRescheduleFailure(orgId, postId);
+    } catch (notifyErr) {
+      Logger.warn(
+        `Failed to record reschedule-failure notification for post ${postId}: ${
+          (notifyErr as Error)?.message ?? String(notifyErr)
+        }`,
+        PostsService.name
+      );
+    }
   }
 
   async changeGroupDate(

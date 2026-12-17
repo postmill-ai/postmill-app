@@ -48,7 +48,9 @@ quota is raised. The same quota applies in local and platform-S3 mode.
 Files are written to `UPLOAD_DIRECTORY` (e.g. `/uploads/`) on the container's filesystem, served
 at `/uploads`. Simple but not redundant — a single container's disk, not shared across replicas.
 Each tenant's files are written under its own partition,
-`<UPLOAD_DIRECTORY>/<tenantId>/`.
+`<UPLOAD_DIRECTORY>/<tenantId>/`. Client-supplied save-media paths are accepted only
+under the requesting tenant's own `/uploads/<tenantId>/` prefix, and permanent deletion
+never removes an object outside that tenant's namespace.
 
 ```yaml
 STORAGE_PROVIDER: 'local'
@@ -166,9 +168,8 @@ Wasabi, DigitalOcean Spaces, Hetzner, Storj, Scaleway, Vultr, Linode, and the ge
 **S3-compatible** type use the same access key + secret, bucket, and endpoint fields as the
 providers above. Storj, like R2, requires a **Public URL** (the bucket's public base URL) before its
 connection test passes. MediaLocker has its own credential form and also requires a Public URL (CDN
-or public bucket base). All are configured per-org in Settings → Storage. If a provider's adapter
-rejects the submitted config, the save is rolled back and answers HTTP 400 with the provider's
-message.
+or public bucket base). All are configured per-org in Settings → Storage. If a provider's adapter rejects the submitted config, the save is rolled back and answers
+HTTP 400 with the provider's message.
 
 ## Per-org storage management
 
@@ -192,7 +193,9 @@ From the Storage tab, an org admin can migrate files between providers:
 1. Both source and destination providers must be mounted and healthy.
 2. The migration reads file bytes through the source adapter, checks each object against the
    destination's applicable quota (the provider's configured limit, or the org's hosted limit for
-   Postmill Storage), and writes through the destination adapter.
+   Postmill Storage), and writes through the destination adapter. The hosted check discounts the
+   row being moved — its bytes are already part of the org total — before adding the incoming
+   copy, so a move that leaves net usage unchanged is not refused as a second write.
 3. Files that would exceed the destination quota stay on the source and are reported as failed;
    the rest of the batch continues. After a successful migration, files at the old location can be
    deleted.
@@ -281,4 +284,4 @@ size-capped. `LOCAL` storage is same-origin and needs no CORS.
 - [Requirements](./requirements.md) — object storage options
 - [Designer](../developer-docs/designer.md) — editor architecture & endpoints
 
-> Verified against v1.7.0
+> Verified against v2.0.0

@@ -622,6 +622,7 @@ describe('PublicIntegrationsController.integration-trigger — channel VPN egres
 
 describe('PublicIntegrationsController.generate-video — media-job-native public contract', () => {
   const org = { id: 'org-1' } as any;
+  const user = { id: 'user-1' } as any;
 
   const make = (overrides: {
     textToVideo?: string;
@@ -658,9 +659,24 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
   // status === 'completed'; when 'pending' the client polls
   // GET /public/v1/generate-video/:id until a terminal state.
 
+  it('threads the authenticated API-key owner into the async job', async () => {
+    const { ctrl, aiDefaults } = make({ textToVideo: 'job-123' });
+    await ctrl.generateVideo(org, user, {
+      type: 'text-to-video',
+      output: 'vertical',
+      customParams: { prompt: 'a cat' },
+    });
+    // The job ledger stores this id so the completed/failed job's notice can be
+    // targeted at the member who initiated the paid render.
+    expect(aiDefaults.textToVideoResult).toHaveBeenCalledWith('org-1', 'a cat', {
+      orientation: 'vertical',
+      userId: 'user-1',
+    });
+  });
+
   it('PENDING: queued async job returns the job id with a pending status', async () => {
     const { ctrl, aiDefaults } = make({ textToVideo: 'job-123' });
-    const res = await ctrl.generateVideo(org, {
+    const res = await ctrl.generateVideo(org, user, {
       type: 'text-to-video',
       output: 'vertical',
       customParams: { prompt: 'a cat' },
@@ -678,13 +694,14 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       'a cat',
       {
         orientation: 'vertical',
+        userId: 'user-1',
       },
     );
   });
 
   it('COMPLETED: synchronous URL fallback returns artifactUrl=URL, status=completed, null id', async () => {
     const { ctrl } = make({ textToVideo: 'https://cdn/fallback.png' });
-    const res = await ctrl.generateVideo(org, {
+    const res = await ctrl.generateVideo(org, user, {
       type: 'text-to-video',
       output: 'vertical',
       customParams: { prompt: 'a cat' },
@@ -701,7 +718,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
 
   it('routes imageUrl to image-to-video (pending contract)', async () => {
     const { ctrl, aiDefaults } = make({ imageToVideo: 'job-i2v' });
-    const res = await ctrl.generateVideo(org, {
+    const res = await ctrl.generateVideo(org, user, {
       type: 'text-to-video',
       output: 'vertical',
       customParams: { prompt: 'a cat', imageUrl: 'https://cdn/frame.png' },
@@ -718,13 +735,13 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       'org-1',
       'a cat',
       'https://cdn/frame.png',
-      { orientation: 'vertical' },
+      { orientation: 'vertical', userId: 'user-1' },
     );
   });
 
   it('routes an explicit image-to-video type with imageUrl to imageToVideo', async () => {
     const { ctrl, aiDefaults } = make({ imageToVideo: 'job-i2v' });
-    const res = await ctrl.generateVideo(org, {
+    const res = await ctrl.generateVideo(org, user, {
       type: 'image-to-video',
       output: 'vertical',
       customParams: { prompt: 'a cat', imageUrl: 'https://cdn/frame.png' },
@@ -741,14 +758,14 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       'org-1',
       'a cat',
       'https://cdn/frame.png',
-      { orientation: 'vertical' },
+      { orientation: 'vertical', userId: 'user-1' },
     );
   });
 
   it('rejects image-to-video without an imageUrl before invoking any provider', async () => {
     const { ctrl, aiDefaults } = make();
     await expect(
-      ctrl.generateVideo(org, {
+      ctrl.generateVideo(org, user, {
         type: 'image-to-video',
         output: 'vertical',
         customParams: { prompt: 'Animate this' },
@@ -763,7 +780,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
   it('rejects video-to-video without a videoUrl before invoking any provider', async () => {
     const { ctrl, aiDefaults } = make();
     await expect(
-      ctrl.generateVideo(org, {
+      ctrl.generateVideo(org, user, {
         type: 'video-to-video',
         output: 'horizontal',
         customParams: { prompt: 'Restyle this' },
@@ -778,7 +795,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
   it('treats a whitespace-only source URL as missing', async () => {
     const { ctrl, aiDefaults } = make();
     await expect(
-      ctrl.generateVideo(org, {
+      ctrl.generateVideo(org, user, {
         type: 'image-to-video',
         output: 'vertical',
         customParams: { prompt: 'Animate this', imageUrl: '   ' },
@@ -789,7 +806,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
 
   it('routes videoUrl to video-to-video (pending contract)', async () => {
     const { ctrl, aiDefaults } = make({ videoToVideo: 'job-v2v' });
-    const res = await ctrl.generateVideo(org, {
+    const res = await ctrl.generateVideo(org, user, {
       type: 'video-to-video',
       output: 'horizontal',
       customParams: { prompt: 'make it cinematic', videoUrl: 'https://cdn/src.mp4' },
@@ -806,14 +823,14 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       'org-1',
       'make it cinematic',
       'https://cdn/src.mp4',
-      { orientation: 'horizontal' },
+      { orientation: 'horizontal', userId: 'user-1' },
     );
   });
 
   it('forwards vertical and horizontal as distinct downstream orientations', async () => {
     const { ctrl, aiDefaults } = make();
     const run = (output: 'vertical' | 'horizontal') =>
-      ctrl.generateVideo(org, {
+      ctrl.generateVideo(org, user, {
         type: 'text-to-video',
         output,
         customParams: { prompt: 'a cat' },
@@ -823,14 +840,14 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     await run('horizontal');
 
     expect(aiDefaults.textToVideoResult.mock.calls).toEqual([
-      ['org-1', 'a cat', { orientation: 'vertical' }],
-      ['org-1', 'a cat', { orientation: 'horizontal' }],
+      ['org-1', 'a cat', { orientation: 'vertical', userId: 'user-1' }],
+      ['org-1', 'a cat', { orientation: 'horizontal', userId: 'user-1' }],
     ]);
   });
 
   it('reports outputOrientationApplied=false when the provider cannot set the frame', async () => {
     const { ctrl } = make({ orientationApplied: false });
-    const res = await ctrl.generateVideo(org, {
+    const res = await ctrl.generateVideo(org, user, {
       type: 'image-to-video',
       output: 'vertical',
       customParams: { prompt: 'avatar', imageUrl: 'https://cdn/frame.png' },
@@ -954,7 +971,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
     async (_label, customParams) => {
       const { ctrl, aiDefaults } = make();
       await expect(
-        ctrl.generateVideo(org, {
+        ctrl.generateVideo(org, user, {
           type: 'text-to-vidoe',
           output: 'vertical',
           customParams,
@@ -973,7 +990,7 @@ describe('PublicIntegrationsController.generate-video — media-job-native publi
       new DefaultNotConfiguredError('text-to-video'),
     );
     await expect(
-      ctrl.generateVideo(org, { type: 'text-to-video', output: 'vertical' }),
+      ctrl.generateVideo(org, user, { type: 'text-to-video', output: 'vertical' }),
     ).rejects.toThrow(
       expect.objectContaining({
         status: 409,
@@ -1041,9 +1058,9 @@ describe('PublicIntegrationsController.getIntegrationUrl — explicit version re
 
   const make = (unchecked: any = undefined) => {
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getAllowedSocialsIntegrations: vi.fn().mockReturnValue(['x']),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(unchecked),
-      requireClientInformation: vi.fn().mockResolvedValue({}),
     };
     const ctrl = new (PublicIntegrationsController as any)(
       {}, {}, {}, {}, integrationManager, {}, {}, {}, {}, {}, {}

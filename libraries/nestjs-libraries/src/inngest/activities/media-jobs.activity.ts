@@ -12,13 +12,17 @@ import {
   DESIGN_EXPORT_EVENT,
   DESIGN_EXPORT_TIMEOUT_MS,
   designExportEventId,
-  DesignExportService,
 } from '@postmill-ai/nestjs-libraries/media/design-export/design-export.service';
+import { DesignExportActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/design-export.activity';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { VideoThumbnailService } from '@postmill-ai/nestjs-libraries/media/video-thumbnail.service';
 import { TemplateStoreSubmissionService } from '@postmill-ai/nestjs-libraries/database/prisma/template-store/template-store-submission.service';
 import { Organization } from '@prisma/client';
+import {
+  DESIGN_BULK_CREATE_OPERATION,
+  DesignBulkCreateService,
+} from '@postmill-ai/nestjs-libraries/media/design-render/design-bulk-create.service';
 
 // Polling fallback for async media generations (§11.2): the sweep selects pending
 // jobs and fans them out via `media/poll-job` Inngest events; local renders are
@@ -35,7 +39,8 @@ export class MediaJobsActivity {
     private _videoRenderService: VideoRenderService,
     private _subscriptionService: SubscriptionService,
     private _organizationService: OrganizationService,
-    private _designExportService: DesignExportService,
+    private _designExportActivity: DesignExportActivity,
+    private _designBulkCreateService: DesignBulkCreateService,
     private _videoThumbnailService: VideoThumbnailService,
     @Optional() private _templateStoreSubmissions?: TemplateStoreSubmissionService,
   ) {}
@@ -216,6 +221,14 @@ export class MediaJobsActivity {
       this.logger.warn(`Stale-landing reclaim failed: ${(err as Error).message}`);
     }
 
+    // §6.2 crash-recovery: finish extra-artifact batches whose fan-out died mid-loop. The
+    // primary is already `completed`, so the pending/processing pass below never sees them.
+    try {
+      await this._lifecycle.resumePendingExtraArtifactBatches();
+    } catch (err) {
+      this.logger.warn(`Extra-artifact batch resume failed: ${(err as Error).message}`);
+    }
+
     try {
       const pending = await this._aiSettings.getPendingMediaJobs(100);
       const localJobs: typeof pending = [];
@@ -250,6 +263,11 @@ export class MediaJobsActivity {
       // `pending` jobs, so the status poller would wait indefinitely. The
       // render itself is wall-clock capped, so anything past that budget +
       // grace is dead: fail it so the user sees the failure and can retry.
+      //
+      // Confirm-and-fail in one conditional write: the job sampled above may
+      // have completed (or been failed) since, and an unconditional update
+      // would overwrite a finished render — leaving a `failed` row pointing at
+      // a live artifact while the member was just told it is ready.
       for (const job of stuckJobs) {
         const since = new Date(job.updatedAt ?? job.createdAt ?? 0).getTime();
         const budgetMs =
@@ -257,10 +275,19 @@ export class MediaJobsActivity {
           MediaJobsActivity.STUCK_PROCESSING_GRACE_MS;
         if (Date.now() - since <= budgetMs) continue;
         try {
-          await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-            status: 'failed',
-            error: 'Render exceeded its wall-clock budget with no live runner',
-          });
+          const failed = await this._aiSettings.claimMediaJobStatus(
+            job.organizationId,
+            job.id,
+            ['processing'],
+            'failed',
+            { error: 'Render exceeded its wall-clock budget with no live runner' },
+          );
+          if (failed !== 1) {
+            this.logger.log(
+              `Render ${job.id} finished before the sweep could fail it; leaving its outcome alone`,
+            );
+            continue;
+          }
           result.processed++;
           result.failed++;
           this.logger.warn(
@@ -275,32 +302,86 @@ export class MediaJobsActivity {
 
       // A crashed export runner strands the job in `processing` the same way —
       // fail it past the fixed export budget (no payload-derived budget here:
-      // exports are storage-I/O bound, not frame-scaled).
+      // exports are storage-I/O bound, not frame-scaled). The extra grace margin
+      // keeps a live-but-large export (or one that finished between this sweep's
+      // pending-row read and here) from being declared dead on the bare budget.
       for (const job of stuckExportJobs) {
         const since = new Date(job.updatedAt ?? job.createdAt ?? 0).getTime();
-        if (Date.now() - since <= DESIGN_EXPORT_TIMEOUT_MS) continue;
+        const budgetMs =
+          DESIGN_EXPORT_TIMEOUT_MS + MediaJobsActivity.STUCK_PROCESSING_GRACE_MS;
+        if (Date.now() - since <= budgetMs) continue;
         try {
-          await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-            status: 'failed',
-            error: 'Export exceeded its wall-clock budget with no live runner',
-          });
-          // The initiating member's poll is long gone by now; the sweep owns
-          // the user-facing outcome for a dead runner.
-          await this._designExportService.notifyExportFailed(
-            job,
-            'Export exceeded its wall-clock budget with no live runner'
-          );
-          result.processed++;
-          result.failed++;
-          this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          const error = 'Export exceeded its wall-clock budget with no live runner';
+          if (job.operation === DESIGN_BULK_CREATE_OPERATION) {
+            // A Bulk Create runner that died owns designs/files written before
+            // the crash and never reaches its own catch. Fail the row and tell
+            // the initiator what is left in Files (KAN-1805); the dialog poll
+            // stopped with the runner. A lost claim means it finished (or was
+            // failed) while the sweep was deciding — do not overwrite that.
+            const failed =
+              await this._designBulkCreateService.failStuckBulkCreate(
+                job,
+                error
+              );
+            result.processed++;
+            if (failed) {
+              result.failed++;
+              this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+            }
+            continue;
+          }
+          // Atomic confirm-and-fail: the sampled row may have completed (or been
+          // failed by another sweep) since the pending read, so only a job that is
+          // STILL `processing` is dead. A conditional write — not a separate read
+          // then update — closes the race against a runner finishing right now, so
+          // the member gets exactly one outcome.
+          let claimedCleanup = false;
+          try {
+            const failed = await this._aiSettings.claimMediaJobStatus(
+              job.organizationId,
+              job.id,
+              ['processing'],
+              'failed',
+              { error, artifactUrl: null },
+            );
+            if (failed !== 1) {
+              this.logger.log(
+                `Design export ${job.id} finished before the sweep could fail it; leaving its outcome alone`,
+              );
+              continue;
+            }
+            claimedCleanup = true;
+            // The initiating member's poll is long gone by now; the sweep owns
+            // the user-facing outcome for a dead runner.
+            await this._designExportActivity.notifyExportFailed(job, error);
+            result.processed++;
+            result.failed++;
+            this.logger.warn(`Design export ${job.id} failed: stuck in processing`);
+          } catch (err) {
+            // The conditional write may have committed before the client threw;
+            // cleanup re-reads the row, so it only removes a genuinely failed job.
+            claimedCleanup = true;
+            this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
+          }
+          if (claimedCleanup) {
+            await this._designExportActivity.discardArtifact(
+              job.organizationId,
+              job.id,
+            );
+          }
         } catch (err) {
-          this.logger.warn(`Failing stuck export ${job.id} failed: ${(err as Error).message}`);
+          this.logger.warn(
+            `Failing stuck export ${job.id} failed: ${(err as Error).message}`,
+          );
         }
       }
 
       // Still-pending exports: re-enqueue via their own event (idempotent — the
       // activity no-ops once status != pending), or run inline through the same
-      // concurrency knob when Inngest is off.
+      // concurrency knob when Inngest is off. Route through DesignExportActivity
+      // even inline: it branches by operation, so a `design-bulk-create` job is
+      // processed from its own payload instead of being failed as an expired
+      // `.pdesign` export by `DesignExportService.processExport`.
       if (exportJobs.length > 0) {
         if (isInngestEnabled()) {
           for (const job of exportJobs) {
@@ -315,7 +396,7 @@ export class MediaJobsActivity {
           await mapWithConcurrency(exportJobs, getRenderConcurrency(), async (job) => {
             try {
               await this._withTimeout(
-                this._designExportService.processExport(job.id),
+                this._designExportActivity.processExportJob(job.id),
                 DESIGN_EXPORT_TIMEOUT_MS,
                 `Inline export timeout for ${job.id}`,
               );

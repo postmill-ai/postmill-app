@@ -43,6 +43,9 @@ describe('proxy federation discovery', () => {
   it.each([
     '/.well-known/postmill-identity/other',
     '/dashboard',
+    // The orphaned `/p/[id]` preview page was removed (KAN-1987); its path is no
+    // longer a public pass-through, so it falls back to the login redirect.
+    '/p/post-1',
   ])('turns the cold request for %s into a login redirect that remembers it', async (pathname) => {
     const response = await proxy(
       new NextRequest(`https://app.example.com${pathname}`)
@@ -204,6 +207,72 @@ describe('proxy invite cookie', () => {
       });
     }
   );
+});
+
+describe('proxy dual-use login callbacks', () => {
+  it('routes a provider-tagged Google login callback to /auth with provider=GOOGLE', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/integrations/social/youtube?code=google-code&state=postmill%3Agoogle%3Aabcdefghijklmnop'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('GOOGLE');
+    expect(location.searchParams.get('state')).toBe(
+      'postmill:google:abcdefghijklmnop'
+    );
+  });
+
+  it('routes a provider-tagged Facebook login callback to /auth with provider=FACEBOOK', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/integrations/social/facebook?code=fb-code&state=postmill%3Afacebook%3Aabcdefghijklmnop'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('FACEBOOK');
+  });
+
+  it('still routes X state=login.<nonce> callbacks to /auth', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/integrations/social/x?code=x-code&state=login.abcdefghijklmnop'
+      )
+    );
+    const location = new URL(response.headers.get('location')!);
+
+    expect(location.pathname).toBe('/auth');
+    expect(location.searchParams.get('provider')).toBe('X');
+  });
+
+  it('passes a channel-connect callback without a login state through unchanged', async () => {
+    const response = await proxy(
+      new NextRequest(
+        'https://app.example.com/integrations/social/youtube?code=channel-code&state=channel-random-state'
+      )
+    );
+
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+  });
+});
+
+describe('proxy native invite-outcome page', () => {
+  it('lets a signed-in user see the native invite-outcome page instead of redirecting', async () => {
+    const request = new NextRequest(
+      'https://app.example.com/auth/native/invite-outcome?inviteError=invitation_already_used&returnUrl=%2Fsettings'
+    );
+    request.cookies.set('auth', 'session');
+
+    const response = await proxy(request);
+
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+  });
 });
 
 describe('proxy template-store callback', () => {

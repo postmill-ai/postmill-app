@@ -113,6 +113,31 @@ describe('Login', () => {
     expect(form?.getAttribute('action')).toBe('/auth/native/login');
   });
 
+  it('keeps the returnUrl in the native POST form as a hidden field', () => {
+    const html = renderToString(
+      <Login returnUrl="/oauth/authorize?client_id=x" />,
+    );
+    const document = new DOMParser().parseFromString(html, 'text/html');
+    const input = document.querySelector(
+      'input[type="hidden"][name="returnUrl"]',
+    );
+
+    expect(input?.getAttribute('value')).toBe(
+      '/oauth/authorize?client_id=x',
+    );
+  });
+
+  it('drops an off-origin returnUrl from the native POST form', () => {
+    const html = renderToString(
+      <Login returnUrl="https://evil.example.com/steal" />,
+    );
+    const document = new DOMParser().parseFromString(html, 'text/html');
+
+    expect(
+      document.querySelector('input[type="hidden"][name="returnUrl"]'),
+    ).toBeNull();
+  });
+
   it('renders the error relayed by the native form fallback', () => {
     const html = renderToString(<Login initialError="credentials" />);
     const document = new DOMParser().parseFromString(html, 'text/html');

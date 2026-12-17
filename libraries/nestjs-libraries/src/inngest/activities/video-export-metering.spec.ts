@@ -68,6 +68,7 @@ describe('MediaJobsActivity — video export metering', () => {
     const lifecycle = {
       processJob: vi.fn().mockResolvedValue(undefined),
       reclaimStaleLandingJobs: vi.fn().mockResolvedValue(undefined),
+      resumePendingExtraArtifactBatches: vi.fn().mockResolvedValue(0),
       completeJobWithBuffer: vi.fn().mockResolvedValue(undefined),
       ...((overrides.lifecycle as any) || {}),
     };
@@ -78,7 +79,8 @@ describe('MediaJobsActivity — video export metering', () => {
       videoRenderService as any,
       creditTracker.subscriptionService as any,
       organizationService as any,
-      { processExport: vi.fn().mockResolvedValue(undefined) } as any,
+      { processExportJob: vi.fn().mockResolvedValue(undefined) } as any,
+      { failStuckBulkCreate: vi.fn().mockResolvedValue(true) } as any,
       { generateForFile: vi.fn() } as any
     );
 

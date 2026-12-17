@@ -1632,8 +1632,16 @@ describe('AnalyticsActivity', () => {
         );
         expect(dayjs().diff(dailyCutoff, 'day')).toBe(30);
       } finally {
-        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
+        if (prevDaily === undefined) {
+          delete process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
+        }
+        if (prevPost === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
+        }
       }
     });
 
@@ -1651,7 +1659,11 @@ describe('AnalyticsActivity', () => {
         expect(dayjs().diff(dailyCutoff, 'day')).toBeGreaterThanOrEqual(547);
         expect(dayjs().diff(dailyCutoff, 'day')).toBeLessThanOrEqual(549);
       } finally {
-        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
+        }
       }
     });
 
@@ -1659,9 +1671,9 @@ describe('AnalyticsActivity', () => {
       const prevPost = process.env.ANALYTICS_POST_RETENTION_DAYS;
       const prevDaily = process.env.ANALYTICS_DAILY_RETENTION_DAYS;
       process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
-      const now = dayjs('2026-12-11T09:00:00');
+      const now = new Date('2026-12-11T09:00:00.000Z');
       vi.useFakeTimers();
-      vi.setSystemTime(now.toDate());
+      vi.setSystemTime(now);
 
       try {
         await activity.pruneAndRollupSnapshots('org-1');
@@ -1669,13 +1681,21 @@ describe('AnalyticsActivity', () => {
         const postCutoff = dayjs(
           (analyticsRepository.findPostSnapshotsBefore as any).mock.calls[0][2]
         );
-        expect(postCutoff.format('YYYY-MM-DDTHH:mm')).toBe(
-          now.subtract(12, 'hour').startOf('day').format('YYYY-MM-DDTHH:mm')
+        expect(postCutoff.toISOString()).toBe(
+          dayjs.utc(now).subtract(12, 'hour').startOf('day').toISOString()
         );
       } finally {
         vi.useRealTimers();
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
-        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
+        if (prevPost === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prevPost;
+        }
+        if (prevDaily === undefined) {
+          delete process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_DAILY_RETENTION_DAYS = prevDaily;
+        }
       }
     });
 
@@ -1768,7 +1788,11 @@ describe('AnalyticsActivity', () => {
         );
         expect(dayjs.utc(deleteCutoff).format('YYYY-MM-DD')).toBe('2026-05-18');
       } finally {
-        process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_DAILY_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_DAILY_RETENTION_DAYS = prev;
+        }
         vi.useRealTimers();
       }
     });
@@ -1919,8 +1943,9 @@ describe('AnalyticsActivity', () => {
   });
 
   describe('detectAnomalies (4.6)', () => {
+    // Snapshot rows and the detector's today/yesterday gates are UTC days.
     const dayAgo = (days: number) =>
-      dayjs().subtract(days, 'day').startOf('day').toDate();
+      dayjs.utc().subtract(days, 'day').startOf('day').toDate();
 
     // 28 flat baseline days for i1/impressions, then a large spike yesterday —
     // the newest complete day the sweep may detect.
@@ -2088,6 +2113,22 @@ describe('AnalyticsActivity', () => {
       expect(notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].topPostTitle).toContain('Launch day!');
     });
 
+    it('decodes HTML entities in the top-post hint', async () => {
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
+      analyticsRepository.getDayPostSnapshots.mockResolvedValue([
+        {
+          postId: 'p-hi',
+          value: 800,
+          post: { content: '<p>Fish &amp; chips&nbsp;day &lt;3</p>' },
+        },
+      ]);
+      await activity.detectAnomalies('org-1');
+
+      expect(
+        notificationService.notifyAnalyticsAnomaly.mock.calls[0][0].topPostTitle
+      ).toBe('Fish & chips\u00a0day <3');
+    });
+
     it('is a no-op (no throw) when there are no snapshots', async () => {
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue([]);
       await expect(activity.detectAnomalies('org-1')).resolves.toBeUndefined();
@@ -2138,6 +2179,24 @@ describe('AnalyticsActivity', () => {
       expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
       const persisted = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
       expect(persisted[0].direction).toBe('spike');
+    });
+
+    it('computes the anomaly series window and cooldown as UTC days', async () => {
+      // 2026-11-01 23:30 America/Los_Angeles (PST, after the fall-back).
+      const now = new Date('2026-11-02T07:30:00.000Z');
+      vi.useFakeTimers();
+      vi.setSystemTime(now);
+      try {
+        analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
+        await activity.detectAnomalies('org-1');
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const sinceArg = analyticsRepository.getSnapshotsForOrgSince.mock.calls[0][1];
+      expect(sinceArg.toISOString()).toBe('2026-09-28T00:00:00.000Z');
+      const cooldownArg = analyticsRepository.getRecentAnomaly.mock.calls[0][4];
+      expect(cooldownArg.toISOString()).toBe('2026-10-30T00:00:00.000Z');
     });
 
     // ── 7.3: user-defined alert rules ──
@@ -2406,13 +2465,13 @@ describe('AnalyticsActivity', () => {
         integrationId: 'i1',
         metric: 'likes',
         value: 100,
-        date: dayjs().subtract(15 - i, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(15 - i, 'day').startOf('day').toDate(),
       }));
       rows.push({
         integrationId: 'i1',
         metric: 'likes',
         value: 10000,
-        date: dayjs().subtract(1, 'day').startOf('day').toDate(),
+        date: dayjs.utc().subtract(1, 'day').startOf('day').toDate(),
       });
       analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(rows);
       analyticsRepository.getEnabledAlertRules.mockResolvedValue([
@@ -2444,6 +2503,141 @@ describe('AnalyticsActivity', () => {
       expect(likeRows[0].baseline).toBe(700);
       expect(likeRows[0].deviation).toBeCloseTo(9900 / 700, 6);
       expect(likeRows[0].direction).toBe('spike');
+    });
+
+    it('keeps both rule firings when two rules match the same key (KAN-1956)', async () => {
+      // Two enabled rules on the same channel/metric/day both fire. The shared
+      // @@unique row can only carry one ruleId, but each fired rule must keep its
+      // own notification context instead of the last rule overwriting the first.
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(
+        flatFollowers(12000),
+      );
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-first',
+          integrationId: null,
+          metric: 'followers',
+          comparator: 'gte',
+          threshold: 10000,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+        {
+          id: 'rule-second',
+          integrationId: null,
+          metric: 'followers',
+          comparator: 'gte',
+          threshold: 11000,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
+      const rows = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      expect(rows).toHaveLength(1);
+      // First processed rule keeps the row attribution and stored evaluation;
+      // a later rule must not overwrite either.
+      expect(rows[0].ruleId).toBe('rule-first');
+      expect(rows[0].value).toBe(12000);
+      expect(rows[0].baseline).toBe(10000);
+      expect(rows[0].deviation).toBeCloseTo(0.2, 6);
+      expect(rows[0].direction).toBe('spike');
+      // Both rules still stamp lastFiredAt in the same transaction.
+      expect(
+        analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][2]
+      ).toEqual(['rule-first', 'rule-second']);
+      // One notification per fired rule, each with its own evaluation context.
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(2);
+      const sent = notificationService.notifyAnalyticsAnomaly.mock.calls.map(
+        (call: any[]) => call[0]
+      );
+      expect(sent.map((call: any) => call.rule)).toEqual([
+        {
+          comparator: 'gte',
+          threshold: 10000,
+          direction: 'up',
+          value: 12000,
+          baseline: 10000,
+          deviation: 0.2,
+        },
+        {
+          comparator: 'gte',
+          threshold: 11000,
+          direction: 'up',
+          value: 12000,
+          baseline: 11000,
+          deviation: expect.closeTo(12000 / 11000 - 1, 10),
+        },
+      ]);
+      // The notification's top-level context matches its own rule firing.
+      expect(sent[1]).toMatchObject({
+        direction: 'spike',
+        value: 12000,
+        baseline: 11000,
+      });
+    });
+
+    it('keeps every matching rule when two rules merge onto a detector row (KAN-1956)', async () => {
+      analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
+      analyticsRepository.getEnabledAlertRules.mockResolvedValue([
+        {
+          id: 'rule-spike-a',
+          integrationId: null,
+          metric: 'impressions',
+          comparator: 'gte',
+          threshold: 500,
+          direction: 'up',
+          enabled: true,
+          lastFiredAt: null,
+        },
+        {
+          id: 'rule-spike-b',
+          integrationId: null,
+          metric: 'impressions',
+          comparator: 'lte',
+          threshold: 1000,
+          direction: 'down',
+          enabled: true,
+          lastFiredAt: null,
+        },
+      ]);
+
+      await activity.detectAnomalies('org-1');
+
+      const rows = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
+      const impressionRows = rows.filter(
+        (r: any) => r.integrationId === 'i1' && r.metric === 'impressions'
+      );
+      expect(impressionRows).toHaveLength(1);
+      // The first matching rule still owns the merged row's attribution and
+      // evaluation (KAN-1957), and the second rule must not overwrite them.
+      expect(impressionRows[0].ruleId).toBe('rule-spike-a');
+      expect(impressionRows[0].value).toBe(900);
+      expect(impressionRows[0].baseline).toBe(500);
+      expect(impressionRows[0].deviation).toBeCloseTo(0.8, 6);
+      expect(impressionRows[0].direction).toBe('spike');
+      expect(
+        analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][2]
+      ).toEqual(['rule-spike-a', 'rule-spike-b']);
+      expect(notificationService.notifyAnalyticsAnomaly).toHaveBeenCalledTimes(2);
+      const sent = notificationService.notifyAnalyticsAnomaly.mock.calls.map(
+        (call: any[]) => call[0]
+      );
+      expect(sent.map((call: any) => call.rule)).toEqual([
+        expect.objectContaining({ comparator: 'gte', threshold: 500, value: 900 }),
+        expect.objectContaining({ comparator: 'lte', threshold: 1000, value: 900 }),
+      ]);
+      expect(sent[1]).toMatchObject({
+        direction: 'drop',
+        value: 900,
+        baseline: 1000,
+        deviation: -0.1,
+      });
     });
   });
 
@@ -2671,6 +2865,30 @@ describe('AnalyticsActivity', () => {
         lastWeek: 50,
         changePct: 10,
       });
+    });
+
+    it('decodes HTML entities in the weekly top-post title', async () => {
+      analyticsRepository.getSnapshots
+        .mockResolvedValueOnce([snap('i1', 'impressions', 100)])
+        .mockResolvedValueOnce([snap('i1', 'impressions', 100)]);
+      const weekDate = new Date();
+      analyticsRepository.getDayPostSnapshots.mockResolvedValue([
+        {
+          postId: 'p-top',
+          integrationId: 'i1',
+          metric: 'impressions',
+          value: 120,
+          date: weekDate,
+          post: { content: '<p>Fish &amp; chips&nbsp;day</p>' },
+        },
+      ]);
+      analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations.mockResolvedValue([]);
+
+      const summary = await activity.buildWeeklySummary('org-1');
+
+      expect(summary!.topPost!.title).toBe('Fish & chips\u00a0day');
+      const payload = notificationService.notifyWeeklyAnalyticsSummary.mock.calls[0][0];
+      expect(payload.topPostTitle).toBe('Fish & chips\u00a0day');
     });
 
     it('yields null changePct when last week has no data', async () => {

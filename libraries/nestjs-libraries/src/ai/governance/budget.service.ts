@@ -6,6 +6,7 @@ import {
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 
 /**
  * Deployment-wide (super-admin) caps from AISystemSettings.budgetSettings —
@@ -53,6 +54,9 @@ export interface BudgetCheckResult {
 // per-provider caps. Alerts keep firing regardless.
 const AI_PROVIDER_BUDGET_ENFORCE = process.env.AI_PROVIDER_BUDGET_ENFORCE !== 'false';
 const PROVIDER_CAPS_CACHE_TTL = 60_000;
+// Threshold alerts are deduped in Redis so a restart (or a second backend
+// instance) cannot resend an alert for a window that already alerted.
+const BUDGET_ALERT_KEY_PREFIX = 'ai:budget:alert';
 
 function positiveNumberFromEnv(name: string, fallback: number): number {
   const value = Number(process.env[name]);
@@ -106,25 +110,124 @@ export class BudgetService {
     { caps: ProviderBudgetCaps | null; ts: number }
   >();
 
-  private _getAccumKey(): string {
-    const now = new Date();
-    return `${now.getFullYear()}-${now.getMonth()}::${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+  // Budget windows are UTC everywhere: enforcement, admission leases, alerts,
+  // and the Usage tab (`getUsageSummary` uses `dayjs.utc()`). Building them with
+  // the local Date constructor let a non-UTC server start a new day/month hours
+  // early, so spend from earlier in the UTC day was ignored.
+  private _getUtcWindows(now: Date = new Date()): {
+    startOfMonth: Date;
+    startOfDay: Date;
+  } {
+    const year = now.getUTCFullYear();
+    const month = now.getUTCMonth();
+    return {
+      startOfMonth: new Date(Date.UTC(year, month, 1)),
+      startOfDay: new Date(Date.UTC(year, month, now.getUTCDate())),
+    };
+  }
+
+  private _getAccumKey(now: Date = new Date()): string {
+    return `${now.getUTCFullYear()}-${now.getUTCMonth()}::${now.getUTCFullYear()}-${now.getUTCMonth()}-${now.getUTCDate()}`;
+  }
+
+  // Each alert keys on the window of the totals it just read, not the wall
+  // clock at check time: an await can cross midnight between the accumulator
+  // rebuild and the alert, and the fresh key would dedupe the next window
+  // before it can alert.
+  private _alertMonth(): string {
+    return this._spendAccum!.key.split('::')[0];
+  }
+
+  private _alertDay(): string {
+    return this._spendAccum!.key.split('::')[1];
+  }
+
+  // End (exclusive) of the UTC window encoded in the accumulator key. The
+  // dedupe TTL runs to this instant so a new window can alert again without
+  // leaving stale keys behind.
+  private _alertMonthEnd(): Date {
+    const [year, month] = this._alertMonth().split('-').map(Number);
+    return new Date(Date.UTC(year, month + 1, 1));
+  }
+
+  private _alertDayEnd(): Date {
+    const [year, month, day] = this._alertDay().split('-').map(Number);
+    return new Date(Date.UTC(year, month, day + 1));
+  }
+
+  /**
+   * Atomically claim an alert for (scope, window). Redis `SET NX EX` is shared
+   * by every backend instance and survives a restart, so the same window sends
+   * one notification no matter how many processes handle the spend. The TTL
+   * ends with the window. Without Redis (single-instance dev) fall back to the
+   * in-process set; a Redis error must not suppress alerts, so it falls back
+   * there too.
+   */
+  private async _claimAlert(
+    alertKey: string,
+    windowEnd: Date,
+  ): Promise<boolean> {
+    // Remember claims for this instance too: it avoids a duplicate if Redis
+    // blips after an alert, and it makes the no-Redis dev path work.
+    if (this._thresholdFired.has(alertKey)) return false;
+
+    if (!process.env.REDIS_URL) {
+      return this._claimAlertInMemory(alertKey);
+    }
+
+    const ttlSeconds = Math.max(
+      1,
+      Math.ceil((windowEnd.getTime() - Date.now()) / 1000),
+    );
+    try {
+      const claimed = await ioRedis.set(
+        `${BUDGET_ALERT_KEY_PREFIX}:${alertKey}`,
+        '1',
+        'EX',
+        ttlSeconds,
+        'NX',
+      );
+      this._thresholdFired.add(alertKey);
+      return claimed === 'OK';
+    } catch (err) {
+      this._logger.warn(
+        `BudgetService: alert dedupe claim failed for ${alertKey} (${(err as Error).message}); falling back to in-process dedupe`,
+      );
+      return this._claimAlertInMemory(alertKey);
+    }
+  }
+
+  private _claimAlertInMemory(alertKey: string): boolean {
+    if (this._thresholdFired.has(alertKey)) return false;
+    this._thresholdFired.add(alertKey);
+    return true;
   }
 
   private async _ensureAccum(): Promise<void> {
+    const now = new Date();
     if (
       this._spendAccum &&
-      this._spendAccum.key === this._getAccumKey() &&
+      this._spendAccum.key === this._getAccumKey(now) &&
       Date.now() - this._spendAccum.ts < this.SPEND_ACCUMULATOR_TTL
     ) {
       return;
     }
 
-    this._thresholdFired.clear();
+    // Keep dedupe keys for the current window and only drop keys from earlier
+    // windows. Clearing the whole set let a threshold alert re-fire on every
+    // 60s accumulator refresh, sending duplicate email and in-app notifications.
+    const accumKey = this._getAccumKey(now);
+    const [month, day] = accumKey.split('::');
+    for (const key of this._thresholdFired) {
+      if (
+        !key.endsWith(`:monthly:${month}`) &&
+        !key.endsWith(`:daily:${day}`)
+      ) {
+        this._thresholdFired.delete(key);
+      }
+    }
 
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const { startOfMonth, startOfDay } = this._getUtcWindows(now);
 
     const [totals, providerTotals] = await Promise.all([
       this._batchTotals(startOfMonth, startOfDay),
@@ -132,7 +235,7 @@ export class BudgetService {
     ]);
 
     this._spendAccum = {
-      key: this._getAccumKey(),
+      key: accumKey,
       ...this._computeMaps(totals, providerTotals),
       ts: Date.now(),
     };
@@ -272,8 +375,15 @@ export class BudgetService {
       return cached.caps;
     }
 
+    // No isActive filter: the provider that actually serves a paid call is not
+    // necessarily the org's primary. Category defaults resolve any enabled,
+    // configured provider, and the fallback provider is used as-is, so filtering
+    // on isActive silently dropped their caps (null caps ⇒ checkBudget allows).
+    // Prefer the active row, then an enabled row, then the newest one, keeping
+    // the lookup deterministic when several versions exist for one identifier.
     const row = await this._aiOrgProviderConfig.model.aIOrgProviderConfig.findFirst({
-      where: { organizationId, identifier: provider, isActive: true },
+      where: { organizationId, identifier: provider },
+      orderBy: [{ isActive: 'desc' }, { enabled: 'desc' }, { createdAt: 'desc' }],
       select: {
         budgetMonthlyCap: true,
         budgetDailyCap: true,
@@ -588,9 +698,7 @@ export class BudgetService {
       return { allowed: true };
     }
 
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const { startOfMonth, startOfDay } = this._getUtcWindows();
     const buffer = this.RESERVATION_BUFFER;
 
     // Org-wide ceiling first: it is the broader limit and applies even to
@@ -744,6 +852,7 @@ export class BudgetService {
   }
 
   private async _persistSpend(spend: {
+    id?: string;
     organizationId?: string;
     userId?: string;
     provider: string;
@@ -770,26 +879,15 @@ export class BudgetService {
     });
   }
 
-  async recordSpend(data: {
+  // Add a signed ledger amount to the in-process accumulator. Positive for spend,
+  // negative for a compensating credit. Kept separate from recordSpend so a credit
+  // never re-fires threshold alerts.
+  private async _trackInAccumulator(data: {
     organizationId?: string;
-    userId?: string;
     provider: string;
-    model: string;
     scope: string;
-    inputTokens: number;
-    outputTokens: number;
     costUsd: number;
-    reservationId?: string;
   }): Promise<void> {
-    const { reservationId, ...unresolved } = data;
-    const spend = {
-      ...unresolved,
-      reservationId,
-      costUsd: await this._resolveCost(unresolved),
-    };
-    await this._persistSpend(spend);
-    data = spend;
-
     await this._ensureAccum();
 
     const seq = this._sequenceNumber++;
@@ -861,6 +959,102 @@ export class BudgetService {
         this._logger.warn('Concurrent modification detected on _spendAccum');
       }
     }
+  }
+
+  /**
+   * Compensate a spend row that should not stand — e.g. an async media job the
+   * provider accepted and then failed, or that timed out. Writes a negative
+   * `AISpendLog` row so every DB aggregate (org budget, provider cap, usage
+   * report) nets to zero, and decrements the in-process accumulator.
+   *
+   * The reversal is keyed to the charge row (`chargeId`) rather than to a job
+   * estimate: rows written outside the charge funnels (caption/slide pipelines)
+   * leave the ledger untouched when they fail, and a
+   * charge whose write was swallowed is not credited either. The refund copies
+   * the charge row's amount, provider, model and scope, so it can never hand
+   * back more headroom than was actually spent.
+   *
+   * `idempotencyKey` becomes the refund row's primary key: a webhook replay or
+   * sweep re-run collides with the existing credit (P2002) and is a no-op, so a
+   * job can only ever be reversed once.
+   */
+  async creditSpend(data: {
+    organizationId: string;
+    chargeId: string;
+    idempotencyKey: string;
+  }): Promise<boolean> {
+    let refund: {
+      id: string;
+      organizationId: string;
+      userId?: string;
+      provider: string;
+      model: string;
+      scope: string;
+      inputTokens: number;
+      outputTokens: number;
+      costUsd: number;
+      createdAt: Date;
+    } | null = null;
+
+    try {
+      await this._transaction.model.$transaction(async (tx: any) => {
+        await this._lockOrganization(tx, data.organizationId);
+        const charge = await tx.aISpendLog.findUnique({ where: { id: data.chargeId } });
+        // No charge row for this job (never charged, or the write failed) — a
+        // refund would be free budget headroom the org never spent.
+        if (!charge || charge.organizationId !== data.organizationId) return;
+        if (!(charge.costUsd > 0)) return;
+
+        refund = {
+          id: data.idempotencyKey,
+          organizationId: data.organizationId,
+          userId: charge.userId ?? undefined,
+          provider: charge.provider,
+          model: charge.model,
+          scope: charge.scope,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: -charge.costUsd,
+          // Date the refund to the charge so it nets out inside the same daily
+          // and monthly windows. A timeout refund always lands on a later day,
+          // and a refund dated "now" would free headroom in a window it was
+          // never charged to while the charged window keeps the debit.
+          createdAt: charge.createdAt,
+        };
+        await tx.aISpendLog.create({ data: refund });
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'P2002') return false;
+      throw err;
+    }
+
+    if (!refund) return false;
+    await this._trackInAccumulator(refund);
+    return true;
+  }
+
+  async recordSpend(data: {
+    id?: string;
+    organizationId?: string;
+    userId?: string;
+    provider: string;
+    model: string;
+    scope: string;
+    inputTokens: number;
+    outputTokens: number;
+    costUsd: number;
+    reservationId?: string;
+  }): Promise<void> {
+    const { reservationId, ...unresolved } = data;
+    const spend = {
+      ...unresolved,
+      reservationId,
+      costUsd: await this._resolveCost(unresolved),
+    };
+    await this._persistSpend(spend);
+    data = spend;
+
+    await this._trackInAccumulator(data);
 
     const caps = await this._getCaps();
     const threshold = caps.alertThresholdPct ?? this.DEFAULT_ALERT_THRESHOLD;
@@ -868,9 +1062,8 @@ export class BudgetService {
     const thresholdPct = this._spendAccum!.globalMonthly / (caps.monthlyCap || 1);
 
     if (caps.monthlyCap && this._spendAccum!.globalMonthly >= caps.monthlyCap * threshold) {
-      const alertKey = `global:monthly:${this._getAccumKey()}`;
-      if (!this._thresholdFired.has(alertKey)) {
-        this._thresholdFired.add(alertKey);
+      const alertKey = `global:monthly:${this._alertMonth()}`;
+      if (await this._claimAlert(alertKey, this._alertMonthEnd())) {
         this._logger.warn(
           `Budget alert: ${((this._spendAccum!.globalMonthly / caps.monthlyCap) * 100).toFixed(0)}% of global monthly cap ($${caps.monthlyCap}) used`,
         );
@@ -891,9 +1084,8 @@ export class BudgetService {
         rawOrgThreshold > 1 ? rawOrgThreshold / 100 : rawOrgThreshold;
       const orgMonthly = this._spendAccum!.orgMonthly.get(data.organizationId) ?? 0;
       if (orgCaps?.monthlyCap && orgMonthly >= orgCaps.monthlyCap * orgThreshold) {
-        const alertKey = `${data.organizationId}:monthly:${this._getAccumKey()}`;
-        if (!this._thresholdFired.has(alertKey)) {
-          this._thresholdFired.add(alertKey);
+        const alertKey = `${data.organizationId}:monthly:${this._alertMonth()}`;
+        if (await this._claimAlert(alertKey, this._alertMonthEnd())) {
           this._logger.warn(
             `Budget alert: Org ${data.organizationId} at ${((orgMonthly / orgCaps.monthlyCap) * 100).toFixed(0)}% of monthly cap`,
           );
@@ -919,9 +1111,8 @@ export class BudgetService {
           providerCaps.monthlyCap &&
           providerMonthly >= providerCaps.monthlyCap * providerThreshold
         ) {
-          const alertKey = `${data.organizationId}:${data.provider}:monthly:${this._getAccumKey()}`;
-          if (!this._thresholdFired.has(alertKey)) {
-            this._thresholdFired.add(alertKey);
+          const alertKey = `${data.organizationId}:${data.provider}:monthly:${this._alertMonth()}`;
+          if (await this._claimAlert(alertKey, this._alertMonthEnd())) {
             const pct = (providerMonthly / providerCaps.monthlyCap) * 100;
             this._logger.warn(
               `Budget alert: Org ${data.organizationId} provider ${data.provider} at ${pct.toFixed(0)}% of monthly cap`,
@@ -939,9 +1130,8 @@ export class BudgetService {
 
         const providerDaily = this._spendAccum!.providerDaily.get(providerKey) ?? 0;
         if (providerCaps.dailyCap && providerDaily >= providerCaps.dailyCap) {
-          const alertKey = `${data.organizationId}:${data.provider}:daily:${this._getAccumKey()}`;
-          if (!this._thresholdFired.has(alertKey)) {
-            this._thresholdFired.add(alertKey);
+          const alertKey = `${data.organizationId}:${data.provider}:daily:${this._alertDay()}`;
+          if (await this._claimAlert(alertKey, this._alertDayEnd())) {
             this._logger.warn(
               `Daily cap of $${providerCaps.dailyCap} exceeded for org ${data.organizationId} provider ${data.provider} ($${providerDaily.toFixed(4)})`,
             );
@@ -959,9 +1149,8 @@ export class BudgetService {
     }
 
     if (caps.dailyCap && this._spendAccum!.globalDaily >= caps.dailyCap) {
-      const alertKey = `global:daily:${this._getAccumKey()}`;
-      if (!this._thresholdFired.has(alertKey)) {
-        this._thresholdFired.add(alertKey);
+      const alertKey = `global:daily:${this._alertDay()}`;
+      if (await this._claimAlert(alertKey, this._alertDayEnd())) {
         this._logger.warn(
           `Daily cap of $${caps.dailyCap} exceeded ($${this._spendAccum!.globalDaily.toFixed(4)})`,
         );
@@ -976,9 +1165,8 @@ export class BudgetService {
     if (data.organizationId) {
       const orgDaily = this._spendAccum!.orgDaily.get(data.organizationId) ?? 0;
       if (orgCaps?.dailyCap && orgDaily >= orgCaps.dailyCap) {
-        const alertKey = `${data.organizationId}:daily:${this._getAccumKey()}`;
-        if (!this._thresholdFired.has(alertKey)) {
-          this._thresholdFired.add(alertKey);
+        const alertKey = `${data.organizationId}:daily:${this._alertDay()}`;
+        if (await this._claimAlert(alertKey, this._alertDayEnd())) {
           this._logger.warn(
             `Daily cap of $${orgCaps.dailyCap} exceeded for org ${data.organizationId} ($${orgDaily.toFixed(4)})`,
           );

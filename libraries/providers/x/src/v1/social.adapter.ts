@@ -37,7 +37,7 @@ import {
   hasExtension,
   stripUrlQuery,
 } from '@postmill-ai/helpers/utils/has.extension';
-import { getOrgCredential, runSocialDelete } from '@postmill-ai/provider-kernel';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 @Rules(
@@ -215,12 +215,15 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   async autoRepostPost(
     integration: Integration,
     id: string,
-    fields: { likesAmount: string }
+    fields: { likesAmount: string },
+    clientInformation?: ClientInformation
   ) {
     // @ts-ignore
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
-    const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
-    const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
+    // Sign as the X app bound to this channel, exactly like posting; the org's
+    // primary app may be a different app (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
     const client = this.twitterApi({
       appKey,
       appSecret,
@@ -251,11 +254,14 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     integration: Integration,
     originalIntegration: Integration,
     postId: string,
-    information: any
+    information: any,
+    clientInformation?: ClientInformation
   ) {
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
-    const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
-    const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
+    // The re-posting account signs with the app bound to its channel, matching
+    // posting (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
     const client = this.twitterApi({
       appKey,
       appSecret,
@@ -302,12 +308,14 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   async autoPlugPost(
     integration: Integration,
     id: string,
-    fields: { likesAmount: string; post: string }
+    fields: { likesAmount: string; post: string },
+    clientInformation?: ClientInformation
   ) {
     // @ts-ignore
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
-    const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
-    const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
+    // Sign as the X app bound to this channel, exactly like posting (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
     const client = this.twitterApi({
       appKey,
       appSecret,
@@ -513,14 +521,24 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       oauth_version: '1.0',
     };
 
-    const paramString = Object.keys(params)
+    // OAuth 1.0a signs the request's query parameters together with the oauth_*
+    // values. The POST callers have no query string, but GET lookups such as
+    // mention() do — omitting them makes X reject the signature.
+    const [baseUrl, queryString = ''] = url.split('?');
+    const queryParams: Record<string, string> = {};
+    for (const [key, value] of new URLSearchParams(queryString)) {
+      queryParams[key] = value;
+    }
+
+    const signatureParams = { ...params, ...queryParams };
+    const paramString = Object.keys(signatureParams)
       .sort()
-      .map((k) => `${pct(k)}=${pct(params[k])}`)
+      .map((k) => `${pct(k)}=${pct(signatureParams[k])}`)
       .join('&');
 
     const baseString = [
       method.toUpperCase(),
-      pct(url.split('?')[0]),
+      pct(baseUrl),
       pct(paramString),
     ].join('&');
 
@@ -926,11 +944,9 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         return this.emptyAnalyticsWindow(since, until);
       }
 
-      const data = await client.v2.tweets(
-        tweets.map((p) => p.id),
-        {
-          'tweet.fields': ['public_metrics', 'created_at'],
-        }
+      const data = await this.fetchTweetMetrics(
+        client,
+        tweets.map((p) => p.id)
       );
 
       // X public_metrics are lifetime totals per tweet, not a window total.
@@ -956,7 +972,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         ])
       );
 
-      for (const current of data.data || []) {
+      for (const current of data) {
         const createdAt = current.created_at || createdAtById.get(current.id);
         if (!createdAt) continue;
 
@@ -981,6 +997,31 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       Logger.warn(`X analytics error: ${(err as Error)?.message || err}`);
     }
     return [];
+  }
+
+  /**
+   * X's tweet lookup endpoint accepts at most 100 ids per request. Channel
+   * analytics can load up to X_ANALYTICS_MAX_PAGE_DEPTH * 100 tweets, so look
+   * the metrics up in chunks of 100 and merge them.
+   *
+   * Requests are awaited in order, and the first failed chunk rejects the
+   * whole lookup. analytics() then returns [] and the sync writes nothing,
+   * instead of replacing a day's stored rows with partial or zero counts.
+   */
+  private async fetchTweetMetrics(
+    client: TwitterApi,
+    ids: string[]
+  ): Promise<TweetV2[]> {
+    const tweets: TweetV2[] = [];
+
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const response = await client.v2.tweets(ids.slice(offset, offset + 100), {
+        'tweet.fields': ['public_metrics', 'created_at'],
+      });
+      tweets.push(...(response.data || []));
+    }
+
+    return tweets;
   }
 
   private analyticsWindowDates(since: dayjs.Dayjs, until: dayjs.Dayjs): string[] {
@@ -1102,31 +1143,57 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     return [];
   }
 
-  override async mention(token: string, d: { query: string }, _id?: string, integration?: Integration) {
+  override async mention(
+    token: string,
+    d: { query: string },
+    _id?: string,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
     const [accessTokenSplit, accessSecretSplit] = token.split(':');
-    const appKey = integration ? getOrgCredential(integration.organizationId, 'x', 'clientId') || '' : '';
-    const appSecret = integration ? getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '' : '';
-    const client = this.twitterApi({
-      appKey,
-      appSecret,
-      accessToken: accessTokenSplit,
-      accessSecret: accessSecretSplit,
-    });
+    // Mention search signs as the X app bound to this channel, matching
+    // posting; the org's primary app may be a different app (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
 
     try {
-      const data = await client.v2.userByUsername(d.query, {
-        'user.fields': ['username', 'name', 'profile_image_url'],
+      // Resolve the handle through the shared dispatcher-aware fetch. A
+      // twitter-api-v2 client would call node:https directly and ignore the
+      // per-channel VPN dispatcher, so mention lookups egressed from the
+      // server IP even for VPN-pinned channels.
+      const url = `https://api.x.com/2/users/by/username/${encodeURIComponent(
+        d.query
+      )}?user.fields=username,name,profile_image_url`;
+      const response = await this.fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: this.signOAuth1(
+            'GET',
+            url,
+            accessTokenSplit,
+            accessSecretSplit,
+            appKey,
+            appSecret
+          ),
+        },
       });
+      const { data } = (await response.json()) as {
+        data?: {
+          username?: string;
+          name?: string;
+          profile_image_url?: string;
+        };
+      };
 
-      if (!data?.data?.username) {
+      if (!data?.username) {
         return [];
       }
 
       return [
         {
-          id: data.data.username,
-          image: data.data.profile_image_url,
-          label: data.data.name,
+          id: data.username,
+          image: data.profile_image_url || '',
+          label: data.name || '',
         },
       ];
     } catch (err) {

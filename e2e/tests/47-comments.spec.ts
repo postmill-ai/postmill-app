@@ -1,4 +1,4 @@
-import { test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PageAuditor } from './lib/audit';
@@ -339,6 +339,144 @@ test('comment inbox audit', async ({ page }) => {
   }
 
   finish(findings, auditor);
+});
+
+// ===== Grouped inbox, filters, and saved replies (v1.7.0) =====
+// #772 / KAN-127 added post grouping, status/brand filters, and saved replies.
+// This covers the real-session surfaces the inbox audit above only probes lightly.
+test('inbox groups replies, filters by status and brand, and inserts saved replies', async ({ page }) => {
+  test.setTimeout(120_000);
+
+  let apiOrigin = process.env.E2E_BACKEND_ORIGIN || '';
+  page.on('response', (res) => {
+    try {
+      if (new URL(res.url()).pathname === '/posts/inbox') {
+        apiOrigin = new URL(res.url()).origin;
+      }
+    } catch {
+      /* ignore */
+    }
+  });
+
+  const stamp = Date.now();
+  const savedName = `E2E Saved Reply ${stamp}`;
+  const savedContent = `Thanks for reaching out — e2e saved reply ${stamp}.`;
+  let createdSavedReply = false;
+
+  try {
+    await page.goto('/replies', { timeout: 25000 });
+    await page.waitForLoadState('networkidle', { timeout: 12000 }).catch(() => {});
+    await expect(page).not.toHaveURL(/\/auth(\/|$)/);
+
+    // Grouped inbox: replies are grouped under their post with a reply count.
+    await expect(page.getByText('On this post').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText(/^\d+\s+(reply|replies)$/).first()).toBeVisible();
+
+    // Filter drawer: status + brand filters issue the expected inbox params.
+    const filterButton = page.getByRole('button', { name: /^filter/i }).first();
+    const drawer = page.locator('div.fixed.inset-0.z-300');
+    const openDrawer = async () => {
+      if ((await drawer.getAttribute('aria-hidden')) !== 'false') {
+        await filterButton.click();
+      }
+      await expect(drawer).toHaveAttribute('aria-hidden', 'false');
+    };
+    const closeDrawer = async () => {
+      if ((await drawer.getAttribute('aria-hidden')) === 'false') {
+        await drawer.getByRole('button', { name: /^Done$/i }).click();
+      }
+    };
+    await openDrawer();
+    const needsReplyResponse = page.waitForResponse((r) => {
+      if (r.request().method() !== 'GET') return false;
+      try {
+        const u = new URL(r.url());
+        return u.pathname === '/posts/inbox' && u.searchParams.get('status') === 'needs_reply';
+      } catch {
+        return false;
+      }
+    });
+    await drawer.getByRole('button', { name: /^Needs Reply$/i }).click();
+    expect((await needsReplyResponse).status()).toBe(200);
+    await expect(page.getByRole('button', { name: /Filter \(1 applied\)/i })).toBeVisible();
+
+    await openDrawer();
+    const brandName = 'Solstice — Support';
+    const brandButton = drawer.getByRole('button', { name: brandName, exact: true });
+    if (await brandButton.isVisible({ timeout: 3000 }).catch(() => false)) {
+      const brandResponse = page.waitForResponse((r) => {
+        if (r.request().method() !== 'GET') return false;
+        try {
+          const u = new URL(r.url());
+          return (
+            u.pathname === '/posts/inbox' &&
+            u.searchParams.get('status') === 'needs_reply' &&
+            u.searchParams.has('brandId')
+          );
+        } catch {
+          return false;
+        }
+      });
+      await brandButton.click();
+      expect((await brandResponse).status()).toBe(200);
+      await expect(page.getByRole('button', { name: /Filter \(2 applied\)/i })).toBeVisible();
+    }
+    await closeDrawer();
+    await page.waitForLoadState('networkidle', { timeout: 12000 }).catch(() => {});
+
+    // Clear active filters so a reply-capable comment is available below.
+    await openDrawer();
+    const clearAll = drawer.getByRole('button', { name: /^Clear all/i });
+    if (await clearAll.isEnabled().catch(() => false)) {
+      await clearAll.click();
+    }
+    await closeDrawer();
+    await page.waitForLoadState('networkidle', { timeout: 12000 }).catch(() => {});
+
+    // Saved replies: create one from the reply composer, then insert it.
+    await page.getByRole('button', { name: /^Reply$/i }).first().click();
+    const savedRepliesButton = page.getByRole('button', { name: /^Saved replies$/i }).first();
+    await expect(savedRepliesButton).toBeVisible({ timeout: 10000 });
+    await savedRepliesButton.click();
+    await page.getByRole('menuitem', { name: /New saved reply/i }).click();
+
+    const editor = page.getByRole('dialog', { name: /New saved reply/i });
+    await expect(editor).toBeVisible({ timeout: 10000 });
+    await editor.locator('input').fill(savedName);
+    await editor.locator('textarea').fill(savedContent);
+    await editor.getByRole('button', { name: /^Save$/i }).click();
+    await expect(editor).toHaveCount(0, { timeout: 10000 });
+    createdSavedReply = true;
+
+    await savedRepliesButton.click();
+    const savedItem = page.getByRole('menuitem', {
+      name: new RegExp(savedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+    });
+    await expect(savedItem).toBeVisible({ timeout: 10000 });
+    await savedItem.click();
+
+    const replyInput = page.getByPlaceholder(/write a reply/i).first();
+    await expect(replyInput).toHaveValue(savedContent);
+  } finally {
+    if (createdSavedReply && apiOrigin) {
+      try {
+        const csrf = await page.evaluate(
+          () => document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/)?.[1] || ''
+        );
+        const listResponse = await page.request.get(`${apiOrigin}/posts/inbox/saved-replies`);
+        if (listResponse.ok()) {
+          const replies = await listResponse.json();
+          for (const reply of replies.filter((r: any) => r.name === savedName)) {
+            await page.request.delete(`${apiOrigin}/posts/inbox/saved-replies/${reply.id}`, {
+              headers: { 'x-csrf-token': csrf },
+            });
+          }
+        }
+      } catch {
+        /* cleanup is best-effort */
+      }
+    }
+  }
 });
 
 // ===== Summarize: write JSON + console, record api/console errors + throttle =====

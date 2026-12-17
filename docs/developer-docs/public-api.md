@@ -52,9 +52,9 @@ Two credential types are accepted:
 | API key | `pm_live_` | Settings → Developers |
 | OAuth access token | `pos_` | OAuth app authorization flow |
 
-API keys are per-user, per-org. The resolved org and granting user's current RBAC permissions are attached to the request, and every route that declares a permission checks them on each call (role changes apply without reissuing keys). Billing entitlements are enforced on public v1 — every route outside `/public/v1/analytics/*` requires the plan's API entitlement (the analytics surface carries no API policy and keeps its documented header-credential read parity) — and creating or rotating an API key requires the same entitlement. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
+API keys are per-user, per-org. The resolved org and user's role are attached to the request, and decorated routes enforce the granting user's current effective RBAC permissions. Billing entitlements are enforced on public v1 — every route outside `/public/v1/analytics/*` requires the plan's API entitlement, and on the analytics surface every **mutating** route does (reads keep the documented header-credential read parity) — and creating or rotating an API key requires the same entitlement. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
 
-When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have a **live** subscription: the row exists, is not soft-deleted, its dunning grace window (if any) has not lapsed, and it is not more than 24 hours past `cancelAt`. Otherwise the request returns `401`. A subscription without the API entitlement (for example **Starter**) returns **`402`** from the gated routes, including API-key creation and rotation. Keys created while an org had the entitlement keep their record after a downgrade but get `402` on every route outside `/public/v1/analytics/*`; revoking and listing them remains available.
+When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have a **live** subscription: the row exists, is not soft-deleted, its dunning grace window (if any) has not lapsed, and it is not more than 24 hours past `cancelAt`. Otherwise the request returns `401`. A subscription without the API entitlement (for example **Starter**) returns **`402`** from the gated routes, including API-key creation, rotation, and the mutating analytics routes. Keys created while an org had the entitlement keep their record after a downgrade but get `402` on every route outside `/public/v1/analytics/*` and on analytics mutations; revoking and listing them remains available.
 
 ## Rate limiting
 
@@ -155,7 +155,7 @@ Direct-credential providers (for example Bluesky) have no developer app, so this
 
 Base: `/public/v1/analytics`
 
-The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, the granting user's current RBAC permissions enforced on routes that declare them, entitlements waived on reads but enforced on mutations such as `POST /public/v1/analytics/watchlist`) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). Every analytics operation declares both the `api-key` and `bearer` security schemes in the generated OpenAPI document, so generated clients send credentials instead of defaulting to unauthenticated requests. See [Analytics API](./analytics-api.md) for parameters and response details.
+The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route; their granting user's RBAC permissions apply, reads retain throttled entitlement-waived parity, and every mutating route requires the API plan entitlement, so a Starter credential gets `402` on mutations) and the dashboard (session cookie, RBAC + route billing policies enforced, not API-entitlement-gated on this surface, `x-csrf-token` required on mutations). Every analytics operation declares both the `api-key` and `bearer` security schemes in the generated OpenAPI document, so generated clients send credentials instead of defaulting to unauthenticated requests. See [Analytics API](./analytics-api.md) for parameters and response details.
 
 | Method | Path | Purpose |
 |--------|------|---------|
@@ -326,7 +326,7 @@ These routes sit under `/integrations` and are authenticated via cookie session.
 |--------|------|---------|
 | GET | `/integrations/telegram/updates` | Poll Telegram bot for connect message |
 | POST | `/integrations/moltbook/register` | Register a Moltbook agent |
-| GET | `/integrations/moltbook/status` | Check Moltbook agent claim status |
+| POST | `/integrations/moltbook/status` | Check Moltbook agent claim status (`apiKey` in the JSON body; needs `channels:create`) |
 
 ## No-auth integration endpoints
 
@@ -353,4 +353,4 @@ Common status codes:
 - `410` — Requested provider version has been retired.
 - `429` — Rate limit exceeded.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

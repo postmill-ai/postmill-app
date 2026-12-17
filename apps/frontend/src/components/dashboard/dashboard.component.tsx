@@ -151,14 +151,15 @@ export const DashboardComponent = () => {
   // Keep the series ISO (KAN-396: the year must not be guessed), with short
   // catalog-formatted ticks and a localized year-bearing full date.
   const chartDateFormat = t('chart_date_format', 'MMM D');
+  const resolvedLanguage = i18next.resolvedLanguage;
   const formatChartDate = useCallback(
     (date: string) =>
-      dayjsForLanguage(date, i18next.resolvedLanguage).format(chartDateFormat),
-    [chartDateFormat]
+      dayjsForLanguage(date, resolvedLanguage).format(chartDateFormat),
+    [chartDateFormat, resolvedLanguage]
   );
   const formatChartTooltipDate = useCallback(
-    (date: string) => dayjsForLanguage(date, i18next.resolvedLanguage).format('ll'),
-    []
+    (date: string) => dayjsForLanguage(date, resolvedLanguage).format('ll'),
+    [resolvedLanguage]
   );
 
   return (

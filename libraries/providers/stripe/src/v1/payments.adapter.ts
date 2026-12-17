@@ -4,6 +4,7 @@ import {
   NormalizedPaymentEvent,
   NormalizedSubscriptionState,
   PaymentsAddonSpec,
+  PaymentsCancelResult,
   PaymentsCapability,
   PaymentsCapabilityFlags,
   PaymentsCharge,
@@ -125,7 +126,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
           break;
         }
         if (event.type === 'customer.subscription.deleted') {
-          events.push({ type: 'subscription.canceled', customerRef });
+          events.push({
+            type: 'subscription.canceled',
+            customerRef,
+            providerSubscriptionRef: sub.id,
+            // Legacy rows have no stored ref yet; the app purchase id still tells
+            // A's late teardown apart from the org's live subscription B.
+            ...(metadata.uniqueId ? { identifier: metadata.uniqueId } : {}),
+          });
           break;
         }
         if (sub.status === 'past_due') {
@@ -311,8 +319,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       status: this._toStatus(sub.status),
       identifier: md.uniqueId,
       providerSubscriptionRef: sub.id,
-      // Historical semantics: anything but `active` is treated as trialing.
-      isTrialing: sub.status !== 'active',
+      // Only a Stripe `trialing` subscription is a trial. A trial that ended in
+      // past_due/canceled is dunning (or dead), and must not keep the org's
+      // trial marker set — see PaymentsService clearing it on past_due.
+      isTrialing: sub.status === 'trialing',
       cancelAt: sub.cancel_at ? new Date(sub.cancel_at * 1000) : null,
       pendingTier: (md.pendingTier as PaymentsTier) || null,
       trialEndsAt: sub.trial_end ? new Date(sub.trial_end * 1000) : null,
@@ -379,7 +389,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }),
     );
     return (
-      allProducts.find((p) => p.name.toUpperCase() === name.toUpperCase()) ||
+      allProducts.find(
+        (p) =>
+          p.name.toUpperCase() === name.toUpperCase() && p.metadata?.service === SERVICE_TAG,
+      ) ||
       (await this.stripe.products.create({
         active: true,
         name,
@@ -402,7 +415,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     );
     return (
       prices.find(
-        (p) => p?.recurring?.interval?.toLowerCase() === interval && p?.unit_amount === unitAmount,
+        (p) =>
+          p?.recurring?.interval?.toLowerCase() === interval &&
+          p?.recurring?.interval_count === 1 &&
+          p?.recurring?.usage_type === 'licensed' &&
+          p?.unit_amount === unitAmount &&
+          p?.currency?.toLowerCase() === plan.currency.toLowerCase(),
       ) ||
       (await this.stripe.prices.create({
         active: true,
@@ -428,7 +446,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     );
     return (
       prices.find(
-        (p) => p.recurring?.interval === 'month' && p.unit_amount === addon.unitAmountCents,
+        (p) =>
+          p.recurring?.interval?.toLowerCase() === 'month' &&
+          p.recurring?.interval_count === 1 &&
+          p.recurring?.usage_type === 'licensed' &&
+          p.unit_amount === addon.unitAmountCents &&
+          p.currency?.toLowerCase() === addon.currency.toLowerCase(),
       ) ||
       (await this.stripe.prices.create({
         active: true,
@@ -659,6 +682,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   async changePlan(request: PaymentsPlanChangeRequest): Promise<PaymentsPlanChangeResult> {
     const customer = request.customerRef;
+    // A plan change must never resume a subscription the customer cancelled:
+    // omitting `cancel_at_period_end` leaves the scheduled cancellation intact.
+    // Resuming is the explicit `/billing/resume` action only.
 
     if (request.direction === 'upgrade') {
       const price = await this._getOrCreatePrice(request.plan, request.period);
@@ -668,7 +694,6 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       }
       try {
         await this.stripe.subscriptions.update(baseSub.id, {
-          cancel_at_period_end: false,
           metadata: {
             ...request.metadata,
             service: SERVICE_TAG,
@@ -732,7 +757,6 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const newPrice = await this._getOrCreatePrice(request.plan, period);
     const uniqueId = baseSub.metadata?.uniqueId || request.identifier;
     await this.stripe.subscriptions.update(baseSub.id, {
-      cancel_at_period_end: false,
       proration_behavior: 'none',
       items: [{ id: baseSub.items.data[0].id, price: newPrice.id, quantity: 1 }],
       metadata: {
@@ -860,25 +884,58 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     };
   }
 
-  async cancelNow(customerRef: string): Promise<void> {
-    const subscriptions = (await this._listSubscriptions(customerRef)).filter(
-      (f) =>
-        f.status !== 'canceled' &&
-        f.status !== 'incomplete_expired' &&
-        f.metadata?.service === SERVICE_TAG,
-    );
-    if (!subscriptions.length) {
-      throw new Error('No active subscription found');
+  async cancelNow(customerRef: string): Promise<PaymentsCancelResult> {
+    let subscriptions: Stripe.Subscription[];
+    try {
+      subscriptions = (await this._listSubscriptions(customerRef)).filter((s) =>
+        this._isCancelable(s),
+      );
+    } catch (err) {
+      // The customer is already gone from Stripe (deleted account/data). There
+      // is nothing left to cancel, so this is a confirmed teardown — not an
+      // auth/network failure, which still throws.
+      if (this._isStripeNotFound(err)) {
+        return { canceled: false };
+      }
+      throw err;
     }
-    await Promise.all(subscriptions.map((s) => this.stripe.subscriptions.cancel(s.id)));
+    if (!subscriptions.length) {
+      return { canceled: false };
+    }
+    // Tear down the base AND every add-on. Cancelling one arbitrary row (the
+    // list is newest-first, so usually an add-on) left the rest billing while
+    // the caller deleted the org's subscription row (KAN-711). Handle a raced
+    // 404 per row so one lost race cannot hide another row's real error.
+    const cancelled = await Promise.all(
+      subscriptions.map((s) =>
+        this.stripe.subscriptions.cancel(s.id).then(
+          () => true,
+          (err) => {
+            if (this._isStripeNotFound(err)) {
+              return false;
+            }
+            throw err;
+          },
+        ),
+      ),
+    );
+    return { canceled: cancelled.some(Boolean) };
+  }
+
+  private _isStripeNotFound(err: unknown): boolean {
+    const error = err as { statusCode?: number; code?: string };
+    return error?.statusCode === 404 || error?.code === 'resource_missing';
   }
 
   async finishTrial(customerRef: string): Promise<void> {
     const baseSub = (await this._listSubscriptions(customerRef, { status: 'trialing' })).find(
-      (f) => !f.metadata?.addon,
+      (f) => f.status === 'trialing' && !f.metadata?.addon,
     );
     if (!baseSub) {
-      throw new Error('No trialing base subscription found');
+      // The trial already ended at Stripe but the webhook that clears
+      // `Organization.isTrialing` has not landed yet — there is nothing left to
+      // finish, so treat a repeat request as a no-op.
+      return;
     }
     await this.stripe.subscriptions.update(baseSub.id, { trial_end: 'now' });
   }
@@ -887,8 +944,21 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!process.env.STRIPE_DISCOUNT_ID) {
       return false;
     }
-    const charges = await this.stripe.charges.list({ customer: customerRef, limit: 1 });
-    if (!charges.data.filter((f) => f.amount > 1000).length) {
+    // A customer can be shared with another application on the same Stripe
+    // account. Only Postmill-owned charges may satisfy the discount threshold;
+    // the foreign charge may be the newest one on the customer.
+    const charges = await this.stripe.charges.list({ customer: customerRef, limit: 100 });
+    let hasQualifyingOwnedCharge = false;
+    for (const charge of charges.data) {
+      if (charge.amount <= 1000) {
+        continue;
+      }
+      if (await this._chargeIsOwned(charge)) {
+        hasQualifyingOwnedCharge = true;
+        break;
+      }
+    }
+    if (!hasQualifyingOwnedCharge) {
       return false;
     }
     const current = await this._getBaseSubscription(customerRef, true);
@@ -926,6 +996,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   // ---------------------------------------------------------------- add-ons
 
+  /**
+   * Stripe deduplicates identical creates with the same key (and retries the
+   * same key automatically). The minute bucket keeps a concurrent first-purchase
+   * burst on one key while ensuring a later re-purchase after cancellation is
+   * not mistaken for the original attempt (Stripe retains keys for 24h).
+   */
+  private _addonCreateIdempotencyKey(customerRef: string, type: string): string {
+    return `postmill-addon:${customerRef}:${type}:${Math.floor(Date.now() / 60_000)}`;
+  }
+
   async upsertAddon(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void> {
     const quantity = Math.max(1, Math.floor(packs));
     // KAN-1530: never resume or start an add-on while the base is scheduled to
@@ -947,24 +1027,28 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       return;
     }
     const price = await this._getOrCreateAddonPrice(addon);
-    await this.stripe.subscriptions.create({
-      customer: customerRef,
-      items: [{ price: price.id, quantity }],
-      metadata: { service: SERVICE_TAG, addon: addon.type },
-    });
+    await this.stripe.subscriptions.create(
+      {
+        customer: customerRef,
+        items: [{ price: price.id, quantity }],
+        metadata: { service: SERVICE_TAG, addon: addon.type },
+      },
+      { idempotencyKey: this._addonCreateIdempotencyKey(customerRef, addon.type) },
+    );
   }
 
   async cancelAddon(customerRef: string, type: string): Promise<void> {
-    const existing = (await this._getAddonSubscriptions(customerRef)).find(
+    const matches = (await this._getAddonSubscriptions(customerRef)).filter(
       (s) => s.metadata?.addon === type,
     );
-    if (!existing) {
-      return;
-    }
-    await this.stripe.subscriptions.update(existing.id, {
-      cancel_at_period_end: true,
-      metadata: { service: SERVICE_TAG, addon: type },
-    });
+    await Promise.all(
+      matches.map((s) =>
+        this.stripe.subscriptions.update(s.id, {
+          cancel_at_period_end: true,
+          metadata: { service: SERVICE_TAG, addon: type },
+        }),
+      ),
+    );
   }
 
   async cancelAddons(customerRef: string): Promise<void> {
@@ -990,6 +1074,128 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   // ---------------------------------------------------------------- charges
 
+  /**
+   * `Charge.invoice` was removed in API 2025-03-31.basil, and a subscription's
+   * `service` tag lives on the subscription (copied to the invoice's
+   * `parent.subscription_details.metadata`). A one-off charge may carry the tag
+   * on its payment intent instead. Treat anything we cannot prove is ours as
+   * foreign: one Stripe customer can carry charges from several applications,
+   * so showing or counting an unowned charge would leak another app's billing
+   * into this org.
+   */
+  private async _chargeIsOwned(charge: Stripe.Charge): Promise<boolean> {
+    const invoice = await this._resolveInvoice((charge as any).invoice);
+    if (invoice && (await this._invoiceIsOwned(invoice))) {
+      return true;
+    }
+
+    const paymentIntentId = this._chargePaymentIntentId(charge);
+    if (!paymentIntentId) {
+      return false;
+    }
+    const paymentIntent = await this._resolvePaymentIntent((charge as any).payment_intent);
+    if (paymentIntent?.metadata?.service === SERVICE_TAG) {
+      return true;
+    }
+
+    // Current API: follow the charge's payment intent to its invoice payment,
+    // then apply the subscription ownership rule the webhook path uses.
+    const linkedInvoice = await this._invoiceForPaymentIntent(paymentIntentId);
+    return !!linkedInvoice && (await this._invoiceIsOwned(linkedInvoice));
+  }
+
+  private _chargePaymentIntentId(charge: Stripe.Charge): string | undefined {
+    const ref = (charge as any).payment_intent;
+    if (!ref) {
+      return undefined;
+    }
+    return typeof ref === 'string' ? ref : ref.id;
+  }
+
+  private async _resolveInvoice(ref: unknown): Promise<Stripe.Invoice | null> {
+    if (!ref) {
+      return null;
+    }
+    if (typeof ref === 'object') {
+      return (ref as Stripe.DeletedInvoice).deleted ? null : (ref as Stripe.Invoice);
+    }
+    if (typeof ref !== 'string') {
+      return null;
+    }
+    try {
+      const invoice = await this.stripe.invoices.retrieve(ref);
+      return (invoice as any)?.deleted ? null : invoice;
+    } catch {
+      return null;
+    }
+  }
+
+  private async _resolvePaymentIntent(ref: unknown): Promise<Stripe.PaymentIntent | null> {
+    if (!ref) {
+      return null;
+    }
+    if (typeof ref === 'object') {
+      return ref as Stripe.PaymentIntent;
+    }
+    if (typeof ref !== 'string') {
+      return null;
+    }
+    try {
+      return await this.stripe.paymentIntents.retrieve(ref);
+    } catch {
+      return null;
+    }
+  }
+
+  private async _invoiceIsOwned(invoice: Stripe.Invoice): Promise<boolean> {
+    const details = (invoice as any).parent?.subscription_details;
+    if (details?.metadata?.service === SERVICE_TAG) {
+      return true;
+    }
+    const ref = details?.subscription ?? (invoice as any).subscription;
+    if (!ref) {
+      return false;
+    }
+    if (typeof ref === 'object') {
+      return ref.metadata?.service === SERVICE_TAG;
+    }
+    try {
+      const subscription = await this.stripe.subscriptions.retrieve(ref as string);
+      return subscription.metadata?.service === SERVICE_TAG;
+    } catch {
+      return false;
+    }
+  }
+
+  private async _invoiceForPaymentIntent(paymentIntentId: string): Promise<Stripe.Invoice | null> {
+    try {
+      const invoicePayments = await this.stripe.invoicePayments.list({
+        payment: { type: 'payment_intent', payment_intent: paymentIntentId },
+        limit: 100,
+        expand: ['data.invoice'],
+      });
+      for (const invoicePayment of invoicePayments.data) {
+        const invoice = await this._resolveInvoice(invoicePayment.invoice);
+        if (invoice) {
+          return invoice;
+        }
+      }
+    } catch {
+      // Ownership fails closed; an unknown charge may belong to another app.
+    }
+    return null;
+  }
+
+  private async _ownedCharges(charges: Stripe.Charge[]): Promise<Stripe.Charge[]> {
+    const owned: Stripe.Charge[] = [];
+    for (const charge of charges) {
+      if (await this._chargeIsOwned(charge)) {
+        owned.push(charge);
+      }
+    }
+    return owned;
+  }
+
   async listCharges(customerRef: string): Promise<PaymentsCharge[]> {
     const charges = await this._paginate((startingAfter) =>
       this.stripe.charges.list({
@@ -998,7 +1204,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         ...(startingAfter ? { starting_after: startingAfter } : {}),
       }),
     );
-    const succeeded = charges.filter((f) => f.status === 'succeeded');
+    const succeeded = await this._ownedCharges(
+      charges.filter((f) => f.status === 'succeeded'),
+    );
 
     // Charge.invoice was removed in API 2025-03-31.basil, so the invoice is
     // resolved from the payment intent through the Invoice Payments API.
@@ -1070,6 +1278,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         const chargeCustomer =
           typeof charge.customer === 'string' ? charge.customer : charge.customer?.id;
         if (chargeCustomer !== customerRef) {
+          failed.push(chargeId);
+          continue;
+        }
+        // A customer can be shared with another application on the same Stripe
+        // account. Only refund charges this app can prove it owns; the
+        // same-customer check alone still lets another app's charge through.
+        if (!(await this._chargeIsOwned(charge))) {
           failed.push(chargeId);
           continue;
         }

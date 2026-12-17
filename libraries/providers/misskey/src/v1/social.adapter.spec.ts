@@ -538,6 +538,234 @@ describe('MisskeyProvider comments + analytics mapping', () => {
     ).rejects.toThrow(/No such note/);
   });
 
+  it('fetchComments paginates nested replies with untilId', async () => {
+    const nestedPage = Array.from({ length: 100 }, (_, i) =>
+      note({ id: `nested-${i}`, replyId: 'c1', repliesCount: 0 })
+    );
+    undiciFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse([note({ id: 'c1', replyId: 'n1', repliesCount: 101 })])
+      )
+      .mockResolvedValueOnce(jsonResponse(nestedPage))
+      .mockResolvedValueOnce(
+        jsonResponse([
+          note({ id: 'nested-older', replyId: 'c1', repliesCount: 0 }),
+        ])
+      );
+
+    const { comments, complete } = await provider.fetchComments(
+      'acct-1',
+      'token-1',
+      'n1',
+      undefined,
+      {} as any,
+      clientInfo
+    );
+
+    expect(comments).toHaveLength(102);
+    expect(comments[comments.length - 1].platformCommentId).toBe(
+      'nested-older'
+    );
+    expect(JSON.parse(undiciFetchMock.mock.calls[2][1].body)).toMatchObject({
+      noteId: 'c1',
+      untilId: 'nested-99',
+    });
+    expect(complete).toBe(true);
+  });
+
+  it('fetchComments skips quote-renotes in nested reply pages', async () => {
+    undiciFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse([note({ id: 'c1', replyId: 'n1', repliesCount: 1 })])
+      )
+      .mockResolvedValueOnce(
+        jsonResponse([
+          note({
+            id: 'nested-quote',
+            replyId: undefined,
+            renoteId: 'c1',
+            repliesCount: 0,
+          }),
+          note({ id: 'c2', replyId: 'c1', repliesCount: 0 }),
+        ])
+      );
+
+    const { comments, complete } = await provider.fetchComments(
+      'acct-1',
+      'token-1',
+      'n1',
+      undefined,
+      {} as any,
+      clientInfo
+    );
+
+    expect(comments.map((c) => c.platformCommentId)).toEqual(['c1', 'c2']);
+    expect(comments[1].parentPlatformCommentId).toBe('c1');
+    expect(complete).toBe(true);
+  });
+
+  it('fetchComments skips quote-renotes instead of importing them as comments', async () => {
+    undiciFetchMock.mockResolvedValueOnce(
+      jsonResponse([
+        // A quote-renote references n1 via renoteId but is not a reply.
+        note({ id: 'quote-1', replyId: undefined, renoteId: 'n1', text: 'look at this' }),
+        note({ id: 'reply-1', replyId: 'n1', text: 'a real reply' }),
+      ])
+    );
+
+    const { comments, complete } = await provider.fetchComments(
+      'acct-1',
+      'token-1',
+      'n1',
+      undefined,
+      {} as any,
+      clientInfo
+    );
+
+    expect(comments.map((c) => c.platformCommentId)).toEqual(['reply-1']);
+    expect(complete).toBe(true);
+  });
+
+  it('fetchComments walks past full quote-only pages instead of returning an empty page', async () => {
+    const quotes = Array.from({ length: 100 }, (_, i) =>
+      note({
+        id: `quote-${i}`,
+        replyId: undefined,
+        renoteId: 'n1',
+        repliesCount: 0,
+      })
+    );
+    undiciFetchMock
+      .mockResolvedValueOnce(jsonResponse(quotes))
+      .mockResolvedValueOnce(
+        jsonResponse([note({ id: 'reply-1', replyId: 'n1', repliesCount: 0 })])
+      );
+
+    const { comments, complete } = await provider.fetchComments(
+      'acct-1',
+      'token-1',
+      'n1',
+      undefined,
+      {} as any,
+      clientInfo
+    );
+
+    expect(comments.map((c) => c.platformCommentId)).toEqual(['reply-1']);
+    expect(complete).toBe(true);
+    expect(JSON.parse(undiciFetchMock.mock.calls[1][1].body).untilId).toBe(
+      'quote-99'
+    );
+  });
+
+  it('fetchComments paginates root children with untilId and returns nextCursor', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, i) =>
+      note({ id: `c${i}`, replyId: 'n1', repliesCount: 0 })
+    );
+    undiciFetchMock
+      .mockResolvedValueOnce(jsonResponse(firstPage))
+      .mockResolvedValueOnce(
+        jsonResponse([note({ id: 'older', replyId: 'n1', repliesCount: 0 })])
+      );
+
+    const first = await provider.fetchComments(
+      'acct-1',
+      'token-1',
+      'n1',
+      undefined,
+      {} as any,
+      clientInfo
+    );
+
+    expect(first.comments).toHaveLength(100);
+    expect(first.nextCursor).toBe('c99');
+
+    const second = await provider.fetchComments(
+      'acct-1',
+      'token-1',
+      'n1',
+      first.nextCursor,
+      {} as any,
+      clientInfo
+    );
+
+    const secondBody = JSON.parse(undiciFetchMock.mock.calls[1][1].body);
+    expect(secondBody.untilId).toBe('c99');
+    expect(second.comments.map((c) => c.platformCommentId)).toEqual(['older']);
+    expect(second.nextCursor).toBeUndefined();
+  });
+
+  it('fetchComments recursively imports nested replies with their real parent', async () => {
+    undiciFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse([note({ id: 'c1', replyId: 'n1', repliesCount: 1 })])
+      )
+      .mockResolvedValueOnce(
+        jsonResponse([note({ id: 'c2', replyId: 'c1', repliesCount: 0 })])
+      );
+
+    const { comments, complete } = await provider.fetchComments(
+      'acct-1',
+      'token-1',
+      'n1',
+      undefined,
+      {} as any,
+      clientInfo
+    );
+
+    expect(comments.map((c) => c.platformCommentId)).toEqual(['c1', 'c2']);
+    expect(comments[1].parentPlatformCommentId).toBe('c1');
+    expect(JSON.parse(undiciFetchMock.mock.calls[1][1].body).noteId).toBe('c1');
+    expect(complete).toBe(true);
+  });
+
+  it('fetchComments marks a depth-truncated traversal incomplete', async () => {
+    undiciFetchMock.mockImplementation(async (_url: string, init: any) => {
+      const body = JSON.parse(init.body);
+      const depth = Number(String(body.noteId).replace('n', '')) + 1;
+      return jsonResponse([
+        note({
+          id: `n${depth}`,
+          replyId: body.noteId,
+          repliesCount: 1,
+        }),
+      ]);
+    });
+
+    const { complete } = await provider.fetchComments(
+      'acct-1',
+      'token-1',
+      'n0',
+      undefined,
+      {} as any,
+      clientInfo
+    );
+
+    expect(complete).toBe(false);
+  });
+
+  it('fetchComments marks a request-budget-truncated traversal incomplete', async () => {
+    const replies = Array.from({ length: 120 }, (_, i) =>
+      note({ id: `c${i}`, replyId: 'n1', repliesCount: 1 })
+    );
+    undiciFetchMock.mockImplementation(async (_url: string, init: any) => {
+      const body = JSON.parse(init.body);
+      if (body.noteId === 'n1') return jsonResponse(replies);
+      return jsonResponse([]);
+    });
+
+    const { complete } = await provider.fetchComments(
+      'acct-1',
+      'token-1',
+      'n1',
+      undefined,
+      {} as any,
+      clientInfo
+    );
+
+    expect(complete).toBe(false);
+  });
+
+
   it('analytics maps users/show followersCount', async () => {
     undiciFetchMock.mockResolvedValue(jsonResponse({ followersCount: 42 }));
 

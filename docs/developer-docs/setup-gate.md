@@ -69,4 +69,4 @@ The panel is a non-modal, independently scrolling `<aside>` beside the step on d
 
 After completion, the org can still change every configured provider from the corresponding Settings tab.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

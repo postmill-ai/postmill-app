@@ -269,6 +269,37 @@ describe('runPostPublish handler', () => {
       'http://x/1',
       'org-1',
       settings,
+      undefined
+    );
+  });
+
+  it('persists every additional release returned by a multi-story publish', async () => {
+    const additionalReleases = [
+      {
+        postId: 'earlier-story',
+        releaseURL: 'https://facebook.com/stories/earlier-story',
+      },
+    ];
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: 'final-story',
+          releaseURL: 'https://facebook.com/stories/final-story',
+          additionalReleases,
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      'final-story',
+      'https://facebook.com/stories/final-story',
+      'org-1',
+      undefined,
+      additionalReleases
     );
   });
 
@@ -344,6 +375,36 @@ describe('runPostPublish handler', () => {
       activity.changeState.mock.calls.some((c: any[]) => c[1] === 'ERROR')
     ).toBe(false);
     expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    expect(activity.sendWebhooks).not.toHaveBeenCalled();
+  });
+
+  it('rejects a provider result with status error without marking the post published', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          id: 'post-1',
+          postId: '',
+          releaseURL: 'https://kick.com/channel',
+          status: 'error',
+          error: 'Kick rejected the chat message',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublished).not.toHaveBeenCalled();
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostFailed.mock.calls[0][4]).toBe(
+      'Kick rejected the chat message'
+    );
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][0]).toBe('post-1');
     expect(activity.sendWebhooks).not.toHaveBeenCalled();
   });
 
@@ -863,7 +924,8 @@ describe('runPostPublish handler', () => {
       expect.anything(),
       expect.anything(),
       'hi',
-      expect.objectContaining({ firstComment: 'hi' })
+      expect.objectContaining({ firstComment: 'hi' }),
+      expect.any(String)
     );
   });
 
@@ -1278,6 +1340,56 @@ describe('runPostPublish handler', () => {
     expect(payload.data.occurrenceDate).toBe('2026-07-15T00:00:00.000Z');
     expect(payload.id).toBe(
       `post_post-1_repeat_0_${Date.parse('2026-07-15T00:00:00.000Z')}`
+    );
+  });
+
+  it('KAN-1472 — repeat occurrences pass the occurrence date, not the row publishDate, to every publish step', async () => {
+    const publishDate = '2026-07-01T00:00:00.000Z';
+    const occurrenceDate = '2026-07-08T00:00:00.000Z';
+    const root = rootPost({
+      publishDate,
+      settings: JSON.stringify({ firstComment: 'hi' }),
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      delay: 0,
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        occurrenceDate,
+      }),
+    });
+
+    expect(activity.postSocial).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      occurrenceDate
+    );
+    expect(activity.postComment).toHaveBeenCalledWith(
+      expect.anything(),
+      undefined,
+      expect.anything(),
+      expect.anything(),
+      occurrenceDate
+    );
+    expect(activity.postFirstComment).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      'hi',
+      expect.objectContaining({ firstComment: 'hi' }),
+      occurrenceDate
     );
   });
 

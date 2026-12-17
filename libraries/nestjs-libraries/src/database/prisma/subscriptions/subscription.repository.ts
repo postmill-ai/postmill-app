@@ -144,7 +144,11 @@ export class SubscriptionRepository {
     code?: string,
     org?: { id: string },
     provider = 'stripe',
-    schedule?: { trialEndsAt: Date | null; currentPeriodEnd: Date | null },
+    schedule?: {
+      trialEndsAt: Date | null;
+      currentPeriodEnd: Date | null;
+      providerSubscriptionRef?: string | null;
+    },
   ) {
     const findOrg =
       org || (await this.getOrganizationByCustomerId(customerId, provider))!;
@@ -199,6 +203,9 @@ export class SubscriptionRepository {
             ...(provider === MANUAL_PROVIDER_ID
               ? { gracePeriodEnd: null, pendingTier: null }
               : {}),
+            ...(schedule?.providerSubscriptionRef
+              ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+              : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,
@@ -216,6 +223,9 @@ export class SubscriptionRepository {
             identifier,
             deletedAt: null,
             provider,
+            ...(schedule?.providerSubscriptionRef
+              ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
+              : {}),
             ...(schedule
               ? {
                   trialEndsAt: schedule.trialEndsAt,
@@ -349,6 +359,15 @@ export class SubscriptionRepository {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
       data: { cancelAt },
+    });
+  }
+
+  // `Organization.isTrailing` is the historical trial marker; the dunning state
+  // lives on the row's `gracePeriodEnd`. Only the trial marker is cleared here.
+  clearTrial(organizationId: string) {
+    return this._organization.model.organization.updateMany({
+      where: { id: organizationId, isTrailing: true },
+      data: { isTrailing: false },
     });
   }
 

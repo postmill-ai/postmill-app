@@ -73,7 +73,7 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 | `digest-email-weekly` | Mondays at 09:00 America/New_York | Fans out one `digest/send-one` event per target for weekly digests |
 | `agent-digest` | Mondays at 07:00 America/New_York | Fans out one `agent/digest-org` event per org (disabled unless `AGENT_DIGEST_ENABLED=true`) |
 | `comms-matrix-sync` | Every minute | Fans out one `comms/matrix.sync-one` event per enabled Matrix comms config (Matrix has no webhooks) |
-| `org-portability-expiry` | Hourly at minute 17 (`17 * * * *`) | Marks organization export/import jobs expired and deletes their spooled archives. Finished and waiting jobs expire at `expiresAt` (a completed export gets a fresh 24 h from completion); active jobs are kept until they have also been idle for 24 h |
+| `org-portability-expiry` | Hourly at minute 17 (`17 * * * *`) | Re-dispatches organization exports whose processing claim has been stale for one hour; an export past its original 24-hour window is failed with an actionable error instead of re-dispatched. Then marks organization export/import jobs expired and deletes their spooled archives. Finished and waiting jobs expire at `expiresAt` (a completed export gets a fresh 24 h from completion); active jobs are kept until they have also been idle for 24 h |
 
 ### Event-triggered functions
 
@@ -97,7 +97,7 @@ Without this, the analytics dashboard, comment inbox, media render queue, and wa
 | `media-jobs-poll-job` | `media/poll-job` | Poll a single external media job |
 | `comms-inbound` | `comms/inbound.message` | Process one inbound chat message (connect-code claim or agent turn + reply); serialized per comms config |
 | `comms-matrix-sync-one` | `comms/matrix.sync-one` | One Matrix `/sync` round for one comms config |
-| `org-portability-export` | `org/portability.export` | Build one owner-requested, passphrase-encrypted organization export archive in the spool (concurrency 1) |
+| `org-portability-export` | `org/portability.export` | Build one owner-requested, passphrase-encrypted organization export archive in the spool (concurrency 1). A retry that cannot reclaim a still-processing job fails the durable step, and the hourly expiry sweep re-dispatches stale claims so a crash does not silently strand the export |
 | `org-portability-import` | `org/portability.import` | Validate or commit one setup-import archive into the destination organization (serialized per organization) |
 | `template-store-submission` | `template-store/submit` | Package and upload one Sell Design submission (concurrency 2) |
 
@@ -131,7 +131,7 @@ Rollup behaviour:
 | `SOCIAL_COMMENT_RETENTION_DAYS` | 90 days | Comments soft-deleted after this age |
 | `COMMENTS_SWEEP_INTERVAL_MINUTES` | 30 minutes | Interval between comment collection sweeps |
 
-A successful empty provider response is authoritative and can reconcile on-platform deletions. Fetch, authentication, parsing, malformed-response, and HTTP-200 error-payload failures do not delete stored comments. Channels already marked `refreshNeeded` (publishing/token-refresh lifecycle) or `commentsRefreshNeeded` are skipped. Comment sync can pause comment collection for a channel without pausing publishing: when a provider reports missing OAuth scopes (Slack's `missing_scope` after the history scopes were added), the channel is marked `commentsRefreshNeeded`, comment sync and inbox replies for it stop, and the channel shows a reconnect prompt. Publishing continues until the user reconnects; a successful reconnect clears the flag. `COMMENTS_SWEEP_INTERVAL_MINUTES` is read at function registration, so changing it requires a backend restart and app re-sync. `SOCIAL_COMMENT_RETENTION_DAYS` may be fractional (for example `0.5` = 12 hours); unusable values fall back to 90 days.
+A successful empty provider response is authoritative and can reconcile on-platform deletions. Fetch, authentication, parsing, malformed-response, and HTTP-200 error-payload failures do not delete stored comments. Channels already marked `refreshNeeded` (publishing/token-refresh lifecycle) or `commentsRefreshNeeded` are skipped. Comment sync can pause comment collection for a channel without pausing publishing: when a provider reports missing OAuth scopes (Slack's `missing_scope` after the history scopes were added), the channel is marked `commentsRefreshNeeded`, comment sync and inbox replies for it stop, and the channel shows a reconnect prompt. Publishing continues until the user reconnects; a successful reconnect clears the flag. `COMMENTS_SWEEP_INTERVAL_MINUTES` is read at function registration, so changing it requires a backend restart and app re-sync. `SOCIAL_COMMENT_RETENTION_DAYS` may be fractional (for example `0.5` = 12 hours); unusable values fall back to 90 days. Sync never creates or restores a comment older than `SOCIAL_COMMENT_RETENTION_DAYS`; the retention sweep owns pruning those rows even when the platform keeps returning them for a post inside `POST_DAYS_BACK`.
 
 ### Retention purge
 
@@ -202,7 +202,7 @@ curl --fail-with-body --request PUT \
 
 Confirm that `template-store-submission` appears in the connected app's registered function list with the `template-store/submit` trigger. Do not create a replacement submission. Submissions that are still active are redispatched by the next `media-jobs-poll` sweep; processing retains the original archive, stable store idempotency key and upload state. Once a submission reaches `pending_review`, `live`, or another inactive status, the sweep no longer selects or redispatches it. Expired active submissions move to `needs_reconciliation` rather than being uploaded again.
 
-The redispatch loop is bounded: a submission still `queued` after `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default 30 minutes) is marked `failed` with error code `handler_unavailable` and is no longer selected by the sweep. This turns an unconsumed handler — or a queue backlog longer than the window — into an actionable state instead of an indefinite progress bar. After re-syncing the app, use **Resume submission** on that failed submission (or `POST /template-store/submissions/:id/retry`); it returns to `queued` and is redispatched with the same submission id and store idempotency key. For a video submission, Resume also reserves replacements for deleted or missing renders. It rechecks the video-export allowance only for outputs whose previous job did not complete and therefore was not charged; an unavailable allowance moves the submission to `awaiting_credits`. Replacements for previously completed jobs do not consume a second video-export credit.
+The redispatch loop is bounded: a submission that makes no progress for `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default 30 minutes) is marked `failed` with error code `handler_unavailable` and is no longer selected by the sweep. This covers an unconsumed `queued` intent — including a missing handler or a queue backlog longer than the window — and a video intent still `rendering` after all its renders finished; a video intent with a render still running stays active. This turns an unconsumed handler into an actionable state instead of an indefinite progress bar. After re-syncing the app, use **Resume submission** on that failed submission (or `POST /template-store/submissions/:id/retry`); it returns to `queued` and is redispatched with the same submission id and store idempotency key. For a video submission, Resume also reserves replacements for deleted or missing renders. It rechecks the video-export allowance only for outputs whose previous job did not complete and therefore was not charged; an unavailable allowance moves the submission to `awaiting_credits`. Replacements for previously completed jobs do not consume a second video-export credit.
 
 ### Repairing submissions from the pre-cleanupErrorCode bug
 
@@ -254,4 +254,4 @@ Enable in `.env`:
 AGENT_DIGEST_ENABLED=true
 ```
 
-> Verified against v1.7.0
+> Verified against v2.0.0

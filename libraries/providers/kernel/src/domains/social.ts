@@ -76,12 +76,18 @@ export interface SocialPostDetails {
   firstComment?: string;
 }
 
+export type SocialPostRelease = {
+  postId: string;
+  releaseURL?: string | null;
+};
+
 export interface SocialPostResponse {
   id: string;
   postId: string;
   releaseURL: string;
   status: string;
   settings?: Record<string, any>;
+  additionalReleases?: SocialPostRelease[];
 }
 
 export interface SocialCommentAuthor {
@@ -238,6 +244,7 @@ export interface SocialCommentsIntegration extends SocialCommentsQueueIntegratio
     reconcileDeletions?: boolean;
   };
   fetchComments?(id: string, accessToken: string, postId: string, cursor: string | undefined, integration: any, clientInformation?: SocialClientInformation, postSettings?: Record<string, any>): Promise<SocialCommentsResult>;
+  createComment?(id: string, accessToken: string, postId: string, message: string, integration: any, clientInformation?: SocialClientInformation): Promise<SocialCommentDTO>;
   replyToComment?(id: string, accessToken: string, postId: string, parentCommentId: string, message: string, integration: any, clientInformation?: SocialClientInformation, postSettings?: Record<string, any>, replyContext?: SocialCommentReplyContext): Promise<SocialCommentDTO>;
 
   likeComment?(id: string, accessToken: string, postId: string, commentId: string, like: boolean, integration: any, clientInformation?: SocialClientInformation): Promise<{ liked: boolean; likeCount?: number }>;

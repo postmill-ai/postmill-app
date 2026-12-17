@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -11,6 +11,8 @@ import { CREATE_POST_TOUR } from '@postmill-ai/frontend/components/guided-tour/d
 import { ComposerNoChannelsBanner } from '@postmill-ai/frontend/components/composer/no-channels-banner';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
+import { Button } from '@postmill-ai/react/form/button';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { readGeneratorHandoff } from '@postmill-ai/frontend/components/launches/generator/generator.handoff';
 
@@ -25,6 +27,12 @@ function decodeContentParam(value: string): string {
   }
 }
 type HandoffMedia = { id: string; path: string };
+
+const NO_MEDIA: HandoffMedia[] = [];
+
+function handoffMediaLookupError(status: number): Error & { status: number } {
+  return Object.assign(new Error('Failed to load generated media'), { status });
+}
 
 // Generator handoffs pass already-saved file ids as a comma-separated `image`
 // param. The path is resolved server-side from the org's media library, so a
@@ -97,26 +105,46 @@ export default function CreatePostPage() {
   const mediaKey = mediaIds.join(',');
 
   const loadHandoffMedia = useCallback(async (): Promise<HandoffMedia[]> => {
-    try {
-      const response = await fetch(
-        `/files/by-ids?ids=${encodeURIComponent(mediaKey)}`
-      );
-      if (!response.ok) {
-        return [];
-      }
-      const body = (await response.json()) as { results?: HandoffMedia[] };
-      const files = Array.isArray(body.results) ? body.results : [];
-      const byId = new Map(files.map((file) => [file.id, file]));
-      return mediaIds
-        .map((id) => byId.get(id))
-        .filter((file): file is HandoffMedia => !!file)
-        .map((file) => ({ id: file.id, path: file.path }));
-    } catch {
-      return [];
+    const response = await fetch(
+      `/files/by-ids?ids=${encodeURIComponent(mediaKey)}`
+    );
+    if (!response.ok) {
+      throw handoffMediaLookupError(response.status);
     }
+    let body: { results?: unknown };
+    try {
+      body = await response.json();
+    } catch {
+      throw handoffMediaLookupError(response.status);
+    }
+    if (!body || typeof body !== 'object' || !Array.isArray(body.results)) {
+      throw handoffMediaLookupError(response.status);
+    }
+    const files = body.results.filter(
+      (file): file is HandoffMedia =>
+        !!file &&
+        typeof file === 'object' &&
+        typeof (file as HandoffMedia).id === 'string' &&
+        typeof (file as HandoffMedia).path === 'string'
+    );
+    const byId = new Map(files.map((file) => [file.id, file]));
+    return mediaIds
+      .map((id) => byId.get(id))
+      .filter((file): file is HandoffMedia => !!file)
+      .map((file) => ({ id: file.id, path: file.path }));
   }, [fetch, mediaIds, mediaKey]);
 
-  const { data: media, isLoading: isMediaLoading } = useSWR<HandoffMedia[]>(
+  const [bypassedMediaKey, setBypassedMediaKey] = useState<string | null>(
+    null
+  );
+  const continueWithoutMedia = !!mediaKey && bypassedMediaKey === mediaKey;
+
+  const {
+    data: media,
+    error: mediaError,
+    isLoading: isMediaLoading,
+    mutate: mutateMedia,
+  } = useSWR<HandoffMedia[]>(
     mediaKey ? ['composer-handoff-media', mediaKey] : null,
     loadHandoffMedia,
     {
@@ -126,8 +154,11 @@ export default function CreatePostPage() {
       revalidateOnMount: true,
       refreshWhenHidden: false,
       refreshWhenOffline: false,
+      shouldRetryOnError: shouldRetryReadError,
     }
   );
+
+  const resolvedMedia = continueWithoutMedia ? NO_MEDIA : media;
 
   const setParam = searchParams.get('set');
   const loadSets = useCallback(async (path: string) => {
@@ -178,7 +209,7 @@ export default function CreatePostPage() {
       : contentParam
         ? [{ content: decodeContentParam(contentParam), imageIds: mediaIds }]
         : undefined;
-    const mediaById = new Map((media || []).map((file) => [file.id, file]));
+    const mediaById = new Map((resolvedMedia || []).map((file) => [file.id, file]));
     return posts?.map((post) => {
       const image = post.imageIds
         .map((id) => mediaById.get(id))
@@ -189,7 +220,7 @@ export default function CreatePostPage() {
         ...(image.length ? { image } : {}),
       };
     });
-  }, [handoff, contentParam, mediaIds, media]);
+  }, [handoff, contentParam, mediaIds, resolvedMedia]);
 
   const handleLoadDraft = useCallback(
     (group: string) => {
@@ -209,8 +240,43 @@ export default function CreatePostPage() {
     );
   }
 
-  if (isLoading || isMediaLoading || (setParam && setsValidating)) {
+  if (
+    isLoading ||
+    (!continueWithoutMedia && isMediaLoading) ||
+    (setParam && setsValidating)
+  ) {
     return <LoadingComponent />;
+  }
+
+  if (mediaKey && !continueWithoutMedia && !media) {
+    if (!mediaError) {
+      return <LoadingComponent />;
+    }
+    return (
+      <EmptyState
+        title={t(
+          'generator_media_load_failed_title',
+          "Couldn't load generated media"
+        )}
+        description={t(
+          'generator_media_load_failed_description',
+          "The images attached to this post couldn't be loaded. Retry, or continue without them."
+        )}
+        action={
+          <div className="flex flex-wrap items-center justify-center gap-[8px]">
+            <Button onClick={() => mutateMedia()}>
+              {t('retry', 'Retry')}
+            </Button>
+            <Button
+              secondary
+              onClick={() => setBypassedMediaKey(mediaKey)}
+            >
+              {t('continue_without_media', 'Continue without media')}
+            </Button>
+          </div>
+        }
+      />
+    );
   }
 
   return (

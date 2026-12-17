@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   scrubBreadcrumb,
   scrubEvent,
+  scrubLog,
   scrubReplayEvent,
   scrubRequestBody,
   scrubUrl,
@@ -34,7 +35,9 @@ describe('shared Sentry scrubber', () => {
       },
     });
 
-    expect(event.request.headers.referer).toBe('https://app.example.test');
+    expect(event.request.headers.referer).toBe(
+      'https://app.example.test/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
   });
 
   it('redacts cookies, auth and refresh_token from request data', () => {
@@ -95,7 +98,9 @@ describe('shared Sentry scrubber', () => {
       },
     });
 
-    expect(event.request.url).toBe('https://app.example.test');
+    expect(event.request.url).toBe(
+      'https://app.example.test/api/posts?token=[REDACTED]&keep=1'
+    );
     expect(event.request.query_string).toBe(
       'refresh_token=[REDACTED]&page=2'
     );
@@ -265,8 +270,12 @@ describe('shared Sentry scrubber', () => {
       },
     });
 
-    expect(event.request.url).toBe('https://app.example.test');
-    expect(event.request.headers.referer).toBe('https://app.example.test');
+    expect(event.request.url).toBe(
+      'https://app.example.test/auth/activate/[REDACTED]'
+    );
+    expect(event.request.headers.referer).toBe(
+      'https://app.example.test/auth/forgot/[REDACTED]?x=1'
+    );
     expect(breadcrumb.data).toEqual({
       from: '/auth/forgot/[REDACTED]',
       to: '/auth/activate/[REDACTED]',
@@ -357,7 +366,9 @@ describe('shared Sentry scrubber', () => {
       message: 'x'.repeat(600),
     });
 
-    expect(breadcrumb.data.url).toBe('https://app.example.test');
+    expect(breadcrumb.data.url).toBe(
+      'https://app.example.test/api?token=[REDACTED]&keep=1'
+    );
     expect(breadcrumb.data.from).toBe('/a?code=[REDACTED]');
     expect(breadcrumb.data.method).toBe('GET');
     expect(breadcrumb.message).toHaveLength(500);
@@ -377,12 +388,112 @@ describe('shared Sentry scrubber', () => {
       });
 
       expect(breadcrumb.data['http.query']).toBeUndefined();
-      expect(breadcrumb.data.url).toBe('https://graph.facebook.com');
+      expect(breadcrumb.data.url).toBe(
+        'https://graph.facebook.com/v20.0/oauth/access_token'
+      );
       expect(breadcrumb.data.status_code).toBe(200);
       expect(JSON.stringify(breadcrumb)).not.toContain('oauth-code');
       expect(JSON.stringify(breadcrumb)).not.toContain('oauth-state');
     }
   );
+
+  it('redacts OAuth query secrets from transaction trace and span data', () => {
+    const event = scrubEvent({
+      type: 'transaction',
+      contexts: {
+        trace: {
+          data: {
+            'http.method': 'GET',
+            'http.target': '/auth/callback?code=abc&state=def&keep=visible',
+            'http.query': '?code=abc&state=def&keep=visible',
+            url: 'https://app.example.test/auth/callback?code=abc&state=def&keep=visible',
+            'http.url':
+              'https://app.example.test/auth/callback?code=abc&state=def&keep=visible',
+          },
+        },
+      },
+      spans: [
+        {
+          span_id: 'span-1',
+          data: {
+            'http.method': 'GET',
+            'http.target': '/auth/callback?code=abc&state=def&keep=visible',
+            'http.query': 'code=abc&state=def&keep=visible',
+            url: 'https://app.example.test/auth/callback?code=abc&state=def&keep=visible',
+            'http.url':
+              'https://app.example.test/auth/callback?code=abc&state=def&keep=visible',
+          },
+        },
+        {
+          span_id: 'span-2',
+          data: { 'http.method': 'POST', 'http.status_code': 302 },
+        },
+      ],
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('code=abc');
+    expect(serialized).not.toContain('state=def');
+    expect(serialized).toContain('[REDACTED]');
+    expect(serialized).toContain('keep=visible');
+    expect(event.contexts.trace.data['http.method']).toBe('GET');
+    expect(event.contexts.trace.data['http.query']).toBeUndefined();
+    expect(event.spans[0].data['http.query']).toBeUndefined();
+    expect(event.spans[0].data['http.target']).toBe(
+      '/auth/callback?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
+    expect(event.spans[1]).toEqual({
+      span_id: 'span-2',
+      data: { 'http.method': 'POST', 'http.status_code': 302 },
+    });
+  });
+
+  it('redacts Sentry url.full and url.query fields in transactions and spans', () => {
+    const event = scrubEvent({
+      type: 'transaction',
+      contexts: {
+        trace: {
+          data: {
+            'url.full':
+              'https://app.example.test/integrations/social/x?code=abc&state=def&keep=visible',
+          },
+        },
+      },
+      spans: [
+        {
+          span_id: 'span-1',
+          data: {
+            'url.full':
+              'https://graph.example.test/oauth/access_token?client_id=1&code=abc&keep=visible',
+            'url.query': '?client_id=1&code=abc&keep=visible',
+          },
+        },
+      ],
+    });
+
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('code=abc');
+    expect(serialized).not.toContain('state=def');
+    expect(serialized).toContain('client_id=1');
+    expect(event.contexts.trace.data['url.full']).toBe(
+      'https://app.example.test/integrations/social/x?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
+    expect(event.spans[0].data['url.full']).toBe(
+      'https://graph.example.test/oauth/access_token?client_id=1&code=[REDACTED]&keep=visible'
+    );
+    expect(event.spans[0].data['url.query']).toBeUndefined();
+  });
+
+  it('keeps non-secret transaction trace paths and drops split query fields', () => {
+    const event = scrubEvent({
+      type: 'transaction',
+      contexts: { trace: { data: { 'http.target': '/posts?page=2' } } },
+      spans: [{ data: { 'http.query': 'page=2&sort=new' } }],
+    });
+
+    expect(event.contexts.trace.data['http.target']).toBe('/posts?page=2');
+    expect(event.spans[0].data['http.query']).toBeUndefined();
+  });
 
   it('drops Inngest request bodies', () => {
     const event = scrubEvent({
@@ -416,7 +527,9 @@ describe('shared Sentry scrubber', () => {
       },
     });
 
-    expect(frame.data.payload.description).toBe('https://app.example.test');
+    expect(frame.data.payload.description).toBe(
+      'https://app.example.test/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&keep=visible'
+    );
     expect(frame.data.payload.data.previous).toBe(
       '/integrations/social/facebook?code=[REDACTED]&state=[REDACTED]&page=2'
     );
@@ -444,7 +557,9 @@ describe('shared Sentry scrubber', () => {
     expect(frame.data.payload.message).toBe(
       'slow click on /posts?access_token=[REDACTED]&keep=1'
     );
-    expect(frame.data.payload.data.url).toBe('https://app.example.test');
+    expect(frame.data.payload.data.url).toBe(
+      'https://app.example.test/integrations/social/x?token=[REDACTED]&keep=1'
+    );
     expect(frame.data.payload.data.route).toBe(
       '/integrations/social/x?code=[REDACTED]'
     );
@@ -497,5 +612,178 @@ describe('shared Sentry scrubber', () => {
       'plain text',
       'keep=1',
     ]);
+  });
+
+  it('reduces absolute URLs in replay messages and console arguments to the origin', () => {
+    const frame = scrubReplayEvent({
+      type: 5,
+      timestamp: 5,
+      data: {
+        tag: 'breadcrumb',
+        payload: {
+          category: 'console',
+          message:
+            'failed https://cdn.example.test/reset/secret-token?email=user@example.test',
+          data: {
+            arguments: [
+              'failed https://cdn.example.test/reset/secret-token?email=user@example.test',
+              'token=raw-console-secret',
+              'slow click on /posts?access_token=raw-slow-token&keep=1',
+            ],
+          },
+        },
+      },
+    });
+
+    expect(frame.data.payload.message).toBe('failed https://cdn.example.test');
+    expect(frame.data.payload.data.arguments).toEqual([
+      'failed https://cdn.example.test',
+      'token=[REDACTED]',
+      'slow click on /posts?access_token=[REDACTED]&keep=1',
+    ]);
+    expect(JSON.stringify(frame)).not.toContain('secret-token');
+    expect(JSON.stringify(frame)).not.toContain('user@example.test');
+    expect(JSON.stringify(frame)).not.toContain('raw-console-secret');
+    expect(JSON.stringify(frame)).not.toContain('raw-slow-token');
+  });
+
+  it('redacts signed asset query credentials across structured URL fields', () => {
+    const azureUrl =
+      'https://acct.blob.core.windows.net/container/clip.mp4?sv=2022-11-02&se=2027-01-01&sp=r&sr=b&skoid=oid&sig=azureSecretSig&keep=1';
+    const genericUrl =
+      'https://cdn.example.test/clip.mp4?sig=genericSecretSig&key=genericSecretKey&exp=123&keep=1';
+    const expectedAzure =
+      'https://acct.blob.core.windows.net/container/clip.mp4?sv=2022-11-02&se=[REDACTED]&sp=[REDACTED]&sr=[REDACTED]&skoid=[REDACTED]&sig=[REDACTED]&keep=1';
+    const expectedGeneric =
+      'https://cdn.example.test/clip.mp4?sig=[REDACTED]&key=[REDACTED]&exp=123&keep=1';
+
+    const event = scrubEvent({
+      request: {
+        url: azureUrl,
+        headers: { referer: genericUrl },
+      },
+      contexts: {
+        trace: {
+          data: { 'http.url': azureUrl, 'url.full': genericUrl },
+        },
+      },
+      spans: [
+        {
+          span_id: 'span-1',
+          data: { 'http.target': genericUrl, 'url.full': azureUrl },
+        },
+      ],
+    });
+    const breadcrumb = scrubBreadcrumb({
+      data: {
+        url: azureUrl,
+        from: genericUrl,
+        to: azureUrl,
+        route: genericUrl,
+      },
+    });
+    const log = scrubLog({
+      level: 'error',
+      message: `signed asset failed ${azureUrl}`,
+      attributes: {
+        'http.url': azureUrl,
+        'url.full': genericUrl,
+      },
+    });
+
+    expect(event.request.url).toBe(expectedAzure);
+    expect(event.request.headers.referer).toBe(expectedGeneric);
+    expect(event.contexts.trace.data['http.url']).toBe(expectedAzure);
+    expect(event.contexts.trace.data['url.full']).toBe(expectedGeneric);
+    expect(event.spans[0].data['http.target']).toBe(expectedGeneric);
+    expect(event.spans[0].data['url.full']).toBe(expectedAzure);
+    expect(breadcrumb.data).toEqual({
+      url: expectedAzure,
+      from: expectedGeneric,
+      to: expectedAzure,
+      route: expectedGeneric,
+    });
+    expect(log.message).toBe('signed asset failed https://acct.blob.core.windows.net');
+    expect(log.attributes['http.url']).toBe(expectedAzure);
+    expect(log.attributes['url.full']).toBe(expectedGeneric);
+    expect(JSON.stringify({ event, breadcrumb, log })).not.toContain('Secret');
+  });
+
+  it('redacts signed asset query credentials in replay URL fields', () => {
+    const azureUrl =
+      'https://acct.blob.core.windows.net/container/clip.mp4?se=2027-01-01&sp=r&sr=b&skoid=oid&sig=azureSecretSig&keep=1';
+    const genericUrl =
+      'https://cdn.example.test/clip.mp4?sig=genericSecretSig&key=genericSecretKey&exp=123&keep=1';
+    const expectedAzure =
+      'https://acct.blob.core.windows.net/container/clip.mp4?se=[REDACTED]&sp=[REDACTED]&sr=[REDACTED]&skoid=[REDACTED]&sig=[REDACTED]&keep=1';
+    const expectedGeneric =
+      'https://cdn.example.test/clip.mp4?sig=[REDACTED]&key=[REDACTED]&exp=123&keep=1';
+
+    const navigation = scrubReplayEvent({
+      type: 5,
+      timestamp: 6,
+      data: {
+        tag: 'performanceSpan',
+        payload: {
+          op: 'navigation.push',
+          description: azureUrl,
+          name: genericUrl,
+          startTimestamp: 1,
+          endTimestamp: 1,
+          data: { previous: genericUrl },
+        },
+      },
+    });
+    const resource = scrubReplayEvent({
+      type: 5,
+      timestamp: 7,
+      data: {
+        tag: 'performanceSpan',
+        payload: {
+          op: 'resource.fetch',
+          description: genericUrl,
+          name: azureUrl,
+          startTimestamp: 1,
+          endTimestamp: 1,
+        },
+      },
+    });
+    const breadcrumb = scrubReplayEvent({
+      type: 5,
+      timestamp: 8,
+      data: {
+        tag: 'breadcrumb',
+        payload: {
+          category: 'navigation',
+          message: `visited ${azureUrl}`,
+          data: {
+            url: azureUrl,
+            from: genericUrl,
+            to: azureUrl,
+            previous: genericUrl,
+            route: genericUrl,
+          },
+        },
+      },
+    });
+
+    expect(navigation.data.payload.description).toBe(expectedAzure);
+    expect(navigation.data.payload.name).toBe(expectedGeneric);
+    expect(navigation.data.payload.data.previous).toBe(expectedGeneric);
+    expect(resource.data.payload.description).toBe(expectedGeneric);
+    expect(resource.data.payload.name).toBe(expectedAzure);
+    expect(breadcrumb.data.payload.message).toBe(
+      'visited https://acct.blob.core.windows.net'
+    );
+    expect(breadcrumb.data.payload.data).toEqual({
+      url: expectedAzure,
+      from: expectedGeneric,
+      to: expectedAzure,
+      previous: expectedGeneric,
+      route: expectedGeneric,
+    });
+    expect(JSON.stringify({ navigation, resource, breadcrumb })).not.toContain(
+      'Secret'
+    );
   });
 });

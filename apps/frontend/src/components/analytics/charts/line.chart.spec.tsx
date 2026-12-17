@@ -4,12 +4,25 @@ import { act, render, screen, fireEvent } from '@testing-library/react';
 import i18next from 'i18next';
 import { dayjsForLanguage } from '../../dashboard/dayjs-locale';
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT:
-    () =>
-    (_k: string, d: string, vars?: Record<string, unknown>) =>
-      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', async () => {
+  const i18next = (await import('i18next')).default;
+  const de = (
+    await import(
+      '../../../../../../libraries/react-shared-libraries/src/translation/locales/de/translation.json'
+    )
+  ).default as Record<string, string>;
+  return {
+    useT:
+      () =>
+      (k: string, d: string, vars?: Record<string, unknown>) => {
+        const template =
+          i18next.resolvedLanguage === 'de' && de[k] ? de[k] : d;
+        return vars
+          ? template.replace(/\{\{(\w+)\}\}/g, (_m, key) => String(vars[key]))
+          : template;
+      },
+  };
+});
 
 // Capture every chart.js instantiation so the specs can assert on the config
 // (labels/datasets) and on how often the chart is torn down + recreated.
@@ -92,7 +105,7 @@ describe('LineChart', () => {
     const [comparison, main] = config.data.datasets;
     expect(comparison.label).toBe('Previous period');
     expect(comparison.data).toEqual([1, 2, 3, null]);
-    expect(main.label).toBe('Current period');
+    expect(main.label).toBe('This period');
     expect(main.data).toEqual([null, 20, null, 40]);
     // Chart.js default (spanGaps unset = false) breaks lines at nulls instead
     // of drawing misleading bridges.
@@ -119,6 +132,40 @@ describe('LineChart', () => {
         parsed: { y: 20 },
       })
     ).toBe('Rival Co: 20');
+  });
+
+  it('uses caller-provided account labels for comparison table headers', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 10 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 20 }]}
+        seriesLabel="You"
+        comparisonLabel="Rival Co"
+      />
+    );
+
+    expect(screen.getByRole('columnheader', { name: 'You' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Rival Co' })).toBeTruthy();
+  });
+
+  it('localizes default comparison labels in datasets and table headers', () => {
+    i18next.resolvedLanguage = 'de';
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 10 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 20 }]}
+      />
+    );
+
+    const config = lastConfig();
+    expect(config.data.datasets[0].label).toBe('Vorheriger Zeitraum');
+    expect(config.data.datasets[1].label).toBe('Aktueller Zeitraum');
+    expect(
+      screen.getByRole('columnheader', { name: 'Aktueller Zeitraum' })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('columnheader', { name: 'Vorheriger Zeitraum' })
+    ).toBeTruthy();
   });
 
   it('renders the watched line when the own series is empty (watchlist case)', () => {
@@ -239,19 +286,21 @@ describe('LineChart', () => {
     );
   });
 
-  it('refreshes default tick labels when the UI language changes', () => {
+  it('updates the preserved chart and default tick labels when the UI language changes', () => {
     const series = [{ date: '2026-06-01', value: 1 }];
     render(<LineChart series={series} />);
+    const chart = instances[0];
 
-    expect(lastConfig().options.scales.x.ticks.callback(0)).toBe('Jun 1, 2026');
+    expect(chart.config.options.scales.x.ticks.callback(0)).toBe('Jun 1, 2026');
 
     act(() => {
       i18next.resolvedLanguage = 'ru';
       i18next.emit('languageChanged', 'ru');
     });
 
-    expect(instances).toHaveLength(2);
-    expect(lastConfig().options.scales.x.ticks.callback(0)).toBe('1 июн. 2026 г.');
+    expect(instances).toHaveLength(1);
+    expect(chart.update).toHaveBeenCalledTimes(1);
+    expect(chart.config.options.scales.x.ticks.callback(0)).toBe('1 июн. 2026 г.');
   });
 
   it('forces integer ticks for count metrics', () => {
@@ -355,6 +404,26 @@ describe('LineChart', () => {
     expect(screen.getByRole('columnheader', { name: 'Previous period' })).toBeTruthy();
     expect(screen.getByRole('cell', { name: '2' })).toBeTruthy();
     expect(screen.getByRole('cell', { name: '1' })).toBeTruthy();
+  });
+
+  it('keeps the disclosure before the table actions in DOM order', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 1 }]}
+        onPointClick={vi.fn()}
+      />
+    );
+
+    const toggle = screen.getByRole('button', { name: 'View data table' });
+    const action = screen.getByRole('button', {
+      name: 'Open details for Jun 1, 2026',
+    });
+    expect(
+      toggle.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(action.tabIndex).toBe(0);
   });
 
   it('opens the data table and drills into a point from its row action', () => {

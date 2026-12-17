@@ -16,7 +16,7 @@ describe('UsersRepository public display profiles', () => {
     userModel = { findMany: vi.fn() };
     const userRepo = new (PrismaRepository as any)();
     userRepo.model = { user: userModel };
-    repository = new UsersRepository(userRepo, {} as any, {} as any, {} as any);
+    repository = new UsersRepository(userRepo, {} as any, {} as any, {} as any, {} as any);
   });
 
   it('omits email and returns a null public name by default', async () => {

@@ -288,6 +288,18 @@ describe('x deep', () => {
   });
 
   it('mention finds users', async () => {
+    // Mention resolves the handle through SocialAbstract.fetch now, so stub the
+    // shared transport with the v2 users/by/username payload.
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      resp({
+        data: {
+          username: 'testuser',
+          name: 'Test',
+          profile_image_url: 'https://ex.com/pic.jpg',
+        },
+      })
+    );
+
     const result = await provider.mention('at:as', { query: 'testuser' });
     expect(result).toHaveLength(1);
     expect(result![0].id).toBe('testuser');
@@ -295,8 +307,12 @@ describe('x deep', () => {
   });
 
   it('mention returns empty when user not found', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      resp({ errors: [{ title: 'Not Found' }] })
+    );
+
     const result = await provider.mention('at:as', { query: 'nonexistent' });
-    expect(result).toBeInstanceOf(Array);
+    expect(result).toEqual([]);
   });
 
   it('mentionFormat formats correctly', () => {
@@ -411,6 +427,41 @@ describe('facebook deep', () => {
     const result = await provider.post('page-123', 'tok', [{ id: 'p1', message: 'Story', settings: { post_type: 'story' }, media: [{ type: 'image', path: 'https://ex.com/story.jpg' }] }]);
     expect(result[0].postId).toBe('story-123');
     expect(result[0].releaseURL).toContain('facebook.com/stories/');
+  });
+
+  it('retains every story id and link for a multi-media story', async () => {
+    globalThis.fetch = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(resp({ id: 'photo-1' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ post_id: 'story-1' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ id: 'photo-2' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ post_id: 'story-2' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ id: 'photo-3' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ post_id: 'story-3' })));
+    const result = await provider.post('page-123', 'tok', [{
+      id: 'p1',
+      message: 'Multi story',
+      settings: { post_type: 'story' },
+      media: [
+        { type: 'image', path: 'https://ex.com/story-1.jpg' },
+        { type: 'image', path: 'https://ex.com/story-2.jpg' },
+        { type: 'image', path: 'https://ex.com/story-3.jpg' },
+      ],
+    }]);
+
+    expect(result[0]).toMatchObject({
+      postId: 'story-3',
+      releaseURL: 'https://www.facebook.com/stories/story-3',
+      additionalReleases: [
+        {
+          postId: 'story-1',
+          releaseURL: 'https://www.facebook.com/stories/story-1',
+        },
+        {
+          postId: 'story-2',
+          releaseURL: 'https://www.facebook.com/stories/story-2',
+        },
+      ],
+    });
   });
 
   it('post story with video', async () => {
@@ -642,6 +693,13 @@ describe('instagram deep', () => {
       .mockImplementationOnce(() => Promise.resolve(resp({ permalink: 'https://ig.com/stories/2' })));
     const result = await provider.post('ig-123', 'tok___userTok', [{ id: 'p1', message: 'Multi story', settings: { post_type: 'story' }, media: [{ type: 'image', path: 'https://ex.com/s1.jpg' }, { type: 'image', path: 'https://ex.com/s2.jpg' }] }], {} as any);
     expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      postId: 'story-pub-2',
+      releaseURL: 'https://ig.com/stories/2',
+      additionalReleases: [
+        { postId: 'story-pub-1', releaseURL: 'https://ig.com/stories/1' },
+      ],
+    });
   });
 
   it('comment adds reply', async () => {

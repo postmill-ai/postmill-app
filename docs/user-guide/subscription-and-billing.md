@@ -83,7 +83,7 @@ When the operator sets `BILLING_CONTACT_EMAIL`, `/billing` and Settings → Subs
 
 - **Upgrade** — takes effect immediately. With Stripe you are charged the prorated difference for the remainder of the billing period (PayPal prorates plan revisions itself).
 - **Downgrade** — takes effect at the end of the current billing period. You retain current-tier features until then and the UI shows the pending tier, which you can undo. Undo cancels the scheduled downgrade with your payment provider and keeps renewal at your current plan.
-- **Cancel** — your subscription remains active until the end of the current billing period, then ends. With Stripe you can resume a cancelled subscription before it expires; a cancelled PayPal subscription cannot be resumed — subscribe again once the period ends. No data is lost on cancellation — your posts, channels, and settings are preserved.
+- **Cancel** — your subscription remains active until the end of the current billing period, then ends. With Stripe you can resume a cancelled subscription before it expires; a cancelled PayPal subscription cannot be resumed — subscribe again once the period ends. While a cancellation is scheduled, plan changes are unavailable: resume the subscription first. No data is lost on cancellation — your posts, channels, and settings are preserved.
 
 ### Billing emails
 
@@ -109,4 +109,4 @@ An organisation stays **locked to the provider it first subscribed through**, ev
 
 Card details are entered in the provider's own payment form (Stripe's embedded form, or PayPal's or the app store's checkout) and never touch Postmill's servers. With Stripe, the **Update Payment Method / Invoices History** button opens Stripe's customer portal, where you can add, update, or remove cards, set the default payment method, and download past invoices.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

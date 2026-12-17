@@ -887,6 +887,8 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPostById: vi.fn(),
     getComments: vi.fn().mockResolvedValue([]),
     getPostsByGroup: vi.fn().mockResolvedValue([]),
+    deletePost: vi.fn().mockResolvedValue({ count: 0, post: null, posts: [] }),
+    deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 0, ids: [] }),
     getPostRootsByGroup: vi.fn(),
     getCampaignDrafts: vi.fn().mockResolvedValue([]),
     getTags: vi.fn().mockResolvedValue([]),
@@ -896,6 +898,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     changeState: vi.fn().mockResolvedValue(undefined),
     changePostStatus: vi.fn().mockResolvedValue(1),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
+    markPostPaused: vi.fn().mockResolvedValue(1),
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
     countPostsFromDay: vi.fn().mockResolvedValue(0),
     countExistingPostsByIds: vi.fn().mockResolvedValue(0),
@@ -958,6 +961,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getFileByPath: vi.fn().mockResolvedValue(null),
     ...overrides.fileService,
   };
+  const notificationService = {
+    notifyPostRescheduleFailure: vi.fn().mockResolvedValue(undefined),
+    ...overrides.notificationService,
+  };
 
   const service = new PostsService(
     postRepository as any, // _postRepository
@@ -974,9 +981,10 @@ function makePostsService(overrides: Record<string, any> = {}) {
     auditService as any, // _auditService
     subscriptionService as any, // _subscriptionService
     brandsService as any, // _brandsService
+    notificationService as any, // _notificationService
   );
 
-  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, brandsService, subscriptionService, ragService };
+  return { service, postRepository, integrationManager, integrationService, fileService, shortLinkService, campaignsRepository, auditService, brandsService, subscriptionService, ragService, notificationService };
 }
 
 describe('validateAndCreatePost — RESTRICT_UPLOAD_DOMAINS', () => {
@@ -1266,6 +1274,55 @@ describe('connected channel provider resolution', () => {
       { postId: 'post-a', integration: 'int-1' },
       { postId: 'post-b', integration: 'int-2' },
     ]);
+  });
+
+  it('logs and resolves when starting the workflow fails after create', async () => {
+    const { service, integrationManager, postRepository } = makePostsService();
+    integrationManager.getSocialIntegration.mockResolvedValue(provider());
+    postRepository.createOrUpdatePosts.mockResolvedValue([
+      {
+        posts: [
+          {
+            id: 'post-1',
+            state: 'QUEUE',
+            integration: { providerVersion: 'v1' },
+          },
+        ],
+      },
+    ]);
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startWorkflow').mockRejectedValue(
+      new Error('provider down')
+    );
+
+    await expect(
+      service.createPost(
+        'org-1',
+        {
+          type: 'schedule',
+          date: '2099-01-01T10:00:00',
+          shortLink: false,
+          tags: [],
+          posts: [
+            {
+              integration: { id: 'int-1' },
+              settings: { __type: 'x' },
+              value: [{ content: 'Scheduled text', image: [] }],
+            },
+          ],
+        } as any,
+        'WEB'
+      )
+    ).resolves.toEqual([{ postId: 'post-1', integration: 'int-1' }]);
+
+    await vi.waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Failed to start publishing workflow for post post-1'
+        )
+      );
+    });
+    errorSpy.mockRestore();
   });
 });
 
@@ -2580,7 +2637,7 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
     expect(changeStatus).toHaveBeenCalledWith('org-1', 'eligible', 'schedule');
   });
 
-  it('re-reads duplicate promotion ids so only the first is promoted', async () => {
+  it('promotes a draft once when its id is repeated', async () => {
     const { service, postRepository, campaignsRepository } = makePostsService({
       subscriptionService: {
         getSubscriptionByOrganizationId: vi.fn().mockResolvedValue({
@@ -2606,11 +2663,27 @@ describe('queue-producing batches enforce the remaining monthly budget', () => {
 
     await expect(
       service.promoteDrafts('org-1', 'campaign-1', ['post-1', 'post-1']),
-    ).resolves.toEqual([
-      { id: 'post-1', status: 'promoted' },
-      { id: 'post-1', status: 'not_found' },
-    ]);
+    ).resolves.toEqual([{ id: 'post-1', status: 'promoted' }]);
     expect(changeStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a duplicate promotion id once against the monthly budget', async () => {
+    const { service, postRepository, campaignsRepository } = makePostsService(
+      atOneRemainingPost(),
+    );
+    postRepository.getPostById.mockImplementation(async (id: string) => ({
+      id,
+      ...promotableDraft(),
+    }));
+    campaignsRepository.findById.mockResolvedValue({ id: 'campaign-1', name: 'Campaign' });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue([validValidation]);
+    const changeStatus = vi.spyOn(service, 'changePostStatus').mockResolvedValue({} as any);
+
+    await expect(
+      service.promoteDrafts('org-1', 'campaign-1', ['post-1', 'post-1']),
+    ).resolves.toEqual([{ id: 'post-1', status: 'promoted' }]);
+    expect(changeStatus).toHaveBeenCalledTimes(1);
+    expect(changeStatus).toHaveBeenCalledWith('org-1', 'post-1', 'schedule');
   });
 
   describe('billing window alignment', () => {
@@ -2996,6 +3069,25 @@ describe('1.6 — UTM not applied to already-shortened URLs', () => {
     expect(out).toContain('utm_campaign=my-campaign');
     // Raw URL tagged; trailing '.' preserved outside the query string.
     expect(out).toMatch(/example\.com\/page\?utm_campaign=my-campaign[^.\s]*\.$/);
+  });
+
+  it('keeps commas and closing parentheses outside the tagged URL', async () => {
+    const { service } = makePostsService({
+      campaignsRepository: {
+        findById: vi.fn().mockResolvedValue({ utmEnabled: true, name: 'My Campaign' }),
+      },
+    });
+
+    const [out] = await (service as any)._appendUtmToMessages(
+      ['Read https://example.com/promo, and (https://example.com/promo).'],
+      'camp-1',
+      'org-1',
+      'x',
+    );
+
+    expect(out).toBe(
+      'Read https://example.com/promo?utm_campaign=my-campaign&utm_source=x&utm_medium=social, and (https://example.com/promo?utm_campaign=my-campaign&utm_source=x&utm_medium=social).',
+    );
   });
 
   it('applies UTM when the short domain appears only in a long URL query', async () => {
@@ -3526,7 +3618,7 @@ describe('4.1b — changeDate guards', () => {
 
   it('reschedules a held recurring series without re-queuing its published root', async () => {
     const publishDate = new Date('2030-01-01T00:00:00.000Z');
-    const { service, postRepository } = makePostsService({
+    const { service, postRepository, notificationService } = makePostsService({
       postRepository: {
         changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
       },
@@ -3558,6 +3650,90 @@ describe('4.1b — changeDate guards', () => {
       'v1'
     );
     expect(startSpy).not.toHaveBeenCalled();
+    expect(postRepository.markPostPaused).not.toHaveBeenCalled();
+    expect(notificationService.notifyPostRescheduleFailure).not.toHaveBeenCalled();
+  });
+
+  it('re-holds the series and records a durable notice when the repeat restart fails', async () => {
+    const publishDate = new Date('2030-01-01T00:00:00.000Z');
+    const { service, postRepository, notificationService } = makePostsService({
+      postRepository: {
+        changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
+      },
+    });
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: 7,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startRepeatWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('inngest down');
+
+    expect(postRepository.markPostPaused).toHaveBeenCalledWith(
+      'p1',
+      'org-1',
+      expect.any(Date)
+    );
+    expect(notificationService.notifyPostRescheduleFailure).toHaveBeenCalledWith(
+      'org-1',
+      'p1'
+    );
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to restart recurring series for rescheduled post p1'
+      ),
+      PostsService.name
+    );
+  });
+
+  it('still re-holds the series when recording the failure notice fails', async () => {
+    const publishDate = new Date('2030-01-01T00:00:00.000Z');
+    const { service, postRepository, notificationService } = makePostsService({
+      postRepository: {
+        changeHeldRepeatDate: vi.fn().mockResolvedValue({ publishDate }),
+      },
+      notificationService: {
+        notifyPostRescheduleFailure: vi
+          .fn()
+          .mockRejectedValue(new Error('notifications down')),
+      },
+    });
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'PUBLISHED',
+      pausedAt: new Date('2026-01-01'),
+      intervalInDays: 7,
+      integration: { providerIdentifier: 'x', providerVersion: 'v1' },
+    });
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service, 'startRepeatWorkflow').mockRejectedValue(
+      new Error('inngest down')
+    );
+
+    await expect(
+      service.changeDate('org-1', 'p1', '2030-01-01', 'schedule')
+    ).rejects.toThrow('inngest down');
+
+    expect(postRepository.markPostPaused).toHaveBeenCalledWith(
+      'p1',
+      'org-1',
+      expect.any(Date)
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Failed to record reschedule-failure notification for post p1'
+      ),
+      PostsService.name
+    );
   });
 
   it('KAN-635 — a held post with a negative interval is not a recurring series', async () => {
@@ -4897,6 +5073,7 @@ describe('PostsService.checkPostAnalytics VPN egress', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any, // _notificationService
       egress
     );
 
@@ -4973,6 +5150,7 @@ describe('PostsService.getMissingContent VPN egress', () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any, // _notificationService
       egress
     );
 
@@ -5038,5 +5216,376 @@ describe('PostsService.checkPostAnalytics — thread children', () => {
     expect(
       integrationManager.getSocialIntegrationUnchecked
     ).toHaveBeenCalledWith('facebook', undefined);
+  });
+});
+
+describe('PostsService.deletePostForDataDeletion', () => {
+  it('hard-deletes imported snapshots and soft-deletes the remaining posts', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+          { id: 'web-1', group: 'group-1', creationMethod: 'WEB' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+        deletePost: vi.fn().mockResolvedValue({ count: 1, posts: [{ id: 'web-1' }] }),
+      },
+    });
+
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).resolves.toEqual({
+      error: false,
+    });
+    expect(postRepository.deleteImportedPostsByGroup).toHaveBeenCalledWith('org-1', 'group-1');
+    expect(postRepository.deletePost).toHaveBeenCalledWith('org-1', 'group-1');
+    expect(inngest.send).toHaveBeenCalledWith({
+      name: 'post/cancel',
+      data: { postId: 'web-1' },
+    });
+  });
+
+  it('does not report an error for a group made only of imported snapshots', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+        deletePost: vi.fn().mockResolvedValue({ count: 0, posts: [] }),
+      },
+    });
+
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).resolves.toEqual({
+      error: false,
+    });
+    expect(postRepository.deleteImportedPostsByGroup).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws when the imported hard-delete is partial so the callback can report failed', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+          { id: 'imported-2', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+      },
+    });
+
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).rejects.toThrow(
+      'Deleted 1 of 2 imported posts',
+    );
+    expect(postRepository.deletePost).not.toHaveBeenCalled();
+  });
+
+  it('bypasses the imported read-only guard that still protects normal deletion', async () => {
+    const { service, postRepository } = makePostsService({
+      postRepository: {
+        getPostsByGroupIncludingDeleted: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        getPostsByGroup: vi.fn().mockResolvedValue([
+          { id: 'imported-1', group: 'group-1', creationMethod: 'IMPORT' },
+        ]),
+        deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 1, ids: ['imported-1'] }),
+        deletePost: vi.fn().mockResolvedValue({ count: 0, posts: [] }),
+      },
+    });
+
+    await expect(service.deletePost('org-1', 'group-1')).rejects.toThrow(
+      'Imported posts are read-only',
+    );
+    await expect(service.deletePostForDataDeletion('org-1', 'group-1')).resolves.toEqual({
+      error: false,
+    });
+  });
+});
+
+describe('PostsService.preflightCheck structured findings', () => {
+  const baseResult = (overrides: Record<string, any> = {}) => ({
+    id: 'int-1',
+    identifier: 'instagram',
+    name: 'Connected account',
+    valid: true,
+    settingsError: '',
+    settingsField: undefined,
+    errors: true,
+    emptyContent: false,
+    tooLong: false,
+    characterCount: 0,
+    maximumCharacters: 2200,
+    ...overrides,
+  });
+
+  const runPreflight = async (
+    results: Record<string, any>[],
+    posts: Record<string, any>[],
+    provider: Record<string, any> | null = {
+      name: 'Instagram\n(Facebook Business)',
+    }
+  ) => {
+    const integrationService = {
+      getIntegrationsByIds: vi.fn().mockResolvedValue(
+        results.map((result) => ({
+          id: result.id,
+          providerIdentifier: result.identifier,
+          providerVersion: 'v1',
+        }))
+      ),
+    };
+    const { service } = makePostsService({ integrationService });
+    vi.spyOn(service, 'validatePosts').mockResolvedValue(results as any);
+    (service as any)._integrationManager.getSocialIntegrationUnchecked.mockReturnValue(
+      provider
+    );
+    (service as any)._integrationManager.getSocialProviderName.mockImplementation(
+      (identifier: string, options?: any) =>
+        options?.provider?.name?.split(/\r?\n/)[0].trim() ||
+        options?.fallback ||
+        'Unavailable platform'
+    );
+
+    return service.preflightCheck('org-1', { posts } as any);
+  };
+
+  it('returns an actionable Instagram media finding and preserves legacy text', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          errors: 'Should have at least one media',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ]
+    );
+
+    expect(response.results[0].findings).toEqual([
+      {
+        code: 'media_required',
+        severity: 'block',
+        integrationId: 'int-1',
+        providerIdentifier: 'instagram',
+        field: 'media',
+        params: { platform: 'Instagram' },
+      },
+    ]);
+    expect(response.results[0].blocks).toEqual([
+      'Should have at least one media',
+    ]);
+    expect(response.results[0].name).toBe('Connected account');
+    expect(response.results[0].providerName).toBe('Instagram');
+    expect(response.results[0].platform).toBe('Instagram');
+    expect(response.blocking).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      identifier: 'instagram',
+      providerName: 'Instagram\n(Facebook Business)',
+      accountName: 'Business account',
+    },
+    {
+      identifier: 'instagram-standalone',
+      providerName: 'Instagram\n(Standalone)',
+      accountName: 'Standalone account',
+    },
+  ])(
+    'returns the shared providerName for $identifier without using the account name',
+    async ({ identifier, providerName, accountName }) => {
+      const response = await runPreflight(
+        [baseResult({ identifier, name: accountName })],
+        [
+          {
+            integration: { id: 'int-1' },
+            settings: {},
+            value: [{ content: 'Caption', image: [] }],
+          },
+        ],
+        { name: providerName }
+      );
+
+      expect(response.results[0]).toEqual(
+        expect.objectContaining({
+          identifier,
+          name: accountName,
+          providerName: 'Instagram',
+          platform: 'Instagram',
+        })
+      );
+    }
+  );
+
+  it('falls back to the provider identifier when the adapter is unavailable', async () => {
+    const response = await runPreflight(
+      [baseResult({ identifier: 'instagram-standalone' })],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      null
+    );
+
+    expect(response.results[0].providerName).toBe('instagram-standalone');
+    expect(response.results[0].platform).toBe('instagram-standalone');
+    expect(response.results[0].name).toBe('Connected account');
+  });
+
+  it('does not report a non-media provider error as missing media', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'gmb',
+          errors: 'Event posts require an event title',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: { topicType: 'EVENT' },
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      { name: 'Google Business' }
+    );
+
+    expect(response.results[0].findings).toEqual([
+      {
+        code: 'provider_error',
+        severity: 'block',
+        integrationId: 'int-1',
+        providerIdentifier: 'gmb',
+        params: {
+          platform: 'Google Business',
+          message: 'Event posts require an event title',
+        },
+      },
+    ]);
+    expect(response.results[0].findings[0].code).not.toBe('media_required');
+    expect(response.results[0].blocks).toEqual([
+      'Event posts require an event title',
+    ]);
+  });
+
+  it('retains the provider reason for an incompatible attached media item', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'pinterest',
+          errors:
+            'If posting a video you have to also include a cover image as second media',
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [
+            { content: 'Caption', image: [{ path: 'video.mp4' }] },
+          ],
+        },
+      ],
+      { name: 'Pinterest' }
+    );
+
+    expect(response.results[0].findings[0]).toEqual({
+      code: 'media_invalid',
+      severity: 'block',
+      integrationId: 'int-1',
+      providerIdentifier: 'pinterest',
+      field: 'media',
+      params: {
+        platform: 'Pinterest',
+        message:
+          'If posting a video you have to also include a cover image as second media',
+      },
+    });
+  });
+
+  it('includes the failing settings field and current character count', async () => {
+    const response = await runPreflight(
+      [
+        baseResult({
+          identifier: 'dribbble',
+          valid: false,
+          settingsError: 'Title is required',
+          settingsField: 'title',
+          tooLong: true,
+          characterCount: 2301,
+        }),
+      ],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [{ content: 'Caption', image: [] }],
+        },
+      ],
+      { name: 'Dribbble' }
+    );
+
+    expect(response.results[0].findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'too_long',
+          severity: 'block',
+          field: 'content',
+          params: {
+            platform: 'Dribbble',
+            characterCount: 2301,
+            maximumCharacters: 2200,
+          },
+        }),
+        expect.objectContaining({
+          code: 'invalid_settings',
+          severity: 'block',
+          field: 'title',
+          params: { platform: 'Dribbble', message: 'Title is required' },
+        }),
+      ])
+    );
+    expect(response.results[0].characterCount).toBe(2301);
+  });
+
+  it('de-duplicates warnings repeated across thread items and media', async () => {
+    const response = await runPreflight(
+      [baseResult({ characterCount: 20 })],
+      [
+        {
+          integration: { id: 'int-1' },
+          settings: {},
+          value: [
+            {
+              content: 'https://example.com/one',
+              image: [{ path: 'one.png' }, { path: 'two.png' }],
+            },
+            {
+              content: 'https://example.com/two',
+              image: [{ path: 'three.png' }],
+            },
+          ],
+        },
+      ],
+      { name: 'Instagram', maxMedia: 1 }
+    );
+
+    expect(response.results[0].findings.map((finding: any) => finding.code)).toEqual([
+      'missing_alt_text',
+      'too_many_media',
+      'links_present',
+    ]);
+    expect(response.results[0].warnings).toEqual([
+      'Some media items are missing alt text',
+      'Platform supports max 1 media items',
+      'Post contains links — ensure they are safe and functional',
+    ]);
+    expect(response.passed).toBe(false);
+    expect(response.blocking).toHaveLength(0);
   });
 });

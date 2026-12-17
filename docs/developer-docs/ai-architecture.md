@@ -4,7 +4,7 @@ Postmill ships a pluggable, multi-provider AI layer. Every AI surface resolves i
 
 > For the end-user view, see [AI Tools](../user-guide/ai-tools.md).
 
-> Verified against v1.7.0
+> Verified against v2.0.0
 
 ---
 
@@ -147,6 +147,10 @@ Token/cost tracking with three cap levels:
 - **Global** — instance-wide monthly/daily spend caps in `AISystemSettings.budgetSettings` (super-admin; alert-only)
 - **Per-org** — the org-wide ceiling across all providers, stored on `Organization.aiBudgetMonthlyCap` / `aiBudgetDailyCap` / `aiBudgetAlertThresholdPct` (`GET/PUT /settings/ai/budget`; the legacy `budgetSettings.perOrgCaps` slice was migrated by `BackfillService.migrateOrgBudgetCaps`)
 - **Per-provider** — per-tenant, per-active-provider caps stored on `AIOrgProviderConfig`
+
+Monthly and daily windows are **UTC** — the day starts at 00:00 UTC and the month at 00:00 UTC on day 1 — matching the Usage tab (`getUsageSummary`, which uses `dayjs.utc()`). Do not build them from the server-local `Date` constructor; on a non-UTC host that resets enforcement early and ignores spend from earlier in the same UTC day.
+
+Threshold-alert dedupe is persisted in Redis (`ai:budget:alert:*`) with `SET NX EX` and a TTL that ends with the UTC window, so restarts and multiple backend instances send at most one alert per (scope, window). Without Redis (single-instance dev) the service falls back to an in-process set.
 
 Enforcement is controlled by `AI_PROVIDER_BUDGET_ENFORCE` (default `true`) and covers both the org ceiling and the provider caps. `checkBudget(scope, orgId, providerId?)` checks the org ceiling first (`org_budget_exceeded`, even when no provider is resolved), then the provider cap (`provider_budget_exceeded`); either → HTTP 429. Both gates read spend live from `AISpendLog` (never from the in-memory accumulator, which is alert-only and 60s stale). Caps are cached 60s per instance; `invalidateOrgCaps` / `invalidateProviderCaps` are called on save so the saving instance enforces immediately.
 

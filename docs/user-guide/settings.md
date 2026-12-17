@@ -64,6 +64,10 @@ organisation:
   can be searched by name or email, filtered by role, and sorted by name or join date. Role
   changes and member removal are available from the per-row controls to members holding
   `members:manage`; only the owner can change or remove another owner.
+- **Leave organization** — any member can leave their own organization from the organization
+  switcher (`POST /settings/team/leave`). A member who is the last enabled Owner is refused and
+  must transfer ownership first. After leaving you switch to another active organization, or to
+  the **No active workspace** page when none remains.
 
 See [Team & Roles](./team-and-roles.md) for the full RBAC model.
 
@@ -616,4 +620,4 @@ plan with API access. Changing anything in a section needs that resource's write
 member whose role lacks it receives **HTTP 403**. An org can grant these permissions to a custom
 role. Billing management is owner-only.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

@@ -9,7 +9,7 @@
 | Model | Purpose | Key Relationships |
 |---|---|---|
 | `Organization` | Tenant — every resource belongs to an org. Carries `paymentProvider` (the payments provider its `paymentId` belongs to), nullable org-wide AI budget columns, and nullable `ragEnabled` (NULL inherits the platform Knowledge setting), and nullable `pausedAt` / `pausedById` for the emergency pause of all scheduled posts | FK to `Subscription`, `User` (nullable `pausedById`, `onDelete: SetNull`); has many `Integration`, `UserOrganization`, `Post`, `Campaign` |
-| `User` | Identity/auth only — email, password, `providerName`/`providerId`, `isSuperAdmin`, `activated`, last-online telemetry | Unique on `(email, providerName)`; has one `UserProfile`, many `Session`, `UserOrganization` |
+| `User` | Identity/auth only — email, password, `providerName`/`providerId`, `isSuperAdmin`, `activated`, `emailVerified` (explicit proof: activation-link click or provider assertion — never `activated`), last-online telemetry | Unique on `(email, providerName)`; has one `UserProfile`, many `Session`, `UserOrganization` |
 | `UserProfile` | 1:1 profile split off from `User` — name, lastName, bio, `avatarUrl` (provider/Gravatar), `pictureId` (uploaded), IANA `timezone`, `preferredLanguage` (persisted UI language, set via `POST /user/preferred-language`), notification prefs | FK → `User` (unique, cascade), `File` (picture) |
 | `Session` | Login session backing refresh-token rotation — `tokenHash` (sha256 of the refresh token, rotated on every use), `previousTokenHash` (last rotated-out hash; reusing it revokes the session), userAgent/ip, `expiresAt`, `revokedAt` | FK → `User` (cascade) |
 | `UserOrganization` | Many-to-many join between users and orgs. `roleId` → `AppRole` is the role pointer. | FK → `Organization`, `User`, `AppRole` (nullable `roleId`) |
@@ -267,34 +267,38 @@ columns and associations; `20261119000000_designer_recent_opens` creates `Design
 `20261119024500_add_design_batches` creates `DesignBatch` and nullable `Design.batchId`; and
 `20261119162000_add_design_sharing` creates `DesignShare` plus `DesignShareComment`.
 
-The v1.7.0 migrations are backward-compatible. New tables include `TemplateStoreRegistration` and
-`TemplateStorePairing` (`20261204172758_template_store_pairing`), `TemplateStoreSubmission`
+The v1.7.0 and v2.0.0 migrations (seventy since v1.6.0) are backward-compatible. New tables
+include `TemplateStoreRegistration` and `TemplateStorePairing`
+(`20261204172758_template_store_pairing`), `TemplateStoreSubmission`
 (`20261204182512_template_store_submissions`), `BrandHashtagSet`
 (`20261205174352_add_brand_hashtag_sets`), `SubscriptionCancellationFeedback`
 (`20261207022459_add_subscription_cancellation_feedback`), `FileUsageEvent`
 (`20261207123621_add_file_usage`), `CalendarShare` plus the `CalendarShareScope` enum
 (`20261207161542_add_calendar_share`), `InboxSavedReply` (`20261208222653_inbox_phase1`),
-`RedeemedLifetimeCode` (`20261211170000_redeemed_lifetime_code`), `StorageCleanupTask`
-(`20261212000003_storage_cleanup_tasks`), `AIRagSourceVersion` (`20261212000001_ai_rag_source_version`),
-and `AIBudgetReservation` (`20261212120002_add_ai_budget_reservations`). The others add nullable or
-defaulted columns (`Subscription` schedule/expiry stamps, `File` usage, `Design.folderId` /
-`isUserNamed`, `Post` client-approval fields and publish/repeat/resume markers,
-`SocialComment.handledById` / `handledAt`, `Organization.pausedAt` / `pausedById` and digest/resume
-stamps, `Post.pausedAt`, `Campaign.brandId`, `AIBrandProfile.timezone`, `Integration.commentsRefreshNeeded`,
-`OAuthAuthorization.previousRefreshToken`, `NotificationDigestQueue` delivery fields,
-`TemplateStoreSubmission` cleanup/destination/reserved fields, `Notifications.targetUserId`,
+`RedeemedLifetimeCode` (`20261211170000_redeemed_lifetime_code`), `AIRagSourceVersion`
+(`20261212000001_ai_rag_source_version`), `StorageCleanupTask`
+(`20261212000003_storage_cleanup_tasks`) and `AIBudgetReservation`
+(`20261212120002_add_ai_budget_reservations`). The others add nullable or defaulted columns
+(`Subscription` schedule/expiry stamps, `File` usage, storage provenance
+(`storageProviderId`, `storageIdentityKeys`), and save-media reconciliation (`saveAttemptKey`),
+`Design.folderId` / `isUserNamed`, `Post`
+client-approval/publish/repeat/resume fields and `additionalReleases`, `SocialComment.handledById` /
+`handledAt`, `Organization.pausedAt` / `pausedById` and digest/resume stamps, `Post.pausedAt`,
+`Campaign.brandId` and copy-idempotency fields, `AIBrandProfile.timezone`,
+`Integration.commentsRefreshNeeded`, `OAuthAuthorization.previousRefreshToken`,
+`NotificationDigestQueue` delivery fields, `TemplateStoreSubmission` cleanup/destination/reserved
+fields, `Notifications.targetUserId`, `Subscription.providerSubscriptionRef`,
 `Subscription.staleStripeCheckedAt`, `DesignTemplate.previewRevision`, `StripeEvent.leaseUntil`,
-`InstanceIdentity.singletonKey`, and `Credits.jobId` / `AIMediaJob.creditDueAt`).
-`20261207210000_add_imported_posts` adds the `IMPORT` value to `CreationMethod`, and
-`20261206125000_allow_undated_channelless_drafts` drops `NOT NULL` from `Post.publishDate` and
-`Post.integrationId`; `20261212120001_notification_recipients` makes `NotificationRead.readAt`
-nullable and adds `deletedAt`; `20261214100000_audit_log_org_deletion_tombstone` makes
-`AuditLog.organizationId` nullable. Partial unique indexes enforce one active provider config per org
-(`20261212020000_provider_config_single_active`), one canonical system role key, and one user per
-provider identity; `UsedCodes.code` becomes unique. Brand-default consistency is repaired by
-`20261212130000_brand_default_singleton` and serialized at runtime on the organization row. Several data migrations
-repair existing rows as documented in `docs/operations-guide/upgrading.md` § v1.7.0. Indexes on the
-large `File`, `Design`, `Post` and `SocialComment` tables are built `CONCURRENTLY` in single-statement
+`InstanceIdentity.singletonKey`, `User.emailVerified`, `Credits.jobId` / `AIMediaJob.creditDueAt`
+and `AIMediaJob` timeline/extra-artifact fields). `20261207210000_add_imported_posts` adds the
+`IMPORT` value to `CreationMethod`, and `20261206125000_allow_undated_channelless_drafts` drops
+`NOT NULL` from `Post.publishDate` and `Post.integrationId`;
+`20261212120001_notification_recipients` makes `NotificationRead.readAt` nullable and adds
+`deletedAt`; `20261214100000_audit_log_org_deletion_tombstone` makes `AuditLog.organizationId`
+nullable. Partial unique indexes enforce one active provider config per org, one canonical system
+role key, and one user per provider identity; `UsedCodes.code` becomes unique after deduplication.
+See `docs/operations-guide/upgrading.md` § v2.0.0 for the data repairs and indexes on the large
+`File`, `Design`, `Post` and `SocialComment` tables that are built `CONCURRENTLY` in single-statement
 migrations.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

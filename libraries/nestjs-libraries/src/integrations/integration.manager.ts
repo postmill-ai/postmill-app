@@ -213,6 +213,7 @@ export class IntegrationManager {
               isExternal: !!p.externalUrl,
               isWeb3: !!p.isWeb3,
               isChromeExtension: !!p.isChromeExtension,
+              usesStagedConnectCode: !!p.usesStagedConnectCode,
               // Add Channel routes on this: token-auth providers (LINE) have no
               // composer connect flow and are configured in Settings → Channels.
               authType: p.setupDescriptor?.authType ?? null,
@@ -369,6 +370,7 @@ export class IntegrationManager {
       isExternal: boolean;
       isWeb3: boolean;
       isChromeExtension: boolean;
+      usesStagedConnectCode: boolean;
       platformConfigured: boolean;
       customFields: boolean | any[];
       scopes: string;
@@ -391,6 +393,7 @@ export class IntegrationManager {
         isExternal: !!p.externalUrl,
         isWeb3: !!p.isWeb3,
         isChromeExtension: !!p.isChromeExtension,
+        usesStagedConnectCode: !!p.usesStagedConnectCode,
         // True when the deployment env provides a platform app for this provider
         // — a per-org BYO app is then an advanced option, not a requirement.
         platformConfigured: isEnvEnabled(p.identifier),

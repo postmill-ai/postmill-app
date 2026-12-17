@@ -7,6 +7,7 @@ import useSWR from 'swr';
 import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -149,7 +150,13 @@ export const CommentInbox: FC = () => {
     async (key: string) => {
       const res = await fetch(key);
       setStatusCode(res.status);
-      if (!res.ok) throw new Error(res.status === 402 ? 'UPGRADE_REQUIRED' : 'Failed to fetch inbox');
+      if (!res.ok) {
+        // The 402 already opened the payment dialog (LayoutContext.afterRequest);
+        // marking it keeps SWR from retrying into the same prompt.
+        throw res.status === 402
+          ? new PaymentRequiredError('UPGRADE_REQUIRED')
+          : new Error('Failed to fetch inbox');
+      }
       return res.json();
     },
     { revalidateOnFocus: false }

@@ -8,12 +8,12 @@ import { BlueskyDto } from '@postmill-ai/provider-kernel';
 
 const h = vi.hoisted(() => ({
   getJobStatusMock: vi.fn(),
+  getPostThreadMock: vi.fn(),
   postArgs: [] as any[],
   loginArgs: [] as any[],
   agentOpts: [] as any[],
   serviceAuthArgs: [] as any[],
   getAuthorFeedMock: vi.fn(),
-  getPostThreadMock: vi.fn(),
   deleteLikeMock: vi.fn(),
 }));
 
@@ -66,7 +66,11 @@ vi.mock('@atproto/api', () => ({
       };
     }
     async getPostThread(args: any) {
-      return h.getPostThreadMock(args);
+      return (
+        (await h.getPostThreadMock(args)) ?? {
+          data: { thread: { post: { likeCount: 0 } } },
+        }
+      );
     }
     async searchActors() {
       return { data: { actors: [] as any[] } };
@@ -1064,5 +1068,58 @@ describe('BlueskyProvider custom fields', () => {
     expect(regex.test(`https://pds.${'a'.repeat(63)}`)).toBe(true);
     expect(regex.test(`https://pds.${'a'.repeat(64)}`)).toBe(false);
     expect(regex.test('not a url')).toBe(false);
+  });
+});
+
+describe('BlueskyProvider.fetchComments', () => {
+  it('requests the maximum thread depth and keeps replies deeper than six levels', async () => {
+    const node = (level: number): any => ({
+      post: {
+        uri: `at://did:plc:abc/app.bsky.feed.post/reply-${level}`,
+        cid: `cid-${level}`,
+        author: { did: 'did:plc:abc', handle: 'me.bsky.social', displayName: 'User' },
+        record: {
+          text: `reply ${level}`,
+          createdAt: '2024-01-01T00:00:00.000Z',
+          ...(level > 1
+            ? {
+                reply: {
+                  parent: {
+                    uri: `at://did:plc:abc/app.bsky.feed.post/reply-${level - 1}`,
+                  },
+                },
+              }
+            : {}),
+        },
+        likeCount: 0,
+        replyCount: 0,
+      },
+      replies: level < 8 ? [node(level + 1)] : [],
+    });
+
+    h.getPostThreadMock.mockResolvedValue({
+      data: { thread: { replies: [node(1)] } },
+    });
+
+    const provider = new BlueskyProvider();
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'at://did:plc:abc/app.bsky.feed.post/root',
+      undefined,
+      { customInstanceDetails: 'encrypted' } as any
+    );
+
+    expect(h.getPostThreadMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        uri: 'at://did:plc:abc/app.bsky.feed.post/root',
+        depth: 1000,
+      })
+    );
+    expect(result.comments).toHaveLength(8);
+    expect(result.comments.map((c) => c.platformCommentId)).toContain(
+      'at://did:plc:abc/app.bsky.feed.post/reply-8'
+    );
+    expect(result.complete).toBe(true);
   });
 });

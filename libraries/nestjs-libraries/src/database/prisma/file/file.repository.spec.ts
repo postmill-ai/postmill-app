@@ -69,6 +69,52 @@ describe('FileRepository — getFileById', () => {
   });
 });
 
+describe('FileRepository — folder fallback', () => {
+  it('files a save whose folder is missing or foreign at the root', async () => {
+    const { repo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue(null);
+    model.file.create.mockResolvedValue({ id: 'file-1', folderId: null });
+
+    const result = await repo.saveFile(
+      'org-1',
+      'file.png',
+      'https://cdn.example.com/file.png',
+      'file.png',
+      'folder-from-another-org',
+      1000,
+    );
+
+    // The row is still saved (a deleted/foreign folder must not lose the upload),
+    // and the returned folderId is null so the uploader can tell the user it
+    // landed at the library root instead of silently refreshing an empty folder.
+    expect(model.fileFolder.findFirst).toHaveBeenCalledWith({
+      where: { id: 'folder-from-another-org', organizationId: 'org-1' },
+      select: { id: true },
+    });
+    expect(model.file.create.mock.calls[0][0].data.folder).toBeUndefined();
+    expect(result.folderId).toBeNull();
+  });
+
+  it('connects the folder when it belongs to the organization', async () => {
+    const { repo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'folder-1' });
+    model.file.create.mockResolvedValue({ id: 'file-1', folderId: 'folder-1' });
+
+    await repo.saveFile(
+      'org-1',
+      'file.png',
+      'https://cdn.example.com/file.png',
+      'file.png',
+      'folder-1',
+      1000,
+    );
+
+    expect(model.file.create.mock.calls[0][0].data.folder).toEqual({
+      connect: { id: 'folder-1' },
+    });
+  });
+});
+
 describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
   it('finds live page rows stamped with this design id', async () => {
     const { repo, model } = makeRepo();
@@ -100,6 +146,78 @@ describe('FileRepository — findAiDesignerDeliveryPreviews', () => {
   });
 });
 
+describe('FileRepository — design export artifacts', () => {
+  it('finds live export files by their media job stamp', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findDesignExportFilesByJob('org-1', 'job-1');
+
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['source'], equals: 'design-export' } },
+          { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+        ],
+      },
+      select: {
+        id: true,
+        path: true,
+        thumbnail: true,
+        folderId: true,
+        storageProviderId: true,
+      },
+    });
+  });
+
+  it('optionally restricts the lookup to one runner’s file id', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findDesignExportFilesByJob('org-1', 'job-1', 'artifact-file-1');
+
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        id: 'artifact-file-1',
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['source'], equals: 'design-export' } },
+          { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+        ],
+      },
+      select: {
+        id: true,
+        path: true,
+        thumbnail: true,
+        folderId: true,
+        storageProviderId: true,
+      },
+    });
+  });
+});
+
+describe('FileRepository — findExpiredTrashedFiles', () => {
+  it('selects thumbnail and metadata for purge cleanup', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findExpiredTrashedFiles(new Date('2026-09-01T00:00:00Z'), undefined, 10);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          path: true,
+          thumbnail: true,
+          metadata: true,
+        }),
+      })
+    );
+  });
+});
+
 describe('FileRepository — findAnyByPath', () => {
   it('scopes by org and includes trashed rows when checking path ownership', async () => {
     const { repo, model } = makeRepo();
@@ -115,6 +233,139 @@ describe('FileRepository — findAnyByPath', () => {
         path: 'https://cdn.example.com/uploads/x.png',
       },
       select: { id: true },
+    });
+  });
+});
+
+describe('FileRepository — storage reference tracking', () => {
+  it('checks path and persisted storage references across every organization and includes trashed rows', async () => {
+    const { repo, model } = makeRepo();
+
+    await repo.findAnyByStorageReference([
+      '/uploads/org-1/export.png',
+      '/uploads/org-1/export.png?x=1',
+      '/uploads/org-1/export.png?x=1',
+    ]);
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          {
+            path: {
+              in: ['/uploads/org-1/export.png', '/uploads/org-1/export.png?x=1'],
+            },
+          },
+          {
+            thumbnail: {
+              in: ['/uploads/org-1/export.png', '/uploads/org-1/export.png?x=1'],
+            },
+          },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              equals: '/uploads/org-1/export.png',
+            },
+          },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              equals: '/uploads/org-1/export.png?x=1',
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+  });
+
+  it('skips the tracking query when no reference paths are supplied', async () => {
+    const { repo, model } = makeRepo();
+
+    await expect(repo.findAnyByStorageReference([])).resolves.toBeNull();
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('finds persisted storage references under any owned public prefix', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+
+    await repo.findStorageReferencesByPrefixes([
+      'https://app.example.com/uploads/org-1/',
+      'https://cdn.example.com/org-1/',
+      'https://app.example.com/uploads/org-1/',
+    ]);
+
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          { path: { startsWith: 'https://app.example.com/uploads/org-1/' } },
+          { path: { startsWith: 'https://cdn.example.com/org-1/' } },
+          { thumbnail: { startsWith: 'https://app.example.com/uploads/org-1/' } },
+          { thumbnail: { startsWith: 'https://cdn.example.com/org-1/' } },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              string_starts_with: 'https://app.example.com/uploads/org-1/',
+            },
+          },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              string_starts_with: 'https://cdn.example.com/org-1/',
+            },
+          },
+        ],
+      },
+      select: { id: true, path: true, thumbnail: true, metadata: true },
+    });
+  });
+
+  it('skips the prefix scan when no public prefixes are supplied', async () => {
+    const { repo, model } = makeRepo();
+
+    await expect(repo.findStorageReferencesByPrefixes([])).resolves.toEqual([]);
+    expect(model.file.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileRepository — save attempt identity', () => {
+  it('persists saveAttemptKey on the row rather than inside metadata', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1',
+      'asset.png',
+      'https://cdn.example.com/asset.png',
+      'asset.png',
+      undefined,
+      1000,
+      { saveAttemptKey: 'attempt-1' },
+    );
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.saveAttemptKey).toBe('attempt-1');
+    expect(data.metadata.saveAttemptKey).toBeUndefined();
+  });
+
+  it('looks up the committed row by organization and saveAttemptKey', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'file-1' });
+
+    await repo.findBySaveAttemptKey('org-1', 'attempt-1');
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1', saveAttemptKey: 'attempt-1' },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        originalName: true,
+        path: true,
+        thumbnail: true,
+        alt: true,
+        folderId: true,
+      },
     });
   });
 });
@@ -251,6 +502,31 @@ describe('FileRepository — metadata storage', () => {
     expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
       designId: 'design-1', outputId: 'output-1', formatId: 'ig-portrait', pageNumber: 0,
     }));
+  });
+
+  it('stamps a Bulk Create job id and finds job files scoped to the organization', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'bulk-file' });
+    model.file.findMany.mockResolvedValue([{ id: 'bulk-file' }]);
+
+    await repo.saveFile(
+      'org-1', 'row.png', '/uploads/row.png', 'row.png', undefined, 1000,
+      { source: 'design-bulk-create', jobId: 'job-1' },
+    );
+    expect(model.file.create.mock.calls[0][0].data.metadata).toEqual(expect.objectContaining({
+      source: 'design-bulk-create',
+      jobId: 'job-1',
+    }));
+
+    await expect(repo.findFilesByJobId('org-1', 'job-1')).resolves.toEqual([{ id: 'bulk-file' }]);
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        metadata: { path: ['jobId'], equals: 'job-1' },
+      },
+      select: { id: true },
+    });
   });
 
   it('stores the source design name on Designer exports', async () => {
@@ -1000,5 +1276,131 @@ describe('FileRepository — getFolderTree provider scoping (KAN-1435)', () => {
     expect(own.storageProviderId).toBe('own-provider');
     expect(foreign.storageProvider).toBeNull();
     expect(foreign.storageProviderId).toBeNull();
+  });
+});
+
+describe('FileRepository — getFiles highlight pin', () => {
+  it('pins a highlighted file that the folder page would not include', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(30);
+    model.file.findMany
+      .mockResolvedValueOnce([{ id: 'other-file' }])
+      .mockResolvedValueOnce([{ id: 'target-file' }]);
+
+    const result = await repo.getFiles(
+      'org-1', 1, undefined, 'folder-1', undefined, undefined, undefined, undefined, 24, undefined, 'target-file'
+    );
+
+    expect(result.results[0]).toEqual({ id: 'target-file' });
+    expect(model.file.findMany).toHaveBeenCalledTimes(2);
+    // The pin reuses the listing's own scope: same org, not deleted, same folder.
+    expect(model.file.findMany.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'target-file',
+          organizationId: 'org-1',
+          folderId: 'folder-1',
+          deletedAt: null,
+        }),
+        take: 1,
+      })
+    );
+  });
+
+  it('does not re-query when the highlighted file is already on the page', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(1);
+    model.file.findMany.mockResolvedValueOnce([{ id: 'target-file' }]);
+
+    const result = await repo.getFiles(
+      'org-1', 1, undefined, 'null', undefined, undefined, undefined, undefined, 24, undefined, 'target-file'
+    );
+
+    expect(result.results).toEqual([{ id: 'target-file' }]);
+    expect(model.file.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not pin on later pages', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(60);
+    model.file.findMany.mockResolvedValueOnce([{ id: 'other-file' }]);
+
+    const result = await repo.getFiles(
+      'org-1', 2, undefined, 'folder-1', undefined, undefined, undefined, undefined, 24, undefined, 'target-file'
+    );
+
+    expect(result.results).toEqual([{ id: 'other-file' }]);
+    expect(model.file.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not leak a highlighted file from another folder or organization', async () => {
+    const { repo, model } = makeRepo();
+    model.file.count.mockResolvedValue(1);
+    model.file.findMany
+      .mockResolvedValueOnce([{ id: 'other-file' }])
+      .mockResolvedValueOnce([]);
+
+    const result = await repo.getFiles(
+      'org-1', 1, undefined, 'folder-1', undefined, undefined, undefined, undefined, 24, undefined, 'foreign-file'
+    );
+
+    expect(result.results).toEqual([{ id: 'other-file' }]);
+  });
+});
+
+describe('FileRepository — referenced storage paths', () => {
+  it('finds other org rows (including trashed ones) referencing candidates as path or thumbnail', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      { path: '/uploads/org/image.png', thumbnail: null },
+      { path: '/uploads/org/other.mp4', thumbnail: '/uploads/org/generated.jpg' },
+      { path: '/uploads/org/unrelated.png', thumbnail: '/uploads/org/unrelated-thumb.png' },
+    ]);
+
+    const referenced = await repo.findReferencedStoragePaths('org-1', 'file-1', [
+      '/uploads/org/image.png',
+      '/uploads/org/generated.jpg',
+      '/uploads/org/own.png',
+    ]);
+
+    expect(referenced).toEqual(
+      new Set(['/uploads/org/image.png', '/uploads/org/generated.jpg'])
+    );
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        id: { not: 'file-1' },
+        OR: [
+          {
+            path: {
+              in: [
+                '/uploads/org/image.png',
+                '/uploads/org/generated.jpg',
+                '/uploads/org/own.png',
+              ],
+            },
+          },
+          {
+            thumbnail: {
+              in: [
+                '/uploads/org/image.png',
+                '/uploads/org/generated.jpg',
+                '/uploads/org/own.png',
+              ],
+            },
+          },
+        ],
+      },
+      select: { path: true, thumbnail: true },
+    });
+  });
+
+  it('returns an empty set without querying when there are no candidate paths', async () => {
+    const { repo, model } = makeRepo();
+
+    await expect(repo.findReferencedStoragePaths('org-1', 'file-1', [])).resolves.toEqual(
+      new Set()
+    );
+    expect(model.file.findMany).not.toHaveBeenCalled();
   });
 });

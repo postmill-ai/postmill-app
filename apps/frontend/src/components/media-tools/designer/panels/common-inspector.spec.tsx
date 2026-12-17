@@ -5,9 +5,12 @@ import { CommonInspector } from './common-inspector';
 import { createDesignerStore, type DesignerElement } from '../designer.store';
 import { SELECTABLE_BLEND_MODES } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => {
+  const translations: Record<string, string> = { designer_blend_multiply: 'Multiplizieren' };
+  return {
+    useT: () => (key: string, fallback: string) => translations[key] ?? fallback,
+  };
+});
 
 const element = (type: DesignerElement['type']): DesignerElement =>
   ({
@@ -44,7 +47,7 @@ describe('CommonInspector blend modes', () => {
     const select = screen.getByRole('combobox', { name: 'Blend mode' });
     expect(select.querySelectorAll('option')).toHaveLength(SELECTABLE_BLEND_MODES.length);
     expect(screen.getByRole('option', { name: 'Normal' })).toBeTruthy();
-    expect(screen.getByRole('option', { name: 'Multiply' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Multiplizieren' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Screen' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Overlay' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Soft Light' })).toBeTruthy();

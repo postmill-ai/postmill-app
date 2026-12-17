@@ -259,13 +259,19 @@ const Accept: FC<{ resolve: (res: boolean) => void }> = ({ resolve }) => {
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) {
-        if (typeof body?.message === 'string' && body.message) {
-          console.warn(`[billing] apply-discount failed: ${body.message}`);
+        // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429)
+        // with the raw Response instead of throwing. Keep the offer open and
+        // surface the failure instead of confirming a discount the server
+        // refused. A 429 already gets the shared localized rate-limit notice.
+        if (res.status !== 429) {
+          if (typeof body?.message === 'string' && body.message) {
+            console.warn(`[billing] apply-discount failed: ${body.message}`);
+          }
+          toaster.show(
+            t('error_occurred', 'An error occurred. Please try again.'),
+            'warning'
+          );
         }
-        toaster.show(
-          t('error_occurred', 'An error occurred. Please try again.'),
-          'warning'
-        );
         return;
       }
 
@@ -350,7 +356,14 @@ export const MainBillingComponent: FC<{
     !!subscription &&
     (subscription.isLifetime || subscription.provider === 'manual');
   // A first purchase needs a web provider; a plan switch additionally needs planChange.
-  const canPurchase = canManageBilling && configReady && !managedByStore && (!subscription || can('planChange'));
+  // A scheduled cancellation blocks plan changes here too: Stripe keeps the cancellation
+  // and charges a prorated amount, so the customer must resume first.
+  const canPurchase =
+    canManageBilling &&
+    configReady &&
+    !managedByStore &&
+    !subscription?.cancelAt &&
+    (!subscription || can('planChange'));
   const [loading, setLoading] = useState<boolean>(false);
 
   const [period, setPeriod] = useState<'MONTHLY' | 'YEARLY'>(
@@ -741,6 +754,7 @@ export const MainBillingComponent: FC<{
               {permissions.isResolved &&
                 canManageBilling &&
                 subscription &&
+                !subscription.cancelAt &&
                 currentPackage !== name.toUpperCase() &&
                 !!name &&
                 can('proration') &&

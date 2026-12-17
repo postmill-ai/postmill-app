@@ -114,6 +114,77 @@ export class AiRagRepository {
   }
 
   /**
+   * True when every given chunk row is still present for this org/source. A
+   * replacement deletes the previous generation in the same transaction, so a
+   * missing id means the job's local generation has been replaced or deleted.
+   */
+  async sourceRowsStillPresent(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    ids: string[],
+  ): Promise<boolean> {
+    if (ids.length === 0) return false;
+    const rows = (await this._aiContentIndex.model.aIContentIndex.findMany({
+      where: { organizationId, sourceType, sourceId, id: { in: ids } },
+      select: { id: true },
+    })) as Array<{ id: string }>;
+    const present = new Set(rows.map((row) => row.id));
+    return ids.every((id) => present.has(id));
+  }
+
+  /**
+   * True when every chunk row for the source has a stored pgvector embedding.
+   * Legacy sources indexed before embedding resolution was fixed carry a content
+   * hash but no side-table rows; the backfill treats that as changed and
+   * re-embeds them instead of skipping them forever. Partial generations count
+   * as missing too, because vector search cannot find the unembedded chunks.
+   */
+  async sourceHasVectors(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<boolean> {
+    const rows = (await this._raw.$queryRawUnsafe(
+      `SELECT COUNT(*)::int AS "total",
+              COUNT(e."contentIndexId")::int AS "embedded"
+       FROM "AIContentIndex" ci
+       LEFT JOIN "AIContentEmbedding" e ON e."contentIndexId" = ci.id
+       WHERE ci."organizationId" = $1
+         AND ci."sourceType" = $2
+         AND ci."sourceId" = $3`,
+      organizationId,
+      sourceType,
+      sourceId,
+    )) as Array<{ total: number | bigint; embedded: number | bigint }>;
+    const row = rows[0];
+    if (!row) return false;
+    const total = Number(row.total);
+    const embedded = Number(row.embedded);
+    return total > 0 && embedded === total;
+  }
+
+  /**
+   * Clears the content hash of one index generation after its external store
+   * write failed. The hash is the skip-gate marker, so leaving it on rows whose
+   * vectors never reached the external store would make the next save or
+   * backfill treat the source as indexed. Scoped to the generation's row ids:
+   * a newer replacement (or a delete) that landed in the meantime is untouched.
+   */
+  async clearContentHash(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    rowIds: string[],
+  ): Promise<void> {
+    if (rowIds.length === 0) return;
+    await this._aiContentIndex.model.aIContentIndex.updateMany({
+      where: { organizationId, sourceType, sourceId, id: { in: rowIds } },
+      data: { contentHash: '' },
+    });
+  }
+
+  /**
    * Atomically replaces a source's chunk rows and (when pgvector is available)
    * upserts their embeddings on the SAME transaction client.
    *
@@ -137,8 +208,15 @@ export class AiRagRepository {
     embeddings: number[][];
     pgvectorAvailable: boolean;
     brandProfileId?: string;
+    // Optional caller-supplied primary keys (one per chunk). The service derives
+    // them from (org, source, version, chunk) so the external point ids and the
+    // local chunk-row ids match, letting a job identify its own generation.
+    rowIds?: string[];
     formatVector: (arr: number[]) => string;
-  }): Promise<{ applied: boolean; rows: Array<{ id: string; chunkIndex: number; chunk: string }> }> {
+  }): Promise<{
+    applied: boolean;
+    rows: Array<{ id: string; chunkIndex: number; chunk: string }>;
+  }> {
     const {
       organizationId,
       sourceType,
@@ -149,6 +227,7 @@ export class AiRagRepository {
       embeddings,
       pgvectorAvailable,
       brandProfileId,
+      rowIds,
       formatVector,
     } = params;
 
@@ -211,6 +290,7 @@ export class AiRagRepository {
         if (chunk === undefined) break;
         const record = await tx.aIContentIndex.create({
           data: {
+            ...(rowIds?.[i] ? { id: rowIds[i] } : {}),
             organizationId,
             sourceType,
             sourceId,

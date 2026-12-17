@@ -83,6 +83,7 @@ import { MAX_AI_DESIGNER_ATTACHMENTS } from '@postmill-ai/helpers/utils/ai-desig
 import {
   AiDesignerBusyError,
   AiDesignerValidationException,
+  aiDesignerFailureKind,
   aiDesignerFailureLog,
   aiDesignerFailureText,
 } from './failure-recovery';
@@ -179,9 +180,10 @@ export class AiDesignerConductorService {
   private static readonly REGENERATE_MAX_ATTEMPTS = 2;
   /**
    * Run-level degradation note when the asset agent skipped storage-writing
-   * needs because the hosted meter is full. Shared by every dispatch site
-   * (compose, critic regeneration) so the cause and the action are named
-   * instead of a generic "no imagery" line; delivery dedupes repeats.
+   * needs because the hosted meter is full (or was refused mid-run). Shared by
+   * every dispatch site (compose, critic regeneration, background revise) so
+   * the cause and the action are named instead of a generic "no imagery" line;
+   * delivery dedupes repeats.
    */
   private static readonly STORAGE_FULL_NOTE =
     'the workspace storage is full, so no imagery could be generated — free up space or add more storage, then run the design again';
@@ -1926,9 +1928,10 @@ export class AiDesignerConductorService {
     // the user should hear about. One note per slot — needs are keyed by the
     // variant-scoped slotId, so each plan×slot reports once.
     if (assetsStorageFull) {
-      // The asset agent skipped the paid generation/import because no hosted
-      // storage headroom remains. Say so by name: the per-slot "no imagery"
-      // notes would hide the one action that fixes it.
+      // The asset agent skipped (pre-flight) or stopped (refusal mid-run) the
+      // paid generation/import because the hosted meter cannot take the
+      // artifact. Say so by name: the per-slot "no imagery" notes would hide
+      // the one action that fixes it.
       notes.push(AiDesignerConductorService.STORAGE_FULL_NOTE);
     } else if (!assetsWellFormed && assetNeeds.needs.length > 0) {
       // The asset agent errored out entirely (non-assets payload) — every need
@@ -3000,7 +3003,8 @@ export class AiDesignerConductorService {
         submitted = await this._aiDefaults.imageToVideo(
           ctx.orgId,
           prompt,
-          sourceUrl
+          sourceUrl,
+          { userId: ctx.userId }
         );
       } catch (err) {
         if (!(err instanceof DefaultNotConfiguredError)) {
@@ -3013,7 +3017,9 @@ export class AiDesignerConductorService {
     }
     if (!submitted) {
       try {
-        submitted = await this._aiDefaults.textToVideo(ctx.orgId, prompt);
+        submitted = await this._aiDefaults.textToVideo(ctx.orgId, prompt, {
+          userId: ctx.userId,
+        });
       } catch (err) {
         if (err instanceof DefaultNotConfiguredError) return null;
         throw err;
@@ -4125,9 +4131,9 @@ export class AiDesignerConductorService {
         });
         const { assets, storageFull } = this._parseAssets(response);
         if (storageFull) {
-          // The asset agent refused the paid call because no hosted storage
-          // headroom remains. Name the real cause; the generic "couldn't
-          // regenerate" line would hide the one action that fixes it.
+          // The asset agent refused the paid call because the hosted meter
+          // cannot take the artifact. Name the real cause; the generic
+          // "couldn't regenerate" line would hide the one action that fixes it.
           notes.push(AiDesignerConductorService.STORAGE_FULL_NOTE);
           continue;
         }
@@ -4991,7 +4997,9 @@ export class AiDesignerConductorService {
     // default — condition on the current subject when it is a still image.
     let submitted: string | undefined;
     try {
-      submitted = await this._aiDefaults.textToVideo(ctx.orgId, prompt);
+      submitted = await this._aiDefaults.textToVideo(ctx.orgId, prompt, {
+        userId: ctx.userId,
+      });
     } catch (err) {
       if (!(err instanceof DefaultNotConfiguredError)) {
         this._logger.warn(
@@ -5008,7 +5016,12 @@ export class AiDesignerConductorService {
           : null;
       if (still) {
         try {
-          submitted = await this._aiDefaults.imageToVideo(ctx.orgId, prompt, still);
+          submitted = await this._aiDefaults.imageToVideo(
+            ctx.orgId,
+            prompt,
+            still,
+            { userId: ctx.userId }
+          );
         } catch (err) {
           this._logger.warn(
             `Revise image-to-video failed: ${aiDesignerFailureLog(err)}`,
@@ -5772,7 +5785,9 @@ export class AiDesignerConductorService {
         AiDesignerConductorService.name
       );
       notes.push(
-        "the revision's previews could not be added to your file library — the design itself is saved"
+        aiDesignerFailureKind(err) === 'storage_quota'
+          ? "the revision's previews could not be added to your file library because the workspace's hosted storage limit was reached — the design itself is saved; free up space or upgrade the plan to add it to Files"
+          : "the revision's previews could not be added to your file library — the design itself is saved"
       );
     }
     if (deliveryPreviews) render = { ...render, outputPreviews: deliveryPreviews };
@@ -6172,8 +6187,8 @@ export class AiDesignerConductorService {
   private _parseAssets(response: AgentResponse): {
     assets: Record<string, AssetResult>;
     wellFormed: boolean;
-    /** The asset agent skipped every storage-writing need because the hosted
-     *  meter is full — the reason to disclose instead of per-slot misses. */
+    /** The asset agent skipped storage-writing needs because the hosted meter
+     *  is full (or a write was refused mid-run) — disclose storage, not misses. */
     storageFull: boolean;
   } {
     const parsed = this._safeJson(response.content) as any;

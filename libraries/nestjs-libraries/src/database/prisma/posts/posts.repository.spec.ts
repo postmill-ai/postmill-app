@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { CreationMethod, Prisma } from '@prisma/client';
 import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
-import { PostsRepository } from './posts.repository';
+import {
+  AGED_OUT_PUBLISHING_ERROR,
+  AGED_OUT_QUEUE_ERROR,
+  PostsRepository,
+} from './posts.repository';
 
 dayjs.extend(utc);
 
@@ -387,8 +391,74 @@ describe('PostsRepository', () => {
           releaseURL: 'https://example.com/post',
           releaseId: '1700000000.000100',
           settings: JSON.stringify(settings),
+          additionalReleases: Prisma.DbNull,
         },
       });
+    });
+  });
+
+  describe('flagAgedOutQueueAsError (KAN-1084)', () => {
+    it('marks QUEUE rows more than 2 days overdue ERROR with a retryable message', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(1);
+      const args = updateMany.mock.calls[0][0];
+      expect(args.where).toEqual({
+        state: 'QUEUE',
+        deletedAt: null,
+        integrationId: { not: null },
+        pausedAt: null,
+        organization: { pausedAt: null },
+        parentPostId: null,
+        publishDate: { lt: expect.any(Date) },
+      });
+      expect(args.data).toEqual({
+        state: 'ERROR',
+        error: AGED_OUT_QUEUE_ERROR,
+      });
+      const cutoff = dayjs.utc(args.where.publishDate.lt);
+      expect(Math.abs(cutoff.diff(dayjs.utc().subtract(2, 'day'), 'minute'))).toBeLessThanOrEqual(1);
+    });
+  });
+
+  describe('flagAgedOutPublishingAsError (KAN-1084)', () => {
+    it('marks PUBLISHING rows past the 2-day floor ERROR, but only after a 3-hour untouched grace', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 2 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      const count = await repository.flagAgedOutPublishingAsError();
+
+      expect(count).toBe(2);
+      const args = updateMany.mock.calls[0][0];
+      expect(args.where).toEqual({
+        state: 'PUBLISHING',
+        deletedAt: null,
+        integrationId: { not: null },
+        pausedAt: null,
+        organization: { pausedAt: null },
+        publishDate: { lt: expect.any(Date) },
+        updatedAt: { lt: expect.any(Date) },
+      });
+      expect(args.data).toEqual({
+        state: 'ERROR',
+        error: AGED_OUT_PUBLISHING_ERROR,
+      });
+      // A changed publishDate alone is not enough: the row must be untouched for
+      // the same 3-hour grace the recovery uses, so a just-claimed recovered run
+      // is not flagged at the next sweep.
+      const updatedBefore = dayjs.utc(args.where.updatedAt.lt);
+      expect(
+        Math.abs(updatedBefore.diff(dayjs.utc().subtract(3, 'hour'), 'minute'))
+      ).toBeLessThanOrEqual(1);
+      const publishBefore = dayjs.utc(args.where.publishDate.lt);
+      expect(
+        Math.abs(publishBefore.diff(dayjs.utc().subtract(2, 'day'), 'minute'))
+      ).toBeLessThanOrEqual(1);
     });
   });
 
@@ -624,6 +694,33 @@ describe('PostsRepository', () => {
       expect(transaction).toHaveBeenCalledTimes(1);
     });
 
+    it('clears campaign approval state when metadata detaches a draft', async () => {
+      const findFirst = vi.fn().mockResolvedValue({ group: 'group-1' });
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }]);
+      const updateMany = vi.fn();
+      const transaction = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await repository.updatePostMetadata('org-1', 'post-1', null, undefined);
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
+        data: {
+          campaignId: null,
+          approvalStatus: null,
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+    });
+
     it('does not write metadata for a missing or foreign post', async () => {
       const findFirst = vi.fn().mockResolvedValue(null);
       const transaction = vi.fn();
@@ -635,6 +732,44 @@ describe('PostsRepository', () => {
         repository.updatePostMetadata('org-1', 'foreign', null, [])
       ).resolves.toBeNull();
       expect(transaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('setPostCampaign', () => {
+    it('attaches a post without altering its approval state', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      await repository.setPostCampaign('post-1', 'org-1', 'campaign-1');
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: { campaignId: 'campaign-1' },
+      });
+    });
+
+    it('clears campaign approval state when detaching', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { updateMany } } };
+
+      await repository.setPostCampaign('post-1', 'org-1', null);
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: {
+          campaignId: null,
+          approvalStatus: null,
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
     });
   });
 
@@ -663,6 +798,15 @@ describe('PostsRepository', () => {
       const fourHoursOverdue = dayjs.utc().subtract(4, 'hour');
       expect(fourHoursOverdue.isBefore(upper)).toBe(true);
       expect(fourHoursOverdue.isAfter(lower)).toBe(true);
+
+      // KAN-1084: the lower bound is the same 2-day floor as PUBLISHING recovery.
+      // A 5-hour-overdue post is dispatched; one stranded for 3 days is not.
+      const fiveHoursOverdue = dayjs.utc().subtract(5, 'hour');
+      expect(fiveHoursOverdue.isAfter(lower)).toBe(true);
+      expect(fiveHoursOverdue.isBefore(upper)).toBe(true);
+      const threeDaysOverdue = dayjs.utc().subtract(3, 'day');
+      expect(threeDaysOverdue.isBefore(lower)).toBe(true);
+      expect(Math.abs(lower.diff(dayjs.utc().subtract(2, 'day'), 'minute'))).toBeLessThanOrEqual(1);
     });
   });
 
@@ -910,9 +1054,10 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
     const args = findMany.mock.calls[0][0];
     expect(args.where.state).toBe('DRAFT');
     expect(args.where.AND).toContainEqual({
+      campaignId: { not: null },
       OR: [
         { approvalStatus: 'pending' },
-        { approvalStatus: null, campaignId: { not: null } },
+        { approvalStatus: null },
       ],
     });
     expect(args.where.deletedAt).toBeNull();
@@ -933,14 +1078,35 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
         state: 'DRAFT',
         AND: expect.arrayContaining([
           {
+            campaignId: { not: null },
             OR: [
               { approvalStatus: 'pending' },
-              { approvalStatus: null, campaignId: { not: null } },
+              { approvalStatus: null },
             ],
           },
         ]),
       })
     );
+  });
+
+  it('excludes drafts attached to soft-deleted campaigns from pending approval queries', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const count = vi.fn().mockResolvedValue(0);
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._post = { model: { post: { findMany, count } } };
+
+    await repository.getPendingApprovalPosts('org-1', 5);
+    await repository.getPendingApprovalPostCount('org-1');
+
+    for (const query of [findMany, count]) {
+      const where = query.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({
+        OR: [
+          { campaignId: null },
+          { campaign: { deletedAt: null, organizationId: 'org-1' } },
+        ],
+      });
+    }
   });
 
   it.each([
@@ -1633,6 +1799,55 @@ describe('group date changes', () => {
     });
     expect(update.mock.calls[0][0].where.state).toBeUndefined();
   });
+
+  describe('updatePost', () => {
+    it('persists every additional release alongside the primary release', async () => {
+      const update = vi.fn().mockResolvedValue({ id: 'post-1' });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.updatePost(
+        'post-1',
+        'final-story',
+        'https://facebook.com/stories/final-story',
+        'org-1',
+        undefined,
+        [
+          {
+            postId: 'earlier-story',
+            releaseURL: 'https://facebook.com/stories/earlier-story',
+          },
+        ]
+      );
+
+      expect(update).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: {
+          state: 'PUBLISHED',
+          releaseId: 'final-story',
+          releaseURL: 'https://facebook.com/stories/final-story',
+          additionalReleases: [
+            {
+              postId: 'earlier-story',
+              releaseURL: 'https://facebook.com/stories/earlier-story',
+            },
+          ],
+        },
+      });
+    });
+
+    it('clears previously stored additional releases for a single-release publish', async () => {
+      const update = vi.fn().mockResolvedValue({ id: 'post-1' });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+
+      await repository.updatePost('post-1', 'only-post', 'https://x.com/1', 'org-1');
+
+      expect(update.mock.calls[0][0].data.additionalReleases).toEqual(
+        Prisma.DbNull
+      );
+    });
+  });
 });
 
 describe('getRecurringPublishedPosts', () => {
@@ -1661,5 +1876,64 @@ describe('getRecurringPublishedPosts', () => {
         },
       },
     });
+  });
+});
+
+describe('PostsRepository.deleteImportedPostsByGroup', () => {
+  const makeRepository = () => {
+    const tx = {
+      post: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'imported-1' }, { id: 'imported-2' }]),
+        deleteMany: vi.fn().mockResolvedValue({ count: 2 }),
+      },
+      comments: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      errors: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      tagsPosts: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const $transaction = vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx));
+    const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+    (repository as any)._transaction = { model: { $transaction } };
+    return { repository, tx };
+  };
+
+  it('hard-deletes only imported rows in the group and clears non-cascading dependents first', async () => {
+    const { repository, tx } = makeRepository();
+
+    await expect(repository.deleteImportedPostsByGroup('org-1', 'group-1')).resolves.toEqual({
+      count: 2,
+      ids: ['imported-1', 'imported-2'],
+    });
+
+    expect(tx.post.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        group: 'group-1',
+        creationMethod: CreationMethod.IMPORT,
+      },
+      select: { id: true },
+    });
+    const ids = { in: ['imported-1', 'imported-2'] };
+    expect(tx.comments.deleteMany).toHaveBeenCalledWith({ where: { postId: ids } });
+    expect(tx.errors.deleteMany).toHaveBeenCalledWith({ where: { postId: ids } });
+    expect(tx.tagsPosts.deleteMany).toHaveBeenCalledWith({ where: { postId: ids } });
+    expect(tx.post.deleteMany).toHaveBeenCalledWith({ where: { id: ids } });
+    // Dependents must go before the post row, otherwise FK Restrict blocks it.
+    expect(tx.comments.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.post.deleteMany.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('is a no-op when the group has no imported rows', async () => {
+    const { repository, tx } = makeRepository();
+    tx.post.findMany.mockResolvedValue([]);
+
+    await expect(repository.deleteImportedPostsByGroup('org-1', 'group-1')).resolves.toEqual({
+      count: 0,
+      ids: [],
+    });
+    expect(tx.comments.deleteMany).not.toHaveBeenCalled();
+    expect(tx.errors.deleteMany).not.toHaveBeenCalled();
+    expect(tx.tagsPosts.deleteMany).not.toHaveBeenCalled();
+    expect(tx.post.deleteMany).not.toHaveBeenCalled();
   });
 });

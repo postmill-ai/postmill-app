@@ -12,8 +12,9 @@ Visit your Postmill instance and complete the signup form. You will need:
 - A secure password
 - Your organization name
 
-After registration, check your email for the activation link. Click it to verify your account and
-log in. The first user of an organization becomes its **Owner** (full access including billing —
+After registration, check your email for the activation link. Click it and choose your password to
+finish activating your account; it replaces the password you entered when signing up. The first
+user of an organization becomes its **Owner** (full access including billing —
 see [team roles](./team-and-roles.md)). Depending on how your instance is configured, you may
 also be able to sign in with Google, GitHub, or your company's OIDC identity provider.
 
@@ -139,4 +140,4 @@ Postmill is organized into these sections, accessible from the left sidebar:
   guided tour points out the main controls. **Skip tour** closes it, ticking **Don't show tours
   again** turns tours off, and the avatar menu → **Replay this page's tour** shows it again.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

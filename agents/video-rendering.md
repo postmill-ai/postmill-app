@@ -342,8 +342,11 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
      accumulation buffer once rather than per sample. Pixel-ops-only modes are
      not offered on clips — neither clip renderer has a per-layer backdrop
      pipeline for them.
-   - `MediaJobLifecycleService.createPendingJob({ provider: 'chromium-ffmpeg', creditType: 'video_export' })`
-     creates the `AIMediaJob` row. Ordinary Designer exports send a bounded client-generated
+   - `MediaJobLifecycleService.createPendingJob({ provider: 'chromium-ffmpeg', creditType: 'video_export', userId })`
+     creates the `AIMediaJob` row; `DesignController.renderVideo` passes the authenticated requester
+     and template-store renders pass the submission's `submittedByUserId`, so completion notices
+     target that member. Template animated previews deliberately omit `userId` (system job,
+     silent). Ordinary Designer exports send a bounded client-generated
      `idempotencyKey` per output attempt; `(organizationId, idempotencyKey)` is unique, and atomic
      create-or-return replays the same job instead of rendering or charging twice. A repeated pending
      request may republish its payload and deterministic event to recover an interrupted enqueue.
@@ -560,7 +563,10 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    claim; a merge render with no stored artifact is failed with a clear "interrupted while
    saving" message because its payload was consumed by GETDEL and cannot be re-rendered
    (a failed artifact lookup leaves the merge row in `landing` for the next sweep instead,
-   since the File may exist); other providers return to `processing` for the poll path.
+   since the File may exist); other providers return to `processing` for the poll path,
+   while a buffer job that stored nothing and has no provider reference (slide/caption/
+   transcript) is failed immediately with an actionable message instead of waiting for the
+   24 h timeout (a failed artifact lookup leaves it in `landing` for the next sweep).
    The live completion finalizes from `landing` or from any non-completed state the
    sweep may have moved a slow upload to (`pending`, `processing`, `failed`), so a slow
    run still lands its finished output; a run that loses to a sweep that already
@@ -570,7 +576,9 @@ client already uploads. The flow reuses the `design` pipeline end-to-end:
    ran its own fail path) are failed once they exceed their wall-clock budget — the same
    `computeRenderTimeoutMs` the runner enforces, derived from the surviving Redis payload
    (env floor when it is gone) — plus a 60 s grace, so the status poller stops waiting
-   and the user can retry. The sweep selects at most `ceil(limit/5)` jobs per organization
+   and the user can retry. The failure write is an atomic `processing → failed` claim,
+   so a render that finished after the sweep sampled it keeps its completed outcome
+   instead of being overwritten. The sweep selects at most `ceil(limit/5)` jobs per organization
    across the **whole** eligible queue (a DB-side `ROW_NUMBER() PARTITION BY
    organizationId`), then fills any leftover slots oldest-first — no fixed oldest-first
    candidate window, so one org's backlog can never push another org's poll-dependent jobs

@@ -28,6 +28,7 @@ import {
 import { SsoStatusLine } from '@postmill-ai/frontend/components/auth/sso-status';
 import { nativeAuthErrorMessage } from '@postmill-ai/frontend/components/auth/native-auth-error';
 import { InviteNotice } from '@postmill-ai/frontend/components/auth/invite-notice';
+import { sameOriginPath } from '@postmill-ai/frontend/lib/return-url';
 
 const WalletProvider = dynamic(
   () => import('@postmill-ai/frontend/components/auth/providers/wallet.provider'),
@@ -70,11 +71,18 @@ type Inputs = {
   providerToken: '';
   provider: 'LOCAL';
 };
-export function Login({ initialError }: { initialError?: string } = {}) {
+export function Login({
+  initialError,
+  returnUrl,
+}: {
+  initialError?: string;
+  returnUrl?: string | null;
+} = {}) {
   const t = useT();
   const [loading, setLoading] = useState(false);
   const [notActivated, setNotActivated] = useState(false);
   const nativeError = nativeAuthErrorMessage(initialError);
+  const safeReturnUrl = sameOriginPath(returnUrl);
   const [loginInviteError, setLoginInviteError] = useState<string | null>(null);
   const [ssoStatus, setSsoStatus] = useState<SsoStatus>({ waiting: false, error: null });
   const { data: providersData, error: providersError } = useAuthProviders();
@@ -185,6 +193,14 @@ export function Login({ initialError }: { initialError?: string } = {}) {
         action="/auth/native/login"
         onSubmit={form.handleSubmit(onSubmit)}
       >
+        {safeReturnUrl && (
+          <input
+            type="hidden"
+            name="returnUrl"
+            value={safeReturnUrl}
+            readOnly
+          />
+        )}
         <div className="flex flex-col flex-1">
           <div>
             <h1 className="text-[40px] font-[500] tracking-[-0.8px] text-start cursor-pointer">

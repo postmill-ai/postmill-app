@@ -6,6 +6,7 @@ import {
   RETURN_URL_PARAM,
   sameOriginPath,
 } from '@postmill-ai/frontend/lib/return-url';
+import { NATIVE_INVITE_OUTCOME_PATH } from '@postmill-ai/frontend/lib/native-invite-outcome';
 import { oauthProviderFromState } from '@postmill-ai/helpers/auth/oauth.state';
 import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import acceptLanguage from 'accept-language';
@@ -71,7 +72,6 @@ export async function proxy(request: NextRequest) {
 
   if (
     nextUrl.pathname.startsWith('/uploads/') ||
-    nextUrl.pathname.startsWith('/p/') ||
     nextUrl.pathname.startsWith('/provider/') ||
     nextUrl.pathname.startsWith('/share/') ||
     nextUrl.pathname.startsWith('/icons/') ||
@@ -80,9 +80,16 @@ export async function proxy(request: NextRequest) {
     return topResponse;
   }
 
+  const callbackState = nextUrl.searchParams.get('state');
+  // Login callbacks carry either X's `login.<nonce>` state or the shared
+  // `postmill:<provider>:<nonce>` tag. Channel-connect callbacks have neither
+  // and are passed through to the integrations page.
+  const isLoginCallback =
+    nextUrl.href.indexOf('state=login') > -1 ||
+    !!oauthProviderFromState(callbackState);
   if (
     nextUrl.pathname.startsWith('/integrations/social/') &&
-    nextUrl.href.indexOf('state=login') === -1
+    !isLoginCallback
   ) {
     return topResponse;
   }
@@ -222,8 +229,14 @@ export async function proxy(request: NextRequest) {
 
   // If the url is /auth and the cookie exists, redirect to / — or to the
   // destination the auth page was opened for, so a signed-in visitor who
-  // follows an auth link still lands on the page they wanted.
+  // follows an auth link still lands on the page they wanted. The native
+  // invite-outcome page is itself the landing page after a native login that
+  // could not join the invited workspace, so it must stay reachable while
+  // signed in (and must not bounce to its own returnUrl before showing it).
   if (nextUrl.pathname.startsWith('/auth') && authCookie) {
+    if (nextUrl.pathname === NATIVE_INVITE_OUTCOME_PATH) {
+      return topResponse;
+    }
     const returnUrl = safeReturnUrl(nextUrl.searchParams);
     return NextResponse.redirect(
       new URL(returnUrl ?? `/${url}`, nextUrl.href)

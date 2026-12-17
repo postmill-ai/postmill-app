@@ -391,6 +391,65 @@ describe('CollaborationGateway socket auth', () => {
     peer.socket.close();
   });
 
+  it('stops replaying buffered updates once a document size check closes the socket', async () => {
+    let resolveDelayedUser!: (user: ReturnType<typeof makeUser>) => void;
+    const delayedUser = new Promise<ReturnType<typeof makeUser>>((resolve) => {
+      resolveDelayedUser = resolve;
+    });
+    users.getUserById.mockImplementation((id: string) =>
+      id === 'user-editor'
+        ? delayedUser
+        : Promise.resolve(makeUser({ id }))
+    );
+    orgs.getOrgsByUserId.mockImplementation((id: string) =>
+      Promise.resolve([makeOrg('org-1', { userId: id })])
+    );
+
+    const peer = connect({
+      token: 'valid-token',
+      room: 'design_design-1',
+    });
+    await peer.firstMessage;
+
+    const existing = new Y.Doc();
+    existing.getText('content').insert(0, 'x'.repeat(5_000_000));
+    const existingUpdate = Y.encodeStateAsUpdate(existing);
+    existing.destroy();
+    expect(existingUpdate.byteLength).toBeLessThan(MAX_PAYLOAD_BYTES);
+    peer.socket.send(existingUpdate);
+    await vi.waitFor(() => {
+      const room = (gateway as any).rooms.get('org-1:design_design-1');
+      expect(room.ydoc.getText('content').length).toBe(5_000_000);
+    });
+
+    const early = connect({
+      token: 'editor-token',
+      room: 'design_design-1',
+    });
+    await new Promise<void>((resolve) => early.socket.once('open', resolve));
+
+    const tooLarge = new Y.Doc();
+    tooLarge.getText('content').insert(0, 'y'.repeat(3_500_000));
+    const tooLargeUpdate = Y.encodeStateAsUpdate(tooLarge);
+    tooLarge.destroy();
+    expect(tooLargeUpdate.byteLength).toBeLessThan(4 * 1024 * 1024);
+    const trailing = new Y.Doc();
+    trailing.getText('marker').insert(0, 'after-close');
+    const trailingUpdate = Y.encodeStateAsUpdate(trailing);
+    trailing.destroy();
+    early.socket.send(tooLargeUpdate);
+    early.socket.send(trailingUpdate);
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    resolveDelayedUser(makeUser({ id: 'user-editor' }));
+
+    await expect(early.closed).resolves.toMatchObject({ code: 1009 });
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').length).toBe(5_000_000);
+    expect(room.ydoc.getText('marker').toString()).toBe('');
+    peer.socket.close();
+  });
+
   it('discards an update sent before authentication is refused', async () => {
     let resolveDelayedUser!: (user: ReturnType<typeof makeUser>) => void;
     const delayedUser = new Promise<ReturnType<typeof makeUser>>((resolve) => {

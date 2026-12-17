@@ -69,6 +69,7 @@ const MAX_TOTAL_SIZE = 1024 * 1024 * 1024;
 export interface ResolvedClipFile {
   path: string;
   folderId: string | null;
+  storageProviderId?: string | null;
 }
 
 const TRANSITION_MAP: Record<string, string> = {
@@ -90,12 +91,10 @@ async function resolveClipBuffer(
   tooLargeReason: string,
 ): Promise<Buffer> {
   if (clip.fileId) {
+    // Resolve the adapter from the File's provenance: the clip may live in a
+    // BYO-mounted folder, and platform storage would not contain its bytes.
     const file = await resolveFileId(clip.fileId);
-    // Walk the File's folder ancestry to its mount root: a clip stored in an
-    // organization-owned (mounted) provider must be read through that provider,
-    // not the platform base adapter. Base storage is only the fallback for files
-    // whose folder chain carries no storageProviderId.
-    const adapter = await storageService.resolveAdapterForFolder(file.folderId, orgId);
+    const { adapter } = await storageService.resolveAdapterForFile(file, orgId);
     return adapter.readFile(file.path);
   }
 

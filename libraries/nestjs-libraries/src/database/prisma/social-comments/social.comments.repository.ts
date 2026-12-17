@@ -349,6 +349,9 @@ export class SocialCommentsRepository {
    * insert as well as update, so this protects both concurrent replies and
    * concurrent sync writes.
    */
+  // Returns `parentPlatformCommentId` so the reconciler can tell a top-level
+  // comment (reconcilable) from a reply (not reconcilable from a top-level-only
+  // sweep).
   getActiveCommentIds(postId: string, orgId: string, snapshotAt?: Date) {
     return this._socialComment.model.socialComment.findMany({
       where: {
@@ -357,8 +360,99 @@ export class SocialCommentsRepository {
         post: { organizationId: orgId, deletedAt: null },
         ...(snapshotAt ? { updatedAt: { lte: snapshotAt } } : {}),
       },
-      select: { id: true, platformCommentId: true },
+      select: { id: true, platformCommentId: true, parentPlatformCommentId: true },
     });
+  }
+
+  // Resolve stored comments that a bot-wide comment queue refers to. A nested
+  // reply's `reply_to_message.message_id` is another comment, not the post, so
+  // a post lookup by that id misses. Match (chat, platform comment id) instead
+  // and return the post/org the comment belongs to; the sync service then stores
+  // the reply with `parentPlatformCommentId` set to this comment. Like the post
+  // lookup below this crosses organizations (a shared bot drains every org's
+  // replies) and may not compare the encrypted integration token in SQL.
+  async getCommentsByCommentQueueReplyTargets(
+    providerIdentifier: string,
+    chatIds: string[],
+    platformCommentIds: string[]
+  ) {
+    if (!chatIds.length || !platformCommentIds.length) {
+      return [];
+    }
+    const chats = new Set(chatIds);
+    const candidates = await this._socialComment.model.socialComment.findMany({
+      where: {
+        platformCommentId: { in: platformCommentIds },
+        post: {
+          deletedAt: null,
+          integration: {
+            is: {
+              providerIdentifier,
+              deletedAt: null,
+            },
+          },
+        },
+      },
+      select: {
+        platformCommentId: true,
+        postId: true,
+        organizationId: true,
+        integrationId: true,
+        raw: true,
+        post: {
+          select: {
+            integration: { select: { token: true } },
+          },
+        },
+      },
+    });
+
+    const targets: Array<{
+      chatPlatformId: string;
+      platformCommentId: string;
+      postId: string;
+      organizationId: string;
+      integrationId: string;
+    }> = [];
+    for (const candidate of candidates) {
+      const chatPlatformId = this._commentChatId(candidate);
+      if (!chatPlatformId || !chats.has(chatPlatformId)) continue;
+      targets.push({
+        chatPlatformId,
+        platformCommentId: candidate.platformCommentId,
+        postId: candidate.postId,
+        organizationId: candidate.organizationId,
+        integrationId: candidate.integrationId,
+      });
+    }
+    return targets;
+  }
+
+  // A comment's chat is in its stored raw payload (Telegram `raw.chat.id`).
+  // Legacy rows without a usable payload fall back to the post's connected chat
+  // — correct for same-chat replies, but never for a discussion group, so a row
+  // that cannot be placed is skipped instead of guessed.
+  private _commentChatId(candidate: {
+    raw?: string | null;
+    post?: { integration?: { token?: string | null } | null } | null;
+  }): string | undefined {
+    if (candidate.raw) {
+      try {
+        const chatId = JSON.parse(candidate.raw)?.chat?.id;
+        if (chatId !== undefined && chatId !== null) {
+          return String(chatId);
+        }
+      } catch {
+        // Not JSON: fall through to the post chat.
+      }
+    }
+    const token = candidate.post?.integration?.token;
+    if (!token) return undefined;
+    try {
+      return decryptIntegrationTokens({ token }).token || undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   // Resolve the posts a bot-wide comment queue refers to. The caller drains one

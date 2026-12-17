@@ -81,6 +81,223 @@ const makeProvider = (children: any[], capture?: (url: string) => void) => {
 
 const child = (data: Record<string, unknown>) => ({ kind: 't3', data });
 
+const t1 = (data: Record<string, unknown>) => ({ kind: 't1', data });
+
+describe('RedditProvider.fetchComments', () => {
+  it('returns replies nested deeper than the old depth cap', async () => {
+    const deepChain = (level: number): any => {
+      const node = t1({
+        id: `c${level}`,
+        parent_id: level === 1 ? 't3_post' : `t1_c${level - 1}`,
+        author: `user${level}`,
+        body: `comment ${level}`,
+        created_utc: 1,
+        replies: { data: { children: [] as any[] } },
+      });
+      if (level < 15) {
+        node.data.replies.data.children = [deepChain(level + 1)];
+      }
+      return node;
+    };
+
+    const provider = new RedditProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      if (url.includes('/api/info')) {
+        return jsonResponse({ data: { children: [{ data: { subreddit: 'test' } }] } });
+      }
+      return jsonResponse([
+        {},
+        { data: { children: [deepChain(1)], after: null } },
+      ]);
+    });
+
+    const result = await provider.fetchComments('id', 'token', 'post-1', undefined, {} as any);
+
+    expect(result.comments).toHaveLength(15);
+    expect(result.comments.map((c) => c.platformCommentId)).toContain('c15');
+    expect(result.complete).toBe(true);
+  });
+
+  it('expands "more" placeholders through /api/morechildren', async () => {
+    const moreCalls: string[] = [];
+    const provider = new RedditProvider();
+    (provider as any).fetch = vi.fn(async (url: string, options?: any) => {
+      if (url.includes('/api/info')) {
+        return jsonResponse({ data: { children: [{ data: { subreddit: 'test' } }] } });
+      }
+      if (url.includes('/api/morechildren')) {
+        const children = (options.body as URLSearchParams).get('children') || '';
+        moreCalls.push(children);
+        return jsonResponse({
+          json: {
+            data: {
+              things: [
+                t1({
+                  id: 'hidden-1',
+                  parent_id: 't1_root',
+                  author: 'hidden',
+                  body: 'hidden comment',
+                  created_utc: 1,
+                  replies: { data: { children: [] } },
+                }),
+              ],
+            },
+          },
+        });
+      }
+      return jsonResponse([
+        {},
+        {
+          data: {
+            children: [
+              t1({
+                id: 'root',
+                parent_id: 't3_post',
+                author: 'root',
+                body: 'root comment',
+                created_utc: 1,
+                replies: {
+                  data: {
+                    children: [
+                      { kind: 'more', data: { children: ['hidden-1'], count: 1 } },
+                    ],
+                  },
+                },
+              }),
+            ],
+            after: null,
+          },
+        },
+      ]);
+    });
+
+    const result = await provider.fetchComments('id', 'token', 'post-1', undefined, {} as any);
+
+    expect(moreCalls).toEqual(['hidden-1']);
+    expect(result.comments.map((c) => c.platformCommentId)).toEqual(
+      expect.arrayContaining(['root', 'hidden-1'])
+    );
+    expect(result.complete).toBe(true);
+  });
+
+  it('marks the traversal incomplete when a more placeholder hides unlisted ids', async () => {
+    const provider = new RedditProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      if (url.includes('/api/info')) {
+        return jsonResponse({ data: { children: [{ data: { subreddit: 'test' } }] } });
+      }
+      if (url.includes('/api/morechildren')) {
+        return jsonResponse({ json: { data: { things: [] } } });
+      }
+      return jsonResponse([
+        {},
+        {
+          data: {
+            children: [
+              t1({
+                id: 'root',
+                parent_id: 't3_post',
+                author: 'root',
+                body: 'root',
+                created_utc: 1,
+                replies: {
+                  data: {
+                    children: [
+                      { kind: 'more', data: { children: ['only-one'], count: 5 } },
+                    ],
+                  },
+                },
+              }),
+            ],
+            after: null,
+          },
+        },
+      ]);
+    });
+
+    const result = await provider.fetchComments('id', 'token', 'post-1', undefined, {} as any);
+
+    expect(result.complete).toBe(false);
+  });
+
+  it('marks the traversal incomplete when Reddit returns an id-less "continue this thread" stub', async () => {
+    const provider = new RedditProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      if (url.includes('/api/info')) {
+        return jsonResponse({ data: { children: [{ data: { subreddit: 'test' } }] } });
+      }
+      return jsonResponse([
+        {},
+        {
+          data: {
+            children: [
+              t1({
+                id: 'root',
+                parent_id: 't3_post',
+                author: 'root',
+                body: 'root',
+                created_utc: 1,
+                replies: {
+                  data: {
+                    children: [
+                      { kind: 'more', data: { id: '_', count: 0, children: [] } },
+                    ],
+                  },
+                },
+              }),
+            ],
+            after: null,
+          },
+        },
+      ]);
+    });
+
+    const result = await provider.fetchComments('id', 'token', 'post-1', undefined, {} as any);
+
+    expect(result.complete).toBe(false);
+  });
+
+  it('marks the traversal incomplete when morechildren returns an error payload', async () => {
+    const provider = new RedditProvider();
+    (provider as any).fetch = vi.fn(async (url: string) => {
+      if (url.includes('/api/info')) {
+        return jsonResponse({ data: { children: [{ data: { subreddit: 'test' } }] } });
+      }
+      if (url.includes('/api/morechildren')) {
+        return jsonResponse({ json: { errors: [['RATELIMIT', 'try again', 'ratelimit']] } });
+      }
+      return jsonResponse([
+        {},
+        {
+          data: {
+            children: [
+              t1({
+                id: 'root',
+                parent_id: 't3_post',
+                author: 'root',
+                body: 'root',
+                created_utc: 1,
+                replies: {
+                  data: {
+                    children: [
+                      { kind: 'more', data: { children: ['hidden-1'], count: 1 } },
+                    ],
+                  },
+                },
+              }),
+            ],
+            after: null,
+          },
+        },
+      ]);
+    });
+
+    const result = await provider.fetchComments('id', 'token', 'post-1', undefined, {} as any);
+
+    expect(result.complete).toBe(false);
+  });
+});
+
 describe('RedditProvider.postAnalytics', () => {
   it('aggregates all children of a multi-subreddit post (sum score/comments, average ratio in percent)', async () => {
     let calledUrl = '';
@@ -510,6 +727,45 @@ describe('RedditProvider.post — submit websocket', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('closed'));
   });
 
+  it('rejects with the non-retriable BadBody when Reddit reports a failed post', async () => {
+    mockWebsocketSubmit();
+
+    const promise = new RedditProvider().post('post-1', 'token', details);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+
+    // PRAW's fixture for this frame is `{"payload": {}, "type": "failed"}`.
+    sockets[0].emit(
+      'message',
+      Buffer.from(JSON.stringify({ payload: {}, type: 'failed' }))
+    );
+    const error = await promise.catch((err) => err);
+
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error.message).toContain('Reddit failed to process the post');
+    expect(sockets[0].close).toHaveBeenCalled();
+  });
+
+  it('includes the reason when the failure frame carries one', async () => {
+    mockWebsocketSubmit();
+
+    const promise = new RedditProvider().post('post-1', 'token', details);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+
+    sockets[0].emit(
+      'message',
+      Buffer.from(
+        JSON.stringify({
+          payload: { error: 'media file is corrupt' },
+          type: 'failed',
+        })
+      )
+    );
+    const error = await promise.catch((err) => err);
+
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error.message).toContain('media file is corrupt');
+  });
+
   it('resolves with the post id when a redirect message arrives', async () => {
     mockWebsocketSubmit();
     const redirect =
@@ -570,5 +826,326 @@ describe('RedditProvider.uploadFileToReddit', () => {
     expect(form?.get('mimetype')).toBe('image/png');
     expect(form?.get('filepath')).toBe('pic.png');
     expect(location).toBe('https://reddit.test/asset');
+  });
+});
+describe('RedditProvider.comment — 200 responses with json.errors', () => {
+  const details = [
+    {
+      id: 'comment-1',
+      message: 'a reply',
+      settings: {},
+    },
+  ] as any;
+
+  const mockComment = (body: unknown) =>
+    setupPorts(async (url) => {
+      if (url.includes('/api/comment')) {
+        return jsonResponse(body);
+      }
+      return jsonResponse({});
+    });
+
+  const comment = (provider: RedditProvider) =>
+    provider.comment(
+      'int',
+      't3_abc123',
+      undefined,
+      'token',
+      details,
+      undefined as any
+    );
+
+  it('returns the created comment on a success body', async () => {
+    mockComment({
+      json: {
+        data: {
+          things: [
+            {
+              data: {
+                id: 'c1',
+                permalink: '/r/test/comments/abc123/a_title/c1/',
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    const [response] = await comment(new RedditProvider());
+
+    expect(response).toEqual({
+      postId: 'c1',
+      releaseURL: 'https://www.reddit.com/r/test/comments/abc123/a_title/c1/',
+      id: 'comment-1',
+      status: 'published',
+    });
+  });
+
+  it('maps a RATELIMIT body to a retriable rate-limit error', async () => {
+    mockComment({
+      json: {
+        errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+      },
+    });
+
+    const error = await comment(new RedditProvider()).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+  });
+
+  it('maps a permanent rejection to a non-retriable error with the platform message', async () => {
+    mockComment({
+      json: {
+        errors: [['THREAD_LOCKED', 'The thread is locked', 'thread']],
+      },
+    });
+
+    const error = await comment(new RedditProvider()).catch((err) => err);
+
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    expect(error.message).toContain('The thread is locked');
+  });
+});
+
+describe('RedditProvider.comment — multi-subreddit post ids', () => {
+  const details = [
+    {
+      id: 'comment-1',
+      message: 'a reply',
+      settings: {},
+    },
+  ] as any;
+
+  const comment = (provider: RedditProvider, postId: string) =>
+    provider.comment(
+      'int',
+      postId,
+      undefined,
+      'token',
+      details,
+      undefined as any
+    );
+
+  const successBody = (n: number) => ({
+    json: {
+      data: {
+        things: [
+          {
+            data: {
+              id: `c${n}`,
+              permalink: `/r/test/comments/${n}/a_title/c${n}/`,
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  it('comments under each subreddit post and joins the returned ids', async () => {
+    const thingIds: string[] = [];
+    let calls = 0;
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        calls += 1;
+        thingIds.push(new URLSearchParams(init.body).get('thing_id') as string);
+        return jsonResponse(successBody(calls));
+      }
+      return jsonResponse({});
+    });
+
+    const [response] = await comment(new RedditProvider(), 'aaa,bbb');
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+    expect(thingIds).not.toContain('t3_aaa,bbb');
+    expect(response.postId).toBe('c1,c2');
+    expect(response.releaseURL).toBe(
+      'https://www.reddit.com/r/test/comments/1/a_title/c1/,https://www.reddit.com/r/test/comments/2/a_title/c2/'
+    );
+  });
+
+  it('keeps already-prefixed ids intact', async () => {
+    const thingIds: string[] = [];
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        thingIds.push(new URLSearchParams(init.body).get('thing_id') as string);
+        return jsonResponse(successBody(thingIds.length));
+      }
+      return jsonResponse({});
+    });
+
+    await comment(new RedditProvider(), 't3_aaa,t3_bbb');
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+  });
+
+  it('rejects an empty post id instead of reporting an unwritten comment as published', async () => {
+    let commentCalls = 0;
+    setupPorts(async (url) => {
+      if (url.includes('/api/comment')) {
+        commentCalls += 1;
+      }
+      return jsonResponse(successBody(1));
+    });
+
+    const error = await comment(new RedditProvider(), '').catch((err) => err);
+
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error.message).toContain('did not return the post id');
+    expect(commentCalls).toBe(0);
+  });
+
+  it('does not repeat the first comment when a later subreddit is ratelimited', async () => {
+    const thingIds: string[] = [];
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        thingIds.push(new URLSearchParams(init.body).get('thing_id') as string);
+        if (thingIds.length === 1) {
+          return jsonResponse(successBody(1));
+        }
+        return jsonResponse({
+          json: {
+            errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await comment(new RedditProvider(), 'aaa,bbb').catch(
+      (err) => err
+    );
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    expect(error.message).toContain('later one failed');
+  });
+});
+
+describe('RedditProvider.comment — thread replies', () => {
+  const details = [
+    {
+      id: 'comment-1',
+      message: 'a reply',
+      settings: {},
+    },
+  ] as any;
+
+  const comment = (
+    provider: RedditProvider,
+    postId: string,
+    lastCommentId?: string
+  ) =>
+    provider.comment(
+      'int',
+      postId,
+      lastCommentId,
+      'token',
+      details,
+      undefined as any
+    );
+
+  const successBody = (n: number) => ({
+    json: {
+      data: {
+        things: [
+          {
+            data: {
+              id: `c${n}`,
+              permalink: `/r/test/comments/${n}/a_title/c${n}/`,
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  const captureThingIds = (bodies?: unknown[]) => {
+    const thingIds: string[] = [];
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        thingIds.push(new URLSearchParams(init.body).get('thing_id') as string);
+        return jsonResponse(bodies?.[thingIds.length - 1] ?? successBody(thingIds.length));
+      }
+      return jsonResponse({});
+    });
+    return thingIds;
+  };
+
+  it('replies to the previous comment', async () => {
+    const thingIds = captureThingIds();
+
+    await comment(new RedditProvider(), 't3_abc123', 'c1');
+
+    expect(thingIds).toEqual(['t1_c1']);
+  });
+
+  it('pairs each subreddit with its previous comment', async () => {
+    const thingIds = captureThingIds();
+
+    await comment(new RedditProvider(), 'aaa,bbb', 'c1,c2');
+
+    expect(thingIds).toEqual(['t1_c1', 't1_c2']);
+  });
+
+  it('falls back to each root post when the ids do not line up', async () => {
+    const thingIds = captureThingIds();
+
+    await comment(new RedditProvider(), 'aaa,bbb', 'c1');
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+  });
+
+  it('fences a later reply when the first subreddit reply lands', async () => {
+    const thingIds = captureThingIds([
+      successBody(1),
+      {
+        json: {
+          errors: [['RATELIMIT', 'you are doing that too much', 'ratelimit']],
+        },
+      },
+    ]);
+
+    const error = await comment(
+      new RedditProvider(),
+      'aaa,bbb',
+      'c1,c2'
+    ).catch((err) => err);
+
+    expect(thingIds).toEqual(['t1_c1', 't1_c2']);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+  });
+});
+describe('RedditProvider.createComment', () => {
+  it('comments on the link post (t3_) instead of a comment (t1_)', async () => {
+    const provider = new RedditProvider();
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        json: {
+          data: {
+            things: [
+              { data: { id: 'c1', author: 'bob', created_utc: 1000 } },
+            ],
+          },
+        },
+      }),
+    }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.createComment(
+      'id',
+      'token',
+      'abc123',
+      'hello',
+      {} as any,
+    );
+
+    const body = fetchMock.mock.calls[0][1].body as URLSearchParams;
+    expect(body.get('thing_id')).toBe('t3_abc123');
+    expect(body.get('text')).toBe('hello');
+    expect(result.platformCommentId).toBe('c1');
+    expect(result.parentPlatformCommentId).toBeUndefined();
   });
 });

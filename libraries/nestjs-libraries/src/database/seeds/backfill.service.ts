@@ -8,9 +8,11 @@ import { DefaultsSeedService } from '@postmill-ai/nestjs-libraries/ai/defaults/d
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptLegacyCbc } from '@postmill-ai/nestjs-libraries/database/seeds/legacy-cbc.crypto';
 import { recoverLegacySkoolCookieJson } from '@postmill-ai/nestjs-libraries/integrations/legacy-extension-credentials';
+import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { stat } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
+import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import {
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX,
@@ -29,6 +31,8 @@ import {
   POST_COUNTER_METRICS,
   MASTODON_FAMILY_PROVIDERS,
 } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
+import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { createStorageProvenanceResolver } from '@postmill-ai/nestjs-libraries/database/seeds/file-storage-provenance';
 
 // Providers whose pre-KAN-1136 channel analytics stored a lifetime or
 // multi-day range total on a single day. Their stored rows are rebuilt by the
@@ -53,11 +57,13 @@ const DESIGN_ASSET_SRC_KEYS = ['src', 'originalSrc', 'maskSrc'] as const;
 type TiffBackfillRow = {
   id: string;
   path: string;
+  thumbnail: string | null;
   name: string;
   originalName: string | null;
   metadata: Prisma.JsonValue | null;
   organizationId: string;
   folderId: string | null;
+  storageProviderId: string | null;
   fileSize: number;
 };
 
@@ -134,12 +140,70 @@ function repointDesignerAssetSources(
   return changed;
 }
 
-function deriveFingerprint(data: (string | null | undefined)[]): string {
-  const hash = createHash('sha1');
-  for (const part of data) {
-    if (part) hash.update(part);
+/**
+ * Decrypt a stored credentials blob (`v2:` GCM, or legacy CBC before the
+ * re-encryption step has run) and parse it. Returns null when the value is
+ * absent, not decryptable, or not a JSON object — the fingerprint is left
+ * unset rather than written from a value the live paths would never produce.
+ */
+function decryptCredentials(
+  value: string | null | undefined,
+): Record<string, string> | null {
+  if (!value) return null;
+  let plaintext: string;
+  try {
+    plaintext = AuthService.fixedDecryption(value);
+  } catch {
+    try {
+      plaintext = decryptLegacyCbc(value);
+    } catch {
+      return null;
+    }
   }
-  return hash.digest('hex').substring(0, 16);
+  try {
+    const parsed: unknown = JSON.parse(plaintext);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as Record<string, string>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mirror `StorageService.#computeFingerprint`: Backblaze B2 keys on `keyId`,
+ * every other S3-compatible provider on `accessKeyId`. Uses the shared
+ * `accountFingerprint` util so a backfilled value matches the one the live
+ * save paths compute (and therefore the unique/dedupe checks).
+ */
+function storageAccountFingerprint(
+  type: string,
+  credentials: string | null | undefined,
+): string | undefined {
+  const parsed = decryptCredentials(credentials);
+  if (!parsed) return undefined;
+  const key =
+    type === 'BACKBLAZE_B2' ? parsed.keyId : parsed.accessKeyId;
+  return key ? accountFingerprint(type, key) : undefined;
+}
+
+/**
+ * Mirror `OrgShortLinkSettingsService.computeAccountFingerprint`: identifier,
+ * custom domain, then the canonical sorted credentials.
+ */
+function shortLinkAccountFingerprint(
+  identifier: string,
+  credentials: string | null | undefined,
+  customDomain: string | null | undefined,
+): string | undefined {
+  const parsed = decryptCredentials(credentials);
+  if (!parsed || Object.keys(parsed).length === 0) return undefined;
+  const canonical = Object.keys(parsed)
+    .sort()
+    .map((k) => `${k}=${parsed[k]}`)
+    .join('&');
+  return accountFingerprint(identifier, customDomain ?? '', canonical);
 }
 
 @Injectable()
@@ -177,6 +241,13 @@ export class BackfillService {
     );
     await this._runStep('short-link configs', (tx) =>
       this.backfillShortLinkConfigs(tx),
+    );
+    // One-time repair for fingerprints written by the old backfill, whose
+    // SHA-1 hash of the encrypted blob never matched the live SHA-256 value.
+    await this._runStep(
+      'account fingerprint repair',
+      (tx) => this.repairAccountFingerprints(tx),
+      true,
     );
     // Reconciliation scan: TIFFs uploaded before the upload MIME map learned
     // `.tif` were stored as documents. New legacy rows can keep appearing until
@@ -222,10 +293,13 @@ export class BackfillService {
       (tx) => this.migrateRagSettingsMediaProviders(tx),
       true,
     );
-    await this._runStep(
+    // Per-org seeding runs 21 category resolutions/upserts per org — far more
+    // than Prisma's 5 s interactive-transaction budget on a multi-org instance,
+    // even though it uses the base client. Run it outside the transaction so a
+    // large deployment can finish and be ledger-marked applied.
+    await this._runOneTimeStepOutsideTransaction(
       'AI/media default models',
       () => this.backfillDefaultModels(),
-      true,
     );
     await this._runStep(
       'fal Kling default models',
@@ -250,6 +324,30 @@ export class BackfillService {
       'agent design preview visibility',
       (tx) => this.backfillAgentDesignPreviews(tx),
       true,
+    );
+    // KAN-1171: repair the folder-derived provenance migration for generated
+    // media that was moved (or attached to a folder on another backend) after
+    // it was written. The stored path is authoritative; metadata is not.
+    // Runs outside a single interactive transaction: it pages the whole File
+    // table in idempotent batches, which would exceed Prisma's 5s transaction
+    // timeout on a real deployment. Partial progress is safe to keep.
+    await this._runStep(
+      'file storage provenance',
+      (tx) => this.backfillFileStorageProvenance(tx),
+      true,
+      false,
+      undefined,
+      { transaction: false },
+    );
+    // Reconciliation step (oneTime = false): legacy rows get an empty array
+    // from the additive column migration, and rows written by older replicas
+    // during a rolling deploy can also leave it empty. Re-scan every boot so
+    // those rows are healed; the cleanup reference guard fails closed until
+    // then. Runs outside the boot transaction: each row write is its own short
+    // updateMany so a large table cannot hit Prisma's 5 s interactive timeout.
+    await this._runReconciliationStepOutsideTransaction(
+      'file storage identity keys',
+      () => this.backfillFileStorageIdentityKeys(),
     );
     await this._runStep(
       'org AI budget caps',
@@ -294,6 +392,14 @@ export class BackfillService {
       true,
       false,
       15 * 60_000,
+    );
+    // Heals rules left behind by channels deleted before the delete route
+    // removed them. The sweep already ignores them, but the rule list must not
+    // keep showing a rule for a channel that no longer exists.
+    await this._runStep(
+      'alert rules for deleted channels',
+      (tx) => this.deleteAlertRulesForDeletedChannels(tx),
+      true,
     );
     // v1.0.0 cut-over guard: must be the LAST one-time step so every other
     // migration has run before values are rewritten to their final format.
@@ -398,6 +504,23 @@ export class BackfillService {
         `Backfill step "${label}" skipped: ${
           (e as Error).message.split('\n')[0]
         }`
+      );
+    }
+  }
+
+  // KAN-1905: the normal channel-delete route used to soft-delete the channel
+  // without deleting its scoped alert rules. Ledger-gated one-time cleanup of
+  // the rows that survived before the route fix. Org-wide rules
+  // (integrationId null) and live channels' rules are untouched.
+  private async deleteAlertRulesForDeletedChannels(tx: Prisma.TransactionClient) {
+    const removed = await tx.analyticsAlertRule.deleteMany({
+      where: {
+        integration: { is: { deletedAt: { not: null } } },
+      },
+    });
+    if (removed.count) {
+      this._logger.log(
+        `alert rules for deleted channels: removed ${removed.count} rule(s)`,
       );
     }
   }
@@ -552,20 +675,27 @@ export class BackfillService {
     oneTime = false,
     ledgerInTransaction = false,
     timeout?: number,
+    options: { transaction?: boolean } = {},
   ): Promise<void> {
     const key = `backfill:${label}`;
     if (oneTime && (await this._wasApplied(key))) return;
     try {
-      await this.prisma.$transaction(async (tx) => {
-        if (oneTime && ledgerInTransaction) {
-          // Challenge the unique key BEFORE the mutation. Concurrent replicas
-          // both pass the wasApplied() read above; the loser blocks on this
-          // insert and then aborts on the unique violation, so it cannot scale
-          // the same rows again. A rolled-back step removes the marker too.
-          await tx.migrationLedger.create({ data: { key } });
-        }
-        await fn(tx);
-      }, timeout ? { timeout } : undefined);
+      if (options.transaction === false) {
+        // Long-running batch scans opt out: Prisma's interactive transactions
+        // time out after 5s, so a full-table backfill must page outside one.
+        await fn(this.prisma as unknown as Prisma.TransactionClient);
+      } else {
+        await this.prisma.$transaction(async (tx) => {
+          if (oneTime && ledgerInTransaction) {
+            // Challenge the unique key BEFORE the mutation. Concurrent replicas
+            // both pass the wasApplied() read above; the loser blocks on this
+            // insert and then aborts on the unique violation, so it cannot scale
+            // the same rows again. A rolled-back step removes the marker too.
+            await tx.migrationLedger.create({ data: { key } });
+          }
+          await fn(tx);
+        }, timeout ? { timeout } : undefined);
+      }
       // Only mark applied AFTER the transaction succeeds — a step that throws on a
       // not-yet-present column must retry on the next boot.
       if (oneTime && !ledgerInTransaction) await this._markApplied(key);
@@ -575,9 +705,10 @@ export class BackfillService {
   }
 
   /**
-   * One-time steps that perform slow per-row work (FS/network, crypto) must not
-   * run inside Prisma's interactive transaction: its default 5 s timeout would
-   * abort the step with P2028 and it would rerun from scratch on every boot.
+   * One-time steps that can run past Prisma's 5 s interactive-transaction
+   * timeout (per-row FS/network or crypto work, per-org seeding) must not run
+   * inside one: it would abort the step with P2028 and it would rerun from
+   * scratch on every boot.
    * The callback gathers values and writes each row with its own short statement;
    * because it writes only rows still in the legacy state, a partial run resumes
    * rather than redoing completed work.
@@ -591,6 +722,22 @@ export class BackfillService {
     try {
       await fn();
       await this._markApplied(key);
+    } catch (e) {
+      this._logSkipped(label, e);
+    }
+  }
+
+  /**
+   * Reconciliation steps that run on every boot and write per-row short
+   * statements outside an interactive transaction, so partial progress commits
+   * and a crash/timeout resumes from the rows that still need healing.
+   */
+  private async _runReconciliationStepOutsideTransaction(
+    label: string,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await fn();
     } catch (e) {
       this._logSkipped(label, e);
     }
@@ -674,13 +821,11 @@ export class BackfillService {
     });
 
     for (const config of configs) {
-      const fp = deriveFingerprint([
-        config.type,
-        config.region,
-        config.bucket,
-        config.endpoint,
-        config.credentials,
-      ]);
+      // Same values and util as the live save path: a backfilled fingerprint
+      // has to match the one StorageService computes or dedupe misses the row.
+      const fp = storageAccountFingerprint(config.type, config.credentials);
+      if (!fp) continue;
+      if (await this._storageFingerprintTaken(tx, config, fp)) continue;
 
       // Compare-and-set: only derive the fingerprint from the values we read
       // while the column is still null; a concurrent config save may have
@@ -723,10 +868,14 @@ export class BackfillService {
       }
 
       if (config.accountFingerprint === null) {
-        updates.accountFingerprint = deriveFingerprint([
+        const fp = shortLinkAccountFingerprint(
           config.identifier,
           config.credentials,
-        ]);
+          config.customDomain,
+        );
+        if (fp && !(await this._shortLinkFingerprintTaken(tx, config, fp))) {
+          updates.accountFingerprint = fp;
+        }
       }
 
       if (Object.keys(updates).length > 0) {
@@ -744,6 +893,111 @@ export class BackfillService {
         });
       }
     }
+  }
+
+  /**
+   * One-time repair for rows the old backfill stamped with its SHA-1/16-char
+   * hash of the *encrypted* credentials. That value never matches the live
+   * SHA-256 account fingerprint, and the `accountFingerprint: null` predicate
+   * never revisits it. Recompute from the decrypted credentials and correct
+   * mismatches; a row whose recomputed value would collide with another row's
+   * fingerprint is left alone (the duplicate is real data, not this step's job).
+   */
+  private async repairAccountFingerprints(tx: Prisma.TransactionClient) {
+    let repaired = 0;
+    let collisions = 0;
+
+    const storageConfigs = await tx.storageProviderConfig.findMany({
+      where: { accountFingerprint: { not: null } },
+      select: {
+        id: true,
+        organizationId: true,
+        type: true,
+        credentials: true,
+        accountFingerprint: true,
+      },
+    });
+    for (const config of storageConfigs) {
+      const expected = storageAccountFingerprint(config.type, config.credentials);
+      if (!expected || expected === config.accountFingerprint) continue;
+      if (await this._storageFingerprintTaken(tx, config, expected)) {
+        collisions++;
+        continue;
+      }
+      await tx.storageProviderConfig.updateMany({
+        where: { id: config.id, accountFingerprint: config.accountFingerprint },
+        data: { accountFingerprint: expected },
+      });
+      repaired++;
+    }
+
+    const shortLinks = await tx.orgShortLinkConfig.findMany({
+      where: { accountFingerprint: { not: null } },
+      select: {
+        id: true,
+        organizationId: true,
+        identifier: true,
+        version: true,
+        customDomain: true,
+        credentials: true,
+        accountFingerprint: true,
+      },
+    });
+    for (const config of shortLinks) {
+      const expected = shortLinkAccountFingerprint(
+        config.identifier,
+        config.credentials,
+        config.customDomain,
+      );
+      if (!expected || expected === config.accountFingerprint) continue;
+      if (await this._shortLinkFingerprintTaken(tx, config, expected)) {
+        collisions++;
+        continue;
+      }
+      await tx.orgShortLinkConfig.updateMany({
+        where: { id: config.id, accountFingerprint: config.accountFingerprint },
+        data: { accountFingerprint: expected },
+      });
+      repaired++;
+    }
+
+    this._logger.log(
+      `account fingerprints: ${repaired} repaired, ${collisions} left as duplicates`,
+    );
+  }
+
+  private async _storageFingerprintTaken(
+    tx: Prisma.TransactionClient,
+    config: { id: string; organizationId: string },
+    fingerprint: string,
+  ): Promise<boolean> {
+    const clash = await tx.storageProviderConfig.findFirst({
+      where: {
+        organizationId: config.organizationId,
+        accountFingerprint: fingerprint,
+        NOT: { id: config.id },
+      },
+      select: { id: true },
+    });
+    return !!clash;
+  }
+
+  private async _shortLinkFingerprintTaken(
+    tx: Prisma.TransactionClient,
+    config: { id: string; organizationId: string; identifier: string; version: string },
+    fingerprint: string,
+  ): Promise<boolean> {
+    const clash = await tx.orgShortLinkConfig.findFirst({
+      where: {
+        organizationId: config.organizationId,
+        identifier: config.identifier,
+        version: config.version,
+        accountFingerprint: fingerprint,
+        NOT: { id: config.id },
+      },
+      select: { id: true },
+    });
+    return !!clash;
   }
 
   private async backfillDefaultModels() {
@@ -849,9 +1103,14 @@ export class BackfillService {
 
     // Step 7: the blob is fully migrated to MediaProviderConfig rows — strip
     // it from ragSettings so nothing can read stale media-provider state.
+    // Compare-and-set on the value we read: a settings save that lands while
+    // this step runs must not be overwritten with the migrated copy of the old
+    // blob. The predicate matches nothing when the blob changed, so the newer
+    // value is kept. The step is ledger-gated and is not retried. A leftover
+    // mediaProviders key is inert, because no code uses it any more.
     const { mediaProviders: _migrated, ...remainingRag } = ragData;
     await tx.aISystemSettings.updateMany({
-      where: { id: aiSettings.id },
+      where: { id: aiSettings.id, ragSettings: aiSettings.ragSettings },
       data: { ragSettings: JSON.stringify(remainingRag) },
     });
   }
@@ -902,9 +1161,12 @@ export class BackfillService {
       });
     }
 
+    // Compare-and-set on the blob we read, like the RAG step above: a budget
+    // save that lands while the per-org caps are being copied must not be
+    // overwritten with the migrated copy of the old blob.
     const { perOrgCaps: _migrated, ...remaining } = budget;
     await tx.aISystemSettings.updateMany({
-      where: { id: aiSettings.id },
+      where: { id: aiSettings.id, budgetSettings: aiSettings.budgetSettings },
       data: { budgetSettings: JSON.stringify(remaining) },
     });
   }
@@ -1041,11 +1303,13 @@ export class BackfillService {
         select: {
           id: true,
           path: true,
+          thumbnail: true,
           name: true,
           originalName: true,
           metadata: true,
           organizationId: true,
           folderId: true,
+          storageProviderId: true,
           fileSize: true,
         },
         orderBy: { id: 'asc' },
@@ -1089,10 +1353,9 @@ export class BackfillService {
   ): Promise<'converted' | 'referenced' | 'failed'> {
     let adapter: IStorageAdapter;
     try {
-      adapter = await storage.resolveAdapterForFolder(
-        row.folderId,
-        row.organizationId,
-      );
+      adapter = (
+        await storage.resolveAdapterForFile(row, row.organizationId)
+      ).adapter;
     } catch (e) {
       this._logger.warn(
         `TIFF media row ${row.id} left as a document: could not resolve its ` +
@@ -1144,6 +1407,11 @@ export class BackfillService {
         },
         data: {
           path: pngPath,
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            row.organizationId,
+            pngPath,
+            row.thumbnail ?? null,
+          ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           type: 'image',
@@ -1310,11 +1578,13 @@ export class BackfillService {
         select: {
           id: true,
           path: true,
+          thumbnail: true,
           name: true,
           originalName: true,
           metadata: true,
           organizationId: true,
           folderId: true,
+          storageProviderId: true,
           fileSize: true,
         },
         orderBy: { id: 'asc' },
@@ -1360,10 +1630,9 @@ export class BackfillService {
   ): Promise<'converted' | 'failed'> {
     let adapter: IStorageAdapter;
     try {
-      adapter = await storage.resolveAdapterForFolder(
-        row.folderId,
-        row.organizationId,
-      );
+      adapter = (
+        await storage.resolveAdapterForFile(row, row.organizationId)
+      ).adapter;
     } catch (e) {
       this._logger.warn(
         `Inline TIFF design asset ${row.id} left unchanged: could not resolve ` +
@@ -1457,6 +1726,11 @@ export class BackfillService {
         },
         data: {
           path: pngPath,
+          storageIdentityKeys: storedFileStorageIdentityKeys(
+            row.organizationId,
+            pngPath,
+            row.thumbnail ?? null,
+          ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
           fileSize: png.data.length,
@@ -1737,8 +2011,16 @@ export class BackfillService {
       }
 
       if (parsed) {
-        await tx.file.update({
-          where: { id: row.id },
+        // Compare-and-set on the value we read: only rewrite the legacy
+        // double-encoded metadata while the column still holds it. A concurrent
+        // metadata save (design metadata, reclassify) makes the predicate miss
+        // and the newer object is kept instead of being replaced by the parse
+        // of the stale string.
+        await tx.file.updateMany({
+          where: {
+            id: row.id,
+            metadata: { equals: raw as Prisma.InputJsonValue },
+          },
           data: { metadata: parsed as Prisma.InputJsonValue },
         });
       }
@@ -1820,6 +2102,52 @@ export class BackfillService {
   }
 
   /**
+   * Persist canonical storage-object identity keys for every existing File row
+   * (path + thumbnail) so refused save-media cleanup can use the bounded,
+   * indexed reference lookup. New rows are populated by FileRepository.
+   * Processes empty arrays only; a canonicalization failure writes a global
+   * unresolved marker so cleanup fails closed across shared storage.
+   *
+   * Runs outside an interactive transaction: each page read and per-row
+   * compare-and-set updateMany is its own short statement, so partial progress
+   * commits and the next boot resumes from the rows still empty.
+   */
+  private async backfillFileStorageIdentityKeys(
+    db: Pick<PrismaService, 'file'> = this.prisma,
+  ) {
+    const BATCH_SIZE = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await db.file.findMany({
+        where: {
+          storageIdentityKeys: { isEmpty: true },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        orderBy: { id: 'asc' },
+        take: BATCH_SIZE,
+        select: { id: true, organizationId: true, path: true, thumbnail: true },
+      });
+      if (!rows.length) break;
+      for (const row of rows) {
+        // updateMany: a row deleted between the read and the write must not
+        // throw P2025 and roll the whole step back on every boot.
+        await db.file.updateMany({
+          where: { id: row.id, storageIdentityKeys: { isEmpty: true } },
+          data: {
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              row.organizationId,
+              row.path,
+              row.thumbnail,
+            ),
+          },
+        });
+      }
+      if (rows.length < BATCH_SIZE) break;
+      cursor = rows[rows.length - 1].id;
+    }
+  }
+
+  /**
    * The agent design tool used to save its rendered previews through
    * FileService.saveFile without the `internal: 'design-preview'` stamp, so
    * each run added a visible `design-preview-<timestamp>.png` to the user's
@@ -1861,6 +2189,68 @@ export class BackfillService {
         where: { id: row.id, deletedAt: null },
         data: { metadata: metadata as Prisma.InputJsonValue },
       });
+    }
+  }
+
+  /**
+   * KAN-1171: resolve legacy `File.storageProviderId` from the file's stored path
+   * (rewritten by every move) against each storage config's public URL / bucket
+   * plus the platform prefixes. This corrects rows the SQL migration got wrong
+   * because `metadata.storageProviderId` is not maintained on move:
+   * - generated on platform, then moved into a BYO folder → path is the BYO URL;
+   * - generated into BYO, then moved to the Files root → path is the platform URL.
+   * Unmatched paths keep the folder-derived value. Idempotent: only mismatches
+   * are written. Includes trashed rows: `restore` puts them back into use and
+   * permanent delete removes their object, both through the provenance column.
+   */
+  private async backfillFileStorageProvenance(tx: Prisma.TransactionClient) {
+    const configs = await tx.storageProviderConfig.findMany({
+      select: {
+        id: true,
+        organizationId: true,
+        type: true,
+        publicUrl: true,
+        bucket: true,
+        region: true,
+        endpoint: true,
+      },
+    });
+    const resolve = createStorageProvenanceResolver(
+      configs,
+      getPlatformStorageConfig(),
+      process.env.FRONTEND_URL || '',
+    );
+
+    const batchSize = 500;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await tx.file.findMany({
+        where: cursor ? { id: { gt: cursor } } : {},
+        select: {
+          id: true,
+          organizationId: true,
+          path: true,
+          storageProviderId: true,
+        },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+      if (!rows.length) break;
+
+      for (const row of rows) {
+        const resolved = resolve(row.organizationId, row.path);
+        if (resolved === undefined || resolved === row.storageProviderId) continue;
+        // Compare-and-set on the provenance value we read: a row deleted or
+        // moved to another provider since the page was read is skipped, and
+        // updateMany never throws P2025 when the row is gone.
+        await tx.file.updateMany({
+          where: { id: row.id, storageProviderId: row.storageProviderId },
+          data: { storageProviderId: resolved },
+        });
+      }
+
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < batchSize) break;
     }
   }
 }

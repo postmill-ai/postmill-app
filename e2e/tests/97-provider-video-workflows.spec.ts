@@ -64,6 +64,14 @@ const FILES = [
   fileItem('file-reference-4', 'reference-four.png'),
 ];
 
+const UPLOAD_LIMITS = {
+  maxBytes: 1024 * 1024 * 1024,
+  image: { maxBytes: 50 * 1024 * 1024 },
+  video: { maxBytes: 1024 * 1024 * 1024 },
+  audio: { maxBytes: 50 * 1024 * 1024 },
+  document: { maxBytes: 50 * 1024 * 1024 },
+};
+
 class ProviderWorkflowMocks {
   private readonly posts = new Map<string, Record<string, unknown>[]>();
   private readonly generationErrors = new Map<string, Record<string, unknown>>();
@@ -147,6 +155,7 @@ class ProviderWorkflowMocks {
           email: 'qa@example.test',
           orgId: 'e2e-org',
           role: 'owner',
+          tier: 'TEAM',
           isSuperAdmin: true,
           activated: true,
           setupCompleted: true,
@@ -162,8 +171,20 @@ class ProviderWorkflowMocks {
         await json(route, [{ id: 'e2e-org', name: 'E2E Org', users: [{ disabled: false }] }]);
         return;
       }
+      if (method === 'POST' && pathname === '/user/preferred-language') {
+        await json(route, { ok: true });
+        return;
+      }
+      if (method === 'POST' && /^\/files\/[^/]+\/usage$/.test(pathname)) {
+        await json(route, { ok: true });
+        return;
+      }
       if (method === 'GET' && ['/announcements', '/notifications', '/brands', '/integrations/list'].includes(pathname)) {
         await json(route, []);
+        return;
+      }
+      if (method === 'GET' && pathname === '/files/limits') {
+        await json(route, UPLOAD_LIMITS);
         return;
       }
       if (method === 'GET' && ['/settings/media/config', '/settings/ai/config', '/media/fonts'].includes(pathname)) {
@@ -756,7 +777,7 @@ test.describe('Provider video workflows (network stubbed)', () => {
 
     const failureText = page.getByText(message, { exact: false });
     await expect(failureText).toHaveCount(2, { timeout: 20_000 });
-    const toast = failureText.last().locator('..');
+    const toast = page.getByRole('status').filter({ hasText: message });
     await expect(toast.getByRole('link', { name: 'Open settings', exact: true })).toHaveAttribute(
       'href',
       '/settings/content/ai-media'

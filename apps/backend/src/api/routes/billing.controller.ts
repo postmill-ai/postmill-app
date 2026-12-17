@@ -100,8 +100,19 @@ export class BillingController {
   @Get('/is-trial-finished')
   @RequirePermission('billing', 'read')
   async isTrialFinished(@GetOrgFromRequest() org: Organization) {
+    if (org.isTrailing) {
+      return { finished: false };
+    }
+    const subscription = await this._subscriptionService.getSubscription(org.id);
+    const gracePeriodEnd = subscription?.gracePeriodEnd;
     return {
-      finished: !org.isTrailing,
+      finished: true,
+      // The trial is over, but its first charge may have failed and the
+      // subscription may still be dunning. A surviving grace marker means the
+      // failure has not been cleared by a verified recovery or manual grant,
+      // even after the grace timestamp lapses; the lapsed row only loses paid
+      // access. The dialog must not turn an unpaid trial into a charge.
+      paymentFailed: !!gracePeriodEnd,
     };
   }
 
@@ -236,7 +247,7 @@ export class BillingController {
     @GetOrgFromRequest() org: Organization
   ) {
     this._assertSuperAdmin(user);
-    await this._subscriptionService.addSubscription(
+    await this._payments.grantSubscription(
       org.id,
       user.id,
       body.subscription

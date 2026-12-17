@@ -891,18 +891,20 @@ describe('SocialCommentsRepository', () => {
   });
 
   describe('getActiveCommentIds', () => {
-    it('returns id + platformCommentId for active comments of a post scoped to org', async () => {
+    it('returns id + platformCommentId + parent id for active comments of a post scoped to org', async () => {
       mockSocialComment.findMany.mockResolvedValue([
-        { id: 'db-1', platformCommentId: 'c1' },
+        { id: 'db-1', platformCommentId: 'c1', parentPlatformCommentId: null },
       ]);
 
       const result = await repository.getActiveCommentIds('p1', 'org1');
 
       expect(mockSocialComment.findMany).toHaveBeenCalledWith({
         where: { postId: 'p1', deletedAt: null, post: { organizationId: 'org1', deletedAt: null } },
-        select: { id: true, platformCommentId: true },
+        select: { id: true, platformCommentId: true, parentPlatformCommentId: true },
       });
-      expect(result).toEqual([{ id: 'db-1', platformCommentId: 'c1' }]);
+      expect(result).toEqual([
+        { id: 'db-1', platformCommentId: 'c1', parentPlatformCommentId: null },
+      ]);
     });
 
     it('only returns comments written before the sync snapshot', async () => {
@@ -918,7 +920,7 @@ describe('SocialCommentsRepository', () => {
           post: { organizationId: 'org1', deletedAt: null },
           updatedAt: { lte: snapshotAt },
         },
-        select: { id: true, platformCommentId: true },
+        select: { id: true, platformCommentId: true, parentPlatformCommentId: true },
       });
     });
   });
@@ -1072,6 +1074,121 @@ describe('SocialCommentsRepository', () => {
       ).toEqual([]);
 
       expect(mockPost.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getCommentsByCommentQueueReplyTargets', () => {
+    it('matches a stored comment by its raw chat and ignores the same id in another chat', async () => {
+      mockSocialComment.findMany.mockResolvedValue([
+        {
+          platformCommentId: '100',
+          postId: 'p1',
+          organizationId: 'org1',
+          integrationId: 'i1',
+          raw: JSON.stringify({ chat: { id: -1001 } }),
+          post: { integration: { token: AuthService.fixedEncryption('-1001') } },
+        },
+        {
+          platformCommentId: '100',
+          postId: 'p2',
+          organizationId: 'org2',
+          integrationId: 'i2',
+          raw: JSON.stringify({ chat: { id: -2002 } }),
+          post: { integration: { token: AuthService.fixedEncryption('-2002') } },
+        },
+      ]);
+
+      const result = await repository.getCommentsByCommentQueueReplyTargets(
+        'telegram',
+        ['-1001'],
+        ['100'],
+      );
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith({
+        where: {
+          platformCommentId: { in: ['100'] },
+          post: {
+            deletedAt: null,
+            integration: {
+              is: {
+                providerIdentifier: 'telegram',
+                deletedAt: null,
+              },
+            },
+          },
+        },
+        select: {
+          platformCommentId: true,
+          postId: true,
+          organizationId: true,
+          integrationId: true,
+          raw: true,
+          post: {
+            select: {
+              integration: { select: { token: true } },
+            },
+          },
+        },
+      });
+      // Message ids repeat across chats, so the same id in `-2002` must not be
+      // attributed to a reply drained from `-1001`.
+      expect(result).toEqual([
+        {
+          chatPlatformId: '-1001',
+          platformCommentId: '100',
+          postId: 'p1',
+          organizationId: 'org1',
+          integrationId: 'i1',
+        },
+      ]);
+    });
+
+    it('falls back to the connected chat for a legacy comment without raw', async () => {
+      mockSocialComment.findMany.mockResolvedValue([
+        {
+          platformCommentId: '100',
+          postId: 'p1',
+          organizationId: 'org1',
+          integrationId: 'i1',
+          raw: null,
+          post: { integration: { token: AuthService.fixedEncryption('-1001') } },
+        },
+        {
+          platformCommentId: '100',
+          postId: 'p2',
+          organizationId: 'org2',
+          integrationId: 'i2',
+          raw: 'not-json',
+          post: { integration: { token: 'not-encrypted' } },
+        },
+      ]);
+
+      const result = await repository.getCommentsByCommentQueueReplyTargets(
+        'telegram',
+        ['-1001'],
+        ['100'],
+      );
+
+      expect(result).toEqual([
+        {
+          chatPlatformId: '-1001',
+          platformCommentId: '100',
+          postId: 'p1',
+          organizationId: 'org1',
+          integrationId: 'i1',
+        },
+      ]);
+    });
+
+    it('no-ops on an empty chat or comment id list', async () => {
+      expect(
+        await repository.getCommentsByCommentQueueReplyTargets('telegram', [], ['100']),
+      ).toEqual([]);
+      expect(
+        await repository.getCommentsByCommentQueueReplyTargets('telegram', ['-1001'], []),
+      ).toEqual([]);
+
+      expect(mockSocialComment.findMany).not.toHaveBeenCalled();
     });
   });
 
@@ -1308,6 +1425,7 @@ describe('SocialCommentsRepository', () => {
           disabled: boolean;
           deletedAt: Date | null;
           refreshNeeded: boolean;
+          commentsRefreshNeeded: boolean;
           inBetweenSteps: boolean;
         }
       > = {};

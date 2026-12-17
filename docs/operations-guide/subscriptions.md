@@ -341,6 +341,27 @@ cancellation.
   uses the lower amount, and apply the new limits at the next billing period (triggered by
   `invoice.payment_succeeded`).
 
+## Operator plan grants
+
+`POST /billing/add-subscription` is a super-admin/operator action that applies a plan without a
+vendor purchase. If the organization is still bound to a payment provider, the backend first
+cancels that live vendor subscription immediately, with no proration and no refund, then rebinds the
+organization to the manual plan. Any refund the customer is owed has to go through
+`POST /billing/refund-charges` **before** the grant: afterwards the org is bound to `manual`, so
+there is no customer ref and refunds answer `400 No payment customer found for this organization`.
+
+If the vendor cannot cancel — a provider that is no longer configured, or a failed vendor call —
+the grant is refused with an error asking the operator to cancel first. An App Store or Google Play
+subscription is billed by the store, so only the customer can cancel it in their store settings;
+the grant succeeds once it has expired. Auto-renew off still counts as live until then.
+
+If the vendor reports the subscription as already cancelled or absent — for example because a
+`customer.subscription.deleted` webhook was missed — the grant proceeds and overwrites the stale
+local row in place. No Starter teardown runs, so the grant does not prune channels or team members
+before reapplying the new tier. Vendor authentication and network failures are real errors, so they
+still refuse the grant. Organizations with no vendor binding are granted without any vendor call.
+A grant to an organization on a lifetime plan is refused with a 400: a lifetime plan cannot be replaced.
+
 ## Lifetime codes
 
 Operators can mint lifetime codes through the super-admin API. A code is an AES-256-GCM
@@ -395,4 +416,4 @@ Every billing mutation requires the `billing:manage` RBAC permission. Billing-st
 - [Settings](../user-guide/settings.md) — the Team & Roles tab where the `billing:manage` permission is granted
 - [Subscription & Billing](../user-guide/subscription-and-billing.md) — end-user guide to plans, add-ons, and the `/billing` UI
 
-> Verified against v1.7.0
+> Verified against v2.0.0

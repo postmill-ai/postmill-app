@@ -20,7 +20,14 @@ const fetchMock = vi.fn();
 const decisionOpen = vi.fn();
 const openModal = vi.fn();
 const toastShow = vi.fn();
+const routerReplace = vi.fn();
+let searchParams: Record<string, string> = {};
 
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => ({ get: (key: string) => searchParams[key] ?? null }),
+  useRouter: () => ({ replace: routerReplace }),
+  usePathname: () => '/posts',
+}));
 vi.mock('@postmill-ai/frontend/components/launches/calendar.context', () => ({
   useCalendar: () => calendarState,
 }));
@@ -50,7 +57,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
   newDayjs: (...args: any[]) => dayjs(...args).local(),
 }));
 
-import { PauseBanner, PauseHeaderAction } from './post-pause';
+import { HeldPostsHeaderAction, PauseBanner, PauseHeaderAction } from './post-pause';
 
 describe('post pause controls', () => {
   const originalLanguage = i18next.resolvedLanguage;
@@ -63,6 +70,7 @@ describe('post pause controls', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     calendarState.pauseStatus = null;
+    searchParams = {};
     permissionState.hasPermission.mockReturnValue(true);
     decisionOpen.mockResolvedValue(true);
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({}) });
@@ -247,5 +255,115 @@ describe('post pause controls', () => {
     expect(calendarState.reloadPauseStatus).toHaveBeenCalledTimes(3);
     expect(screen.queryByText('Second held post')).toBeNull();
     expect(closeModal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('held posts action', () => {
+  const heldSeries = {
+    id: 'post-1',
+    kind: 'repeat',
+    content: 'Weekly series',
+    publishDate: '2030-01-01T00:00:00.000Z',
+    pausedAt: '2026-12-14T09:00:00.000Z',
+    intervalInDays: 7,
+    integration: { name: 'Main', providerIdentifier: 'x', providerVersion: 'v1' },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    calendarState.pauseStatus = null;
+    searchParams = {};
+    permissionState.hasPermission.mockReturnValue(true);
+  });
+
+  it('lists held posts for an unpaused organization so the series stays reschedulable', async () => {
+    calendarState.pauseStatus = { paused: false, missedPosts: [heldSeries] };
+
+    render(<HeldPostsHeaderAction />);
+    fireEvent.click(screen.getByRole('button', { name: 'Held posts (1)' }));
+
+    expect(openModal).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Held posts' })
+    );
+
+    const closeModal = vi.fn();
+    render(openModal.mock.calls[0][0].children(closeModal));
+
+    expect(
+      screen.getByText('These posts are on hold and will not publish. Choose a new date to schedule them again.')
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reschedule series' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reschedule series' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/posts/post-1/date',
+        expect.objectContaining({ method: 'PUT' })
+      )
+    );
+  });
+
+  it('opens the held list from the ?held=1 reschedule-failure link', async () => {
+    searchParams = { held: '1' };
+    calendarState.pauseStatus = { paused: false, missedPosts: [heldSeries] };
+
+    render(<HeldPostsHeaderAction />);
+
+    await waitFor(() =>
+      expect(openModal).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Held posts' })
+      )
+    );
+    expect(routerReplace).toHaveBeenCalledWith('/posts', { scroll: false });
+  });
+
+  it('stays hidden when the held list is empty', () => {
+    calendarState.pauseStatus = { paused: false, missedPosts: [] };
+
+    const { container } = render(<HeldPostsHeaderAction />);
+
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('shows the held list to members with posts:update but not posts:manage', () => {
+    permissionState.hasPermission.mockImplementation(
+      (resource: string, action: string) =>
+        resource === 'posts' && action === 'update'
+    );
+    calendarState.pauseStatus = { paused: false, missedPosts: [heldSeries] };
+
+    render(<HeldPostsHeaderAction />);
+
+    expect(screen.getByRole('button', { name: 'Held posts (1)' })).toBeTruthy();
+  });
+
+  it('opens the ?held=1 deep link for members with posts:update but not posts:manage', async () => {
+    permissionState.hasPermission.mockImplementation(
+      (resource: string, action: string) =>
+        resource === 'posts' && action === 'update'
+    );
+    searchParams = { held: '1' };
+    calendarState.pauseStatus = { paused: false, missedPosts: [heldSeries] };
+
+    render(<HeldPostsHeaderAction />);
+
+    await waitFor(() =>
+      expect(openModal).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Held posts' })
+      )
+    );
+    expect(routerReplace).toHaveBeenCalledWith('/posts', { scroll: false });
+  });
+
+  it('hides the held action and blocks the deep link without posts:update', () => {
+    permissionState.hasPermission.mockReturnValue(false);
+    searchParams = { held: '1' };
+    calendarState.pauseStatus = { paused: false, missedPosts: [heldSeries] };
+
+    const { container } = render(<HeldPostsHeaderAction />);
+
+    expect(container.innerHTML).toBe('');
+    expect(openModal).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
   });
 });

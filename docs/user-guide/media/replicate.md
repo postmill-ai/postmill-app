@@ -166,4 +166,4 @@ The meme editor is a native canvas tool:
 - [Settings](../settings) — configuring the Replicate media provider.
 
 ---
-> Verified against v1.7.0
+> Verified against v2.0.0

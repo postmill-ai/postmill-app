@@ -215,7 +215,9 @@ lists each channel of the group as **Supported** or **Unavailable**. **Delete ev
 the post on every platform and then removes it from Postmill. If some platforms fail, the post stays
 in Postmill and **Retry failed deletions** tries the failed channels again; successful deletions
 cannot be undone. When a channel does not support deletion, use **Remove from Postmill only**.
-Analytics and comments already collected are kept.
+A Telegram album published before Postmill recorded every message ID is deleted partially: the
+stored message is removed and Postmill asks you to remove the remaining photos or videos in
+Telegram. Analytics and comments already collected are kept.
 
 Deletion is supported for X, LinkedIn, LinkedIn Page, Facebook, Threads, Reddit, YouTube, Google
 My Business, Pinterest, Mastodon, GoToSocial, Akkoma, Friendica, Misskey, Sharkey, Bluesky, Lemmy,
@@ -275,4 +277,4 @@ active, the calendar grid, cards, post details, drag-and-drop, Best time, and th
 picker all use it, and times also show the matching "your time" value. Posts are still saved in
 UTC, so the publishing moment does not change.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

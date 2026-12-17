@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useEffect, useRef, useState } from 'react';
+import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
 import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -52,8 +52,8 @@ interface LineChartProps {
 export const LineChart: FC<LineChartProps> = ({
   series,
   comparisonSeries,
-  seriesLabel = 'Current period',
-  comparisonLabel = 'Previous period',
+  seriesLabel,
+  comparisonLabel,
   color = 'var(--chart-1, #2b5cd3)',
   comparisonColor = 'var(--chart-muted, #71767b)',
   height = 300,
@@ -64,13 +64,19 @@ export const LineChart: FC<LineChartProps> = ({
   formatTooltipDate,
 }) => {
   const t = useT();
+  const resolvedSeriesLabel =
+    seriesLabel ?? t('analytics_this_period', 'This period');
+  const resolvedComparisonLabel =
+    comparisonLabel ?? t('analytics_previous_period', 'Previous period');
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
-  const [resolvedLanguage, setResolvedLanguage] = useState(
-    i18next.resolvedLanguage
-  );
   useEffect(() => {
-    const handler = (lng: string) => setResolvedLanguage(lng);
+    // Format callback(s) read i18next.resolvedLanguage when invoked, so a
+    // language change only needs to redraw the preserved chart instance —
+    // never destroy/recreate it just to refresh tick/tooltip labels.
+    const handler = () => {
+      chartRef.current?.update();
+    };
     i18next.on('languageChanged', handler);
     return () => i18next.off('languageChanged', handler);
   }, []);
@@ -174,7 +180,7 @@ export const LineChart: FC<LineChartProps> = ({
 
     if (comparisonSeries && comparisonSeries.length) {
       datasets.push({
-        label: comparisonLabel,
+        label: resolvedComparisonLabel,
           data: labels.map(d => comparisonSeries.find(p => p.date === d)?.value ?? null),
           borderColor: resolvedComparisonColor,
           backgroundColor: 'transparent',
@@ -188,7 +194,7 @@ export const LineChart: FC<LineChartProps> = ({
       }
 
       datasets.push({
-        label: seriesLabel,
+        label: resolvedSeriesLabel,
         data:
           comparisonSeries && comparisonSeries.length
             ? labels.map(d => series.find(p => p.date === d)?.value ?? null)
@@ -358,7 +364,7 @@ export const LineChart: FC<LineChartProps> = ({
       chartRef.current?.destroy();
       chartRef.current = null;
     };
-  }, [series, comparisonSeries, seriesLabel, comparisonLabel, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor, resolvedLanguage]);
+  }, [series, comparisonSeries, resolvedSeriesLabel, resolvedComparisonLabel, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
 
   return (
     <ChartDataTable
@@ -366,10 +372,7 @@ export const LineChart: FC<LineChartProps> = ({
       labelHeader={t('chart_date_column', 'Date')}
       columns={
         comparisonSeries && comparisonSeries.length
-          ? [
-              t('analytics_this_period', 'This period'),
-              t('analytics_previous_period', 'Previous period'),
-            ]
+          ? [resolvedSeriesLabel, resolvedComparisonLabel]
           : [t('chart_value_column', 'Value')]
       }
       rows={tableRows}

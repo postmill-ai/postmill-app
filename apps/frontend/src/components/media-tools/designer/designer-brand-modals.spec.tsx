@@ -13,6 +13,11 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   toastShow: vi.fn(),
   permissions: { isAdmin: true },
+  collabOptions: null as null | {
+    enabled: boolean;
+    onConnectedChange?: (count: number) => void;
+    onUnavailableChange?: (reason: 'refused' | 'too_large' | null) => void;
+  },
   brands: {
     data: [
       {
@@ -49,7 +54,11 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mocks.toastShow }),
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>
+    Object.entries(params || {})
+      .filter(([key]) => key !== 'interpolation')
+      .reduce((text, [key, value]) => text.replaceAll(`{{${key}}}`, String(value)), fallback),
+  useTranslationSettings: () => ({ resolvedLanguage: 'en' }),
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
@@ -64,11 +73,14 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, isAdmin: mocks.permissions.isAdmin, hasPermission: () => true }),
 }));
 vi.mock('./collaboration', () => ({
-  useCollaboration: () => ({
-    sendUpdate: vi.fn(),
-    sendImageAwareness: vi.fn(),
-    sendTimelineAwareness: vi.fn(),
-  }),
+  useCollaboration: (options: NonNullable<typeof mocks.collabOptions>) => {
+    mocks.collabOptions = options;
+    return {
+      sendUpdate: vi.fn(),
+      sendImageAwareness: vi.fn(),
+      sendTimelineAwareness: vi.fn(),
+    };
+  },
 }));
 vi.mock('./use-pixel-ops', () => ({
   usePixelOps: () => ({
@@ -165,7 +177,9 @@ describe('Designer app-root behavior', () => {
     mocks.fetch.mockImplementation(async (url: string) => {
       const body = url.startsWith('/media/design-templates?')
         ? { templates: [], total: 0, page: 1, limit: 24 }
-        : [];
+        : url.endsWith('/share')
+          ? null
+          : [];
       return {
         ok: true,
         status: 200,
@@ -182,6 +196,7 @@ describe('Designer app-root behavior', () => {
     mocks.actionCtx = null;
     mocks.store = null;
     mocks.closeAll = null;
+    mocks.collabOptions = null;
     mocks.kebabItems = [];
     localStorage.removeItem('designer-workspace-panel-org-1');
   });
@@ -250,6 +265,33 @@ describe('Designer app-root behavior', () => {
     await act(async () => mocks.actionCtx?.onExport());
 
     expect(await screen.findByText('Export Design')).toBeTruthy();
+  });
+
+  it('updates an open Share dialog with live collaboration refusals and peer counts', async () => {
+    renderDesigner();
+    const store = mocks.store!;
+    act(() => store.getState().loadDesign(store.getState().doc, 'design-share', 'Shared design'));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Share design' });
+    expect(within(dialog).getByText('Collaboration is off')).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Enable collaboration' }));
+    expect(mocks.collabOptions?.enabled).toBe(true);
+
+    act(() => mocks.collabOptions?.onConnectedChange?.(3));
+    expect(within(dialog).getByText('3 connected')).toBeTruthy();
+
+    act(() => mocks.collabOptions?.onUnavailableChange?.('too_large'));
+    expect(within(dialog).getByRole('status').textContent).toBe('Too large for live collaboration');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop Sharing' }));
+    expect(mocks.collabOptions?.enabled).toBe(false);
+    act(() => mocks.collabOptions?.onConnectedChange?.(0));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Enable collaboration' }));
+    expect(mocks.collabOptions?.enabled).toBe(true);
+    expect(within(dialog).queryByRole('status')).toBeNull();
+    expect(within(dialog).getByText('0 connected')).toBeTruthy();
   });
 
   it('renders TemplatesPanel through the real modal manager with the selected brand', async () => {
@@ -424,6 +466,99 @@ describe('Designer app-root behavior', () => {
       await screen.findByRole('region', { name: 'Brand' });
       await waitFor(() => expect(screen.getByText('Brand Enforcement')).toBeTruthy());
       expect(screen.queryByRole('checkbox', { name: 'Admin override — allow save/export' })).toBeNull();
+    });
+  });
+
+  describe('.pdesign rate-limit messages', () => {
+    const RATE_LIMITED = 'Too many requests. Please slow down and try again in a moment.';
+    const throttledBody = { statusCode: 429, message: 'ThrottlerException: Too Many Requests' };
+    const jsonResponse = (body: unknown, status = 200) => ({
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    });
+
+    const loadSavedDesign = () => {
+      const store = mocks.store!;
+      act(() => store.getState().loadDesign(store.getState().doc, 'design-1', 'My design'));
+    };
+
+    it('replaces the throttled export-start body with the rate-limit notice', async () => {
+      renderDesigner();
+      loadSavedDesign();
+      mocks.fetch.mockImplementation(async () => jsonResponse(throttledBody, 429));
+
+      await act(async () => {
+        mocks.actionCtx?.onExportPostmill();
+      });
+
+      await waitFor(() => expect(mocks.toastShow).toHaveBeenCalledWith(RATE_LIMITED, 'warning'));
+      expect(mocks.toastShow).not.toHaveBeenCalledWith(
+        expect.stringContaining('ThrottlerException'),
+        expect.anything()
+      );
+      expect(mocks.fetch).toHaveBeenCalledWith('/media/designs/design-1/export', { method: 'POST' });
+    });
+
+    it('keeps a throttled export poll resumable and localizes the terminal poll error', async () => {
+      vi.useFakeTimers();
+      try {
+        renderDesigner();
+        loadSavedDesign();
+        let polls = 0;
+        mocks.fetch.mockImplementation(async (url: string) => {
+          if (url === '/media/designs/design-1/export') return jsonResponse({ id: 'job-1' });
+          polls += 1;
+          if (polls === 1) return jsonResponse(throttledBody, 429);
+          return jsonResponse({ message: 'No export job found' }, 404);
+        });
+
+        let pending: Promise<unknown> | undefined;
+        await act(async () => {
+          pending = Promise.resolve(mocks.actionCtx?.onExportPostmill());
+        });
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2000);
+        });
+        expect(polls).toBe(1);
+        expect(mocks.toastShow).not.toHaveBeenCalledWith(RATE_LIMITED, 'warning');
+        expect(mocks.toastShow).not.toHaveBeenCalledWith(
+          expect.stringContaining('ThrottlerException'),
+          expect.anything()
+        );
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2000);
+        });
+        await pending;
+
+        expect(polls).toBe(2);
+        expect(mocks.toastShow).toHaveBeenCalledWith('No export job found', 'warning');
+        expect(mocks.toastShow).not.toHaveBeenCalledWith(
+          expect.stringContaining('ThrottlerException'),
+          expect.anything()
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('replaces a throttled import body with the rate-limit notice', async () => {
+      renderDesigner();
+      mocks.fetch.mockImplementation(async () => jsonResponse(throttledBody, 429));
+      const input = document.querySelector('input[accept*=".pdesign"]') as HTMLInputElement;
+
+      fireEvent.change(input, {
+        target: { files: [new File(['design'], 'design.pdesign', { type: 'application/zip' })] },
+      });
+
+      await waitFor(() => expect(mocks.toastShow).toHaveBeenCalledWith(RATE_LIMITED, 'warning'));
+      expect(mocks.toastShow).not.toHaveBeenCalledWith(
+        expect.stringContaining('ThrottlerException'),
+        expect.anything()
+      );
     });
   });
 

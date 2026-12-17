@@ -14,6 +14,48 @@ import { capitalize, sortBy } from 'lodash';
 const MAX_RETRIES = 5;
 
 /**
+ * The stable publish time for the current occurrence, as an ISO string.
+ * Repeat occurrences reuse the same Post row but must sign a new Nostr event,
+ * so the timestamp comes from the occurrence cursor (event data or the
+ * memoized get-post step) — never from the immutable row's publishDate.
+ */
+const toIsoString = (value: unknown): string | undefined => {
+  if (!value) {
+    return undefined;
+  }
+  const date = new Date(value as string | number | Date);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+};
+
+/**
+ * A provider can answer HTTP 200 yet reject the publication (e.g. Kick/Twitch
+ * chat set `is_sent: false`). Never let a failed response reach `updatePost` or
+ * the root published notification — fail the step instead so the post is marked
+ * ERROR and the failure is surfaced.
+ */
+const assertPublishResponsesAccepted = (
+  responses: any[] | undefined | null,
+  providerIdentifier: string
+) => {
+  const rejected = (responses || []).find((response) => {
+    const status = String(response?.status || '').toLowerCase();
+    return status === 'error' || status === 'failed';
+  });
+
+  if (rejected) {
+    throw new BadBodyError(
+      providerIdentifier,
+      '{}',
+      '',
+      rejected.error ||
+        `Provider ${providerIdentifier || 'unknown'} did not publish the post (status: ${rejected.status})`
+    );
+  }
+
+  return responses;
+};
+
+/**
  * A provider response is only a success if it carries a platform post id.
  * Without one we cannot build a release URL, and persisting PUBLISHED would
  * tell the user a post went live when the platform never confirmed it (see
@@ -168,6 +210,7 @@ const runPostPublish = (postActivity: PostActivity) =>
 
     const currentOccurrenceDate =
       occurrenceDate || (firstPost as any).publishDate;
+    const currentOccurrenceIso = toIsoString(currentOccurrenceDate);
     const currentRepeatGeneration =
       repeatGeneration ?? (firstPost as any).repeatGeneration ?? 0;
     const claimed = await step.run('claim-publish', () =>
@@ -268,15 +311,21 @@ const runPostPublish = (postActivity: PostActivity) =>
                 postsList[i].id,
                 organizationId
               );
-              return postActivity.postSocial(post.integration as Integration, [
-                postsList[i],
-              ]);
+              return postActivity.postSocial(
+                post.integration as Integration,
+                [postsList[i]],
+                currentOccurrenceIso
+              );
             });
             // Empty result = the post was deleted after the claim; end the run
             // quietly (no update-post, no ERROR state, no failure notification).
             if (!result?.length) {
               return;
             }
+            assertPublishResponsesAccepted(
+              result,
+              post.integration?.providerIdentifier ?? ''
+            );
             postsResults.push(...result);
           } else {
             if (postsList[i].delay) {
@@ -297,13 +346,18 @@ const runPostPublish = (postActivity: PostActivity) =>
                   ? undefined
                   : postsResults[i - 1].postId,
                 post.integration,
-                [postsList[i]]
+                [postsList[i]],
+                currentOccurrenceIso
               )
             );
             // Same deleted-after-claim bail as post-social above.
             if (!result?.length) {
               return;
             }
+            assertPublishResponsesAccepted(
+              result,
+              post.integration?.providerIdentifier ?? ''
+            );
             postsResults.push(...result);
           }
 
@@ -416,7 +470,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsResults[i].postId,
             postsResults[i].releaseURL,
             organizationId,
-            postsResults[i].settings
+            postsResults[i].settings,
+            postsResults[i].additionalReleases
           )
         );
       } catch (err) {
@@ -435,7 +490,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             postsResults[i].postId,
             postsResults[i].releaseURL,
             organizationId,
-            postsResults[i].settings
+            postsResults[i].settings,
+            postsResults[i].additionalReleases
           )
         );
       }
@@ -544,11 +600,15 @@ const runPostPublish = (postActivity: PostActivity) =>
         }
 
         try {
-          const firstCommentResult = await postActivity.postFirstComment(
-            postsResults[0].postId,
-            post.integration,
-            firstComment,
-            JSON.parse(post.settings || '{}')
+          const firstCommentResult = assertPublishResponsesAccepted(
+            await postActivity.postFirstComment(
+              postsResults[0].postId,
+              post.integration,
+              firstComment,
+              JSON.parse(post.settings || '{}'),
+              currentOccurrenceIso
+            ),
+            post.integration?.providerIdentifier ?? ''
           );
           const postedComment = Array.isArray(firstCommentResult)
             ? firstCommentResult[0]

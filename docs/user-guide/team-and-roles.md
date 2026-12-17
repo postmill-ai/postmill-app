@@ -8,7 +8,12 @@ The Team page is available when your subscription tier includes team members. Fr
 
 - **Invite by email** (`POST /settings/team`) — sends a registration link. You can also choose to copy the link instead of emailing it. The invitation link is valid for one hour and can be used once.
 - **Create a user directly** (`POST /settings/team/create-user`) — creates an activated local account with a password and assigns a role immediately. If an account with that email already exists, the request is refused (HTTP 409) — invite the existing user instead.
-- **Remove a member** (`DELETE /settings/team/:id`) — removes the membership; the user's account itself is untouched. Bulk remove is available from the data table selection.
+- **Remove a member** (`DELETE /settings/team/:id`) — removes the membership; the user's account itself is untouched. Bulk remove is available from the data table selection and only selects rows you can manage. You cannot remove your own membership through this route: it returns **403**, so clearing a selection can never delete the caller (or an owner the caller cannot manage).
+- **Leave an organization** (`POST /settings/team/leave`) — any member can remove their own
+  membership from the organization switcher, including roles without `members:manage` or
+  `settings:read`. The last enabled Owner is refused, because leaving would strand the
+  organization without an Owner. If you belong to another active organization, the session
+  switches to it; otherwise you land on the **No active workspace** page.
 - **Change a member's role** via the per-row selector or `PUT /settings/roles/team/:userId/role`.
 
 ### Accepting an invitation
@@ -21,6 +26,9 @@ The Team page is available when your subscription tier includes team members. Fr
 - **Expired or invalid link** — registration is refused with **Invitation is invalid or expired**;
   ask an owner or admin to send a new invitation. A stale invitation does not block a normal
   sign-in.
+- **Workspace at its team-seat limit** — an existing account signs in and sees a notice that the
+  workspace can't add members on its current plan; a new account is refused and nothing is created.
+  Ask an owner or admin to upgrade the plan, buy more seats, or remove a member first.
 - **No active workspace** — if your account no longer belongs to any active organisation (for
   example, you were removed), you see a **No active workspace** page with a sign-out button. Ask a
   workspace owner for a new invitation, or sign in with a different account.
@@ -87,4 +95,4 @@ Role creates/updates/deletes and member role assignments are written to the orga
 
 > See also [Settings](./settings.md) for the settings layout, [Subscription & Billing](./subscription-and-billing.md) for team-member limits, and [Operations Guide → Security](../operations-guide/security.md) for access-control invariants.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

@@ -63,6 +63,21 @@ import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.
 import { presentMediaMetadata } from '@postmill-ai/nestjs-libraries/media/video-artifact';
 import { DesignerAssistantService } from '@postmill-ai/nestjs-libraries/media/designer-assistant/designer-assistant.service';
 import { DesignerSuggestionsDto, GenerateDesignerCopyDto } from '@postmill-ai/nestjs-libraries/dtos/design/designer-assistant.dto';
+import type { TimelineMediaContextDto } from '@postmill-ai/nestjs-libraries/dtos/ai/timeline-media-context.dto';
+
+/**
+ * Only forward timeline ownership when the request actually supplied it, so
+ * dashboard/API/legacy calls keep their original service signatures.
+ */
+function timelineContext(
+  body: TimelineMediaContextDto,
+): Pick<TimelineMediaContextDto, 'designId' | 'designTarget'> | undefined {
+  if (!body.designId && !body.designTarget) return undefined;
+  return {
+    ...(body.designId ? { designId: body.designId } : {}),
+    ...(body.designTarget ? { designTarget: body.designTarget } : {}),
+  };
+}
 
 // Designer auto-captions send each clip's full source — video included — to
 // speech-to-text-words, so the bound matches the 250 MB transcription source
@@ -101,15 +116,22 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateVideoDto
   ) {
     try {
       let artifact: string;
       const prompt = body.prompt || '';
+      const context = { ...(timelineContext(body) ?? {}), userId: user.id };
       if (body.imageUrl) {
-        artifact = await this._aiDefaults.imageToVideo(org.id, prompt, body.imageUrl);
+        artifact = await this._aiDefaults.imageToVideo(
+          org.id,
+          prompt,
+          body.imageUrl,
+          context,
+        );
       } else {
-        artifact = await this._aiDefaults.textToVideo(org.id, prompt);
+        artifact = await this._aiDefaults.textToVideo(org.id, prompt, context);
       }
       return { id: artifact, status: 'pending' };
     } catch (err) {
@@ -276,9 +298,27 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateImage(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('prompt') prompt: string,
     isPicturePrompt = false
   ) {
+    const url = await this._generateImageUrl(org, prompt, isPicturePrompt, user?.id);
+    const dataUrl = await this._aiMediaService.urlToBase64Image(url);
+    return { output: dataUrl };
+  }
+
+  /**
+   * Runs everything that happens BEFORE the image provider bills the org:
+   * prompt validation, the optional low-reasoning rewrite, and the generation
+   * call itself. Post-billing work (download and save) belongs to the caller so
+   * a failure there can be recorded against the requester.
+   */
+  private async _generateImageUrl(
+    org: Organization,
+    prompt: string,
+    isPicturePrompt: boolean,
+    userId?: string
+  ): Promise<string> {
     try {
       if (typeof prompt !== 'string' || !prompt.trim()) {
         throw new BadRequestException('prompt must be a non-empty string');
@@ -304,9 +344,7 @@ export class MediaController {
           );
         }
       }
-      const url = await this._aiDefaults.textToImage(org.id, finalPrompt);
-      const dataUrl = await this._aiMediaService.urlToBase64Image(url);
-      return { output: dataUrl };
+      return await this._aiDefaults.textToImage(org.id, finalPrompt, userId ? { userId } : undefined);
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
         throw new HttpException({ error: err.message, category: err.category }, HttpStatus.CONFLICT);
@@ -330,12 +368,34 @@ export class MediaController {
     @GetUserFromRequest() user: User,
     @Body('prompt') prompt: string
   ) {
-    const image = await this.generateImage(org, prompt, true);
-    if (!image) {
-      return false;
+    // The generated image is saved to platform/root storage (saveUrlToFile
+    // writes through the platform base and no folder), so it is always a
+    // hosted write. Refuse a capped org before the provider is billed.
+    await this._storageService.assertHostedStorageHeadroom(org.id, null);
+    // `_generateImageUrl` is the billing boundary: once it resolves, the org
+    // has paid for an image and every later failure must leave a durable
+    // record for the requester instead of only a transient error.
+    const url = await this._generateImageUrl(org, prompt, true, user?.id);
+    let output: string;
+    try {
+      output = await this._aiMediaService.urlToBase64Image(url);
+    } catch (err) {
+      await this._notifyGeneratedImageNotSaved(org.id, user?.id, 'download-failed');
+      throw err;
     }
-    const output = (image as { output: string }).output;
-    const saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+    let saved: { id: string; path: string; name: string };
+    try {
+      saved = await this._aiMediaService.saveUrlToFile(org.id, output, 'generated');
+    } catch (err) {
+      const quotaRefusal =
+        err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+      await this._notifyGeneratedImageNotSaved(
+        org.id,
+        user?.id,
+        quotaRefusal ? 'storage-quota' : 'save-failed'
+      );
+      throw err;
+    }
     try {
       // The caller may have closed the panel or navigated away while this
       // synchronous request was still running, so leave a durable in-app row
@@ -348,6 +408,22 @@ export class MediaController {
       );
     }
     return saved;
+  }
+
+  private async _notifyGeneratedImageNotSaved(
+    orgId: string,
+    userId: string | undefined,
+    reason: 'storage-quota' | 'download-failed' | 'save-failed'
+  ) {
+    if (!userId) return;
+    try {
+      await this._notificationService.notifyGeneratedImageNotSaved(orgId, userId, reason);
+    } catch (notifyErr) {
+      // Never mask the generation/save failure because the notice failed.
+      this._logger.warn(
+        `Generated image loss notification failed: ${(notifyErr as Error).message}`
+      );
+    }
   }
 
   @Post('/remove-background')
@@ -382,13 +458,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async magicGrab(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: MagicGrabImageDto
   ) {
     return this._aiMediaService.magicGrab(
       body.imageUrl,
       body.cutoutUrl,
       body.maskUrl,
-      { orgId: org.id }
+      { orgId: org.id, userId: user?.id }
     );
   }
 
@@ -463,10 +540,11 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async imageToImage(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: ImageToImageDto
   ) {
     try {
-      return { url: await this._aiDefaults.imageToImage(org.id, body.prompt, body.imageUrl) };
+      return { url: await this._aiDefaults.imageToImage(org.id, body.prompt, body.imageUrl, user.id) };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
         throw new HttpException({ error: err.message, category: err.category }, HttpStatus.CONFLICT);
@@ -480,10 +558,12 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async upscaleVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: UpscaleVideoDto
   ) {
     try {
-      const result = await this._aiDefaults.videoUpscale(org.id, body.videoUrl);
+      const context = { ...(timelineContext(body) ?? {}), userId: user.id };
+      const result = await this._aiDefaults.videoUpscale(org.id, body.videoUrl, context);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -498,10 +578,16 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async removeVideoBackground(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: RemoveVideoBackgroundDto
   ) {
     try {
-      const result = await this._aiDefaults.videoBackground(org.id, body.videoUrl, { model: body.model });
+      const context = timelineContext(body);
+      const result = await this._aiDefaults.videoBackground(org.id, body.videoUrl, {
+        model: body.model,
+        userId: user.id,
+        ...(context ?? {}),
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -516,10 +602,12 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async videoToVideo(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoToVideoDto
   ) {
     try {
-      const result = await this._aiDefaults.videoToVideo(org.id, body.prompt, body.videoUrl);
+      const context = { ...(timelineContext(body) ?? {}), userId: user.id };
+      const result = await this._aiDefaults.videoToVideo(org.id, body.prompt, body.videoUrl, context);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -541,10 +629,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async videoSegmentTransform(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: VideoSegmentTransformDto
   ) {
     try {
-      const result = await this._videoSegmentTransform.transformSegment(org.id, body);
+      const result = await this._videoSegmentTransform.transformSegment(org.id, {
+        ...body,
+        userId: user.id,
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -559,10 +651,12 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateMusic(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateMusicDto
   ) {
     try {
-      const result = await this._aiDefaults.textToMusic(org.id, body.prompt);
+      const context = { ...(timelineContext(body) ?? {}), userId: user.id };
+      const result = await this._aiDefaults.textToMusic(org.id, body.prompt, context);
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -577,10 +671,16 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateAvatar(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateAvatarDto
   ) {
     try {
-      const result = await this._aiDefaults.videoAvatar(org.id, body.script, { imageUrl: body.imageUrl });
+      const context = timelineContext(body);
+      const result = await this._aiDefaults.videoAvatar(org.id, body.script, {
+        imageUrl: body.imageUrl,
+        userId: user.id,
+        ...(context ?? {}),
+      });
       return { id: result, status: 'pending' };
     } catch (err) {
       if (err instanceof DefaultNotConfiguredError) {
@@ -595,6 +695,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async generateSlide(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body() body: GenerateSlideDto
   ) {
     try {
@@ -609,11 +710,14 @@ export class MediaController {
       if (!prompt) {
         throw new BadRequestException('A prompt or at least one image is required');
       }
+      const context = timelineContext(body);
       const result = await this._aiDefaults.imageSlide(org.id, prompt, body.imageUrls, {
+        userId: user.id,
         fitMode: body.fitMode,
         aspect: body.aspect,
         width: body.width,
         height: body.height,
+        ...(context ?? {}),
       });
       return { id: result, status: 'pending' };
     } catch (err) {
@@ -683,6 +787,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async textToSpeech(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('text') text: string,
     @Body('voice') voice?: string,
     @Body('instructions') instructions?: string,
@@ -691,7 +796,13 @@ export class MediaController {
     if (!text?.trim()) {
       throw new BadRequestException('Text is required');
     }
-    return this._aiMediaService.textToSpeechAndSave(text, { orgId: org.id, voice, instructions, provider });
+    return this._aiMediaService.textToSpeechAndSave(text, {
+      orgId: org.id,
+      userId: user.id,
+      voice,
+      instructions,
+      provider,
+    });
   }
 
   /**
@@ -726,6 +837,7 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async speechToText(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('audioUrl') audioUrl: string,
   ) {
     if (!audioUrl?.trim()) {
@@ -734,6 +846,7 @@ export class MediaController {
     const audio = await this._downloadSpeechAudio(audioUrl);
     const text = await this._aiMediaService.speechToText(audio, {
       orgId: org.id,
+      userId: user.id,
       // An explicit transcribe request also files the transcript under documents/;
       // storing it emits a persistent "ready in Files" notice (see storeTranscript).
       persistTranscript: true,
@@ -746,13 +859,14 @@ export class MediaController {
   @RequirePermission('media', 'create')
   async speechToTextWords(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Body('audioUrl') audioUrl: string,
   ) {
     if (!audioUrl?.trim()) {
       throw new BadRequestException('audioUrl is required');
     }
     const audio = await this._downloadSpeechAudio(audioUrl);
-    return this._aiMediaService.speechToTextWords(audio, { orgId: org.id });
+    return this._aiMediaService.speechToTextWords(audio, { orgId: org.id, userId: user.id });
   }
 
   private async _downloadSpeechAudio(audioUrl: string): Promise<Buffer> {

@@ -31,6 +31,7 @@ import {
   getRetentionDays,
 } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
+import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(isoWeek);
@@ -603,7 +604,7 @@ export class AnalyticsActivity {
           if (top) {
             const content = (top as any).post?.content as string | undefined;
             const title = content
-              ? stripHtmlTags(content).slice(0, 80).trim()
+              ? decodeHtmlEntities(stripHtmlTags(content)).slice(0, 80).trim()
               : '';
             topPost = { postId: top.postId, title, metric: headline, value: top.value };
           }
@@ -937,7 +938,10 @@ export class AnalyticsActivity {
   async pruneShortLinkSnapshots(orgId: string): Promise<void> {
     const retentionDays = getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90);
 
-    const before = dayjs()
+    // Snapshot rows are UTC days (KAN-731/KAN-802). Compute the cutoff in UTC
+    // so it is DST-stable and still honors fractional retention in hours.
+    const before = dayjs
+      .utc()
       .subtract(retentionDays * 24, 'hour')
       .startOf('day')
       .toDate();

@@ -213,6 +213,28 @@ describe('BottomTabBar', () => {
     expect(within(dialog).queryByText('Inbox')).toBeNull();
   });
 
+  it('references each sheet only while its trigger has it open', () => {
+    renderBar();
+    const create = screen.getByRole('button', { name: 'Create' });
+    const more = screen.getByRole('button', { name: 'More' });
+
+    expect(create.getAttribute('aria-controls')).toBeNull();
+    expect(more.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(create);
+    expect(create.getAttribute('aria-controls')).toBe('bottom-create-sheet');
+    expect(document.getElementById('bottom-create-sheet')).not.toBeNull();
+    expect(more.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close menu' }));
+    expect(create.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(more);
+    expect(more.getAttribute('aria-controls')).toBe('bottom-more-sheet');
+    expect(document.getElementById('bottom-more-sheet')).not.toBeNull();
+    expect(create.getAttribute('aria-controls')).toBeNull();
+  });
+
   it('opens every shared create action and closes the sheet on selection', () => {
     renderBar();
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));

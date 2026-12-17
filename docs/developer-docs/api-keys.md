@@ -36,7 +36,7 @@ This applies to:
 - Public API v1 (`/public/v1/*`)
 - MCP (`/mcp`, `/mcp/:id`, `/sse/:id`, `/media-mcp`)
 
-On Public API v1, `PublicAuthMiddleware` resolves the key to the owning user and organization, and every route that declares an RBAC permission checks the owning user's current effective role. Routes outside `/public/v1/analytics/*` require the plan's API entitlement (`402` otherwise). When billing is enabled (at least one payment provider configured), the org must have a live subscription — not soft-deleted, dunning grace not lapsed, and not more than 24 hours past a scheduled cancellation; otherwise the request returns `401`. The MCP routes resolve the key themselves and only check that the org's plan includes MCP (`checkMcpAccess` in `start.mcp.ts`); otherwise they return `402`.
+On Public API v1, `PublicAuthMiddleware` resolves the key to the owning user and organization, and every route that declares an RBAC permission checks the owning user's current effective role. Routes outside `/public/v1/analytics/*` require the plan's API entitlement (`402` otherwise). When billing is enabled (at least one payment provider configured), the org must have a live subscription — not soft-deleted, dunning grace not lapsed, and not more than 24 hours past a scheduled cancellation; otherwise the request returns `401`. The MCP routes resolve the key themselves and apply the same liveness rule before checking that the plan includes MCP (`checkMcpAccess` in `start.mcp.ts`); a subscription that is not live counts as `STARTER`, and they return `402`.
 
 ## Management endpoints
 
@@ -71,7 +71,8 @@ Response:
 }
 ```
 
-`expiresAt` is optional and must be a valid ISO 8601 string.
+`expiresAt` is optional and must be a valid ISO 8601 string. When provided, it must be in the
+future; an `expiresAt` at or before the current time returns `400 Bad Request` and creates no key.
 
 ### Rotate a key
 
@@ -85,13 +86,25 @@ Content-Type: application/json
 }
 ```
 
-Rotation revokes the old key and returns a new plaintext key with the same ownership.
+Rotation revokes the old key and returns a new plaintext key with the same ownership. Only an active key can be rotated: a key that is already revoked (or a second concurrent rotation of the same key) returns `404` and no replacement is created.
+
+An omitted `expiresAt` preserves the expiry of the key being rotated. A key that expires
+stays expiring; a key without an expiry stays non-expiring. To change the boundary, send an
+explicit ISO 8601 `expiresAt`. Rotation never silently turns an expiring key into a
+non-expiring one.
+
+The replacement expiry must be in the future. Rotating an expired key without a new
+`expiresAt`, or sending a past `expiresAt`, returns `400 Bad Request` and leaves the old key
+unchanged.
 
 ### Revoke a key
 
 ```http
 DELETE /user/api-keys/:id
 ```
+
+Only an active key owned by the caller can be revoked. A key that is already revoked, or that
+does not belong to the caller, returns `404` and nothing is changed.
 
 Response:
 
@@ -123,9 +136,9 @@ Response:
 
 When an API key is used with the MCP server, the resolved scopes depend on the user's org role:
 
-- `owner`, `admin`, or a **super-admin with no membership in the target org** (resolved to `owner` by `orgApiKeyMcpScopes` in `start.mcp.ts`): `mcp:read`, `mcp:posts:write`
+- `owner`, `admin`, or a **super-admin with no membership in the target org** (resolved to `owner`, `orgApiKeyMcpScopes` in `start.mcp.ts`): `mcp:read`, `mcp:posts:write`
 - `editor`, `member`, `viewer`: `mcp:read`
 
 Admin-configured `mcpsettings.allowedScopes` is an allow-list **ceiling**, not a requirement: every request must hold only `mcp:read`, and any scope a token carries outside `allowedScopes` is stripped before per-tool scope checks (so a write tool still needs `mcp:posts:write`, and only when `allowedScopes` permits it). `mcp:read` is always within the ceiling; when `allowedScopes` is unset there is no ceiling.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

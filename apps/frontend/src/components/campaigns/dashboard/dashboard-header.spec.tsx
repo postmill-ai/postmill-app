@@ -1,6 +1,6 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const mockFetch = vi.fn();
 const mockShow = vi.fn();
@@ -232,5 +232,76 @@ describe('DashboardHeader share control', () => {
     await waitFor(() => expect(button.getAttribute('aria-busy')).toBeNull());
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockShow).toHaveBeenCalledWith('Public share link created', 'success');
+  });
+});
+
+let clickSpy: ReturnType<typeof vi.spyOn>;
+
+describe('DashboardHeader report downloads', () => {
+  beforeEach(() => {
+    (URL as unknown as { createObjectURL: unknown }).createObjectURL = vi.fn(() => 'blob:report');
+    (URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = vi.fn();
+    clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    clickSpy.mockRestore();
+    cleanup();
+  });
+
+  it('downloads CSV through the authenticated fetch wrapper', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(['date,views']),
+    });
+
+    renderHeader();
+    await action('Download CSV')();
+
+    expect(mockFetch).toHaveBeenCalledWith('/campaigns/c1/report?format=csv');
+    expect(URL.createObjectURL).toHaveBeenCalled();
+    expect(clickSpy).toHaveBeenCalled();
+    expect(mockShow).toHaveBeenCalledWith('Report downloaded', 'success');
+  });
+
+  it('downloads PDF through the authenticated fetch wrapper', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(['%PDF-1.7']),
+    });
+
+    renderHeader();
+    await action('Download PDF')();
+
+    expect(mockFetch).toHaveBeenCalledWith('/campaigns/c1/report?format=pdf');
+    expect(URL.createObjectURL).toHaveBeenCalled();
+    expect(clickSpy).toHaveBeenCalled();
+    expect(mockShow).toHaveBeenCalledWith('Report downloaded', 'success');
+  });
+
+  it('shows a failure message and downloads nothing when the report request fails', async () => {
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 404,
+      blob: async () => new Blob(['not found']),
+    });
+
+    renderHeader();
+    await action('Download CSV')();
+
+    expect(mockShow).toHaveBeenCalledWith('Download failed', 'warning');
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
+    expect(mockShow).not.toHaveBeenCalledWith('Report downloaded', 'success');
+  });
+});
+
+describe('DashboardHeader navigation', () => {
+  it('labels the campaign inbox action Inbox and keeps it pointed at /replies', () => {
+    renderHeader();
+    const inbox = menuItems.find((item) => item.label === 'Inbox');
+
+    expect(inbox?.href).toBe('/replies?campaignId=c1');
+    expect(menuItems.some((item) => item.label === 'Replies')).toBe(false);
   });
 });

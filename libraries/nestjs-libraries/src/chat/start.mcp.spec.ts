@@ -8,7 +8,7 @@ const mcpServerConfigs = vi.hoisted(() => ({
   executions: 0,
   statuses: [] as number[],
 }));
-const mediaMcpMock = vi.hoisted(() => ({ startHTTP: vi.fn(async () => undefined) }));
+const mediaMcpMock = vi.hoisted(() => ({ proxy: vi.fn(async () => undefined) }));
 
 vi.mock('@mastra/mcp', () => ({
   MCPServer: class MockMCPServer {
@@ -27,13 +27,24 @@ vi.mock('@mastra/mcp', () => ({
 
 // The media surface is mounted only when the optional packages resolve. Keep
 // the test on the Postmill-side guards (scope + RBAC), not the third-party API.
+// The pinned server exposes start()/stop()/validateConfig(), not startHTTP().
 vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
   MCPServer: class MockMediaMCPServer {
-    startHTTP = mediaMcpMock.startHTTP;
+    async start() {}
+    async stop() {}
   },
-  ProviderRegistry: class MockMediaProviderRegistry {},
-  loadConfig: () => ({}),
+  validateConfig: (config: unknown) => config,
 }));
+
+// The loopback reverse proxy is covered end-to-end in media-mcp.mount.spec.ts.
+vi.mock('./media-mcp', async () => {
+  const actual = await vi.importActual<typeof import('./media-mcp')>('./media-mcp');
+  return {
+    ...actual,
+    findFreeMediaMcpPort: async () => 41234,
+    proxyMediaMcpRequest: mediaMcpMock.proxy,
+  };
+});
 
 vi.mock('@reaatech/media-pipeline-mcp-security', () => ({
   createRBACMiddleware: () => ({
@@ -41,7 +52,12 @@ vi.mock('@reaatech/media-pipeline-mcp-security', () => ({
       context.permissions.includes(permission),
   }),
   createRateLimiter: () => ({ checkLimit: () => ({ allowed: true, remaining: 30 }) }),
-  createAuditLogger: () => ({ log: vi.fn() }),
+  createAuditLogger: () => ({
+    log: vi.fn(),
+    logAuthentication: vi.fn(),
+    logAuthorizationFailure: vi.fn(),
+    logRateLimitExceeded: vi.fn(),
+  }),
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/chat/mastra.service', () => ({
@@ -102,9 +118,11 @@ vi.mock('./oauth-types', () => ({
 
 import {
   startMcp,
+  stopMediaMcpServer,
   createMcpScopeStrategy,
   requireScopes,
   mapPersistedScopes,
+  checkMcpAccess,
 } from './start.mcp';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
 import { MastraService } from '@postmill-ai/nestjs-libraries/chat/mastra.service';
@@ -453,9 +471,10 @@ describe('startMcp feature-flag scoping', () => {
 });
 
 describe('startMcp /media-mcp scope gate', () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await stopMediaMcpServer();
     vi.unstubAllEnvs();
-    mediaMcpMock.startHTTP.mockClear();
+    mediaMcpMock.proxy.mockClear();
   });
 
   const makeMediaApp = (scope: string, role = 'admin') => {
@@ -542,7 +561,7 @@ describe('startMcp /media-mcp scope gate', () => {
 
     expect(res.statusCode).toBe(403);
     expect(res.body).toMatchObject({ error: 'insufficient_scope' });
-    expect(mediaMcpMock.startHTTP).not.toHaveBeenCalled();
+    expect(mediaMcpMock.proxy).not.toHaveBeenCalled();
   });
 
   it('lets an admin OAuth token with mcp:posts:write reach the RBAC check', async () => {
@@ -553,7 +572,64 @@ describe('startMcp /media-mcp scope gate', () => {
     const handler = handlers.get('/media-mcp');
     await invokeMedia(handler);
 
-    expect(mediaMcpMock.startHTTP).toHaveBeenCalledTimes(1);
+    expect(mediaMcpMock.proxy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('checkMcpAccess (subscription liveness)', () => {
+  const HOUR = 60 * 60 * 1000;
+  const at = (ms: number) => new Date(Date.now() + ms);
+  const serviceWith = (subscription: unknown) =>
+    ({
+      getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(subscription),
+    }) as any;
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('allows MCP on a live paid subscription', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+
+    await expect(
+      checkMcpAccess(serviceWith({ subscriptionTier: 'PRO' }), 'org-1')
+    ).resolves.toEqual({ allowed: true });
+  });
+
+  it('still allows MCP inside the cancelAt slack window', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+
+    await expect(
+      checkMcpAccess(serviceWith({ subscriptionTier: 'PRO', cancelAt: at(-HOUR) }), 'org-1')
+    ).resolves.toEqual({ allowed: true });
+  });
+
+  const lapsedSubscriptions: Array<[string, Record<string, unknown>]> = [
+    ['soft-deleted', { subscriptionTier: 'PRO', deletedAt: at(-HOUR) }],
+    ['grace-lapsed', { subscriptionTier: 'PRO', gracePeriodEnd: at(-1) }],
+    ['more than 24h past cancelAt', { subscriptionTier: 'PRO', cancelAt: at(-25 * HOUR) }],
+  ];
+
+  it.each(lapsedSubscriptions)(
+    'refuses MCP when the subscription is %s',
+    async (_label, subscription) => {
+      vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test_123');
+
+      const result = await checkMcpAccess(serviceWith(subscription), 'org-1');
+
+      expect(result.allowed).toBe(false);
+      expect(result.reason).toBe(
+        'AI-assistant access is not included in this plan. Please upgrade.'
+      );
+    }
+  );
+
+  it('self-host (billing disabled) stays allowed without a subscription row', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', '');
+
+    await expect(checkMcpAccess(serviceWith(null), 'org-1')).resolves.toEqual({
+      allowed: true,
+    });
   });
 });
 

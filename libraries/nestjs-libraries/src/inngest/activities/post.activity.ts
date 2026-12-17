@@ -7,7 +7,11 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
-import { AuthTokenDetails } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import {
+  AuthTokenDetails,
+  PostResponse,
+} from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
+import type { PostRelease } from '@postmill-ai/provider-kernel';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
@@ -230,6 +234,14 @@ export class PostActivity {
   }
 
   async searchForMissingThreeHoursPosts() {
+    // KAN-1084: rows past the automatic recovery window are surfaced as retryable
+    // ERROR instead of being dispatched months late or sitting nonterminal
+    // forever. QUEUE flagging runs first so the finder below never sees them.
+    await this._postService.flagAgedOutQueueAsError();
+    // KAN-1084: PUBLISHING rows past the requeue floor become ERROR too, but only
+    // after the 3-hour updatedAt grace so a just-claimed live run is not flagged.
+    await this._postService.flagAgedOutPublishingAsError();
+
     // 0.7 follow-up + KAN-948: recover posts orphaned in PUBLISHING (a terminal
     // run loss after the atomic claim). Only rows that were claimed but never
     // attempted go back to QUEUE for the finder below; rows that may already
@@ -304,8 +316,50 @@ export class PostActivity {
     }
   }
 
-  async updatePost(id: string, postId: string, releaseURL: string, orgId: string, settings?: Record<string, any>) {
-    await this._postService.updatePost(id, postId, releaseURL, orgId, settings);
+  async updatePost(
+    id: string,
+    postId: string,
+    releaseURL: string,
+    orgId: string,
+    settings?: Record<string, any>,
+    additionalReleases?: PostRelease[]
+  ) {
+    await this._postService.updatePost(
+      id,
+      postId,
+      releaseURL,
+      orgId,
+      settings,
+      additionalReleases
+    );
+  }
+
+  /**
+   * A provider can return HTTP 200 yet report that the post was not sent
+   * (Kick/Twitch chat drop the message). Never let that reach `updatePost` or
+   * the published notification: fail the publish step instead. BadBodyError is
+   * non-retryable, so a permanently rejected post does not hammer the provider.
+   */
+  private _assertPostResponsesAccepted(
+    responses: PostResponse[] | undefined | null,
+    providerIdentifier = ''
+  ): PostResponse[] {
+    const rejected = (responses || []).find((response) => {
+      const status = String(response?.status || '').toLowerCase();
+      return status === 'error' || status === 'failed';
+    });
+
+    if (rejected) {
+      throw new BadBodyError(
+        providerIdentifier,
+        '{}',
+        '',
+        rejected.error ||
+          `Provider ${providerIdentifier || 'unknown'} did not publish the post (status: ${rejected.status})`
+      );
+    }
+
+    return responses as PostResponse[];
   }
 
   async getPost(orgId: string, postId: string) {
@@ -401,7 +455,8 @@ export class PostActivity {
     postId: string,
     lastPostId: string | undefined,
     integration: Integration,
-    posts: Post[]
+    posts: Post[],
+    publishedAt?: string
   ) {
     if (await this._bailIfDeleted(posts)) {
       return [];
@@ -430,6 +485,9 @@ export class PostActivity {
     const commentPayload = await Promise.all(
       (newPosts || []).map(async (p) => {
         const settings = JSON.parse(p.settings || '{}');
+        const stablePublishedAt =
+          publishedAt ||
+          (p.publishDate ? new Date(p.publishDate).toISOString() : undefined);
         return {
           id: p.id,
           message: stripHtmlValidation(
@@ -447,6 +505,10 @@ export class PostActivity {
             getIntegration?.convertToJPEG || false,
             integration.organizationId
           ),
+          // Prefer the occurrence timestamp supplied by the caller: repeat
+          // occurrences share this row, so the row's publishDate would make a
+          // retry reuse the first occurrence's signed event id.
+          ...(stablePublishedAt ? { publishedAt: stablePublishedAt } : {}),
           // 2.2: lift the composer's poll (stored in settings) to the top level.
           ...(settings.poll ? { poll: settings.poll } : {}),
         };
@@ -457,15 +519,18 @@ export class PostActivity {
     // that can't do polls.
     this._assertPollSupported(integration.providerIdentifier, commentPayload);
 
-    return this._channelEgressService.run(integration, () =>
-      getIntegration.comment(
-        integration.internalId,
-        postId,
-        lastPostId,
-        integration.token,
-        commentPayload,
-        integration,
-        clientInformation
+    return this._channelEgressService.run(integration, async () =>
+      this._assertPostResponsesAccepted(
+        await getIntegration.comment(
+          integration.internalId,
+          postId,
+          lastPostId,
+          integration.token,
+          commentPayload,
+          integration,
+          clientInformation
+        ),
+        integration.providerIdentifier
       )
     );
   }
@@ -499,7 +564,8 @@ export class PostActivity {
     postId: string,
     integration: Integration,
     firstComment: string,
-    originalSettings?: Record<string, unknown>
+    originalSettings?: Record<string, unknown>,
+    publishedAt?: string
   ) {
     // 2.5: re-read the decrypted token (slimmed out of step state).
     integration = await this._withDecryptedIntegration(integration);
@@ -516,32 +582,36 @@ export class PostActivity {
       integration.providerConfigId
     ).catch(() => undefined);
 
-    return this._channelEgressService.run(integration, () =>
-      getIntegration.comment(
-        integration.internalId,
-        postId,
-        undefined,
-        integration.token,
-        [
-          {
-            id: makeId(10),
-            message: stripHtmlValidation(
-              getIntegration.editor,
-              firstComment,
-              true,
-              false,
-              !/<\/?[a-z][\s\S]*>/i.test(firstComment),
-              getIntegration.mentionFormat
-            ),
-            // Providers whose comments need the original post's targeting (e.g.
-            // Discord's settings.channel for the thread's parent channel) must
-            // see it — an empty settings object 404s the thread creation.
-            settings: originalSettings || {},
-            media: [],
-          },
-        ],
-        integration,
-        clientInformation
+    return this._channelEgressService.run(integration, async () =>
+      this._assertPostResponsesAccepted(
+        await getIntegration.comment(
+          integration.internalId,
+          postId,
+          undefined,
+          integration.token,
+          [
+            {
+              id: makeId(10),
+              message: stripHtmlValidation(
+                getIntegration.editor,
+                firstComment,
+                true,
+                false,
+                !/<\/?[a-z][\s\S]*>/i.test(firstComment),
+                getIntegration.mentionFormat
+              ),
+              // Providers whose comments need the original post's targeting (e.g.
+              // Discord's settings.channel for the thread's parent channel) must
+              // see it — an empty settings object 404s the thread creation.
+              settings: originalSettings || {},
+              media: [],
+              ...(publishedAt ? { publishedAt } : {}),
+            },
+          ],
+          integration,
+          clientInformation
+        ),
+        integration.providerIdentifier
       )
     );
   }
@@ -583,7 +653,11 @@ export class PostActivity {
     }
   }
 
-  async postSocial(integration: Integration, posts: Post[]) {
+  async postSocial(
+    integration: Integration,
+    posts: Post[],
+    publishedAt?: string
+  ) {
     if (await this._bailIfDeleted(posts)) {
       return [];
     }
@@ -631,6 +705,9 @@ export class PostActivity {
           integration.providerIdentifier
         );
         const settings = JSON.parse(p.settings || '{}');
+        const stablePublishedAt =
+          publishedAt ||
+          (p.publishDate ? new Date(p.publishDate).toISOString() : undefined);
         return {
           id: p.id,
           message: stripHtmlValidation(
@@ -648,6 +725,10 @@ export class PostActivity {
             getIntegration?.convertToJPEG || false,
             integration.organizationId
           ),
+          // Prefer the occurrence timestamp supplied by the caller: repeat
+          // occurrences share this row, so the row's publishDate would make a
+          // retry reuse the first occurrence's signed event id.
+          ...(stablePublishedAt ? { publishedAt: stablePublishedAt } : {}),
           // 2.2: lift the composer's poll (stored in settings) up to the
           // top-level `poll` the adapter reads.
           ...(settings.poll ? { poll: settings.poll } : {}),
@@ -718,7 +799,10 @@ export class PostActivity {
       );
     }
 
-    return postNow;
+    return this._assertPostResponsesAccepted(
+      postNow,
+      integration.providerIdentifier
+    );
   }
 
   async notifyChannelError(

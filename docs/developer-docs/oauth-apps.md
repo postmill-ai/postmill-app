@@ -210,4 +210,4 @@ In the MCP server, token resolution works as follows:
 - Redirect URIs are matched exactly.
 - PKCE is required for authorizations.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

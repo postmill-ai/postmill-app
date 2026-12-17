@@ -30,7 +30,7 @@ import {
 import { NO_CAMPAIGN_FILTER } from './calendar/model';
 import { formatDisplayDate } from '@postmill-ai/frontend/components/launches/helpers/date.display';
 import { CalendarTimezoneSelect } from '@postmill-ai/frontend/components/launches/calendar/timezone-select';
-import { PauseHeaderAction } from '@postmill-ai/frontend/components/launches/post-pause';
+import { HeldPostsHeaderAction, PauseHeaderAction } from '@postmill-ai/frontend/components/launches/post-pause';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { CalendarShareButton } from '@postmill-ai/frontend/components/launches/calendar/calendar-share-button';
 
@@ -826,6 +826,7 @@ export const Filters = () => {
           )}
         </div>
         <CalendarTimezoneSelect />
+        <HeldPostsHeaderAction />
         <PauseHeaderAction />
         <CalendarShareButton />
         {viewToggle}

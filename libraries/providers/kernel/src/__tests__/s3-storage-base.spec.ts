@@ -40,6 +40,8 @@ import {
   PlatformS3StorageBase,
   S3StorageBase,
   makeS3StorageModule,
+  resolveS3StorageEndpoint,
+  resolveS3StorageRegion,
   storedArtifactFile,
 } from '../domains/storage-helpers';
 import type { SafeFetchPort, LoggerPort } from '../ports';
@@ -154,6 +156,46 @@ describe('S3StorageBase', () => {
       expect(cmd.config.ContentType).toBe('text/plain');
       expect(cmd.config.Key).toMatch(/\.txt$/);
       expect(url).toContain('https://cdn.example.com/');
+    });
+
+    it('allows a PDF upload copied into a BYO folder', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+      const body = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF');
+
+      const url = await adapter.writeBuffer(body, 'application/pdf');
+
+      const cmd = s3ClientMock.send.mock.calls[0][0];
+      expect(cmd.config.ContentType).toBe('application/pdf');
+      expect(cmd.config.Key).toMatch(/\.pdf$/);
+      expect(url).toContain('https://cdn.example.com/');
+    });
+
+    it('allows text documents with no magic bytes when the declared type is allowed', async () => {
+      s3ClientMock.send.mockResolvedValue({});
+      const adapter = make('us-east-1', 'my-bucket', undefined, 'https://cdn.example.com');
+
+      await adapter.writeBuffer(Buffer.from('name,value\nalpha,1\n'), 'text/csv');
+      await adapter.writeBuffer(Buffer.from('# Title\n\nBody'), 'text/markdown');
+      await adapter.writeBuffer(Buffer.from('name\tvalue\nalpha\t1\n'), 'text/tab-separated-values');
+
+      const keys = s3ClientMock.send.mock.calls.map(([cmd]) => cmd.config);
+      expect(keys.map((cmd) => cmd.ContentType)).toEqual([
+        'text/csv',
+        'text/markdown',
+        'text/tab-separated-values',
+      ]);
+      expect(keys[0].Key).toMatch(/\.csv$/);
+      expect(keys[1].Key).toMatch(/\.md$/);
+      expect(keys[2].Key).toMatch(/\.tsv$/);
+    });
+
+    it('rejects an active SVG type even when declared', async () => {
+      const adapter = make();
+      await expect(
+        adapter.writeBuffer(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), 'image/svg+xml'),
+      ).rejects.toThrow('Unsupported stored artifact type');
+      expect(s3ClientMock.send).not.toHaveBeenCalled();
     });
 
     it('allows an uploaded M4A detected from its magic bytes', async () => {
@@ -714,6 +756,18 @@ describe('S3StorageBase', () => {
     });
   });
 
+  describe('resolveStorageObjectKey', () => {
+    it('resolves flat keys verbatim, preserving literal URL characters', () => {
+      const adapter = make();
+      expect(
+        adapter.resolveStorageObjectKey('https://cdn.example.com/dir1/a+b@c.png'),
+      ).toBe('a+b@c.png');
+      expect(
+        adapter.resolveStorageObjectKey('https://cdn.example.com/dir2/a+b@c.png'),
+      ).toBe('a+b@c.png');
+    });
+  });
+
   describe('platform tenant scope', () => {
     const makeTenant = () =>
       new PlatformS3StorageBase(
@@ -852,6 +906,37 @@ describe('S3StorageBase', () => {
       expect(s3ClientMock.send.mock.calls[0][0].config.Prefix).toBe('org-1/');
       expect(s3ClientMock.send.mock.calls[1][0].config.Prefix).toBe('org-1/');
     });
+  });
+});
+
+describe('S3-family shared connection defaults', () => {
+  it('derives vendor region defaults from the provider type', () => {
+    expect(resolveS3StorageRegion('WASABI', undefined)).toBe('us-east-1');
+    expect(resolveS3StorageRegion('DIGITALOCEAN_SPACES', undefined)).toBe('nyc3');
+    expect(resolveS3StorageRegion('STORJ', undefined)).toBe('us-1');
+    expect(resolveS3StorageRegion('S3', undefined)).toBeUndefined();
+  });
+
+  it('derives vendor endpoint defaults from the resolved region', () => {
+    expect(resolveS3StorageEndpoint('WASABI', 'us-east-1', undefined)).toBe(
+      'https://s3.us-east-1.wasabisys.com',
+    );
+    expect(resolveS3StorageEndpoint('BACKBLAZE_B2', 'us-west-004', undefined)).toBe(
+      'https://s3.us-west-004.backblazeb2.com',
+    );
+    expect(resolveS3StorageEndpoint('STORJ', 'us-1', undefined)).toBe(
+      'https://gateway.storjshare.io',
+    );
+    expect(resolveS3StorageEndpoint('S3', 'us-east-1', undefined)).toBeUndefined();
+  });
+
+  it('keeps explicit endpoints and rejects a missing S3-compatible endpoint', () => {
+    expect(
+      resolveS3StorageEndpoint('WASABI', 'us-east-1', 'https://minio.example.com'),
+    ).toBe('https://minio.example.com');
+    expect(() =>
+      resolveS3StorageEndpoint('S3_COMPATIBLE', 'us-east-1', undefined),
+    ).toThrow('custom endpoint URL');
   });
 });
 

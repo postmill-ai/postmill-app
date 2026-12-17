@@ -189,17 +189,22 @@ describe('VideoRenderService', () => {
 
   it('enqueues a render job and stores the payload in Redis', async () => {
     const composition = videoOutput(5000);
-    const result = await service.enqueueRender(orgId, {
-      composition,
-      bitrateKbps: 4000,
-      sourceDesignName: 'Summer Launch',
-    });
+    const result = await service.enqueueRender(
+      orgId,
+      {
+        composition,
+        bitrateKbps: 4000,
+        sourceDesignName: 'Summer Launch',
+      },
+      'user-1',
+    );
 
     expect(result.id).toBe('job-1');
     expect(result.status).toBe('pending');
     expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
       expect.objectContaining({
         organizationId: orgId,
+        userId: 'user-1',
         provider: 'chromium-ffmpeg',
         operation: 'video',
         creditType: 'video_export',
@@ -217,6 +222,26 @@ describe('VideoRenderService', () => {
     expect(JSON.parse(payloadCall![1] as string)).toMatchObject({
       sourceDesignName: 'Summer Launch',
     });
+  });
+
+  it('attributes the render job to the requesting user (explicit arg or body field)', async () => {
+    const composition = videoOutput(5000);
+    await service.enqueueRender(orgId, { composition }, 'user-1');
+    expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+      expect.objectContaining({ organizationId: orgId, userId: 'user-1' }),
+    );
+
+    await service.enqueueRender(orgId, { composition, userId: 'user-2' });
+    expect(lifecycle.createPendingJob).toHaveBeenLastCalledWith(
+      expect.objectContaining({ organizationId: orgId, userId: 'user-2' }),
+    );
+  });
+
+  it('keeps template-preview render jobs without a requester (system job)', async () => {
+    await service.enqueueTemplatePreview(orgId, 'tpl-1', videoOutput(10000));
+    expect(lifecycle.createPendingJob).toHaveBeenCalledWith(
+      expect.not.objectContaining({ userId: expect.anything() }),
+    );
   });
 
   it('returns the same metered job when two requests use the same idempotency key', async () => {
@@ -238,6 +263,9 @@ describe('VideoRenderService', () => {
       ...aiSettings,
       createMediaJob,
       createMediaJobIdempotently: vi.fn(async (data: any) =>
+        jobsByKey.get(data.idempotencyKey) ?? createMediaJob(data)
+      ),
+      createMediaJobWithinVideoExportLimit: vi.fn(async (data: any) =>
         jobsByKey.get(data.idempotencyKey) ?? createMediaJob(data)
       ),
     };

@@ -2,6 +2,9 @@ import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import * as crypto from 'crypto';
 import dayjs from 'dayjs';
+import jwt from 'jsonwebtoken';
+import nacl from 'tweetnacl';
+import bs58 from 'bs58';
 import { Provider } from '@prisma/client';
 import { BadRequestException, Logger } from '@nestjs/common';
 
@@ -31,6 +34,13 @@ const newsletterRegister = vi.fn().mockResolvedValue(undefined);
 vi.mock('@postmill-ai/nestjs-libraries/newsletter/newsletter.service', () => ({
   NewsletterService: {
     register: (...args: unknown[]) => newsletterRegister(...args),
+  },
+}));
+
+const { lookupSigner } = vi.hoisted(() => ({ lookupSigner: vi.fn() }));
+vi.mock('@neynar/nodejs-sdk', () => ({
+  NeynarAPIClient: class {
+    lookupSigner = lookupSigner;
   },
 }));
 
@@ -68,8 +78,10 @@ vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   },
 }));
 
-import { AuthService, DUMMY_PASSWORD_HASH } from './auth.service';
+import { AuthService, DUMMY_PASSWORD_HASH, issueProviderLoginTicket } from './auth.service';
 import { OAuthLoginStateError } from '@postmill-ai/helpers/auth/oauth.state';
+import walletProviderModules from '@postmill-ai/provider-wallet';
+import { wrapcastAuthModule } from '@postmill-ai/provider-wrapcast';
 import { CreateOrgUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { LoginUserDto } from '@postmill-ai/nestjs-libraries/dtos/auth/login.user.dto';
 
@@ -111,6 +123,19 @@ function makeLoginBody(overrides: Partial<LoginUserDto> = {}) {
   });
 }
 
+async function providerTicket(
+  provider: Provider,
+  user: {
+    id: string;
+    email?: string;
+    emailVerified?: boolean;
+    name?: string | null;
+    picture?: string | null;
+  }
+) {
+  return issueProviderLoginTicket(String(provider), user);
+}
+
 const ENV_KEYS = [
   'DISABLE_REGISTRATION',
   'DISALLOW_PLUS',
@@ -135,6 +160,7 @@ describe('AuthService (backend)', () => {
       delete process.env[key];
     }
     process.env.FRONTEND_URL = 'https://app.example.com';
+    process.env.JWT_SECRET = 'test-jwt-secret';
 
     usersService = {
       createSession: vi.fn().mockResolvedValue({ id: 'session-1' }),
@@ -142,14 +168,17 @@ describe('AuthService (backend)', () => {
       getUserByProvider: vi.fn(),
       getUserById: vi.fn(),
       updatePassword: vi.fn().mockResolvedValue({ id: 'user-1' }),
-      activateUser: vi.fn().mockResolvedValue(true),
+      resetPasswordWithToken: vi.fn().mockResolvedValue(true),
+      activateUserWithPassword: vi.fn().mockResolvedValue(true),
+      activateUser: vi.fn().mockResolvedValue(undefined),
+      verifyUserEmail: vi.fn().mockResolvedValue({ id: 'user-1', emailVerified: true }),
       updateUserAvatar: vi.fn().mockResolvedValue(undefined),
       findSessionByTokenHash: vi.fn(),
       findSessionByPreviousTokenHash: vi.fn().mockResolvedValue(null),
       revokeSession: vi.fn().mockResolvedValue(undefined),
       rotateSessionToken: vi.fn().mockResolvedValue({ count: 1 }),
       extendSession: vi.fn().mockResolvedValue({ count: 1 }),
-      getUserSessions: vi.fn(),
+      getUserSessions: vi.fn().mockResolvedValue([]),
       getSessionById: vi.fn(),
       revokeAllSessionsExcept: vi.fn().mockResolvedValue({ count: 2 }),
       revokeAllUserSessions: vi.fn().mockResolvedValue({ count: 3 }),
@@ -175,6 +204,7 @@ describe('AuthService (backend)', () => {
     };
     providerManager = {
       getProvider: vi.fn().mockReturnValue(providerInstance),
+      isConfigured: vi.fn().mockResolvedValue(true),
     };
 
     service = new AuthService(
@@ -682,10 +712,11 @@ describe('AuthService (backend)', () => {
       expect(usersService.getUserByEmail).toHaveBeenCalledWith('new@example.com');
     });
 
-    it('returns a successful existing-account outcome, burns equivalent password work, and sends a notice', async () => {
+    it('returns a successful activated-account outcome, burns equivalent password work, and sends a notice with no activation link', async () => {
       usersService.getUserByEmail.mockResolvedValue({
         id: 'user-1',
         email: 'new@example.com',
+        activated: true,
       });
 
       const result = await service.routeAuth(
@@ -707,9 +738,84 @@ describe('AuthService (backend)', () => {
         'You already have a Postmill account',
         expect.stringContaining('https://app.example.com/auth/forgot')
       );
+      expect(notificationService.sendEmail).not.toHaveBeenCalledWith(
+        'new@example.com',
+        'You already have a Postmill account',
+        expect.stringContaining('/auth/activate/')
+      );
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
       expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
       expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
+    it('sends a fresh, session-bound activation link to a pending existing account', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+        activated: false,
+      });
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeRegisterBody(),
+        'ip',
+        'ua'
+      );
+
+      expect(result).toEqual({
+        addedOrg: false,
+        jwt: '',
+        refreshToken: '',
+        existingAccount: true,
+        inviteError: undefined,
+      });
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenCalledWith(
+        'activation',
+        expect.objectContaining({
+          id: 'user-1',
+          email: 'new@example.com',
+          activated: false,
+        }),
+        '7d'
+      );
+      expect(authCheckerMock.signPurposeJWT.mock.calls.at(-1)![1]).not.toHaveProperty(
+        'sid'
+      );
+      expect(usersService.createSession).not.toHaveBeenCalled();
+      const html = notificationService.sendEmail.mock.calls[0][2];
+      expect(html).toContain(
+        'https://app.example.com/auth/activate/jwt:user-1'
+      );
+      expect(html).toContain('https://app.example.com/auth/forgot');
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
+    });
+
+    it('reuses the newest active session for repeat pending-account notices', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'new@example.com',
+        activated: false,
+      });
+      usersService.getUserSessions.mockResolvedValue([
+        { id: 'session-reg' },
+      ] as never);
+
+      for (let i = 0; i < 3; i++) {
+        await service.routeAuth(
+          Provider.LOCAL,
+          makeRegisterBody(),
+          'ip',
+          'ua'
+        );
+      }
+
+      expect(usersService.createSession).not.toHaveBeenCalled();
+      expect(authCheckerMock.signPurposeJWT).toHaveBeenLastCalledWith(
+        'activation',
+        expect.objectContaining({ id: 'user-1', sid: 'session-reg' }),
+        '7d'
+      );
     });
 
     it('keeps the explicit error for an existing email without an email provider', async () => {
@@ -1055,6 +1161,46 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(Provider.LOCAL, makeLoginBody(), 'ip', 'ua')
       ).rejects.toThrow('User is not activated');
+      expect(usersService.activateUser).not.toHaveBeenCalled();
+    });
+
+    it('activates a pending user on login when email delivery is off', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        ...existingUser,
+        activated: false,
+      });
+      authCheckerMock.comparePassword.mockReturnValue(true);
+      notificationService.hasEmailProvider.mockReturnValue(false);
+
+      const result = await service.routeAuth(
+        Provider.LOCAL,
+        makeLoginBody(),
+        'ip',
+        'ua'
+      );
+
+      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'user-1', ip: 'ip', userAgent: 'ua' })
+      );
+      expect(result.jwt).toBe('jwt:user-1');
+      expect(authCheckerMock.signJWT).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'user-1', activated: true })
+      );
+    });
+
+    it('keeps pending accounts closed when a wrong password is supplied', async () => {
+      usersService.getUserByEmail.mockResolvedValue({
+        ...existingUser,
+        activated: false,
+      });
+      authCheckerMock.comparePassword.mockReturnValue(false);
+      notificationService.hasEmailProvider.mockReturnValue(false);
+
+      await expect(
+        service.routeAuth(Provider.LOCAL, makeLoginBody(), 'ip', 'ua')
+      ).rejects.toThrow('Invalid user name or password');
+      expect(usersService.activateUser).not.toHaveBeenCalled();
     });
 
     it('logs in: signs a jwt without the password and opens a session', async () => {
@@ -1233,11 +1379,11 @@ describe('AuthService (backend)', () => {
   describe('routeAuth — provider login/registration', () => {
     it('returns the existing user for a known provider id', async () => {
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
 
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
         'ip',
         'ua'
       );
@@ -1251,6 +1397,25 @@ describe('AuthService (backend)', () => {
       expect(result.jwt).toBe('jwt:user-1');
     });
 
+    it('rejects an existing provider user that is deactivated', async () => {
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: false,
+      });
+
+      await expect(
+        service.routeAuth(
+          Provider.GITHUB,
+          makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toThrow('User is not activated');
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
     it('existing provider user with invite joins via addUserToOrg', async () => {
       const invite = {
         orgId: 'org-9',
@@ -1259,7 +1424,7 @@ describe('AuthService (backend)', () => {
         roleId: 'role-admin',
       };
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
       organizationService.addUserToOrg.mockResolvedValue({
         id: 'uo-1',
         organizationId: 'org-9',
@@ -1267,7 +1432,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
         'ip',
         'ua',
         invite
@@ -1296,51 +1461,169 @@ describe('AuthService (backend)', () => {
           'ua'
         )
       ).rejects.toThrow('Invalid provider token');
+      // A credential that does not authenticate is never consumed.
+      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
     });
 
-    it('consumes a single-use provider credential before resolving the account', async () => {
-      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+    it.each([
+      '00000000-0000-4000-8000-000000000000',
+      'not-a-uuid',
+    ])(
+      'rejects an unknown Farcaster signer %j with a 400 on register (KAN-1602)',
+      async (signerUuid) => {
+        const originalKey = process.env.NEYNAR_SECRET_KEY;
+        process.env.NEYNAR_SECRET_KEY = 'neynar-test-key';
+        try {
+          providerManager.getProvider.mockReturnValue(
+            wrapcastAuthModule.create({ extras: {} } as never)
+          );
+          lookupSigner.mockRejectedValueOnce(
+            Object.assign(new Error('Signer not found'), {
+              response: { status: 404 },
+            })
+          );
 
-      await service.routeAuth(
-        Provider.WALLET,
-        makeRegisterBody({ providerToken: 'wallet-payload' }),
-        'ip',
-        'ua'
-      );
+          await expect(
+            service.routeAuth(
+              Provider.FARCASTER,
+              makeRegisterBody({
+                providerToken: signerUuid,
+                email: 'new@example.com',
+              }),
+              'ip',
+              'ua'
+            )
+          ).rejects.toBeInstanceOf(BadRequestException);
 
-      expect(providerInstance.consumeToken).toHaveBeenCalledWith(
-        'wallet-payload'
-      );
+          expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+          expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+          expect(usersService.createSession).not.toHaveBeenCalled();
+          expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+        } finally {
+          if (originalKey === undefined) delete process.env.NEYNAR_SECRET_KEY;
+          else process.env.NEYNAR_SECRET_KEY = originalKey;
+        }
+      }
+    );
+
+    it('rejects an empty provider identity before any lookup and issues no session (KAN-1332)', async () => {
+      // Farcaster and Wallet adapters used to return the truthy { id: '',
+      // email: '' } when they could not verify the caller. That resolved to the
+      // single shared ''-provider account, so anyone repeating the request was
+      // logged into it.
+      providerInstance.getUser.mockResolvedValue({ id: '', email: '' });
+
+      await expect(
+        service.routeAuth(
+          Provider.FARCASTER,
+          makeRegisterBody({
+            providerToken: undefined,
+            email: 'anyone@corp.com',
+            company: 'abc',
+            name: 'n',
+          }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
-    it('rejects a replayed provider credential without opening a session', async () => {
-      providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
-      providerInstance.consumeToken.mockRejectedValueOnce(
-        new Error('Wallet login challenge was already used or expired')
-      );
+    it('rejects a whitespace-only provider identity', async () => {
+      providerInstance.getUser.mockResolvedValue({ id: '   ', email: 'x@y.com' });
 
       await expect(
         service.routeAuth(
           Provider.WALLET,
-          makeRegisterBody({ providerToken: 'wallet-payload' }),
+          makeRegisterBody({ providerToken: 'payload' }),
           'ip',
           'ua'
         )
-      ).rejects.toMatchObject({ status: 400 });
-      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
-      expect(usersService.createSession).not.toHaveBeenCalled();
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+    });
+
+    it.each(['undefined', 'null', ' undefined '])(
+      'rejects the stringified missing provider identity %j before any lookup (KAN-1511)',
+      async (id) => {
+        // GitHub's String(userData.id) and any adapter given a numeric or
+        // missing subject can produce these. They are truthy and non-blank, so
+        // the shared account lookup used to match them (KAN-1511).
+        providerInstance.getUser.mockResolvedValue({
+          id,
+          email: `fb_${id}@facebook.login.postmill.local`,
+        });
+        usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+        await expect(
+          service.routeAuth(
+            Provider.FACEBOOK,
+            makeRegisterBody({ providerToken: 'bad-token' }),
+            'ip',
+            'ua'
+          )
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+        expect(usersService.createSession).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects a non-string provider identity instead of throwing a TypeError', async () => {
+      providerInstance.getUser.mockResolvedValue({
+        id: 123,
+        email: 'fb_123@facebook.login.postmill.local',
+      });
+
+      await expect(
+        service.routeAuth(
+          Provider.FACEBOOK,
+          makeRegisterBody({ providerToken: 'bad-token' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+    });
+
+    it('refuses a provider that is not configured before any user lookup', async () => {
+      providerManager.isConfigured.mockResolvedValue(false);
+
+      await expect(
+        service.routeAuth(
+          Provider.FARCASTER,
+          makeRegisterBody({ providerToken: undefined, email: 'anyone@corp.com' }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(providerManager.getProvider).not.toHaveBeenCalled();
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
     });
 
     it('does not require consumeToken for reuse-based providers', async () => {
-      delete (providerInstance as any).consumeToken;
+      delete (providerInstance as { consumeToken?: unknown }).consumeToken;
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: true,
+      });
 
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
         'ip',
         'ua'
       );
@@ -1357,7 +1640,7 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(
           Provider.GITHUB,
-          makeRegisterBody({ providerToken: 'token-1' }),
+          makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
           'ip',
           'ua'
         )
@@ -1365,21 +1648,22 @@ describe('AuthService (backend)', () => {
     });
 
     it('registers a new provider user: org created, newsletter, postRegistration, provider picture', async () => {
-      providerInstance.getUser.mockResolvedValue({
-        id: 'gh-1',
-        email: 'gh@example.com',
-        name: 'GH User',
-        picture: 'https://avatars.example.com/gh-1.png',
-      });
       usersService.getUserByProvider.mockResolvedValue(null);
       organizationService.createOrgAndUser.mockResolvedValue({
         id: 'org-2',
         users: [{ user: { id: 'user-2', email: 'gh@example.com' } }],
       });
 
+      const ticket = await providerTicket(Provider.GITHUB, {
+        id: 'gh-1',
+        email: 'gh@example.com',
+        name: 'GH User',
+        picture: 'https://avatars.example.com/gh-1.png',
+      });
+
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1', preferredLanguage: 'fr' }),
+        makeRegisterBody({ providerToken: ticket, preferredLanguage: 'fr' }),
         'ip',
         'ua'
       );
@@ -1398,7 +1682,7 @@ describe('AuthService (backend)', () => {
       );
       expect(newsletterRegister).toHaveBeenCalledWith('gh@example.com');
       expect(providerInstance.postRegistration).toHaveBeenCalledWith(
-        'token-1',
+        ticket,
         'org-2'
       );
       expect(usersService.updateUserAvatar).toHaveBeenCalledWith(
@@ -1423,7 +1707,7 @@ describe('AuthService (backend)', () => {
 
       await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1', email: 'gh@example.com' }) }),
         'ip',
         'ua'
       );
@@ -1451,7 +1735,7 @@ describe('AuthService (backend)', () => {
 
       await service.routeAuth(
         Provider.GENERIC,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GENERIC, { id: 'oidc-1', email: 'sso@example.com' }) }),
         'ip',
         'ua'
       );
@@ -1470,20 +1754,21 @@ describe('AuthService (backend)', () => {
     it('registers an invited provider user without creating a personal org', async () => {
       process.env.ADMIN_NOTIFICATIONS_EMAIL = 'admin@example.com';
       const invite = { orgId: 'org-9', role: 'USER' as const, id: 'invite-1', roleId: 'role-member' };
-      providerInstance.getUser.mockResolvedValue({
-        id: 'google-1',
-        email: 'gh@example.com',
-        name: 'GH User',
-      });
       usersService.getUserByProvider.mockResolvedValue(null);
       organizationService.createInvitedUser.mockResolvedValue({
         user: { id: 'user-2', email: 'gh@example.com' },
         membership: { id: 'uo-1', organizationId: 'org-9' },
       });
 
+      const ticket = await providerTicket(Provider.GOOGLE, {
+        id: 'google-1',
+        email: 'gh@example.com',
+        name: 'GH User',
+      });
+
       const result = await service.routeAuth(
         Provider.GOOGLE,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: ticket }),
         'ip',
         'ua',
         invite
@@ -1497,7 +1782,7 @@ describe('AuthService (backend)', () => {
       );
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
       expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
-      expect(providerInstance.postRegistration).toHaveBeenCalledWith('token-1', 'org-9');
+      expect(providerInstance.postRegistration).toHaveBeenCalledWith(ticket, 'org-9');
       expect(notificationService.sendEmail).not.toHaveBeenCalledWith(
         'admin@example.com',
         expect.any(String),
@@ -1529,7 +1814,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GOOGLE,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GOOGLE, { id: 'google-1', email: 'gh@example.com', name: 'GH User' }) }),
         'ip',
         'ua',
         invite
@@ -1568,7 +1853,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GENERIC,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GENERIC, { id: 'generic-1', email: 'sso@example.com', name: 'SSO User' }) }),
         'ip',
         'ua',
         invite
@@ -1600,7 +1885,7 @@ describe('AuthService (backend)', () => {
       const result = await service.routeAuth(
         Provider.APPLE,
         makeRegisterBody({
-          providerToken: 'token-1',
+          providerToken: await providerTicket(Provider.APPLE, { id: 'apple-1' }),
           email: 'loser@example.com',
           company: 'Loser Co',
         }),
@@ -1634,7 +1919,7 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(
           Provider.APPLE,
-          makeRegisterBody({ providerToken: 'token-1' }),
+          makeRegisterBody({ providerToken: await providerTicket(Provider.APPLE, { id: 'apple-2', email: 'taken@example.com' }) }),
           'ip',
           'ua'
         )
@@ -1657,7 +1942,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1', email: 'gh@example.com' }) }),
         'ip',
         'ua'
       );
@@ -1685,7 +1970,7 @@ describe('AuthService (backend)', () => {
 
       const result = await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1', email: 'gh@example.com' }) }),
         'ip',
         'ua'
       );
@@ -1716,7 +2001,7 @@ describe('AuthService (backend)', () => {
 
       await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1', company: 'Acme' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1', email: 'gh@example.com' }), company: 'Acme' }),
         'ip',
         'ua'
       );
@@ -1749,7 +2034,7 @@ describe('AuthService (backend)', () => {
       await service.routeAuth(
         Provider.GITHUB,
         makeRegisterBody({
-          providerToken: 'token-1',
+          providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1', email: 'gh@example.com' }),
           company:
             '<img src="https://attacker.example/pixel"> & <a href="https://phish.example">click</a>',
         }),
@@ -1772,11 +2057,11 @@ describe('AuthService (backend)', () => {
     it('sends neither email when the provider user already exists', async () => {
       process.env.ADMIN_NOTIFICATIONS_EMAIL = 'admin@example.com';
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
 
       await service.routeAuth(
         Provider.GITHUB,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }) }),
         'ip',
         'ua'
       );
@@ -1800,7 +2085,7 @@ describe('AuthService (backend)', () => {
 
       await service.routeAuth(
         Provider.GENERIC,
-        makeRegisterBody({ providerToken: 'token-1' }),
+        makeRegisterBody({ providerToken: await providerTicket(Provider.GENERIC, { id: 'x-1', email: 'x_123@x.login.postmill.local' }) }),
         'ip',
         'ua'
       );
@@ -1821,7 +2106,7 @@ describe('AuthService (backend)', () => {
       const result = await service.routeAuth(
         Provider.APPLE,
         makeRegisterBody({
-          providerToken: 'token-1',
+          providerToken: await providerTicket(Provider.APPLE, { id: 'apple-1' }),
           email: 'prompted@example.com',
         }),
         'ip',
@@ -1831,6 +2116,7 @@ describe('AuthService (backend)', () => {
       expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
         expect.objectContaining({
           email: 'prompted@example.com',
+          emailVerified: false,
           provider: Provider.APPLE,
           providerId: 'apple-1',
           password: '',
@@ -1850,7 +2136,7 @@ describe('AuthService (backend)', () => {
       await expect(
         service.routeAuth(
           Provider.APPLE,
-          makeRegisterBody({ providerToken: 'token-1', email: undefined }),
+          makeRegisterBody({ providerToken: await providerTicket(Provider.APPLE, { id: 'apple-1' }), email: undefined }),
           'ip',
           'ua'
         )
@@ -1858,7 +2144,234 @@ describe('AuthService (backend)', () => {
         'An email address is required to complete registration'
       );
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+    });    it.each([
+      Provider.GOOGLE,
+      Provider.GENERIC,
+      Provider.GITHUB,
+      Provider.FACEBOOK,
+      Provider.LINKEDIN,
+      Provider.X,
+    ])(
+      'rejects a raw %s access token issued to another OAuth app',
+      async (provider) => {
+        await expect(
+          service.routeAuth(
+            provider,
+            makeRegisterBody({ providerToken: 'foreign-app-access-token' }),
+            'ip',
+            'ua'
+          )
+        ).rejects.toThrow('Invalid provider token');
+        expect(providerInstance.getUser).not.toHaveBeenCalled();
+      }
+    );
+
+    it('upgrades an existing account on sign-in when the provider asserts a verified matching address', async () => {
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        email: 'gh@example.com',
+        emailVerified: false,
+        activated: true,
+      });
+      usersService.verifyUserEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'gh@example.com',
+        emailVerified: true,
+      });
+
+      const result = await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({
+          providerToken: await providerTicket(Provider.GITHUB, {
+            id: 'gh-1',
+            email: 'Gh@Example.com',
+            emailVerified: true,
+          }),
+        }),
+        'ip',
+        'ua'
+      );
+
+      expect(usersService.verifyUserEmail).toHaveBeenCalledWith('user-1');
+      expect(result.jwt).toBe('jwt:user-1');
     });
+
+    it('never upgrades an existing account from a provider-asserted address that differs from the stored one', async () => {
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        email: 'victim@example.com',
+        emailVerified: false,
+        activated: true,
+      });
+
+      await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({
+          providerToken: await providerTicket(Provider.GITHUB, {
+            id: 'gh-1',
+            email: 'attacker@example.com',
+            emailVerified: true,
+          }),
+        }),
+        'ip',
+        'ua'
+      );
+
+      expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
+    });
+
+    it('rejects a ticket minted for a different provider', async () => {
+      await expect(
+        service.routeAuth(
+          Provider.GOOGLE,
+          makeRegisterBody({
+            providerToken: await providerTicket(Provider.GITHUB, { id: 'gh-1' }),
+          }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toThrow('Invalid provider token');
+    });
+
+    it('rejects a tampered ticket', async () => {
+      const ticket = await providerTicket(Provider.GITHUB, { id: 'gh-1' });
+
+      await expect(
+        service.routeAuth(
+          Provider.GITHUB,
+          makeRegisterBody({ providerToken: `${ticket}x` }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toThrow('Invalid provider token');
+    });
+
+    it('redeems a wallet ticket without touching the provider credential again', async () => {
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
+      const ticket = await providerTicket(Provider.WALLET, {
+        id: 'wallet_pk',
+      });
+
+      const result = await service.routeAuth(
+        Provider.WALLET,
+        makeRegisterBody({ providerToken: ticket }),
+        'ip',
+        'ua'
+      );
+
+      expect(result.jwt).toBe('jwt:user-1');
+      // checkExists already burned the wallet challenge before minting the
+      // ticket; the register/login hop must not replay it through the adapter.
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
+    });
+
+    it('rejects a replayed ticket', async () => {
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
+      const ticket = await providerTicket(Provider.GITHUB, { id: 'gh-1' });
+
+      await service.routeAuth(
+        Provider.GITHUB,
+        makeRegisterBody({ providerToken: ticket }),
+        'ip',
+        'ua'
+      );
+
+      await expect(
+        service.routeAuth(
+          Provider.GITHUB,
+          makeRegisterBody({ providerToken: ticket }),
+          'ip',
+          'ua'
+        )
+      ).rejects.toMatchObject({ status: 400 });
+      expect(usersService.getUserByProvider).toHaveBeenCalledTimes(1);
+      expect(authCheckerMock.signJWT).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects an expired ticket', async () => {
+      vi.useFakeTimers();
+      try {
+        usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+        const ticket = await providerTicket(Provider.GITHUB, { id: 'gh-1' });
+        vi.setSystemTime(Date.now() + 11 * 60 * 1000);
+
+        await expect(
+          service.routeAuth(
+            Provider.GITHUB,
+            makeRegisterBody({ providerToken: ticket }),
+            'ip',
+            'ua'
+          )
+        ).rejects.toThrow('Invalid provider token');
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('stores a provider-asserted verified address as emailVerified', async () => {
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-5',
+        users: [{ user: { id: 'user-5', email: 'verified@example.com' } }],
+      });
+
+      await service.routeAuth(
+        Provider.GOOGLE,
+        makeRegisterBody({
+          providerToken: await providerTicket(Provider.GOOGLE, {
+            id: 'google-1',
+            email: 'verified@example.com',
+            emailVerified: true,
+          }),
+        }),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          email: 'verified@example.com',
+          emailVerified: true,
+        }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: false }
+      );
+    });
+
+    it('never stores a synthetic provider address as verified, even if the adapter claims it', async () => {
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-6',
+        users: [
+          { user: { id: 'user-6', email: 'x_123@x.login.postmill.local' } },
+        ],
+      });
+
+      await service.routeAuth(
+        Provider.GENERIC,
+        makeRegisterBody({
+          providerToken: await providerTicket(Provider.GENERIC, {
+            id: 'x-1',
+            email: 'x_123@x.login.postmill.local',
+            emailVerified: true,
+          }),
+        }),
+        'ip',
+        'ua'
+      );
+
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({ emailVerified: false }),
+        'ip',
+        'ua',
+        { enforceBootstrapLimit: false }
+      );
+    });
+
+
   });
 
   // ── Org cookie ──
@@ -2071,7 +2584,7 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).not.toHaveBeenCalled();
     });
 
     it('rejects a token without the reset purpose', async () => {
@@ -2081,7 +2594,7 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).not.toHaveBeenCalled();
     });
 
     it('rejects an activation token presented to forgotReturn', async () => {
@@ -2091,7 +2604,7 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).not.toHaveBeenCalled();
     });
 
     it('rejects a pre-deploy reset link that carries no purpose', async () => {
@@ -2101,7 +2614,7 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).not.toHaveBeenCalled();
     });
 
     it('rejects a reset token after the password changed', async () => {
@@ -2112,40 +2625,75 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).not.toHaveBeenCalled();
     });
 
-    it('updates the password while the purpose-bound token is valid', async () => {
+    it('atomically consumes the token and lets the repository revoke sessions', async () => {
       authCheckerMock.verifyJWT.mockReturnValue(validPayload());
       usersService.getUserById.mockResolvedValue(resetUser);
 
-      await service.forgotReturn(dto);
+      await expect(service.forgotReturn(dto)).resolves.toBe(true);
 
-      expect(usersService.updatePassword).toHaveBeenCalledWith(
+      expect(usersService.resetPasswordWithToken).toHaveBeenCalledWith(
         'user-1',
+        'hashed-password',
         'newpass123'
       );
-      expect(usersService.revokeAllUserSessions).toHaveBeenCalledWith('user-1');
-      expect(usersService.updatePassword.mock.invocationCallOrder[0]).toBeLessThan(
-        usersService.revokeAllUserSessions.mock.invocationCallOrder[0]
-      );
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
     });
 
-    it('is single-use: the same token fails once the password has been updated', async () => {
-      let currentHash = 'hashed-password';
-      authCheckerMock.verifyJWT.mockReturnValue(validPayload());
-      usersService.getUserById.mockImplementation(async () => ({
-        ...resetUser,
-        password: currentHash,
-      }));
-      usersService.updatePassword.mockImplementation(async () => {
-        currentHash = 'rotated-hash';
-        return { id: 'user-1' };
+    it('lets only one of two concurrent redemptions update the password', async () => {
+      let currentHash: string | null = 'hashed-password';
+      let passwordWrites = 0;
+      let arrived = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
       });
+      const waitForBothReaders = async () => {
+        arrived += 1;
+        if (arrived === 2) {
+          release();
+        }
+        await gate;
+      };
+      authCheckerMock.verifyJWT.mockReturnValue(validPayload());
+      usersService.getUserById.mockImplementation(async () => {
+        const snapshot = { ...resetUser, password: currentHash };
+        await waitForBothReaders();
+        return snapshot;
+      });
+      usersService.resetPasswordWithToken.mockImplementation(
+        async (_id: string, oldHash: string, newPassword: string) => {
+          if (currentHash !== oldHash) {
+            return false;
+          }
+          currentHash = `hash:${newPassword}`;
+          passwordWrites += 1;
+          return true;
+        }
+      );
+      // Mirrors the pre-fix unconditional update path so a regression back to
+      // it produces two successes and two writes.
+      usersService.updatePassword.mockImplementation(
+        async (_id: string, newPassword: string) => {
+          currentHash = `hash:${newPassword}`;
+          passwordWrites += 1;
+          return { id: 'user-1' };
+        }
+      );
 
-      await service.forgotReturn(dto);
-      expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).toHaveBeenCalledTimes(1);
+      const results = await Promise.all([
+        service.forgotReturn({ ...dto, password: 'newpassA', repeatPassword: 'newpassA' }),
+        service.forgotReturn({ ...dto, password: 'newpassB', repeatPassword: 'newpassB' }),
+      ]);
+
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(results.filter((result) => !result)).toHaveLength(1);
+      expect(passwordWrites).toBe(1);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -2166,10 +2714,13 @@ describe('AuthService (backend)', () => {
         expiresAt: dayjs().add(30, 'day').toDate(),
       });
 
-      const result = await service.activate('code', 'visitor-1');
+      const result = await service.activate('code', 'new-password', 'visitor-1');
 
       expect(usersService.getUserById).toHaveBeenCalledWith('user-1');
-      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.activateUserWithPassword).toHaveBeenCalledWith(
+        'user-1',
+        'new-password'
+      );
       expect(usersService.getSessionById).toHaveBeenCalledWith('session-1');
       expect(usersService.createSession).not.toHaveBeenCalled();
       expect(result).toBe('jwt:user-1');
@@ -2192,8 +2743,48 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
-      expect(await service.activate('code', 'visitor-1')).toBe('jwt:user-1');
-      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(await service.activate('code', 'new-password', 'visitor-1')).toBe('jwt:user-1');
+      expect(usersService.activateUserWithPassword).toHaveBeenCalledWith(
+        'user-1',
+        'new-password'
+      );
+    });
+
+    it('replaces the password stored before activation so the old one cannot sign in', async () => {
+      // KAN-864: the pending account may have been created by someone who does
+      // not own the mailbox, with a password of their choosing. Activation is
+      // the mailbox owner's first proof of control, so it must overwrite —
+      // never preserve — that pre-activation password.
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+      });
+      usersService.getUserById.mockResolvedValue({
+        id: 'user-1',
+        activated: false,
+        password: 'hash-of-attacker-password',
+      });
+
+      await service.activate('code', 'victim-chosen-password', 'visitor-1');
+
+      expect(usersService.activateUserWithPassword).toHaveBeenCalledWith(
+        'user-1',
+        'victim-chosen-password'
+      );
+    });
+
+    it('refuses to activate without a password', async () => {
+      authCheckerMock.verifyJWT.mockReturnValue({
+        id: 'user-1',
+        activated: false,
+        email: 'x@example.com',
+        purpose: 'activation',
+      });
+
+      expect(await service.activate('code', '', 'visitor-1')).toBe(false);
+      expect(usersService.getUserById).not.toHaveBeenCalled();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
     });
 
     it('rejects a real session token used as an activation code', async () => {
@@ -2210,9 +2801,9 @@ describe('AuthService (backend)', () => {
         RealAuthService.verifyJWT(token)
       );
 
-      expect(await service.activate(code, 'visitor-1')).toBeNull();
+      expect(await service.activate(code, 'new-password', 'visitor-1')).toBeNull();
       expect(usersService.getUserById).not.toHaveBeenCalled();
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
@@ -2224,9 +2815,9 @@ describe('AuthService (backend)', () => {
         purpose: 'password_reset',
       });
 
-      expect(await service.activate('code', 'visitor-1')).toBeNull();
+      expect(await service.activate('code', 'new-password', 'visitor-1')).toBeNull();
       expect(usersService.getUserById).not.toHaveBeenCalled();
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
     });
 
     it('rejects a real forgot-signed reset token without another user lookup or session', async () => {
@@ -2262,10 +2853,10 @@ describe('AuthService (backend)', () => {
         RealAuthService.verifyJWT(token)
       );
 
-      expect(await service.activate(resetToken!, 'visitor-1')).toBeNull();
+      expect(await service.activate(resetToken!, 'new-password', 'visitor-1')).toBeNull();
       expect(usersService.getUserByEmail).not.toHaveBeenCalled();
       expect(usersService.getUserById).not.toHaveBeenCalled();
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
       expect(notificationService.sendEmail).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
@@ -2279,7 +2870,7 @@ describe('AuthService (backend)', () => {
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       usersService.createSession.mockResolvedValue({ id: 'session-new' });
 
-      await service.activate('code', 'visitor-1');
+      await service.activate('code', 'new-password', 'visitor-1');
 
       expect(usersService.getSessionById).not.toHaveBeenCalled();
       expect(usersService.createSession).toHaveBeenCalledWith(
@@ -2307,7 +2898,7 @@ describe('AuthService (backend)', () => {
       });
       usersService.createSession.mockResolvedValue({ id: 'session-new' });
 
-      await service.activate('code', 'visitor-1');
+      await service.activate('code', 'new-password', 'visitor-1');
 
       expect(usersService.getSessionById).toHaveBeenCalledWith('session-revoked');
       expect(usersService.createSession).toHaveBeenCalledWith(
@@ -2327,12 +2918,15 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
-      await expect(service.activate('code', 'visitor-1')).resolves.toBe(
+      await expect(service.activate('code', 'new-password', 'visitor-1')).resolves.toBe(
         'jwt:user-1'
       );
 
       expect(usersService.getUserById).toHaveBeenCalledWith('user-1');
-      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.activateUserWithPassword).toHaveBeenCalledWith(
+        'user-1',
+        'new-password'
+      );
       expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
       expect(organizationService.createInvitedUser).not.toHaveBeenCalled();
       expect(organizationService.addUserToOrg).not.toHaveBeenCalled();
@@ -2346,8 +2940,8 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue({ activated: true });
 
-      expect(await service.activate('code', 'visitor-1')).toBe(false);
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(await service.activate('code', 'new-password', 'visitor-1')).toBe(false);
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
     });
 
     it('returns the invalid-link result when the user was deleted after the link was sent', async () => {
@@ -2358,8 +2952,8 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue(null);
 
-      expect(await service.activate('code', 'visitor-1')).toBeNull();
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(await service.activate('code', 'new-password', 'visitor-1')).toBeNull();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
       expect(notificationService.sendEmail).not.toHaveBeenCalled();
     });
 
@@ -2368,10 +2962,10 @@ describe('AuthService (backend)', () => {
         throw new Error('jwt malformed');
       });
 
-      expect(await service.activate('garbage', 'visitor-1')).toBeNull();
+      expect(await service.activate('garbage', 'new-password', 'visitor-1')).toBeNull();
       expect(usersService.getUserByEmail).not.toHaveBeenCalled();
       expect(usersService.getUserById).not.toHaveBeenCalled();
-      expect(usersService.activateUser).not.toHaveBeenCalled();
+      expect(usersService.activateUserWithPassword).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
@@ -2384,7 +2978,7 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
-      await service.activate('code', 'visitor-1');
+      await service.activate('code', 'new-password', 'visitor-1');
 
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
         'x@example.com',
@@ -2408,7 +3002,7 @@ describe('AuthService (backend)', () => {
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       newsletterRegister.mockRejectedValueOnce(new Error('beehiiv down'));
 
-      await expect(service.activate('code', 'visitor-1')).resolves.toBe(
+      await expect(service.activate('code', 'new-password', 'visitor-1')).resolves.toBe(
         'jwt:user-1'
       );
       expect(notificationService.sendEmail).toHaveBeenCalledWith(
@@ -2427,7 +3021,7 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
 
-      await service.activate('code', 'visitor-1');
+      await service.activate('code', 'new-password', 'visitor-1');
 
       const subjects = notificationService.sendEmail.mock.calls.map(
         (c) => c[0]
@@ -2444,7 +3038,7 @@ describe('AuthService (backend)', () => {
         purpose: 'activation',
       });
 
-      await service.activate('code', 'visitor-1');
+      await service.activate('code', 'new-password', 'visitor-1');
 
       expect(notificationService.sendEmail).not.toHaveBeenCalled();
     });
@@ -2465,14 +3059,14 @@ describe('AuthService (backend)', () => {
       const firstUpdate = new Promise<boolean>((resolve) => {
         completeFirstUpdate = resolve;
       });
-      usersService.activateUser
+      usersService.activateUserWithPassword
         .mockImplementationOnce(() => firstUpdate)
         .mockResolvedValueOnce(false);
 
-      const first = service.activate('code', 'visitor-1');
-      const second = service.activate('code', 'visitor-1');
+      const first = service.activate('code', 'new-password', 'visitor-1');
+      const second = service.activate('code', 'new-password', 'visitor-1');
       await vi.waitFor(() => {
-        expect(usersService.activateUser).toHaveBeenCalledTimes(2);
+        expect(usersService.activateUserWithPassword).toHaveBeenCalledTimes(2);
       });
       completeFirstUpdate(true);
 
@@ -2504,10 +3098,13 @@ describe('AuthService (backend)', () => {
       usersService.getUserById.mockResolvedValue({ id: 'user-1', activated: false });
       notificationService.sendEmail.mockRejectedValue(new Error('smtp down'));
 
-      const result = await service.activate('code', 'visitor-1');
+      const result = await service.activate('code', 'new-password', 'visitor-1');
 
       expect(result).toBe('jwt:user-1');
-      expect(usersService.activateUser).toHaveBeenCalledWith('user-1');
+      expect(usersService.activateUserWithPassword).toHaveBeenCalledWith(
+        'user-1',
+        'new-password'
+      );
     });
   });
 
@@ -2605,6 +3202,9 @@ describe('AuthService (backend)', () => {
   // ── OAuth helpers ──
 
   describe('oauthLink / checkExists', () => {
+    const stateFor = (provider: string) =>
+      `postmill:${provider.toLowerCase()}:abcdefghijklmnop`;
+
     it('oauthLink delegates to the provider', () => {
       providerInstance.generateLink.mockReturnValue('https://gh.example.com/auth');
       expect(service.oauthLink('GITHUB', { state: 's' })).toBe(
@@ -2617,7 +3217,7 @@ describe('AuthService (backend)', () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue(null);
 
-      await expect(service.checkExists('GITHUB', 'code')).rejects.toThrow(
+      await expect(service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'))).rejects.toThrow(
         'Invalid user'
       );
     });
@@ -2625,9 +3225,9 @@ describe('AuthService (backend)', () => {
     it('checkExists returns a jwt for an existing account', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
 
-      const result = await service.checkExists('GITHUB', 'code');
+      const result = await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'));
       expect(result).toMatchObject({
         jwt: 'jwt:user-1',
         userId: 'user-1',
@@ -2635,10 +3235,83 @@ describe('AuthService (backend)', () => {
       });
     });
 
+    it('checkExists upgrades an existing account when the provider asserts a verified matching address', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'Gh@Example.com',
+        emailVerified: true,
+      });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        email: 'gh@example.com',
+        emailVerified: false,
+        activated: true,
+      });
+      usersService.verifyUserEmail.mockResolvedValue({
+        id: 'user-1',
+        email: 'gh@example.com',
+        emailVerified: true,
+      });
+
+      expect(await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'))).toMatchObject({
+        jwt: 'jwt:user-1',
+        userId: 'user-1',
+      });
+      expect(usersService.verifyUserEmail).toHaveBeenCalledWith('user-1');
+    });
+
+    it('checkExists never upgrades an existing account from a different or unverified address', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'attacker@example.com',
+        emailVerified: true,
+      });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        email: 'victim@example.com',
+        emailVerified: false,
+        activated: true,
+      });
+
+      await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'));
+
+      expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
+
+      providerInstance.getUser.mockResolvedValue({
+        id: 'gh-1',
+        email: 'victim@example.com',
+        emailVerified: false,
+      });
+
+      await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'));
+
+      expect(usersService.verifyUserEmail).not.toHaveBeenCalled();
+    });
+
+    it('checkExists rejects a deactivated existing account', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: false,
+      });
+
+      await expect(
+        service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'))
+      ).rejects.toMatchObject({
+        message: 'User is not activated',
+      });
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      expect(usersService.createSession).not.toHaveBeenCalled();
+    });
+
+
     it('checkExists joins the inviting org for an existing invited account', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
       organizationService.addUserToOrg.mockResolvedValue({
         organizationId: 'org-1',
       });
@@ -2647,7 +3320,8 @@ describe('AuthService (backend)', () => {
         'GITHUB',
         'code',
         undefined,
-        undefined,
+        stateFor('GITHUB'),
+        stateFor('GITHUB'),
         {
           id: 'invite-1',
           orgId: 'org-1',
@@ -2675,7 +3349,7 @@ describe('AuthService (backend)', () => {
     it('checkExists still signs in when the invite join throws', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
       organizationService.addUserToOrg.mockRejectedValue(
         new BadRequestException('Role not found in organization')
       );
@@ -2684,7 +3358,8 @@ describe('AuthService (backend)', () => {
         'GITHUB',
         'code',
         undefined,
-        undefined,
+        stateFor('GITHUB'),
+        stateFor('GITHUB'),
         {
           id: 'invite-1',
           orgId: 'org-1',
@@ -2709,14 +3384,14 @@ describe('AuthService (backend)', () => {
     it('checkExists returns why an invite could not be joined', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
       organizationService.addUserToOrg.mockResolvedValue(false);
       organizationService.getInviteJoinFailureReason.mockResolvedValue(
         'invitation_already_used'
       );
 
       expect(
-        await service.checkExists('GITHUB', 'code', undefined, undefined, {
+        await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'), {
           id: 'invite-1',
           orgId: 'org-1',
           role: 'USER',
@@ -2736,7 +3411,10 @@ describe('AuthService (backend)', () => {
     it('checkExists consumes a single-use credential before signing the session', async () => {
       providerInstance.getToken.mockResolvedValue('wallet-payload');
       providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: true,
+      });
 
       await service.checkExists('WALLET', 'code');
 
@@ -2749,7 +3427,10 @@ describe('AuthService (backend)', () => {
     it('checkExists rejects a replayed wallet payload with a recoverable 400 and no jwt', async () => {
       providerInstance.getToken.mockResolvedValue('wallet-payload');
       providerInstance.getUser.mockResolvedValue({ id: 'wallet_pk' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: true,
+      });
       providerInstance.consumeToken.mockRejectedValueOnce(
         new Error('Wallet login challenge was already used or expired')
       );
@@ -2764,7 +3445,7 @@ describe('AuthService (backend)', () => {
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
-    it('checkExists leaves the credential for the register hop when the account is new', async () => {
+    it('checkExists burns the credential before issuing a ticket when the account is new', async () => {
       providerInstance.getToken.mockResolvedValue('wallet-payload');
       providerInstance.getUser.mockResolvedValue({
         id: 'wallet_pk',
@@ -2772,13 +3453,176 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserByProvider.mockResolvedValue(null);
 
-      expect(await service.checkExists('WALLET', 'code')).toEqual({
-        token: 'wallet-payload',
-        userId: undefined,
-        addedOrg: false,
+      const result = (await service.checkExists('WALLET', 'code')) as {
+        token?: string;
+        userId?: string;
+      };
+
+      expect(result.userId).toBeUndefined();
+      expect(providerInstance.consumeToken).toHaveBeenCalledWith(
+        'wallet-payload'
+      );
+      expect(result.token).not.toBe('wallet-payload');
+    });
+
+    it('checkExists turns an undecodable wallet callback into a 400, not a 500 (KAN-1349)', async () => {
+      const redis = {
+        set: vi.fn().mockResolvedValue('OK'),
+        get: vi.fn().mockResolvedValue(null),
+        getdel: vi.fn().mockResolvedValue(null),
+      };
+      providerManager.getProvider.mockReturnValue(
+        walletProviderModules[0].create({ extras: { redis } } as any)
+      );
+
+      await expect(service.checkExists('WALLET', 'abc')).rejects.toMatchObject({
+        status: 400,
       });
-      // /auth/register consumes it when it creates the account.
-      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['non-base64 garbage', '%%%'],
+      ['base64 that is not JSON', Buffer.from('not json').toString('base64')],
+      ['JSON null', Buffer.from('null').toString('base64')],
+    ])(
+      'checkExists turns a malformed WALLET callback (%s) into a 400, not a 500 (KAN-1629)',
+      async (_label, code) => {
+        const redis = {
+          set: vi.fn().mockResolvedValue('OK'),
+          get: vi.fn().mockResolvedValue(null),
+          getdel: vi.fn().mockResolvedValue(null),
+        };
+        providerManager.getProvider.mockReturnValue(
+          walletProviderModules[0].create({ extras: { redis } } as any)
+        );
+
+        await expect(
+          service.checkExists('WALLET', code)
+        ).rejects.toMatchObject({
+          status: 400,
+          response: {
+            message:
+              'Sign-in could not be completed. Please restart the sign-in and try again.',
+          },
+        });
+        expect(redis.get).not.toHaveBeenCalled();
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      }
+    );
+
+    it('checkExists verifies a valid WALLET callback through the real adapter, burns the challenge, and returns a login ticket', async () => {
+      const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+      const publicKey = bs58.encode(keyPair.publicKey);
+      const challenge = 'wallet-challenge-valid';
+      const redisValues = new Map<string, string>([
+        [`wallet:${publicKey}:${challenge}`, challenge],
+      ]);
+      const redis = {
+        get: vi.fn(async (key: string) => redisValues.get(key) ?? null),
+        getdel: vi.fn(async (key: string) => {
+          const value = redisValues.get(key) ?? null;
+          redisValues.delete(key);
+          return value;
+        }),
+        set: vi.fn().mockResolvedValue('OK'),
+      };
+      providerManager.getProvider.mockReturnValue(
+        walletProviderModules[0].create({ extras: { redis } } as any)
+      );
+      const signature = nacl.sign.detached(
+        new TextEncoder().encode(challenge),
+        keyPair.secretKey
+      );
+      const providerToken = Buffer.from(
+        JSON.stringify({
+          publicKey,
+          challenge,
+          signature: Buffer.from(signature).toString('hex'),
+        })
+      ).toString('base64');
+      usersService.getUserByProvider.mockResolvedValue(null);
+      organizationService.createOrgAndUser.mockResolvedValue({
+        id: 'org-2',
+        users: [{ user: { id: 'user-2', email: `wallet_${publicKey}` } }],
+      });
+
+      const check = (await service.checkExists('WALLET', providerToken)) as {
+        token?: string;
+        userId?: string;
+      };
+
+      expect(check.userId).toBeUndefined();
+      expect(check.token).not.toBe(providerToken);
+      expect(redis.getdel).toHaveBeenCalledWith(
+        `wallet:${publicKey}:${challenge}`
+      );
+      expect(redisValues.has(`wallet:${publicKey}:${challenge}`)).toBe(false);
+
+      const result = await service.routeAuth(
+        Provider.WALLET,
+        makeRegisterBody({ providerToken: check.token }),
+        'ip',
+        'ua'
+      );
+
+      expect(result.jwt).toBe('jwt:user-2');
+      expect(organizationService.createOrgAndUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: Provider.WALLET,
+          providerId: `wallet_${publicKey}`,
+        }),
+        'ip',
+        'ua',
+        expect.anything()
+      );
+    });
+
+    it('checkExists signs in a valid WALLET callback through the real adapter', async () => {
+      const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+      const publicKey = bs58.encode(keyPair.publicKey);
+      const challenge = 'wallet-challenge-login';
+      const redisValues = new Map<string, string>([
+        [`wallet:${publicKey}:${challenge}`, challenge],
+      ]);
+      const redis = {
+        get: vi.fn(async (key: string) => redisValues.get(key) ?? null),
+        getdel: vi.fn(async (key: string) => {
+          const value = redisValues.get(key) ?? null;
+          redisValues.delete(key);
+          return value;
+        }),
+        set: vi.fn().mockResolvedValue('OK'),
+      };
+      providerManager.getProvider.mockReturnValue(
+        walletProviderModules[0].create({ extras: { redis } } as any)
+      );
+      const signature = nacl.sign.detached(
+        new TextEncoder().encode(challenge),
+        keyPair.secretKey
+      );
+      const providerToken = Buffer.from(
+        JSON.stringify({
+          publicKey,
+          challenge,
+          signature: Buffer.from(signature).toString('hex'),
+        })
+      ).toString('base64');
+      usersService.getUserByProvider.mockResolvedValue({
+        id: 'user-1',
+        activated: true,
+      });
+
+      const result = await service.checkExists('WALLET', providerToken);
+
+      expect(usersService.getUserByProvider).toHaveBeenCalledWith(
+        `wallet_${publicKey}`,
+        Provider.WALLET
+      );
+      expect(result).toMatchObject({ jwt: 'jwt:user-1', userId: 'user-1' });
+      expect(redisValues.has(`wallet:${publicKey}:${challenge}`)).toBe(false);
     });
 
     it('checkExists returns a recoverable 400 when the provider yields no token (consumed or expired wallet challenge)', async () => {
@@ -2788,10 +3632,11 @@ describe('AuthService (backend)', () => {
         BadRequestException
       );
       expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(providerInstance.consumeToken).not.toHaveBeenCalled();
       expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
     });
 
-    it('checkExists returns the provider token when no account exists yet', async () => {
+    it('checkExists returns a signed provider login ticket when no account exists yet', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({
         id: 'gh-1',
@@ -2799,19 +3644,92 @@ describe('AuthService (backend)', () => {
       });
       usersService.getUserByProvider.mockResolvedValue(null);
 
-      expect(await service.checkExists('GITHUB', 'code')).toEqual({
-        token: 'token-1',
-        userId: undefined,
-        addedOrg: false,
+      const result = (await service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'), stateFor('GITHUB'))) as {
+        token?: string;
+        userId?: string;
+      };
+
+      expect(result.userId).toBeUndefined();
+      expect(result.token).not.toBe('token-1');
+      const payload = jwt.verify(
+        result.token!,
+        process.env.JWT_SECRET!
+      ) as jwt.JwtPayload;
+      expect(payload).toMatchObject({
+        purpose: 'provider-login',
+        provider: 'GITHUB',
+        providerId: 'gh-1',
+        email: 'gh@example.com',
       });
+    });
+
+    it('checkExists rejects a callback with no browser-bound state cookie before exchanging the code', async () => {
+      await expect(
+        service.checkExists('GITHUB', 'code', undefined, stateFor('GITHUB'))
+      ).rejects.toMatchObject({
+        response: {
+          message:
+            'Sign-in could not be completed. Please restart the sign-in and try again.',
+        },
+        status: 400,
+      });
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+    });
+
+    it('checkExists rejects a state that belongs to a different browser', async () => {
+      const state = stateFor('GITHUB');
+
+      await expect(
+        service.checkExists(
+          'GITHUB',
+          'code',
+          undefined,
+          state,
+          stateFor('GENERIC')
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+    });
+
+    it('checkExists turns a missing, forged or reused adapter state into the same recoverable 400', async () => {
+      providerInstance.getToken.mockRejectedValue(
+        new OAuthLoginStateError('GitHub login state is missing — restart the login')
+      );
+
+      await expect(
+        service.checkExists(
+          'GITHUB',
+          'code',
+          undefined,
+          stateFor('GITHUB'),
+          stateFor('GITHUB')
+        )
+      ).rejects.toMatchObject({
+        response: {
+          message:
+            'Sign-in could not be completed. Please restart the sign-in and try again.',
+        },
+        status: 400,
+      });
+      await expect(
+        service.checkExists(
+          'GITHUB',
+          'code',
+          undefined,
+          stateFor('GITHUB'),
+          stateFor('GITHUB')
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
     });
 
     it('checkExists passes the callback state through to getToken (X binds its PKCE verifier to it)', async () => {
       providerInstance.getToken.mockResolvedValue('token-1');
       providerInstance.getUser.mockResolvedValue({ id: 'x-1' });
-      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
 
-      await service.checkExists('X', 'code', undefined, 'login.nonce-123');
+      await service.checkExists('X', 'code', undefined, 'login.nonce-123', 'login.nonce-123');
 
       expect(providerInstance.getToken).toHaveBeenCalledWith(
         'code',
@@ -2828,11 +3746,11 @@ describe('AuthService (backend)', () => {
         })
       );
 
-      await expect(service.checkExists('GOOGLE', 'expired-code')).rejects.toMatchObject({
+      await expect(service.checkExists('GOOGLE', 'expired-code', undefined, stateFor('GOOGLE'), stateFor('GOOGLE'))).rejects.toMatchObject({
         response: { message: 'Sign-in could not be completed. Please restart the sign-in and try again.' },
         status: 400,
       });
-      await expect(service.checkExists('GOOGLE', 'expired-code')).rejects.toBeInstanceOf(
+      await expect(service.checkExists('GOOGLE', 'expired-code', undefined, stateFor('GOOGLE'), stateFor('GOOGLE'))).rejects.toBeInstanceOf(
         BadRequestException
       );
       expect(providerInstance.getUser).not.toHaveBeenCalled();
@@ -2844,7 +3762,7 @@ describe('AuthService (backend)', () => {
       );
 
       await expect(
-        service.checkExists('GITHUB', 'code', undefined, 'postmill:github:forged')
+        service.checkExists('GITHUB', 'code', undefined, 'postmill:github:forged', 'postmill:github:forged')
       ).rejects.toMatchObject({
         response: {
           message:
@@ -2853,7 +3771,7 @@ describe('AuthService (backend)', () => {
         status: 400,
       });
       await expect(
-        service.checkExists('GITHUB', 'code', undefined, 'postmill:github:forged')
+        service.checkExists('GITHUB', 'code', undefined, 'postmill:github:forged', 'postmill:github:forged')
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(providerInstance.getUser).not.toHaveBeenCalled();
     });
@@ -2862,8 +3780,137 @@ describe('AuthService (backend)', () => {
       const failure = new Error('Google token endpoint unavailable');
       providerInstance.getToken.mockRejectedValue(failure);
 
-      await expect(service.checkExists('GOOGLE', 'code')).rejects.toBe(failure);
+      await expect(service.checkExists('GOOGLE', 'code', undefined, stateFor('GOOGLE'), stateFor('GOOGLE'))).rejects.toBe(failure);
       expect(providerInstance.getUser).not.toHaveBeenCalled();
+    });
+
+    it('checkExists refuses an empty provider token before any account lookup (KAN-1332)', async () => {
+      // Farcaster's /exists path used to reach getUser('') → getUserByProvider('').
+      providerInstance.getToken.mockResolvedValue('');
+
+      await expect(service.checkExists('FARCASTER', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+
+      expect(providerInstance.getUser).not.toHaveBeenCalled();
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it('checkExists turns an undecodable Farcaster callback into a 400, not a 500 (KAN-1522)', async () => {
+      const originalKey = process.env.NEYNAR_SECRET_KEY;
+      process.env.NEYNAR_SECRET_KEY = 'neynar-test-key';
+      try {
+        providerManager.getProvider.mockReturnValue(
+          wrapcastAuthModule.create({ extras: {} } as never)
+        );
+
+        await expect(
+          service.checkExists('FARCASTER', 'bnVsbA==')
+        ).rejects.toMatchObject({ status: 400 });
+        await expect(
+          service.checkExists('FARCASTER', '%%%')
+        ).rejects.toMatchObject({ status: 400 });
+
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      } finally {
+        if (originalKey === undefined) delete process.env.NEYNAR_SECRET_KEY;
+        else process.env.NEYNAR_SECRET_KEY = originalKey;
+      }
+    });
+
+    it.each([
+      '00000000-0000-4000-8000-000000000000',
+      'not-a-uuid',
+    ])(
+      'checkExists turns an unknown Farcaster signer %j into a 400, not a 500 (KAN-1602)',
+      async (signerUuid) => {
+        const originalKey = process.env.NEYNAR_SECRET_KEY;
+        process.env.NEYNAR_SECRET_KEY = 'neynar-test-key';
+        try {
+          providerManager.getProvider.mockReturnValue(
+            wrapcastAuthModule.create({ extras: {} } as never)
+          );
+          lookupSigner.mockRejectedValueOnce(
+            Object.assign(new Error('Signer not found'), {
+              response: { status: 404 },
+            })
+          );
+
+          await expect(
+            service.checkExists(
+              'FARCASTER',
+              Buffer.from(
+                JSON.stringify({ fid: 1, signer_uuid: signerUuid })
+              ).toString('base64')
+            )
+          ).rejects.toMatchObject({ status: 400 });
+
+          expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+          expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+        } finally {
+          if (originalKey === undefined) delete process.env.NEYNAR_SECRET_KEY;
+          else process.env.NEYNAR_SECRET_KEY = originalKey;
+        }
+      }
+    );
+
+    it('checkExists refuses an empty provider identity before any account lookup', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: '', email: '' });
+
+      await expect(service.checkExists('FARCASTER', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+      expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+    });
+
+    it.each(['undefined', 'null', ' undefined '])(
+      'checkExists rejects the stringified missing provider identity %j before any lookup (KAN-1511)',
+      async (id) => {
+        providerInstance.getToken.mockResolvedValue('token-1');
+        providerInstance.getUser.mockResolvedValue({
+          id,
+          email: `fb_${id}@facebook.login.postmill.local`,
+        });
+        usersService.getUserByProvider.mockResolvedValue({ id: 'user-1' });
+
+        await expect(service.checkExists('FACEBOOK', 'code', undefined, stateFor('FACEBOOK'), stateFor('FACEBOOK'))).rejects.toBeInstanceOf(
+          BadRequestException
+        );
+
+        expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+        expect(authCheckerMock.signJWT).not.toHaveBeenCalled();
+      }
+    );
+
+    it('checkExists rejects a non-string provider identity instead of throwing a TypeError', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({
+        id: 123,
+        email: 'fb_123@facebook.login.postmill.local',
+      });
+
+      await expect(service.checkExists('FACEBOOK', 'code', undefined, stateFor('FACEBOOK'), stateFor('FACEBOOK'))).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
+    });
+
+    it('checkExists refuses an unconfigured provider before any lookup', async () => {
+      providerManager.isConfigured.mockResolvedValue(false);
+
+      await expect(service.checkExists('FARCASTER', 'code')).rejects.toBeInstanceOf(
+        BadRequestException
+      );
+
+      expect(providerManager.getProvider).not.toHaveBeenCalled();
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+      expect(usersService.getUserByProvider).not.toHaveBeenCalled();
     });
 
     it('checkExists flags emailRequired when the provider user has no email', async () => {
@@ -2871,12 +3918,15 @@ describe('AuthService (backend)', () => {
       providerInstance.getUser.mockResolvedValue({ id: 'apple-1' });
       usersService.getUserByProvider.mockResolvedValue(null);
 
-      expect(await service.checkExists('APPLE', 'code')).toEqual({
-        token: 'token-1',
-        userId: undefined,
-        emailRequired: true,
-        addedOrg: false,
-      });
+      const result = (await service.checkExists('APPLE', 'code', undefined, stateFor('APPLE'), stateFor('APPLE'))) as {
+        token?: string;
+        userId?: string;
+        emailRequired?: boolean;
+      };
+
+      expect(result).toMatchObject({ userId: undefined, emailRequired: true });
+      expect(result.token).not.toBe('token-1');
+      expect(result.token?.split('.')).toHaveLength(3);
     });
   });
 });

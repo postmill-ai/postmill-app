@@ -149,6 +149,7 @@ model User {
   lastReadNotifications DateTime             @default(now())
   inviteId              String?
   activated             Boolean              @default(true)
+  emailVerified         Boolean              @default(false)
   lastOnline            DateTime             @default(now())
   ip                    String?
   agent                 String?
@@ -231,6 +232,7 @@ model File {
   name               String
   originalName       String?
   path               String
+  storageIdentityKeys String[]           @default([])
   organizationId     String
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -241,12 +243,21 @@ model File {
   alt                String?
   thumbnailTimestamp Int?
   folderId           String?
+  // Client-generated save-attempt identity for idempotent save-media retries
+  // and lost-response reconciliation. Null for uploads and older rows; unique
+  // per organization when present (PostgreSQL allows multiple NULLs).
+  saveAttemptKey     String?
+  // StorageProviderConfig holding the stored bytes; null = platform base storage.
+  // This is the File's own provenance, independent of where `folderId` points —
+  // folder ancestry may detach or be re-parented, the bytes do not move with it.
+  storageProviderId  String?
   tags               String?    // JSON: string[]
   description        String?
   metadata           Json?
   lastUsedAt         DateTime?
   usageCount         Int                 @default(0)
   folder             FileFolder? @relation(fields: [folderId], references: [id])
+  storageProvider    StorageProviderConfig? @relation(fields: [storageProviderId], references: [id])
   organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   userProfiles       UserProfile[]
   oauthApps          OAuthApp[]
@@ -259,8 +270,13 @@ model File {
   @@index([organizationId])
   @@index([type])
   @@index([folderId])
+  @@index([path])
+  @@index([thumbnail])
+  @@index([storageIdentityKeys], type: Gin)
   @@index([organizationId, lastUsedAt])
   @@index([organizationId, usageCount])
+  @@index([storageProviderId])
+  @@unique([organizationId, saveAttemptKey])
 }
 
 model FileUsageEvent {
@@ -304,6 +320,10 @@ model Subscription {
   organizationId    String           @unique
   subscriptionTier  SubscriptionTier
   identifier        String?
+  // Vendor subscription ref (Stripe sub_…, PayPal I-…, Apple originalTransactionId,
+  // Google purchaseToken). Null on rows created before this was stored; the next
+  // event backfills it. Used to ignore delayed events for a replaced subscription.
+  providerSubscriptionRef String?
   cancelAt          DateTime?
   trialEndsAt       DateTime?
   currentPeriodEnd  DateTime?
@@ -593,6 +613,7 @@ model Post {
   parentPostId               String?
   releaseId                  String?
   releaseURL                 String?
+  additionalReleases         Json?
   settings                   String?
   image                      String?
   creationMethod             CreationMethod            @default(UNKNOWN)
@@ -819,11 +840,11 @@ model NotificationDigestQueue {
   category            String
   createdAt           DateTime  @default(now())
   // Non-null while a digest batch owns this row. A retry reuses the same
-  // deliveryId (and therefore the same email event id) instead of enqueueing
-  // the consumed batch again.
+  // deliveryId (and therefore the same provider idempotency key) instead of
+  // sending the consumed batch again.
   deliveryId          String?
-  // Set once the email/send event for this delivery was accepted. Retries that
-  // only need to finish cleanup must not enqueue another event.
+  // Set once the provider accepted this delivery's digest email. Retries that
+  // only need to finish cleanup must not send it again.
   deliveryEnqueuedAt  DateTime?
   user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -1013,6 +1034,7 @@ model StorageProviderConfig {
   updatedAt        DateTime            @updatedAt
   organization     Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   folders          FileFolder[]
+  files            File[]
   mediaProviderConfigs MediaProviderConfig[]
 
   @@unique([organizationId, accountFingerprint])
@@ -1881,6 +1903,12 @@ model AIMediaJob {
   provider       String
   operation      String
   status         String       @default("pending")
+  // Designer timeline ownership. Jobs started from a timeline carry the open
+  // design id — and, for target-based transforms, the clip they must resume
+  // into — so a remount only re-attaches jobs that belong to that document.
+  // Nullable: dashboard/API/legacy jobs have no design.
+  designId       String?
+  designTarget   String?
   artifactUrl    String?
   provenance     String?
   costUsd        Float        @default(0)
@@ -1900,6 +1928,13 @@ model AIMediaJob {
   // no backfill is required; existing rows default to "v1".
   version     String       @default("v1")
   inputJson   String?
+  // §6.2 crash-recovery: durable extra-artifact fan-out plan for a completed PRIMARY job.
+  // Written atomically with the terminal `completed` transition (before any sibling lands) so a
+  // mid-fan-out process death can be resumed by the sweep; cleared once the batch has been
+  // finalized. `extraBatchPending` is the sweep's filter — true only while a plan is outstanding,
+  // so the sweep never scans the much larger set of completed jobs.
+  extraArtifactsJson String?
+  extraBatchPending  Boolean      @default(false)
   idempotencyKey String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
@@ -1910,9 +1945,11 @@ model AIMediaJob {
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, createdAt])
   @@index([organizationId, status, createdAt])
+  @@index([organizationId, designId, createdAt])
   // §6.2: the polling sweep selects pending/processing jobs across ALL orgs ordered by
   // createdAt (no org filter), which the org-prefixed index above can't serve.
   @@index([status, createdAt])
+  @@index([extraBatchPending, updatedAt])
   @@index([status, creditDueAt])
   @@index([userId, createdAt])
   @@index([provider, createdAt])
@@ -2114,6 +2151,14 @@ model Campaign {
   shareToken     String?  @unique     // CSPRNG token for the public read-only client report link
   shareEnabled   Boolean  @default(false)
   utmEnabled     Boolean  @default(false) // auto-append utm_campaign/source to links in this campaign's posts
+  // SHA-256 of the source campaign id + the client's X-Idempotency-Key. Present
+  // only on campaigns created by POST /campaigns/:id/copy; makes a retried copy
+  // (e.g. the response was lost after commit) replay instead of duplicating.
+  copyIdempotencyKey String?
+  // Set only after the copied campaign's tags, drafts and audit row commit. A
+  // same-key retry replays the campaign only once it is complete; until then it
+  // is reported as in progress so a partial copy is never presented as finished.
+  copyCompletedAt    DateTime?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   deletedAt      DateTime?
@@ -2125,6 +2170,7 @@ model Campaign {
   items          CampaignItem[]
   notes          CampaignNote[]
 
+  @@unique([organizationId, copyIdempotencyKey])
   @@index([organizationId])
   @@index([deletedAt])
   @@index([createdById])

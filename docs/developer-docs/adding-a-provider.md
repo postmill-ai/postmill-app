@@ -1,6 +1,6 @@
 # Adding a social channel provider
 
-> Verified against v1.7.0
+> Verified against v2.0.0
 
 Social channel providers are now package-per-provider like every other domain. This guide walks through adding a new social provider to Postmill. The system currently supports 45 social providers. Recent reference implementations include **Tumblr**, **Pixelfed**, and **PeerTube**.
 
@@ -187,6 +187,8 @@ override handleErrors(body: string, status: number) {
 
 The publish pipeline automatically handles `RefreshTokenError` by refreshing the token and retrying. `RefreshTokenError` is non-retryable itself, so Inngest does not retry the dead token; the pipeline attempts the refresh, re-runs the post only when it gets a new token, and otherwise marks the channel for reconnect. Other non-retryable provider errors such as `BadBodyError` stop retries and fail the post.
 
+A successful HTTP status is not proof that the platform accepted the post. If the response body reports a rejection (for example Kick/Twitch chat `is_sent: false` or a drop reason), throw `BadBodyError` with the provider's reason. Never fabricate a fallback platform id. The pipeline rejects `error`/`failed` responses, marks the post `ERROR`, and only accepted sends may set the post `PUBLISHED` or emit the published notification.
+
 ### Outbound HTTP
 
 All outbound HTTP calls must use `this.fetch()` from `SocialAbstract` or `safeFetch` from `@postmill-ai/provider-kernel`. Never use bare `fetch()` — these provide SSRF protection and per-channel VPN egress support.
@@ -345,7 +347,7 @@ async fetchComments(
   cursor: string | undefined,
   integration: Integration,
   clientInformation?: ClientInformation
-): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }> {
   return { comments: [], nextCursor: undefined };
 }
 
@@ -357,6 +359,8 @@ async likeComment(/* ... */): Promise<{ liked: boolean; likeCount?: number }> { 
 The capability flags are a contract, not just documentation: `fetchComments`, `replyToComment` and `likeComment` must exist exactly when `read`, `reply` and `like` are `true` respectively — the comments API exposes `canLike` and returns `400` for a reply or like the channel cannot perform, while comment sync skips providers with `read: false`.
 
 Return an empty `comments` list only after a successful provider response. Fetch, authentication, parsing and malformed-response failures must **throw**: the comment sync reconciles stored `SocialComment` rows against the returned list, so returning `[]` on failure would be treated as "the platform has no comments" (contract comment on `ISocialMediaComments.fetchComments` in `libraries/providers/kernel/src/domains/social-provider.ts`).
+
+If the platform's response is not a complete view of the thread — for example it embeds only the first few replies, caps traversal depth, leaves "more" placeholders, or pages each parent — expand it, or set `complete: false`. The sync service only soft-deletes stored comments that are absent from an authoritative run; `complete: false` skips that reconciliation so an omitted reply is not mistaken for a platform deletion.
 
 ## Step 8: Frontend composer component
 
