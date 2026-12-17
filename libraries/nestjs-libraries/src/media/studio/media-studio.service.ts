@@ -335,9 +335,14 @@ export class MediaStudioService {
           return { jobId: job.id };
         }
 
+        // Persist the provider reference immediately after acceptance, BEFORE the
+        // charge/cost writes and preserveCharge flag: a later cost-write failure is
+        // non-fatal, and the accepted job must remain pollable under the returned local
+        // id. If this attach write fails, no spend was recorded yet, so failJob's
+        // reverseSpend path is a safe no-op.
+        await this._lifecycle.attachProviderJob(job.id, submit.jobId, orgId);
         await chargeAcceptedRun();
         preserveCharge = true;
-        await this._lifecycle.attachProviderJob(job.id, submit.jobId, orgId);
         return { jobId: job.id };
       } catch (err) {
         const original = err as Error;

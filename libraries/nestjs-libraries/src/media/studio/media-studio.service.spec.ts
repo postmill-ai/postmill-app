@@ -421,7 +421,7 @@ describe('MediaStudioService', () => {
     });
 
     it('charges an accepted non-Replicate video run with the per-operation estimate', async () => {
-      const { service, adapter, budget } = makeService();
+      const { service, adapter, budget, lifecycle } = makeService();
       adapter.generateVideo.mockResolvedValue({ jobId: 'upstream-1' });
       budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-video' });
 
@@ -442,6 +442,34 @@ describe('MediaStudioService', () => {
           costUsd: 0.5,
           reservationId: 'res-video',
         }),
+      );
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'upstream-1', 'org-1');
+      expect(lifecycle.attachProviderJob.mock.invocationCallOrder[0]).toBeLessThan(
+        budget.recordSpend.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('leaves a failed attach uncharged and fails the job for reversal (KAN-2359)', async () => {
+      const { service, adapter, lifecycle, aiSettings, budget } = makeService();
+      adapter.generateVideo.mockResolvedValue({ jobId: 'upstream-1' });
+      lifecycle.attachProviderJob.mockRejectedValueOnce(new Error('media job update failed'));
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-attach' });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'kling', {
+          operation: 'video',
+          model: 'kling-v2',
+          input: { prompt: 'a cat' },
+        }),
+      ).rejects.toThrow('media job update failed');
+
+      expect(budget.recordSpend).not.toHaveBeenCalled();
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-attach');
+      expect(lifecycle.failJob).toHaveBeenCalledWith(
+        { id: 'job-1' },
+        'media job update failed',
+        expect.objectContaining({ notify: false, reverseSpend: true }),
       );
     });
 
