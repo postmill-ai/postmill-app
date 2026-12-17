@@ -41,7 +41,10 @@ const MAX_BULK_CREATE_PNG_BYTES = 128 * 1024 * 1024;
 const MAX_BULK_CREATE_OUTPUT_BYTES = 1024 * 1024 * 1024;
 const PAYLOAD_TTL_SECONDS = 24 * 60 * 60;
 const LEASE_TTL_SECONDS = 30;
+const LEASE_RENEW_INTERVAL_MS = Math.floor((LEASE_TTL_SECONDS * 1000) / 3);
 const SWEEP_LEASE_WAIT_MS = (LEASE_TTL_SECONDS + 5) * 1000;
+const LEASE_RENEW_SCRIPT =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end";
 const payloadKey = (jobId: string) => `design-bulk:payload:${jobId}`;
 const claimKey = (jobId: string) => `design-bulk:claim:${jobId}`;
 const progressKey = (jobId: string) => `design-bulk:progress:${jobId}`;
@@ -546,6 +549,64 @@ export class DesignBulkCreateService extends DesignBulkService {
     }
   }
 
+  private async _renewLease(lease: { key: string; token: string }): Promise<boolean> {
+    try {
+      const maybeEval = (
+        ioRedis as unknown as { eval?: (...args: unknown[]) => Promise<unknown> }
+      ).eval;
+      if (typeof maybeEval === 'function') {
+        const renewed = await maybeEval.call(
+          ioRedis,
+          LEASE_RENEW_SCRIPT,
+          1,
+          lease.key,
+          lease.token,
+          String(LEASE_TTL_SECONDS),
+        );
+        return Number(renewed) === 1;
+      }
+      const renewed = await ioRedis.set(
+        lease.key,
+        lease.token,
+        'EX',
+        LEASE_TTL_SECONDS,
+        'XX',
+      );
+      return renewed === 'OK';
+    } catch {
+      return false;
+    }
+  }
+
+  private async _ownsLease(lease: { key: string; token: string }): Promise<boolean> {
+    try {
+      return (await ioRedis.get(lease.key)) === lease.token;
+    } catch {
+      return false;
+    }
+  }
+
+  private async _discardWrittenFile(orgId: string, fileId: string): Promise<void> {
+    try {
+      await this._fileService.deleteFile(orgId, fileId);
+    } catch (error) {
+      this._logger.warn(
+        `Bulk Create rollback could not delete file ${fileId}: ${(error as Error)?.message}`
+      );
+    }
+  }
+
+  private async _discardWrittenDesign(
+    orgId: string,
+    design: { id: string; previewFileId?: string | null },
+  ): Promise<void> {
+    await this._deleteBulkCreateArtifacts(orgId, {
+      designIds: [design.id],
+      previewFileIds: design.previewFileId ? [design.previewFileId] : [],
+      fileIds: [],
+    });
+  }
+
   private async _touchProcessing(orgId: string, jobId: string): Promise<boolean> {
     const transitioned = await this._aiSettings.claimMediaJobStatus(
       orgId,
@@ -560,20 +621,43 @@ export class DesignBulkCreateService extends DesignBulkService {
    * Serialize one artifact mutation with the sweep's rollback. The lease is
    * acquired before re-checking `processing`, so once the sweep claims
    * processing -> failed no runner write can land after the rollback snapshot.
+   * While the write is in flight the owner renews the lease; if ownership is
+   * still lost (for example a stalled renewal), the just-written artifact is
+   * rolled back before cancelling so it cannot outlive the sweep's snapshot.
    */
   private async _withJobLease<T>(
     orgId: string,
     jobId: string,
     write: () => Promise<T>,
+    abandon?: (result: T) => Promise<void>,
   ): Promise<T> {
     const lease = await this._acquireLease(jobId);
     if (!lease) throw new BulkCreateCancelledError();
+    let renewTimer: ReturnType<typeof setInterval> | undefined;
     try {
       if (!(await this._touchProcessing(orgId, jobId))) {
         throw new BulkCreateCancelledError();
       }
-      return await write();
+      let renewing = false;
+      renewTimer = setInterval(() => {
+        if (renewing) return;
+        renewing = true;
+        void this._renewLease(lease).finally(() => {
+          renewing = false;
+        });
+      }, LEASE_RENEW_INTERVAL_MS);
+      renewTimer.unref?.();
+      const result = await write();
+      if (!(await this._ownsLease(lease))) {
+        this._logger.warn(
+          `Bulk Create ${jobId}: lost the artifact lease before a write completed; discarding the write`,
+        );
+        await abandon?.(result);
+        throw new BulkCreateCancelledError('Bulk Create lost its artifact lease');
+      }
+      return result;
     } finally {
+      if (renewTimer) clearInterval(renewTimer);
       await this._releaseLease(lease);
     }
   }
@@ -619,7 +703,15 @@ export class DesignBulkCreateService extends DesignBulkService {
         const file = await this._aiMediaService.saveUrlToFile(orgId, url, 'bulk-create', {
           source: DESIGN_BULK_CREATE_OPERATION,
           jobId,
-          writeGuard: (write) => this._withJobLease(orgId, jobId, write),
+          writeGuard: (write) => this._withJobLease(
+            orgId,
+            jobId,
+            write,
+            async (created) => {
+              const id = (created as { id?: string } | null)?.id;
+              if (id) await this._discardWrittenFile(orgId, id);
+            },
+          ),
         });
         cache.set(url, { ...file });
         const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
@@ -668,7 +760,7 @@ export class DesignBulkCreateService extends DesignBulkService {
               bytes,
               metadata.format === 'jpeg' ? 'image/jpeg' : `image/${metadata.format || 'png'}`,
             );
-            created = await this._saveOrDiscard(adapter, path, () =>
+            const saved = await this._saveOrDiscard(adapter, path, () =>
               this._fileService.saveGeneratedMedia(orgId, {
                 name: source.split('/').pop() || 'bulk-create-image',
                 path,
@@ -677,7 +769,9 @@ export class DesignBulkCreateService extends DesignBulkService {
                 metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId },
               })
             );
-          });
+            created = saved;
+            return saved;
+          }, (file) => this._discardWrittenFile(orgId, file.id));
           persisted = {
             id: created!.id,
             path: created!.path,
@@ -986,6 +1080,7 @@ export class DesignBulkCreateService extends DesignBulkService {
               doc,
               batchId: payload!.batchId,
             }),
+            (created) => this._discardWrittenDesign(orgId, created),
           );
           designIds.push(design.id);
           if (design.previewFileId) previewFileIds.push(design.previewFileId);
@@ -1009,6 +1104,7 @@ export class DesignBulkCreateService extends DesignBulkService {
                   folderId: payload!.folderId,
                   jobId,
                 }),
+                (created) => this._discardWrittenFile(orgId, created.id),
               );
               generatedFileIds.add(file.id);
               result.fileIds.push(file.id);
@@ -1040,6 +1136,7 @@ export class DesignBulkCreateService extends DesignBulkService {
               jobId,
               thumbnail: firstPreviewPath,
             }),
+            (created) => this._discardWrittenFile(orgId, created.id),
           );
           generatedFileIds.add(editableFile.id);
           result.editableFileId = editableFile.id;
@@ -1081,6 +1178,7 @@ export class DesignBulkCreateService extends DesignBulkService {
           folderId: payload!.folderId,
           jobId,
         }),
+        (created) => this._discardWrittenFile(orgId, created.id),
       );
       generatedFileIds.add(templateFile.id);
       zipEntries.push({
@@ -1106,6 +1204,7 @@ export class DesignBulkCreateService extends DesignBulkService {
           folderId: payload!.folderId,
           jobId,
         }),
+        (created) => this._discardWrittenFile(orgId, created.id),
       );
       generatedFileIds.add(sourceFile.id);
       zipEntries.push({
@@ -1146,7 +1245,7 @@ export class DesignBulkCreateService extends DesignBulkService {
           // KAN-1701: gate the hosted meter before the paid batch write.
           await this._storageService.assertWithinQuota(orgId, zipSize);
           artifactPath = await adapter.writeFileStream(zipPath, 'application/zip');
-          artifactFile = await this._saveOrDiscard(adapter, artifactPath, () =>
+          const saved = await this._saveOrDiscard(adapter, artifactPath, () =>
             this._fileService.saveGeneratedMedia(orgId, {
               name: `${payload!.nameBase}.zip`,
               path: artifactPath,
@@ -1157,7 +1256,9 @@ export class DesignBulkCreateService extends DesignBulkService {
               metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId, mime: 'application/zip' },
             })
           );
-        });
+          artifactFile = saved;
+          return saved;
+        }, (created) => this._discardWrittenFile(orgId, created.id));
       } finally {
         await rm(temporaryDirectory, { recursive: true, force: true });
       }
