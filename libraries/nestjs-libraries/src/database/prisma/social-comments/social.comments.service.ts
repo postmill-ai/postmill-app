@@ -2005,7 +2005,7 @@ Return valid JSON matching the requested schema.`,
       // published post id as the reply target (valid on platforms whose reply
       // endpoint accepts the post itself).
       const targetId = this._commentTargetId(post);
-      const result = await this._runWithChannelEgress(
+      const providerResult = await this._runWithChannelEgress(
         post.integration,
         () =>
           provider.createComment
@@ -2028,37 +2028,46 @@ Return valid JSON matching the requested schema.`,
                 JSON.parse(post.settings || '{}'),
               )
       );
+      // A root-comment provider may fan a compound release id out to multiple
+      // platform targets; keep every created comment instead of only the first.
+      const results = Array.isArray(providerResult)
+        ? providerResult
+        : [providerResult];
 
       // See replyToComment: a fabricated empty-id DTO means the provider call
       // failed; surface it rather than persisting a bogus comment.
-      if (!result?.platformCommentId) {
+      if (!results.length || results.some((result) => !result?.platformCommentId)) {
         throw new BadRequestException('Failed to post reply — please try again');
       }
+
+      const [result] = results;
 
       // See replyToComment: the outward write is done, so a same-key retry must
       // replay this receipt rather than publish a duplicate.
       await onOutboundWritten?.(result);
 
-      await this._socialCommentsRepository.upsertComment({
-        organizationId: orgId,
-        postId,
-        integrationId: post.integrationId,
-        platformCommentId: result.platformCommentId,
-        parentPlatformCommentId: undefined,
-        authorId: result.author.id,
-        authorName: result.author.name,
-        authorUsername: result.author.username,
-        authorPicture: result.author.picture,
-        content: result.content,
-        likeCount: result.likeCount,
-        replyCount: result.replyCount,
-        likedByMe: result.likedByMe,
-        isOwn: true,
-        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : undefined,
-        raw: result.raw ? JSON.stringify(result.raw) : undefined,
-      });
+      for (const created of results) {
+        await this._socialCommentsRepository.upsertComment({
+          organizationId: orgId,
+          postId,
+          integrationId: post.integrationId,
+          platformCommentId: created.platformCommentId,
+          parentPlatformCommentId: undefined,
+          authorId: created.author.id,
+          authorName: created.author.name,
+          authorUsername: created.author.username,
+          authorPicture: created.author.picture,
+          content: created.content,
+          likeCount: created.likeCount,
+          replyCount: created.replyCount,
+          likedByMe: created.likedByMe,
+          isOwn: true,
+          platformCreatedAt: created.createdAt ? new Date(created.createdAt) : undefined,
+          raw: created.raw ? JSON.stringify(created.raw) : undefined,
+        });
 
-      await this._dispatchCommentReply(orgId, postId, result);
+        await this._dispatchCommentReply(orgId, postId, created);
+      }
 
       return result;
     } catch (err: unknown) {

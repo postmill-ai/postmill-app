@@ -3861,6 +3861,83 @@ describe('SocialCommentsService — controller-moved logic', () => {
         {}
       );
     });
+
+    it('persists every root comment created for a compound multi-subreddit release id', async () => {
+      const second = {
+        ...posted,
+        platformCommentId: 'comment-2',
+      };
+      const provider = {
+        createComment: vi.fn().mockResolvedValue([posted, second]),
+        replyToComment: vi.fn(),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      repository.upsertComment = vi.fn().mockResolvedValue(undefined);
+      const webhooks = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+      (service as any)._webhooksService = webhooks;
+
+      const result = await service.replyToPost(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hello'
+      );
+
+      expect(result).toEqual(posted);
+      expect(repository.upsertComment).toHaveBeenCalledTimes(2);
+      expect(repository.upsertComment).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          platformCommentId: 'comment-1',
+          parentPlatformCommentId: undefined,
+          isOwn: true,
+        })
+      );
+      expect(repository.upsertComment).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          platformCommentId: 'comment-2',
+          parentPlatformCommentId: undefined,
+          isOwn: true,
+        })
+      );
+      expect(webhooks.dispatchEvent).toHaveBeenCalledTimes(2);
+    });
+
+    it('records the receipt before failing to persist a later created root comment', async () => {
+      const second = {
+        ...posted,
+        platformCommentId: 'comment-2',
+      };
+      const provider = {
+        createComment: vi.fn().mockResolvedValue([posted, second]),
+        replyToComment: vi.fn(),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      repository.upsertComment = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('db down'));
+      const onOutboundWritten = vi.fn().mockResolvedValue(undefined);
+
+      await expect(
+        service.replyToPost(
+          'org-1',
+          'user-1',
+          'post-1',
+          'hello',
+          false,
+          onOutboundWritten
+        )
+      ).rejects.toThrow('db down');
+
+      expect(onOutboundWritten).toHaveBeenCalledWith(posted);
+      expect(repository.upsertComment).toHaveBeenCalledTimes(2);
+    });
   });
 });
 

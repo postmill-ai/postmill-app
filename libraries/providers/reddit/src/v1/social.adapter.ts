@@ -1110,61 +1110,88 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     message: string,
     _integration: Integration
-  ) {
-    try {
-      // A root comment targets the link post (t3_), never a comment (t1_).
-      const thingId = postId.startsWith('t3_') ? postId : `t3_${postId}`;
-
-      const response = await (
-        await this.fetch('https://oauth.reddit.com/api/comment', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          body: new URLSearchParams({
-            text: message,
-            thing_id: thingId,
-            api_type: 'json',
-          }),
-        })
-      ).json() as any;
-
-      const commentData = response?.json?.data?.things?.[0]?.data;
-
-      return {
-        platformCommentId: commentData?.id || '',
-        author: {
-          id: commentData?.author || '',
-          name: commentData?.author || '',
-          username: commentData?.author,
-          profileUrl: commentData?.author
-            ? `https://www.reddit.com/user/${commentData.author}/`
-            : undefined,
-        },
-        content: message,
-        createdAt: commentData?.created_utc
-          ? new Date(commentData.created_utc * 1000).toISOString()
-          : new Date().toISOString(),
-        likeCount: 0,
-        replyCount: 0,
-        likedByMe: false,
-      };
-    } catch (err) {
-      this.logger.error(
-        `Reddit createComment error: ${(err as Error)?.message || 'unknown'}`
+  ): Promise<SocialCommentDTO[]> {
+    // A multi-subreddit publish stores its ids comma-joined (`aaa,bbb`). Post a
+    // separate root comment on every link post, never a single invalid
+    // `t3_aaa,bbb` target.
+    const postIds = splitReleaseIds(postId);
+    if (!postIds.length) {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'Reddit did not return the post id, so the comment has nowhere to go',
+        200
       );
-      return {
-        platformCommentId: '',
-        author: {
-          id: '',
-          name: '',
-          username: '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
     }
+
+    const valueArray: SocialCommentDTO[] = [];
+    for (const singlePostId of postIds) {
+      const createRootComment = async () => {
+        // A root comment targets the link post (t3_), never a comment (t1_).
+        const thingId = singlePostId.startsWith('t3_')
+          ? singlePostId
+          : `t3_${singlePostId}`;
+
+        const response = await (
+          await this.fetch('https://oauth.reddit.com/api/comment', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: new URLSearchParams({
+              text: message,
+              thing_id: thingId,
+              api_type: 'json',
+            }),
+          })
+        ).json() as any;
+
+        // Reddit reports comment failures inside a 200 body. Nothing has been
+        // written for this target yet, so a rate-limit rejection stays
+        // retriable while every other rejection fails with the platform's
+        // message.
+        const commentError = this.submitError(response);
+        if (commentError) {
+          throw commentError;
+        }
+
+        const commentData = response?.json?.data?.things?.[0]?.data;
+
+        return {
+          platformCommentId: commentData?.id || '',
+          author: {
+            id: commentData?.author || '',
+            name: commentData?.author || '',
+            username: commentData?.author,
+            profileUrl: commentData?.author
+              ? `https://www.reddit.com/user/${commentData.author}/`
+              : undefined,
+          },
+          content: message,
+          createdAt: commentData?.created_utc
+            ? new Date(commentData.created_utc * 1000).toISOString()
+            : new Date().toISOString(),
+          likeCount: 0,
+          replyCount: 0,
+          likedByMe: false,
+        };
+      };
+
+      // Only the first comment may surface a retriable throttle. Once one is
+      // live, a retry would comment on that subreddit again, so fence the rest.
+      valueArray.push(
+        valueArray.length
+          ? await this.fetchAfterWrite(
+              createRootComment,
+              'Reddit published the comment on an earlier subreddit, but a later one failed'
+            )
+          : await createRootComment()
+      );
+    }
+
+    return valueArray;
   }
 
   async replyToComment(

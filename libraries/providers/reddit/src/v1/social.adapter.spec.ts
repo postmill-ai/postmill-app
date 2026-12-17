@@ -1119,18 +1119,26 @@ describe('RedditProvider.comment — thread replies', () => {
   });
 });
 describe('RedditProvider.createComment', () => {
+  const successBody = (n: number) => ({
+    json: {
+      data: {
+        things: [
+          {
+            data: {
+              id: `c${n}`,
+              author: `user${n}`,
+              created_utc: 1000 + n,
+            },
+          },
+        ],
+      },
+    },
+  });
+
   it('comments on the link post (t3_) instead of a comment (t1_)', async () => {
     const provider = new RedditProvider();
     const fetchMock = vi.fn(async () => ({
-      json: async () => ({
-        json: {
-          data: {
-            things: [
-              { data: { id: 'c1', author: 'bob', created_utc: 1000 } },
-            ],
-          },
-        },
-      }),
+      json: async () => successBody(1),
     }));
     (provider as any).fetch = fetchMock;
 
@@ -1145,7 +1153,114 @@ describe('RedditProvider.createComment', () => {
     const body = fetchMock.mock.calls[0][1].body as URLSearchParams;
     expect(body.get('thing_id')).toBe('t3_abc123');
     expect(body.get('text')).toBe('hello');
-    expect(result.platformCommentId).toBe('c1');
-    expect(result.parentPlatformCommentId).toBeUndefined();
+    expect(result).toHaveLength(1);
+    expect(result[0].platformCommentId).toBe('c1');
+    expect(result[0].parentPlatformCommentId).toBeUndefined();
+  });
+
+  it('creates a separate root comment on every subreddit of a compound release id', async () => {
+    const thingIds: string[] = [];
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        const body = new URLSearchParams(init.body as any);
+        thingIds.push(body.get('thing_id') as string);
+        expect(body.get('text')).toBe('hello');
+        return jsonResponse(successBody(thingIds.length));
+      }
+      return jsonResponse({});
+    });
+
+    const result = await new RedditProvider().createComment(
+      'id',
+      'token',
+      'aaa,bbb',
+      'hello',
+      {} as any,
+    );
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+    expect(thingIds).not.toContain('t3_aaa,bbb');
+    expect(result.map((comment) => comment.platformCommentId)).toEqual([
+      'c1',
+      'c2',
+    ]);
+    expect(result.map((comment) => comment.author.name)).toEqual([
+      'user1',
+      'user2',
+    ]);
+    expect(result.map((comment) => comment.content)).toEqual([
+      'hello',
+      'hello',
+    ]);
+  });
+
+  it('keeps already-prefixed compound ids intact', async () => {
+    const thingIds: string[] = [];
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        thingIds.push(
+          new URLSearchParams(init.body as any).get('thing_id') as string
+        );
+        return jsonResponse(successBody(thingIds.length));
+      }
+      return jsonResponse({});
+    });
+
+    await new RedditProvider().createComment(
+      'id',
+      'token',
+      't3_aaa,t3_bbb',
+      'hello',
+      {} as any,
+    );
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+  });
+
+  it('rejects an empty post id instead of submitting an invalid target', async () => {
+    let commentCalls = 0;
+    setupPorts(async () => {
+      commentCalls += 1;
+      return jsonResponse(successBody(1));
+    });
+
+    const error = await new RedditProvider()
+      .createComment('id', 'token', '', 'hello', {} as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error.message).toContain('did not return the post id');
+    expect(commentCalls).toBe(0);
+  });
+
+  it('does not repeat the first root comment when a later subreddit is ratelimited', async () => {
+    const thingIds: string[] = [];
+    setupPorts(async (url, init) => {
+      if (url.includes('/api/comment')) {
+        thingIds.push(
+          new URLSearchParams(init.body as any).get('thing_id') as string
+        );
+        if (thingIds.length === 1) {
+          return jsonResponse(successBody(1));
+        }
+        return jsonResponse({
+          json: {
+            errors: [
+              ['RATELIMIT', 'you are doing that too much', 'ratelimit'],
+            ],
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const error = await new RedditProvider()
+      .createComment('id', 'token', 'aaa,bbb', 'hello', {} as any)
+      .catch((err) => err);
+
+    expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
+    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    expect(error.message).toContain('later one failed');
   });
 });
