@@ -259,7 +259,7 @@ describe('FilesController — storage cleanup on permanent delete', () => {
       data: { deletedAt: expect.any(Date) },
     });
     expect(model.file.update).toHaveBeenNthCalledWith(2, {
-      where: { id: 'file-3', organizationId: 'org-1' },
+      where: { id: 'file-3', organizationId: 'org-1', purgeClaimedAt: null },
       data: { deletedAt: null },
     });
   });

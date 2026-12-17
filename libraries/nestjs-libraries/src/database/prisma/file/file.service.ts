@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   FileRepository,
   mediaCategoryFromMime,
@@ -715,6 +715,7 @@ export class FileService {
           // falls outside this org's namespace must not unlink someone else's
           // bytes. A BYO adapter only reaches the org's own bucket.
           const sharedBase = configId === null || adapter.type === 'LOCAL';
+          const pathsToRemove: string[] = [];
           for (const storagePath of storagePaths) {
             if (referencedPaths.has(storagePath)) continue;
             if (
@@ -730,6 +731,20 @@ export class FileService {
               );
               continue;
             }
+            pathsToRemove.push(storagePath);
+          }
+
+          // Persist the claim before touching any object. A failure below leaves
+          // the row claimed and non-restorable (its bytes may be partially
+          // gone); the next sweep retries and finishes the purge.
+          const claimed = await this._fileRepository.claimExpiredTrashedFile(
+            file.organizationId,
+            file.id,
+            cutoff
+          );
+          if (!claimed) continue;
+
+          for (const storagePath of pathsToRemove) {
             try {
               await adapter.removeFile(storagePath);
             } catch (err) {
@@ -1693,7 +1708,25 @@ export class FileService {
     if (!file) {
       throw new HttpException('File not found', 404);
     }
-    return this._fileRepository.restoreFile(org, fileId);
+    if (file.purgeClaimedAt) {
+      throw new ConflictException(
+        'This file is being permanently deleted and can no longer be restored'
+      );
+    }
+    const restored = await this._fileRepository.restoreFile(org, fileId);
+    if (!restored) {
+      // The conditional write lost to a purge claim or hard delete that landed
+      // between the lookup above and the update. Distinguish the two for the
+      // caller instead of reporting success for a row that is going away.
+      const current = await this._fileRepository.getFileById(org, fileId);
+      if (current?.purgeClaimedAt) {
+        throw new ConflictException(
+          'This file is being permanently deleted and can no longer be restored'
+        );
+      }
+      throw new HttpException('File not found', 404);
+    }
+    return restored;
   }
 
   async getTrashed(org: string) {

@@ -856,10 +856,52 @@ export class FileRepository {
   }
 
   /**
+   * Durably claim an expired trashed row for purging before any storage object
+   * is removed. The update commits on its own (outside the purge's storage
+   * work), so a later object-delete failure or transaction rollback cannot
+   * clear the claim. Restore refuses claimed rows, preventing a live row from
+   * pointing at bytes the purge already deleted.
+   *
+   * Returns true when this sweep owns the claim — either just acquired it or
+   * found a claim persisted by an interrupted sweep (so it can retry) — and
+   * false when the row was restored or deleted before the claim landed.
+   */
+  async claimExpiredTrashedFile(
+    org: string,
+    id: string,
+    cutoff: Date
+  ): Promise<boolean> {
+    const r = await this._file.model.file.updateMany({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: new Date() },
+    });
+    if ((r?.count ?? 0) > 0) return true;
+
+    // Zero rows updated: either another sweep already claimed the row (retry it)
+    // or it is gone/restored (skip it).
+    const existing = await this._file.model.file.findFirst({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
+      },
+      select: { id: true },
+    });
+    return !!existing;
+  }
+
+  /**
    * Hard-delete an expired trashed row after its storage object is gone.
    * The predicate is re-asserted so a file restored between the candidate read
-   * and this write is not destroyed; returns the number of rows actually
-   * deleted (0 when it was restored or already purged).
+   * and this write is not destroyed; only a claimed row is deleted so a purge
+   * that lost the claim race cannot destroy a restored row. Returns the number
+   * of rows actually deleted (0 when it was restored or already purged).
    */
   async deleteExpiredTrashedFile(org: string, id: string, cutoff: Date) {
     const r = await this._file.model.file.deleteMany({
@@ -867,6 +909,7 @@ export class FileRepository {
         id,
         organizationId: org,
         deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
       },
     });
     return r.count;
@@ -1537,11 +1580,22 @@ export class FileRepository {
     return r.count;
   }
 
-  restoreFile(org: string, fileId: string) {
-    return this._file.model.file.update({
-      where: { id: fileId, organizationId: org },
-      data: { deletedAt: null },
-    });
+  /**
+   * Restore a trashed file only while no purge has claimed it. The condition is
+   * part of the write predicate so a concurrent purge claim wins atomically:
+   * when the claim commits first this update matches no row and returns null;
+   * when the restore commits first the purge's claim predicate fails.
+   */
+  async restoreFile(org: string, fileId: string) {
+    try {
+      return await this._file.model.file.update({
+        where: { id: fileId, organizationId: org, purgeClaimedAt: null },
+        data: { deletedAt: null },
+      });
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code === 'P2025') return null;
+      throw err;
+    }
   }
 
   getTrashedFiles(org: string) {
