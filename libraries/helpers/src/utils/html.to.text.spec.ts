@@ -53,6 +53,24 @@ describe('htmlToText', () => {
     ).toBe('@user');
   });
 
+  it('requires a closed class quote for mention and emoji classes', () => {
+    expect(
+      htmlToText('<a href="https://example.com/post" class="mention>@user</a>')
+    ).toBe('https://example.com/post');
+    expect(htmlToText('<img alt=":)" class="emoji>')).toBe('');
+    expect(htmlToText('<img alt=":)" class="emoji">')).toBe(':)');
+  });
+
+  it('handles unterminated quoted class attributes without quadratic blow-up', () => {
+    const anchor = `<a class="${'mention'.repeat(15_000)}>x</a>`;
+    const image = `<img class="${'emoji'.repeat(20_000)}>`;
+
+    const start = performance.now();
+    expect(htmlToText(anchor)).toBe('x');
+    expect(htmlToText(image)).toBe('');
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
   it('preserves anchor labels when asked, falling back to the href', () => {
     expect(
       htmlToText(
