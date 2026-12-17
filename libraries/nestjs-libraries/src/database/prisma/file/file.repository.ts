@@ -157,6 +157,11 @@ export function libraryVisibilityClauses(includeAiDesigner = false) {
   ];
 }
 
+type StorageBytesOptions = {
+  excludeFileId?: string;
+  byoEntitled?: boolean;
+};
+
 @Injectable()
 export class FileRepository {
   private readonly _logger = new Logger(FileRepository.name);
@@ -166,6 +171,18 @@ export class FileRepository {
     private _fileFolder: PrismaRepository<'fileFolder' | 'design'>,
     private _transaction: PrismaTransaction
   ) {}
+
+  /**
+   * Take the transaction-scoped per-org storage quota lock on a caller-owned
+   * transaction. Callers that stage bytes outside the transaction (organization
+   * import) use this to hold the same lock until their quota-consuming rows
+   * commit; the lock auto-releases when the transaction ends.
+   */
+  async lockOrgQuota(tx: Prisma.TransactionClient, org: string): Promise<void> {
+    // Two-key form keeps quota locks in their own namespace. hashtext gives
+    // each org a stable int4 key with no lock-table rows to manage.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('postmill:storage-quota'), hashtext(${org}))`;
+  }
 
   /**
    * Serialise a quota check-and-insert across every backend instance.
@@ -185,9 +202,7 @@ export class FileRepository {
   ): Promise<T> {
     return this._transaction.model.$transaction(
       async (tx) => {
-        // Two-key form keeps quota locks in their own namespace. hashtext gives
-        // each org a stable int4 key with no lock-table rows to manage.
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('postmill:storage-quota'), hashtext(${org}))`;
+        await this.lockOrgQuota(tx, org);
         return fn(tx);
       },
       // A queued upload waits for the lock holder; allow a large-file insert
@@ -1609,64 +1624,16 @@ export class FileRepository {
   }
 
   /**
-   * Folder ids whose bytes live on a BYO provider: every folder bound to an
-   * org-owned, non-LOCAL storage config, plus all of its descendants (nested
-   * folders inherit the provider through the ancestor walk in
-   * `resolveAdapterForFolderWithConfigId`).
+   * Hosted (Postmill-storage) bytes. Provenance comes from the `File` row's own
+   * `storageProviderId`, never its folder ancestry: force-deleting a BYO folder
+   * sets `folderId = null` while its bytes stay in the BYO bucket.
    *
-   * Folders bound to the LOCAL config or to a config that `findById(orgId, …)`
-   * cannot resolve (e.g. another org's) fall back to platform storage, so their
-   * bytes are hosted and must stay counted.
-   */
-  async #providerBackedFolderIds(
-    org: string,
-    tx?: Prisma.TransactionClient
-  ): Promise<string[]> {
-    const folderModel = tx ? tx.fileFolder : this._fileFolder.model.fileFolder;
-    const folders = await folderModel.findMany({
-      where: { organizationId: org },
-      select: {
-        id: true,
-        parentId: true,
-        storageProvider: { select: { type: true, organizationId: true } },
-      },
-    });
-    if (!folders.length) return [];
-
-    const childrenByParent = new Map<string, string[]>();
-    for (const folder of folders) {
-      if (!folder.parentId) continue;
-      const siblings = childrenByParent.get(folder.parentId) ?? [];
-      siblings.push(folder.id);
-      childrenByParent.set(folder.parentId, siblings);
-    }
-
-    const providerBacked = new Set<string>();
-    const queue = folders
-      .filter(
-        (folder) =>
-          folder.storageProvider?.organizationId === org &&
-          folder.storageProvider.type !== StorageProviderType.LOCAL
-      )
-      .map((folder) => folder.id);
-    for (const folderId of queue) providerBacked.add(folderId);
-
-    while (queue.length) {
-      const current = queue.pop()!;
-      for (const childId of childrenByParent.get(current) ?? []) {
-        if (providerBacked.has(childId)) continue;
-        providerBacked.add(childId);
-        queue.push(childId);
-      }
-    }
-
-    return [...providerBacked];
-  }
-
-  /**
-   * Hosted (Postmill-storage) bytes only: BYO-backed files live in the org's own
-   * bucket and must not be charged against — or block — the hosted plan cap.
-   * `assertWithinQuota` adds the incoming write to this figure.
+   * `byoEntitled` is the org's current live BYO-storage entitlement. When
+   * entitled, files owned by an org-owned non-LOCAL provider are excluded (they
+   * live in the org's own bucket); platform (`NULL`) and `LOCAL` bytes, plus
+   * rows with foreign provider configs, stay counted. When unentitled, every
+   * live row is counted so a downgraded org cannot keep excluding
+   * provider-backed bytes from hosted usage.
    *
    * `excludeFileId` removes one row from the total. A cross-provider migration
    * moves an existing `File` row between backends: its bytes are already part
@@ -1676,30 +1643,43 @@ export class FileRepository {
    */
   async getStorageBytes(
     org: string,
-    txOrOptions?: Prisma.TransactionClient | { excludeFileId?: string },
+    txOrOptions?: Prisma.TransactionClient | StorageBytesOptions,
+    options?: { byoEntitled?: boolean },
   ): Promise<number> {
     const isTx =
       !!txOrOptions &&
       typeof txOrOptions === 'object' &&
       'file' in (txOrOptions as Record<string, unknown>);
     const tx = isTx ? (txOrOptions as Prisma.TransactionClient) : undefined;
-    const excludeFileId =
-      !isTx && txOrOptions && 'excludeFileId' in txOrOptions
-        ? txOrOptions.excludeFileId
-        : undefined;
+    const opts: StorageBytesOptions = isTx
+      ? (options ?? {})
+      : (txOrOptions as StorageBytesOptions | undefined) ?? {};
+    const { excludeFileId } = opts;
+    const byoEntitled = opts.byoEntitled === true;
     const fileModel = tx ? tx.file : this._file.model.file;
-    const providerBackedFolderIds = await this.#providerBackedFolderIds(org, tx);
     const result = await fileModel.aggregate({
       _sum: { fileSize: true },
       where: {
         organizationId: org,
         deletedAt: null,
         ...(excludeFileId ? { id: { not: excludeFileId } } : {}),
-        ...(providerBackedFolderIds.length
+        ...(byoEntitled
           ? {
               OR: [
-                { folderId: null },
-                { folderId: { notIn: providerBackedFolderIds } },
+                { storageProviderId: null },
+                {
+                  storageProvider: {
+                    is: { organizationId: { not: org } },
+                  },
+                },
+                {
+                  storageProvider: {
+                    is: {
+                      organizationId: org,
+                      type: StorageProviderType.LOCAL,
+                    },
+                  },
+                },
               ],
             }
           : {}),

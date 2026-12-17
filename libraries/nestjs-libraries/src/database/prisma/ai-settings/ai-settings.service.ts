@@ -637,6 +637,7 @@ export class AiSettingsService {
     model?: string | null;
     version?: string | null;
     inputJson?: string | null;
+    idempotencyKey?: string;
     designId?: string | null;
     designTarget?: string | null;
   }) {
