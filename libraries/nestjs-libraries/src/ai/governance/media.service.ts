@@ -7,7 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import sharp from 'sharp';
 import type { AIMediaJob } from '@prisma/client';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
@@ -67,6 +67,10 @@ import {
   serializeTimelineDesignTarget,
   type TimelineMediaContext,
 } from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
+
+// Bounded retry for transient spend-ledger failures. If every attempt fails,
+// the admission lease is kept as a backstop instead of being released (KAN-2396).
+const SPEND_RECORD_ATTEMPTS = 3;
 
 // Read-only, credential-free view of which media providers are active per operation.
 // Surfaced to non-admin users (4F) so they can see what media capabilities the org
@@ -1233,7 +1237,7 @@ export class AiMediaService {
     orgId?: string,
     reservationId?: string,
     chargeId?: string,
-  ): Promise<number> {
+  ): Promise<{ costUsd: number; spendRecorded: boolean }> {
     const usd = OPERATION_COST_USD[operation] ?? 0;
     const ledger = await this._getCostLedger();
     if (ledger) {
@@ -1259,28 +1263,51 @@ export class AiMediaService {
     }
 
     // Mirror media generation spend into the AI budget ledger so org caps
-    // cover image/video/audio/etc. Failures are non-fatal — the job already ran.
+    // cover image/video/audio/etc. Retry transient failures, but report
+    // whether the row landed so callers can keep the reservation lease as a
+    // backstop when it did not (KAN-2396).
+    let spendRecorded = true;
     if (this._budget) {
-      try {
-        await this._budget.recordSpend({
-          // A tracked async job gets a deterministic charge id so the lifecycle
-          // can reverse exactly this charge (and only if the row exists).
-          ...(chargeId ? { id: chargeId } : {}),
-          scope: 'media',
-          organizationId: orgId,
-          provider,
-          model,
-          inputTokens: 0,
-          outputTokens: 0,
-          costUsd: usd,
-          reservationId,
-        });
-      } catch (err) {
-        this._logger.warn(`Media spend recording failed: ${(err as Error)?.message}`);
+      spendRecorded = false;
+      // Every retry of one spend write must reuse the same charge id: a
+      // post-commit failure (e.g. accumulator/alert update) retries the write,
+      // and the duplicate-key path reconciles it as the same charge instead of
+      // inserting a second row. A tracked async job gets its deterministic
+      // `media-charge-<jobId>` (so the lifecycle can reverse exactly this
+      // charge), while classic synchronous runs have no job row yet and get a
+      // stable per-run id (KAN-2396).
+      const stableChargeId = chargeId ?? `media-charge-${randomUUID()}`;
+      for (let attempt = 1; attempt <= SPEND_RECORD_ATTEMPTS; attempt++) {
+        try {
+          await this._budget.recordSpend({
+            id: stableChargeId,
+            scope: 'media',
+            organizationId: orgId,
+            provider,
+            model,
+            inputTokens: 0,
+            outputTokens: 0,
+            costUsd: usd,
+            reservationId,
+          });
+          spendRecorded = true;
+          break;
+        } catch (err) {
+          // The explicit charge id already exists (e.g. an earlier attempt
+          // committed before returning an error): the spend is recorded. A
+          // missing id could never produce a duplicate-key reconciliation.
+          if (stableChargeId && (err as { code?: string })?.code === 'P2002') {
+            spendRecorded = true;
+            break;
+          }
+          this._logger.warn(
+            `Media spend recording failed (attempt ${attempt}/${SPEND_RECORD_ATTEMPTS}): ${(err as Error)?.message}`,
+          );
+        }
       }
     }
 
-    return usd;
+    return { costUsd: usd, spendRecorded };
   }
 
   // Record the job's cost for display/accounting after the provider has already
@@ -1323,9 +1350,9 @@ export class AiMediaService {
     // (or is about to discard) the result — announce it instead of leaving only
     // a passive media-queue row.
     signal?: AbortSignal;
-  }): Promise<{ artifactUrl?: string; provenance?: string; costUsd: number; jobId?: string }> {
+  }): Promise<{ artifactUrl?: string; provenance?: string; costUsd: number; jobId?: string; spendRecorded: boolean }> {
     const model = params.model || params.provider;
-    const costUsd = await this._chargeCost(
+    const { costUsd, spendRecorded } = await this._chargeCost(
       params.operation,
       params.provider,
       model,
@@ -1353,7 +1380,9 @@ export class AiMediaService {
           status: params.status ?? 'done',
           artifactUrl: params.artifactUrl || undefined,
           provenance,
-          costUsd,
+          // Mirror the charge on the job only if the spend row landed
+          // (KAN-1549); a failed spend write stays uncharged on the job.
+          costUsd: spendRecorded ? costUsd : undefined,
           creditType: OPERATION_CREDIT_TYPE[params.operation],
           error: params.error,
           ...(params.designId ? { designId: params.designId } : {}),
@@ -1377,7 +1406,7 @@ export class AiMediaService {
       }
     }
 
-    return { artifactUrl: params.artifactUrl, provenance, costUsd, jobId };
+    return { artifactUrl: params.artifactUrl, provenance, costUsd, jobId, spendRecorded };
   }
 
   /**
@@ -1431,11 +1460,13 @@ export class AiMediaService {
   // the next provider is a second paid call for work already done. Log and continue.
   private async _persistJobNonFatal(
     params: Parameters<AiMediaService['_persistJob']>[0],
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
-      await this._persistJob(params);
+      const persisted = await this._persistJob(params);
+      return persisted.spendRecorded;
     } catch (err) {
       this._logger.warn(`Media job history write failed (non-fatal): ${(err as Error)?.message}`);
+      return false;
     }
   }
 
@@ -1506,6 +1537,8 @@ export class AiMediaService {
         options?.orgId,
         candidate.adapter.identifier,
       );
+      let providerAccepted = false;
+      let spendRecorded = true;
       try {
         // MediaGenerateOptions carries no AbortSignal, so a cancel cannot
         // interrupt an in-flight adapter HTTP call here. Callers check the
@@ -1523,9 +1556,10 @@ export class AiMediaService {
           aspect: options?.aspect,
           sourceUrl,
         });
+        providerAccepted = true;
         const first = result.image || result.images?.[0];
         if (!first) throw new Error('adapter returned no image');
-        await this._persistJob({
+        const persisted = await this._persistJob({
           operation: 'image',
           provider: candidate.adapter.identifier,
           model: result.metadata?.model,
@@ -1535,6 +1569,7 @@ export class AiMediaService {
           reservationId,
           signal: options?.signal,
         });
+        spendRecorded = persisted.spendRecorded;
         return {
           multi: !!result.multi && (result.images?.length || 0) > 1,
           image: first,
@@ -1546,7 +1581,10 @@ export class AiMediaService {
           `Media provider ${candidate.adapter.identifier} image generation failed: ${(err as Error).message} — trying next`,
         );
       } finally {
-        await this._budget?.releaseReservation(reservationId);
+        // Keep the admission lease when an accepted run could not record spend.
+        if (!providerAccepted || spendRecorded) {
+          await this._budget?.releaseReservation(reservationId);
+        }
       }
     }
 
@@ -1628,6 +1666,8 @@ export class AiMediaService {
         options?.orgId,
         candidate.adapter.identifier,
       );
+      let providerAccepted = false;
+      let spendRecorded = true;
       try {
         // Provider-wide support is not enough: the selected model/operation may
         // have no aspect parameter (e.g. image-to-video on Kling/fal/Wan/Qwen).
@@ -1704,12 +1744,13 @@ export class AiMediaService {
             await this._lifecycle.failJob(job, lastError.message, { notify: false });
             continue;
           }
+          providerAccepted = true;
 
           const chargeAcceptedJob = async () => {
             // The provider has accepted the submission — only now charge. Charging before
             // the call debited every failed fallback candidate, and all-failed runs left the
             // org paying for a job that produced nothing.
-            const costUsd = await this._chargeCost(
+            const { costUsd, spendRecorded: recorded } = await this._chargeCost(
               operation,
               candidate.adapter.identifier,
               candidate.adapter.identifier,
@@ -1717,13 +1758,16 @@ export class AiMediaService {
               reservationId,
               `media-charge-${job.id}`,
             );
-            await this._recordMediaJobCost(
-              options.orgId!,
-              job.id,
-              costUsd,
-              operation,
-              candidate.adapter.identifier,
-            );
+            spendRecorded = recorded;
+            if (recorded) {
+              await this._recordMediaJobCost(
+                options.orgId!,
+                job.id,
+                costUsd,
+                operation,
+                candidate.adapter.identifier,
+              );
+            }
           };
 
           if (submission.artifactUrl) {
@@ -1751,13 +1795,15 @@ export class AiMediaService {
             voice: options?.voice,
             ...generationOptions,
           });
-          await this._persistJob({
+          providerAccepted = true;
+          const persisted = await this._persistJob({
             operation,
             provider: candidate.adapter.identifier,
             orgId: options?.orgId,
             userId: options?.userId,
             reservationId,
           });
+          spendRecorded = persisted.spendRecorded;
           return {
             artifact: submission.artifactUrl || submission.jobId,
             orientationApplied,
@@ -1769,7 +1815,10 @@ export class AiMediaService {
           );
         }
       } finally {
-        await this._budget?.releaseReservation(reservationId);
+        // Keep the admission lease when an accepted run could not record spend.
+        if (!providerAccepted || spendRecorded) {
+          await this._budget?.releaseReservation(reservationId);
+        }
       }
     }
 
@@ -1843,6 +1892,8 @@ export class AiMediaService {
         options?.orgId,
         candidate.adapter.identifier,
       );
+      let providerAccepted = false;
+      let spendRecorded = true;
       try {
         const result = await candidate.adapter.textToSpeech(text, {
           credentials: candidate.credentials,
@@ -1851,13 +1902,15 @@ export class AiMediaService {
           voice: options?.voice,
           instructions: options?.instructions,
         });
-        await this._persistJob({
+        providerAccepted = true;
+        const persisted = await this._persistJob({
           operation: 'tts',
           provider: candidate.adapter.identifier,
           orgId: options?.orgId,
           userId: options?.userId,
           reservationId,
         });
+        spendRecorded = persisted.spendRecorded;
         if (Buffer.isBuffer(result)) return result;
         if (typeof result === 'string') return Buffer.from(result, 'base64');
       } catch (err) {
@@ -1867,7 +1920,9 @@ export class AiMediaService {
           `Media provider ${candidate.adapter.identifier} TTS failed: ${lastError.message} — trying next`,
         );
       } finally {
-        await this._budget?.releaseReservation(reservationId);
+        if (!providerAccepted || spendRecorded) {
+          await this._budget?.releaseReservation(reservationId);
+        }
       }
     }
 
@@ -1897,12 +1952,15 @@ export class AiMediaService {
         options?.orgId,
         candidate.adapter.identifier,
       );
+      let providerAccepted = false;
+      let spendRecorded = true;
       try {
         const text = await candidate.adapter.speechToText(audio, {
           credentials: candidate.credentials,
           model: candidate.model,
           input: candidate.settings as MediaGenerateOptions['input'],
         });
+        providerAccepted = true;
         // §11.1: persist the transcript as a document under documents/ only when the
         // caller explicitly asks for it (best-effort) BEFORE writing the job row, so
         // the completed row references its stored transcript. The media queue's Copy /
@@ -1933,7 +1991,7 @@ export class AiMediaService {
         // text, log the failed row write and return it — the transcript is still
         // in Files; only the queue card is missing.
         try {
-          await this._persistJob({
+          const persisted = await this._persistJob({
             operation: 'stt',
             provider: candidate.adapter.identifier,
             orgId: options?.orgId,
@@ -1941,7 +1999,9 @@ export class AiMediaService {
             artifactUrl: transcriptPath,
             reservationId,
           });
+          spendRecorded = persisted.spendRecorded;
         } catch (err) {
+          spendRecorded = false;
           this._logger.warn(
             `Media job history write failed for ${candidate.adapter.identifier} STT (non-fatal): ${(err as Error).message}`,
           );
@@ -1954,7 +2014,9 @@ export class AiMediaService {
           `Media provider ${candidate.adapter.identifier} STT failed: ${lastError.message} — trying next`,
         );
       } finally {
-        await this._budget?.releaseReservation(reservationId);
+        if (!providerAccepted || spendRecorded) {
+          await this._budget?.releaseReservation(reservationId);
+        }
       }
     }
 
@@ -1983,13 +2045,16 @@ export class AiMediaService {
         options?.orgId,
         candidate.adapter.identifier,
       );
+      let providerAccepted = false;
+      let spendRecorded = true;
       try {
         const result = await candidate.adapter.speechToTextWords(audio, {
           credentials: candidate.credentials,
           model: candidate.model,
           input: candidate.settings as MediaGenerateOptions['input'],
         });
-        await this._persistJobNonFatal({
+        providerAccepted = true;
+        spendRecorded = await this._persistJobNonFatal({
           operation: 'stt',
           provider: candidate.adapter.identifier,
           orgId: options?.orgId,
@@ -2002,7 +2067,9 @@ export class AiMediaService {
           `Media provider ${candidate.adapter.identifier} word-level STT failed: ${(err as Error).message} — trying next`,
         );
       } finally {
-        await this._budget?.releaseReservation(reservationId);
+        if (!providerAccepted || spendRecorded) {
+          await this._budget?.releaseReservation(reservationId);
+        }
       }
     }
 
@@ -2158,6 +2225,8 @@ export class AiMediaService {
           options?.orgId,
           candidate.adapter.identifier,
         );
+        let providerAccepted = false;
+        let spendRecorded = true;
         try {
           const result = await candidate.adapter.upscaleImage(resolvedUrl, {
             credentials: candidate.credentials,
@@ -2166,6 +2235,7 @@ export class AiMediaService {
             scale: options?.scale,
           });
           if (!result) continue;
+          providerAccepted = true;
           const persisted = await this._persistJob({
             operation: 'upscale',
             provider: candidate.adapter.identifier,
@@ -2174,13 +2244,16 @@ export class AiMediaService {
             artifactUrl: result,
             reservationId,
           });
+          spendRecorded = persisted.spendRecorded;
           return persisted.artifactUrl || result;
         } catch (err) {
           this._logger.warn(
             `Media provider ${candidate.adapter.identifier} upscale failed: ${(err as Error).message} — trying next`,
           );
         } finally {
-          await this._budget?.releaseReservation(reservationId);
+          if (!providerAccepted || spendRecorded) {
+            await this._budget?.releaseReservation(reservationId);
+          }
         }
       }
 
@@ -2216,6 +2289,8 @@ export class AiMediaService {
           options?.orgId,
           candidate.adapter.identifier,
         );
+        let providerAccepted = false;
+        let spendRecorded = true;
         try {
           const result = await candidate.adapter.removeBackground(resolvedUrl, {
             credentials: candidate.credentials,
@@ -2223,6 +2298,7 @@ export class AiMediaService {
             input: candidate.settings as MediaGenerateOptions['input'],
           });
           if (!result) continue;
+          providerAccepted = true;
           const persisted = await this._persistJob({
             operation: 'bg-remove',
             provider: candidate.adapter.identifier,
@@ -2231,6 +2307,7 @@ export class AiMediaService {
             artifactUrl: result,
             reservationId,
           });
+          spendRecorded = persisted.spendRecorded;
           return persisted.artifactUrl || result;
         } catch (err) {
           lastError = err;
@@ -2238,7 +2315,9 @@ export class AiMediaService {
             `Media provider ${candidate.adapter.identifier} bg-remove failed: ${(err as Error).message} — trying next`,
           );
         } finally {
-          await this._budget?.releaseReservation(reservationId);
+          if (!providerAccepted || spendRecorded) {
+            await this._budget?.releaseReservation(reservationId);
+          }
         }
       }
 
@@ -2291,6 +2370,8 @@ export class AiMediaService {
           options?.orgId,
           candidate.adapter.identifier,
         );
+        let providerAccepted = false;
+        let spendRecorded = true;
         try {
           const result = await candidate.adapter.inpaintImage(resolvedUrl, resolvedMaskUrl, prompt, {
             credentials: candidate.credentials,
@@ -2300,6 +2381,7 @@ export class AiMediaService {
               : candidate.settings as MediaGenerateOptions['input'],
           });
           if (!result) continue;
+          providerAccepted = true;
           const persisted = await this._persistJob({
             operation: 'inpaint',
             provider: candidate.adapter.identifier,
@@ -2308,6 +2390,7 @@ export class AiMediaService {
             artifactUrl: result,
             reservationId,
           });
+          spendRecorded = persisted.spendRecorded;
           return persisted.artifactUrl || result;
         } catch (err) {
           lastError = err;
@@ -2315,7 +2398,9 @@ export class AiMediaService {
             `Media provider ${candidate.adapter.identifier} inpaint failed: ${(err as Error).message} — trying next`,
           );
         } finally {
-          await this._budget?.releaseReservation(reservationId);
+          if (!providerAccepted || spendRecorded) {
+            await this._budget?.releaseReservation(reservationId);
+          }
         }
       }
 
@@ -2547,6 +2632,8 @@ export class AiMediaService {
           options?.orgId,
           candidate.adapter.identifier,
         );
+        let providerAccepted = false;
+        let spendRecorded = true;
         try {
           const result = await candidate.adapter.outpaintImage(resolvedUrl, mode, prompt, {
             credentials: candidate.credentials,
@@ -2554,6 +2641,7 @@ export class AiMediaService {
             input: candidate.settings as MediaGenerateOptions['input'],
           });
           if (!result) continue;
+          providerAccepted = true;
           const persisted = await this._persistJob({
             operation: 'outpaint',
             provider: candidate.adapter.identifier,
@@ -2561,6 +2649,7 @@ export class AiMediaService {
             artifactUrl: result,
             reservationId,
           });
+          spendRecorded = persisted.spendRecorded;
           return persisted.artifactUrl || result;
         } catch (err) {
           lastError = err;
@@ -2568,7 +2657,9 @@ export class AiMediaService {
             `Media provider ${candidate.adapter.identifier} outpaint failed: ${(err as Error).message} — trying next`,
           );
         } finally {
-          await this._budget?.releaseReservation(reservationId);
+          if (!providerAccepted || spendRecorded) {
+            await this._budget?.releaseReservation(reservationId);
+          }
         }
       }
 
@@ -2599,6 +2690,8 @@ export class AiMediaService {
         orgId,
         candidate.adapter.identifier,
       );
+      let providerAccepted = false;
+      let spendRecorded = true;
       try {
         // Create the ledger row BEFORE the provider call, so a failed write can never
         // strand a provider-side job with no local row to track it.
@@ -2636,13 +2729,14 @@ export class AiMediaService {
           }
           continue;
         }
+        providerAccepted = true;
 
         // The provider accepted the submission — only now charge. Everything below is
         // outside the fallback catch: a failed cost/job write must never submit (and
         // charge) a second provider for the same request.
         if (job && orgId && lifecycle) {
           const chargeAcceptedJob = async () => {
-            const costUsd = await this._chargeCost(
+            const { costUsd, spendRecorded: recorded } = await this._chargeCost(
               'video-upscale',
               candidate.adapter.identifier,
               candidate.adapter.identifier,
@@ -2650,13 +2744,16 @@ export class AiMediaService {
               reservationId,
               `media-charge-${job.id}`,
             );
-            await this._recordMediaJobCost(
-              orgId,
-              job.id,
-              costUsd,
-              'video-upscale',
-              candidate.adapter.identifier,
-            );
+            spendRecorded = recorded;
+            if (recorded) {
+              await this._recordMediaJobCost(
+                orgId,
+                job.id,
+                costUsd,
+                'video-upscale',
+                candidate.adapter.identifier,
+              );
+            }
           };
           if (submission.artifactUrl) {
             await chargeAcceptedJob();
@@ -2672,7 +2769,10 @@ export class AiMediaService {
         }
         return submission.artifactUrl || submission.jobId;
       } finally {
-        await this._budget?.releaseReservation(reservationId);
+        // Keep the admission lease when an accepted run could not record spend.
+        if (!providerAccepted || spendRecorded) {
+          await this._budget?.releaseReservation(reservationId);
+        }
       }
     }
 
@@ -2710,6 +2810,8 @@ export class AiMediaService {
         orgId,
         candidate.adapter.identifier,
       );
+      let providerAccepted = false;
+      let spendRecorded = true;
       try {
         // Create the ledger row BEFORE the provider call, so a failed write can never
         // strand a provider-side job with no local row to track it.
@@ -2746,13 +2848,14 @@ export class AiMediaService {
           }
           continue;
         }
+        providerAccepted = true;
 
         // The provider accepted the submission — only now charge. Everything below is
         // outside the fallback catch: a failed cost/job write must never submit (and
         // charge) a second provider for the same request.
         if (job && orgId && lifecycle) {
           const chargeAcceptedJob = async () => {
-            const costUsd = await this._chargeCost(
+            const { costUsd, spendRecorded: recorded } = await this._chargeCost(
               'video-bg',
               candidate.adapter.identifier,
               candidate.adapter.identifier,
@@ -2760,13 +2863,16 @@ export class AiMediaService {
               reservationId,
               `media-charge-${job.id}`,
             );
-            await this._recordMediaJobCost(
-              orgId,
-              job.id,
-              costUsd,
-              'video-bg',
-              candidate.adapter.identifier,
-            );
+            spendRecorded = recorded;
+            if (recorded) {
+              await this._recordMediaJobCost(
+                orgId,
+                job.id,
+                costUsd,
+                'video-bg',
+                candidate.adapter.identifier,
+              );
+            }
           };
           if (submission.artifactUrl) {
             await chargeAcceptedJob();
@@ -2782,7 +2888,10 @@ export class AiMediaService {
         }
         return submission.artifactUrl || submission.jobId;
       } finally {
-        await this._budget?.releaseReservation(reservationId);
+        // Keep the admission lease when an accepted run could not record spend.
+        if (!providerAccepted || spendRecorded) {
+          await this._budget?.releaseReservation(reservationId);
+        }
       }
     }
 
