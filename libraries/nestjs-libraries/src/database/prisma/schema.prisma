@@ -343,6 +343,14 @@ model Subscription {
   extraCompetitors  Int              @default(0)
   limitOverrides    Json?
   pendingTier       SubscriptionTier?
+  // Approved billing period to apply together with pendingTier (PayPal revisions
+  // can change tier and period together; null keeps the current period).
+  pendingPeriod     String?
+  // Requested revision still awaiting vendor approval (PayPal revise redirect).
+  // Kept separate from pendingTier so an abandoned approval is never committed
+  // at renewal; promoted only by the verified approval snapshot.
+  pendingApprovalTier   SubscriptionTier?
+  pendingApprovalPeriod String?
   staleStripeCheckedAt DateTime? // last stale-Stripe sample touch; see findStaleStripeCancellations
   expiryCheckedAt   DateTime?
   provider          String           @default("stripe") // payments/<id> that bills this subscription; 'manual' for lifetime/admin-granted rows

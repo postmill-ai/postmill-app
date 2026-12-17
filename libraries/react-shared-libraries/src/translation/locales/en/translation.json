@@ -8669,6 +8669,8 @@
   "untitled_design": "Untitled design",
   "update_password": "Update Password",
   "upgrade_charge_hint": "You'll be charged the prorated difference today.",
+  "upgrade_deferred_hint": "Your new plan starts at your next billing date.",
+  "billing_upgrade_at_renewal_short": "Upgrade at renewal",
   "upload_attachment": "Upload attachment",
   "upload_csv": "Upload CSV",
   "upload_custom_thumbnail": "Upload custom thumbnail",
