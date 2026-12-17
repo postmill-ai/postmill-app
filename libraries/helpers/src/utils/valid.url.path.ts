@@ -6,7 +6,9 @@ import {
 import {
   hasPostableMediaExtension,
   POSTABLE_MEDIA_EXTENSIONS,
+  UPLOAD_MIME_EXTENSIONS,
 } from '../upload-limits.client';
+import { hasExtension } from './has.extension';
 
 @ValidatorConstraint({ name: 'checkValidExtension', async: false })
 export class ValidUrlExtension implements ValidatorConstraintInterface {
@@ -20,6 +22,29 @@ export class ValidUrlExtension implements ValidatorConstraintInterface {
   defaultMessage(args: ValidationArguments) {
     // here you can provide default error message if validation failed
     return `File must have a valid extension: ${POSTABLE_MEDIA_EXTENSIONS.map(
+      (extension) => `.${extension}`,
+    ).join(', ')}`;
+  }
+}
+
+const URL_IMPORT_EXTENSIONS = [
+  ...POSTABLE_MEDIA_EXTENSIONS,
+  ...UPLOAD_MIME_EXTENSIONS['image/tiff'],
+] as const;
+
+@ValidatorConstraint({ name: 'checkValidUrlImportExtension', async: false })
+export class ValidUrlImportExtension implements ValidatorConstraintInterface {
+  validate(text: string, args: ValidationArguments) {
+    // Legacy URL imports also accept TIFF (converted to PNG by the import
+    // handlers), while post attachments remain limited to postable media.
+    return (
+      hasPostableMediaExtension(text) ||
+      hasExtension(text, ...UPLOAD_MIME_EXTENSIONS['image/tiff'])
+    );
+  }
+
+  defaultMessage(args: ValidationArguments) {
+    return `File must have a valid extension: ${URL_IMPORT_EXTENSIONS.map(
       (extension) => `.${extension}`,
     ).join(', ')}`;
   }

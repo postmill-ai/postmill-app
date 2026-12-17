@@ -1,6 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import type { ValidationArguments } from 'class-validator';
-import { ValidUrlExtension, ValidUrlPath } from './valid.url.path';
+import {
+  ValidUrlExtension,
+  ValidUrlImportExtension,
+  ValidUrlPath,
+} from './valid.url.path';
 import { POSTABLE_MEDIA_EXTENSIONS } from '../upload-limits.client';
 
 const validator = new ValidUrlPath();
@@ -105,5 +109,45 @@ describe('ValidUrlExtension', () => {
     for (const extension of POSTABLE_MEDIA_EXTENSIONS) {
       expect(message).toContain(`.${extension}`);
     }
+  });
+});
+
+const validateUrlImportExtension = (path: string) =>
+  new ValidUrlImportExtension().validate(path, {} as ValidationArguments);
+
+describe('ValidUrlImportExtension', () => {
+  it.each([
+    'https://example.com/image.png',
+    'https://example.com/IMAGE.JPG',
+    'https://example.com/image.jpeg',
+    'https://example.com/image.gif',
+    'https://example.com/image.webp?x=1',
+    'https://example.com/clip.mp4',
+    'https://example.com/scan.tif',
+    'https://example.com/SCAN.TIFF',
+  ])('accepts %s', (path) => {
+    expect(validateUrlImportExtension(path)).toBe(true);
+  });
+
+  it.each([
+    'https://example.com/malware.exe',
+    'https://example.com/image.svg',
+    'https://example.com/document.pdf',
+    'https://example.com/voice.mp3',
+    'https://example.com/clip.webm',
+    'https://example.com/clip.mov',
+    'https://example.com/no-extension',
+    'https://example.com/image.png.exe',
+    '',
+  ])('rejects %s', (path) => {
+    expect(validateUrlImportExtension(path)).toBe(false);
+  });
+
+  it('mentions the TIFF extensions in its error message', () => {
+    const message = new ValidUrlImportExtension().defaultMessage(
+      {} as ValidationArguments,
+    );
+    expect(message).toContain('.tif');
+    expect(message).toContain('.tiff');
   });
 });

@@ -8,10 +8,15 @@ import {
   hasPostableMediaExtension,
   uploadMaxBytesFor,
 } from '@postmill-ai/helpers/upload-limits.client';
-import { ValidUrlExtension } from '@postmill-ai/helpers/utils/valid.url.path';
+import {
+  ValidUrlExtension,
+  ValidUrlImportExtension,
+} from '@postmill-ai/helpers/utils/valid.url.path';
 
 const validatePostMediaPath = (path: string) =>
   new ValidUrlExtension().validate(path, {} as ValidationArguments);
+const validateUrlImportPath = (path: string) =>
+  new ValidUrlImportExtension().validate(path, {} as ValidationArguments);
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -162,5 +167,24 @@ describe('shared upload/post media allowlist', () => {
 
     expect(validatePostMediaPath('https://example.com/file.exe')).toBe(false);
     expect(validatePostMediaPath('https://example.com/file.pdf')).toBe(false);
+  });
+
+  it('accepts TIFF extensions for legacy URL imports but not post attachments', () => {
+    for (const extension of ['tif', 'tiff', 'TIF']) {
+      expect(
+        validateUrlImportPath(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(true);
+      expect(
+        validatePostMediaPath(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(false);
+    }
+    for (const extension of ['webm', 'mov', 'pdf', 'exe']) {
+      expect(
+        validateUrlImportPath(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(false);
+    }
   });
 });
