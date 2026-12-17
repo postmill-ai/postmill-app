@@ -80,6 +80,8 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     addSubscription: vi.fn().mockResolvedValue(undefined),
     setPendingTier: vi.fn().mockResolvedValue(undefined),
     clearPendingTier: vi.fn().mockResolvedValue(undefined),
+    setPendingApproval: vi.fn().mockResolvedValue(undefined),
+    clearPendingApproval: vi.fn().mockResolvedValue(undefined),
     endTrial: vi.fn().mockResolvedValue(undefined),
     modifySubscriptionByOrg: vi.fn().mockResolvedValue(undefined),
     updateAddonQuantities: vi.fn().mockResolvedValue(undefined),
@@ -1848,7 +1850,8 @@ describe('web checkout + plan changes', () => {
     expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
     capability.changePlan.mockResolvedValue({ kind: 'redirect', url: 'https://approve' });
     expect(await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)).toEqual({ url: 'https://approve' });
-    expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'PRO');
+    expect(subscriptionService.setPendingApproval).toHaveBeenCalledWith('org-1', 'PRO', 'MONTHLY');
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
     expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
   });
 
@@ -1997,8 +2000,48 @@ describe('web checkout + plan changes', () => {
         },
       });
     const paypalOrg = { paymentProvider: 'paypal', paymentId: 'I-ABC' };
+    const paypalPaid = {
+      type: 'payment.succeeded' as const,
+      customerRef: 'I-ABC',
+      amountCents: 2900,
+      currency: 'usd',
+      isAddon: false,
+      providerSubscriptionRef: 'I-ABC',
+      subscriptionStatus: 'active' as const,
+    };
+    const paypalRow = (overrides: Record<string, any> = {}) => ({
+      subscriptionTier: 'PRO',
+      period: 'MONTHLY',
+      pendingTier: null,
+      pendingPeriod: null,
+      pendingApprovalTier: null,
+      pendingApprovalPeriod: null,
+      provider: 'paypal',
+      providerSubscriptionRef: 'I-ABC',
+      cancelAt: null,
+      isLifetime: false,
+      ...overrides,
+    });
+    const buildStateful = (row: Record<string, any>) => {
+      const ctx = build(paypalCap(), paypalOrg);
+      let current = row;
+      ctx.subscriptionService.getSubscription.mockImplementation(async () => current);
+      ctx.subscriptionService.setPendingTier.mockImplementation(async (_org: string, tier: any, period: any) => {
+        current = { ...current, pendingTier: tier, pendingPeriod: period };
+      });
+      ctx.subscriptionService.clearPendingTier.mockImplementation(async () => {
+        current = { ...current, pendingTier: null, pendingPeriod: null };
+      });
+      ctx.subscriptionService.setPendingApproval.mockImplementation(async (_org: string, tier: any, period: any) => {
+        current = { ...current, pendingApprovalTier: tier, pendingApprovalPeriod: period };
+      });
+      ctx.subscriptionService.clearPendingApproval.mockImplementation(async () => {
+        current = { ...current, pendingApprovalTier: null, pendingApprovalPeriod: null };
+      });
+      return ctx;
+    };
 
-    it('persists an upgrade target when the revision awaits approval', async () => {
+    it('records an upgrade target as approval-pending without touching pendingTier', async () => {
       const { service, capability, subscriptionService } = build(paypalCap(), paypalOrg);
       subscriptionService.getSubscription.mockResolvedValue({
         subscriptionTier: 'PRO',
@@ -2013,11 +2056,12 @@ describe('web checkout + plan changes', () => {
       expect(capability.changePlan).toHaveBeenCalledWith(
         expect.objectContaining({ direction: 'upgrade', currentTier: 'PRO', period: 'MONTHLY' }),
       );
-      expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'TEAM');
+      expect(subscriptionService.setPendingApproval).toHaveBeenCalledWith('org-1', 'TEAM', 'MONTHLY');
+      expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
       expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
     });
 
-    it('persists a downgrade target when the revision awaits approval', async () => {
+    it('records a downgrade target as approval-pending without touching pendingTier', async () => {
       const { service, capability, subscriptionService } = build(paypalCap(), paypalOrg);
       subscriptionService.getSubscription.mockResolvedValue({
         subscriptionTier: 'TEAM',
@@ -2032,25 +2076,44 @@ describe('web checkout + plan changes', () => {
       expect(capability.changePlan).toHaveBeenCalledWith(
         expect.objectContaining({ direction: 'downgrade', currentTier: 'TEAM' }),
       );
-      expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'PRO');
+      expect(subscriptionService.setPendingApproval).toHaveBeenCalledWith('org-1', 'PRO', 'MONTHLY');
+      expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
       expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+    });
+
+    it('an abandoned approval never applies at renewal', async () => {
+      const { service, subscriptionService, capability } = buildStateful(
+        paypalRow({
+          subscriptionTier: 'PRO',
+          period: 'MONTHLY',
+          pendingApprovalTier: 'TEAM',
+          pendingApprovalPeriod: 'MONTHLY',
+        })
+      );
+
+      await service.applyEvent('paypal', paypalPaid);
+
+      expect(subscriptionService.modifySubscriptionByOrg).not.toHaveBeenCalled();
+      expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+      expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+      expect(capability.commitPendingTier).not.toHaveBeenCalled();
+      expect(subscriptionService.clearPendingApproval).toHaveBeenCalledWith('org-1');
     });
 
     it.each([
       { label: 'downgrade', current: 'TEAM' as const, target: 'PRO' as const },
       { label: 'upgrade', current: 'PRO' as const, target: 'TEAM' as const },
     ])(
-      'an approval-before-payment $label snapshot keeps the paid tier until payment.succeeded',
+      'an approved $label snapshot keeps the paid tier until payment.succeeded applies the target',
       async ({ current, target }) => {
-        const { service, subscriptionService, capability } = build(paypalCap(), paypalOrg);
-        subscriptionService.getSubscription.mockResolvedValue({
-          subscriptionTier: current,
-          pendingTier: target,
-          period: 'YEARLY',
-          provider: 'paypal',
-          providerSubscriptionRef: 'I-ABC',
-          cancelAt: null,
-        });
+        const { service, subscriptionService, capability } = buildStateful(
+          paypalRow({
+            subscriptionTier: current,
+            period: 'MONTHLY',
+            pendingApprovalTier: target,
+            pendingApprovalPeriod: 'MONTHLY',
+          })
+        );
 
         await service.applyEvent('paypal', {
           type: 'subscription.updated',
@@ -2068,7 +2131,7 @@ describe('web checkout + plan changes', () => {
           'I-ABC',
           pricing[current].channel,
           current,
-          'YEARLY',
+          'MONTHLY',
           null,
           undefined,
           'org-1',
@@ -2076,18 +2139,11 @@ describe('web checkout + plan changes', () => {
           expect.objectContaining({ providerSubscriptionRef: 'I-ABC' }),
         );
         expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', target);
+        expect(subscriptionService.clearPendingApproval).toHaveBeenCalledWith('org-1');
         expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
 
         // The renewal payment is what applies the approved target.
-        await service.applyEvent('paypal', {
-          type: 'payment.succeeded',
-          customerRef: 'I-ABC',
-          amountCents: 2900,
-          currency: 'usd',
-          isAddon: false,
-          providerSubscriptionRef: 'I-ABC',
-          subscriptionStatus: 'active',
-        });
+        await service.applyEvent('paypal', paypalPaid);
         expect(capability.commitPendingTier).toHaveBeenCalledWith('I-ABC', target, 'I-ABC');
         expect(subscriptionService.modifySubscriptionByOrg).toHaveBeenCalledWith(
           'org-1',
@@ -2097,6 +2153,117 @@ describe('web checkout + plan changes', () => {
         expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
       },
     );
+
+    it('applies an approved tier-and-period revision at renewal (PRO MONTHLY -> TEAM YEARLY)', async () => {
+      const { service, subscriptionService, capability } = buildStateful(
+        paypalRow({
+          subscriptionTier: 'PRO',
+          period: 'MONTHLY',
+          pendingApprovalTier: 'TEAM',
+          pendingApprovalPeriod: 'YEARLY',
+        })
+      );
+
+      await service.applyEvent('paypal', {
+        type: 'subscription.updated',
+        customerRef: 'I-ABC',
+        state: state({
+          tier: 'TEAM',
+          period: 'YEARLY',
+          providerSubscriptionRef: 'I-ABC',
+          identifier: 'uid-1',
+        }),
+      });
+      // Still on PRO MONTHLY until the renewal payment; the approved period is
+      // preserved as pending instead of being discarded.
+      expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+        false,
+        'uid-1',
+        'I-ABC',
+        pricing.PRO.channel,
+        'PRO',
+        'MONTHLY',
+        null,
+        undefined,
+        'org-1',
+        'paypal',
+        expect.objectContaining({ providerSubscriptionRef: 'I-ABC' }),
+      );
+      expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'TEAM', 'YEARLY');
+      expect(subscriptionService.clearPendingApproval).toHaveBeenCalledWith('org-1');
+
+      await service.applyEvent('paypal', paypalPaid);
+      expect(capability.commitPendingTier).toHaveBeenCalledWith('I-ABC', 'TEAM', 'I-ABC');
+      expect(subscriptionService.modifySubscriptionByOrg).toHaveBeenCalledWith(
+        'org-1',
+        pricing.TEAM.channel,
+        'TEAM',
+        'YEARLY',
+      );
+      expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+    });
+
+    it('defers a late PayPal approval snapshot even when no approval marker remains', async () => {
+      const { service, subscriptionService } = buildStateful(
+        paypalRow({
+          subscriptionTier: 'PRO',
+          period: 'MONTHLY',
+        })
+      );
+
+      await service.applyEvent('paypal', {
+        type: 'subscription.updated',
+        customerRef: 'I-ABC',
+        state: state({
+          tier: 'TEAM',
+          period: 'YEARLY',
+          providerSubscriptionRef: 'I-ABC',
+          identifier: 'uid-1',
+        }),
+      });
+      expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+        false,
+        'uid-1',
+        'I-ABC',
+        pricing.PRO.channel,
+        'PRO',
+        'MONTHLY',
+        null,
+        undefined,
+        'org-1',
+        'paypal',
+        expect.objectContaining({ providerSubscriptionRef: 'I-ABC' }),
+      );
+      expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'TEAM', 'YEARLY');
+      expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+    });
+
+    it('an approved undo snapshot clears the deferred downgrade', async () => {
+      const { service, subscriptionService } = buildStateful(
+        paypalRow({
+          subscriptionTier: 'TEAM',
+          period: 'MONTHLY',
+          pendingTier: 'PRO',
+          pendingPeriod: null,
+          pendingApprovalTier: 'TEAM',
+          pendingApprovalPeriod: 'MONTHLY',
+        })
+      );
+
+      await service.applyEvent('paypal', {
+        type: 'subscription.updated',
+        customerRef: 'I-ABC',
+        state: state({
+          tier: 'TEAM',
+          period: 'MONTHLY',
+          providerSubscriptionRef: 'I-ABC',
+          identifier: 'uid-1',
+        }),
+      });
+      expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+      expect(subscriptionService.clearPendingApproval).toHaveBeenCalledWith('org-1');
+      expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+    });
   });
 
   it('proration preview for an org with no customer is free and does not create one', async () => {
@@ -2170,7 +2337,7 @@ describe('web checkout + plan changes', () => {
     expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
   });
 
-  it('changePlan: a provider approval redirect clears the local marker and returns to Settings', async () => {
+  it('changePlan: a provider approval redirect records an approval-pending undo and keeps the marker', async () => {
     const { service, capability, subscriptionService } = build();
     subscriptionService.getSubscription.mockResolvedValue({ subscriptionTier: 'TEAM', pendingTier: 'PRO', period: 'MONTHLY' });
     capability.changePlan.mockResolvedValue({ kind: 'redirect', url: 'https://paypal.com/approve' });
@@ -2180,7 +2347,8 @@ describe('web checkout + plan changes', () => {
       direction: 'undo',
       metadata: { returnUrl: 'https://app/settings/subscription' },
     }));
-    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+    expect(subscriptionService.setPendingApproval).toHaveBeenCalledWith('org-1', 'TEAM', 'MONTHLY');
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
   });
 
   it('changePlan: a portal fallback keeps the local pending marker', async () => {

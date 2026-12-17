@@ -176,12 +176,16 @@ such subscription (skip), while a lookup/verification outage must reject so `han
 answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
 Adapters must never translate an outage into `null`.
 
-**Deferred downgrade:** `Subscription.pendingTier` is set by a vendor downgrade and applied at
-the renewal `payment.succeeded`. A manual or lifetime grant (`provider: 'manual'`) clears it in
-the same `SubscriptionRepository.createOrUpdateSubscription` write that rebinds the plan, so a
-grant on an org whose old vendor row still had a scheduled downgrade drops the stale
-"Switches to {tier}" banner and does not apply that tier at renewal. Vendor upserts never touch
-it — `PaymentsService.applyEvent` sets it after the upsert.
+**Deferred changes:** `Subscription.pendingTier` (and `pendingPeriod` when the billing cycle
+changes too) is an **approved** change applied at the renewal `payment.succeeded`; a deferred
+downgrade sets the tier, while a PayPal revised plan is promoted here only from its verified
+approval snapshot (`subscription.updated`). `Subscription.pendingApprovalTier` /
+`pendingApprovalPeriod` hold a PayPal revise request that is still waiting for the customer's
+approval: an abandoned approval stays out of `pendingTier` and is never applied at renewal.
+Manual/lifetime grants and re-binds clear every pending/approval marker in
+`SubscriptionRepository.createOrUpdateSubscription` / `applyEvent`, so a grant on an org whose old
+vendor row still had a scheduled change drops the stale banner and applies nothing at renewal.
+Vendor upserts never touch the markers — `PaymentsService.applyEvent` sets them after the upsert.
 The storage quota applies the shared `isSubscriptionLive` rule (lapsed grace, soft-delete, or more
 than 24h past `cancelAt`) before merging add-ons and overrides, so the generation pre-flight
 refuses at the same tier boundary as the STORAGE billing policy.
@@ -203,7 +207,7 @@ super-admin branch to the billing path.
 
 | Model | Key fields |
 |---|---|
-| `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `trialEndsAt?`, `currentPeriodEnd?` (provider-normalized reminder schedule), `scheduleCheckedAt?` (last backfill sweep touch; rows checked within 24h are skipped so stuck rows can't starve the capped query), `expiryCheckedAt?` (last expiry-sweep touch; the capped sweep orders never-checked rows first, then oldest-checked, so persistently stuck rows can't starve newer expired rows), `staleStripeCheckedAt?` (last stale-Stripe sample touch so the capped observability sample rotates), `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` (deferred downgrade), `deletedAt?` |
+| `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `trialEndsAt?`, `currentPeriodEnd?` (provider-normalized reminder schedule), `scheduleCheckedAt?` (last backfill sweep touch; rows checked within 24h are skipped so stuck rows can't starve the capped query), `expiryCheckedAt?` (last expiry-sweep touch; the capped sweep orders never-checked rows first, then oldest-checked, so persistently stuck rows can't starve newer expired rows), `staleStripeCheckedAt?` (last stale-Stripe sample touch so the capped observability sample rotates), `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` + `pendingPeriod?` (approved deferred change), `pendingApprovalTier?` + `pendingApprovalPeriod?` (PayPal revise awaiting approval), `deletedAt?` |
 | `Organization` (billing columns) | `paymentId?` — the vendor customer/account ref (Stripe customer id, PayPal subscription id, Apple originalTransactionId, Google purchaseToken; operator grants use the org-unique `manual:<orgId>`); `paymentProvider?` — which provider issued it |
 | `SubscriptionTier` (enum) | `STARTER`, `PRO`, `TEAM`, `AGENCY` |
 | `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt`, `leaseUntil?` (webhook processing lease: a future timestamp means in flight, `null` means done). Webhooks claim their id with a lease **before** side effects: a completed event is acknowledged; a duplicate that finds an unexpired lease answers a retryable 409 and runs nothing; an expired lease is taken over atomically; success clears the lease; a failed apply releases the claim so redelivery retries. Upcoming reminders claim with a null (done) lease |
@@ -218,7 +222,7 @@ super-admin branch to the billing path.
 | `…/subscriptions/subscription.service.ts` | `SubscriptionService`, `BillingTier` | `createOrUpdateSubscription`, `modifySubscription(ByOrg)`, `setPendingTier`/`clearPendingTier`, `updateAddonQuantities`, `_pruneToPlanLimits` (downgrade teardown), `getCreditsFrom`, `recordCredit(orgOrId, 'video_export', jobId?)` |
 | `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency claims: `claim` (reminders, terminal) and `claimForProcessing` (webhook lease → `claimed`/`in_progress`/`done`, with expired-lease takeover), `completeProcessing`, conditional `release`; plus grace reads (scoped by `paymentId` + `paymentProvider`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
 | `libraries/nestjs-libraries/src/services/codes.service.ts` | `CodesService` | Lifetime-code minting: `mintLifetimeCodes(count)` creates a random seed, encrypts each `<seed>:<index>` with `AuthService.fixedEncryption`, and returns the `v2:` codes; `generateCodes(encryptedSeed, count)` is the lower-level batch helper. Never returns or logs the seed. |
-| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + `pendingTier` apply, add-on sync), `handleWebhook` (verify → lease claim → apply → complete; 409 while another delivery holds the lease, expired-lease takeover, release on failure), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `grantSubscription` (operator plan grant: cancels a live vendor subscription before rebinding to `manual`, then records a `billing.subscription.granted` audit row), `verifyNativePurchase`, `expireCanceledSubscriptions` |
+| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + approved pending tier/period apply, add-on sync), `handleWebhook` (verify → lease claim → apply → complete; 409 while another delivery holds the lease, expired-lease takeover, release on failure), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `grantSubscription` (operator plan grant: cancels a live vendor subscription before rebinding to `manual`, then records a `billing.subscription.granted` audit row), `verifyNativePurchase`, `expireCanceledSubscriptions` |
 | `libraries/nestjs-libraries/src/payments/billing-cancellation.service.ts` | `BillingCancellationService` | Cancel-first orchestration for the HTTP surface: persists optional feedback and sends the operator notice best-effort after cancellation; resume has no cancellation side effects. Also handles feedback-only email-link submissions |
 | `libraries/nestjs-libraries/src/payments/payments-config.service.ts` | `PaymentsConfigService` | Env-table wrapper + kernel resolution; boot log of the configured providers and the resolved `PAYMENTS_PROVIDER` |
 | `libraries/providers/stripe/src/v1/payments.adapter.ts` | `StripePaymentsAdapter` (`payments/stripe@v1`) | Every Stripe API call: webhook verification + event translation, catalog get-or-create, embedded/hosted checkout, plan change, cancel, discounts, portal, add-ons, charges, refunds, the `$1` card check |
@@ -340,17 +344,21 @@ super-admin branch to the billing path.
 - **Undoing a pending downgrade is vendor-first:** `POST /billing/change-plan` with the
   current tier triggers `direction: 'undo'` when `pendingTier` is set. The adapter restores the
   current tier's price with no proration and deletes its pending marker; only then does the
-  orchestrator clear `Subscription.pendingTier`. A PayPal approval redirect clears it as well
-  (PayPal snapshots never carry a pending tier, so nothing could clear it after approval); a
-  portal response keeps it. Undo never changes a scheduled cancellation.
+  orchestrator clear `Subscription.pendingTier`. A PayPal approval redirect is not approval yet:
+  it records the undo as `pendingApprovalTier`/`pendingApprovalPeriod` and keeps `pendingTier`
+  until the verified approval snapshot restores the paid plan (clearing both markers); a portal
+  or pending response keeps it. Undo never changes a scheduled cancellation.
 - Plan-limit semantics live in exactly two places: `pricing.ts` (numbers) and
   `permissions.service.ts` (enforcement). Frontend plan copy derives from these — do not
   hardcode limits in components.
-- **Pending-tier commits are vendor-first and retryable:** on `payment.succeeded`,
-  `PaymentsService` calls `commitPendingTier` before applying and clearing the local
-  `pendingTier`. A vendor failure therefore leaves the marker in place so webhook redelivery
-  finishes the transition; the Stripe adapter unsets `metadata.pendingTier` on commit so a
-  later snapshot cannot resurrect the committed downgrade.
+- **Pending-change commits are vendor-first and retryable:** on `payment.succeeded`,
+  `PaymentsService` calls `commitPendingTier` (when a tier is pending) before applying and
+  clearing the local `pendingTier`/`pendingPeriod`; `modifySubscriptionByOrg` persists the
+  approved tier, channel cap and billing period together. A vendor failure therefore leaves the
+  marker in place so webhook redelivery finishes the transition; the Stripe adapter unsets
+  `metadata.pendingTier` on commit so a later snapshot cannot resurrect the committed downgrade.
+  A PayPal approval snapshot keeps the paid tier and period until this renewal payment, and an
+  unapproved/abandoned `pendingApprovalTier` is ignored by `payment.succeeded`.
 - Metered actions must record credits **after** confirmed completion (see the
   `video_export` charge in `MediaJobsActivity.processRenderJob` — a plain insert, never
   wrapped in an interactive transaction that a long render would outlive).
@@ -467,10 +475,14 @@ super-admin branch to the billing path.
 - **Every existing-subscription plan selection is rank-aware** — both
   `POST /billing/subscribe` (the `/billing` page) and `POST /billing/change-plan`
   (Settings) defer lower tiers through `pendingTier` to the renewal payment; only
-  upgrades (and same-tier monthly↔yearly switches) take the immediate, prorated path.
-  `POST /billing/prorate` quotes nothing for a downgrade. A deferred downgrade keeps
-  the current billing period, so `/billing/subscribe` refuses a simultaneous period
-  change with a 400 until the downgrade lands. On `/billing/subscribe` a past-due
+  upgrades (and same-tier monthly↔yearly switches) take the immediate, prorated path on
+  providers that can apply them. PayPal revisions (upgrade, downgrade and period changes) are
+  approval-gated: the adapter redirects to PayPal and the orchestrator stores only
+  `pendingApprovalTier`/`pendingApprovalPeriod`; the verified approval snapshot promotes that
+  target to `pendingTier`/`pendingPeriod` while keeping the paid tier and period until the next
+  `payment.succeeded`. `POST /billing/prorate` quotes nothing for a downgrade. A deferred
+  downgrade keeps the current billing period, so `/billing/subscribe` refuses a simultaneous
+  period change with a 400 until the downgrade lands. On `/billing/subscribe` a past-due
   subscription keeps the upgrade path, so the vendor answers with its payment-update
   portal instead of failing the downgrade.
 - **A scheduled cancellation freezes add-ons.** While `Subscription.cancelAt` is set the UI hides

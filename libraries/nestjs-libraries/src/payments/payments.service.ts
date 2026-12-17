@@ -397,13 +397,14 @@ export class PaymentsService {
           'Downgrades keep the current billing period. Switch the billing period after the downgrade takes effect.'
         );
       }
+      const targetPeriod: PaymentsPeriod = immediate ? period : currentPeriod;
       const result = await this._require(binding, 'changePlan')({
         customerRef,
         currentTier: current.subscriptionTier,
         plan: this._plan(billing),
         // Only an immediate plan change (upgrade, same-tier period switch, or
         // past-due recovery) may change the billing period on the spot.
-        period: immediate ? period : currentPeriod,
+        period: targetPeriod,
         direction: immediate ? 'upgrade' : 'downgrade',
         identifier,
         userId,
@@ -412,23 +413,24 @@ export class PaymentsService {
       if (result.kind === 'pending') {
         // Deferred revisions (downgrades everywhere; PayPal revisions of any
         // direction) stay on the current plan until `payment.succeeded`.
-        await this._subscriptionService.setPendingTier(organizationId, result.tier);
+        await this._setPendingTier(
+          organizationId,
+          result.tier,
+          targetPeriod !== currentPeriod ? targetPeriod : null
+        );
+        await this._subscriptionService.clearPendingApproval(organizationId);
       } else if (result.kind === 'redirect') {
-        // An approval redirect (PayPal revise) does not change entitlements yet:
-        // persist the requested target so the approval snapshot is reconciled
-        // as pending rather than applied immediately, and `payment.succeeded`
-        // can apply it at the next cycle. Selecting the current tier (a
-        // same-tier period switch) supersedes any old deferred downgrade.
-        if (billing !== current.subscriptionTier) {
-          await this._subscriptionService.setPendingTier(organizationId, billing);
-        } else {
-          await this._subscriptionService.clearPendingTier(organizationId);
-        }
+        // An approval redirect (PayPal revise) is not approval yet: record the
+        // requested target separately from `pendingTier`, so an abandoned
+        // approval never changes entitlements at renewal. The verified approval
+        // snapshot promotes it to `pendingTier`/`pendingPeriod`.
+        await this._subscriptionService.setPendingApproval(organizationId, billing, targetPeriod);
       } else if (isUpgrade && result.kind !== 'portal') {
         // Only a successful upgrade supersedes a deferred downgrade. A portal
-        // fallback (or a thrown error) leaves the vendor's scheduled downgrade
-        // in place, so the local marker must stay too.
+        // fallback (or a thrown error) leaves the vendor's scheduled downgrade in
+        // place, so the local marker must stay too.
         await this._subscriptionService.clearPendingTier(organizationId);
+        await this._subscriptionService.clearPendingApproval(organizationId);
       }
       return this._planChangeResponse(result, identifier);
     }
@@ -468,6 +470,16 @@ export class PaymentsService {
     }
   }
 
+  private _setPendingTier(
+    organizationId: string,
+    tier: BillingTier | null,
+    period: PaymentsPeriod | null
+  ) {
+    return period
+      ? this._subscriptionService.setPendingTier(organizationId, tier, period)
+      : this._subscriptionService.setPendingTier(organizationId, tier);
+  }
+
   private _planChangeResponse(
     result: Awaited<ReturnType<NonNullable<PaymentsCapability['changePlan']>>>,
     identifier: string
@@ -500,6 +512,9 @@ export class PaymentsService {
           (current.period as PaymentsPeriod) || 'MONTHLY'
         );
       }
+      if (current?.pendingApprovalTier) {
+        await this._subscriptionService.clearPendingApproval(organizationId);
+      }
       return { ok: true };
     }
     const isUpgrade = PaymentsService.TIER_RANK[tier] > PaymentsService.TIER_RANK[currentTier];
@@ -520,24 +535,29 @@ export class PaymentsService {
     const binding = await this._bind(org);
     const customerRef = this._requireCustomer(binding);
     const identifier = makeId(10);
+    const currentPeriod = (current?.period as PaymentsPeriod) || 'MONTHLY';
     const result = await this._require(binding, 'changePlan')({
       customerRef,
       currentTier,
       plan: this._plan(tier),
-      period: (current?.period as PaymentsPeriod) || 'MONTHLY',
+      period: currentPeriod,
       direction: 'downgrade',
       identifier,
       userId,
-      metadata: {},
+      metadata: {
+        returnUrl: (process.env.FRONTEND_URL || '') + '/settings/subscription',
+      },
     });
     if (result.kind === 'pending') {
-      await this._subscriptionService.setPendingTier(organizationId, result.tier);
+      await this._setPendingTier(organizationId, result.tier, null);
+      await this._subscriptionService.clearPendingApproval(organizationId);
       return { pendingTier: result.tier };
     }
     if (result.kind === 'redirect') {
-      // An approval-gated revision (PayPal) keeps the paid tier until the next
-      // payment. Persist the target across the approval flow.
-      await this._subscriptionService.setPendingTier(organizationId, tier);
+      // An approval-gated revision (PayPal) keeps the paid tier until approval
+      // and the next payment. Record the requested target separately so an
+      // abandoned approval is discarded rather than applied at renewal.
+      await this._subscriptionService.setPendingApproval(organizationId, tier, currentPeriod);
       return this._planChangeResponse(result, identifier);
     }
     return this._planChangeResponse(result, identifier);
@@ -546,9 +566,10 @@ export class PaymentsService {
   /**
    * Cancel a deferred downgrade. The vendor is restored to the current tier
    * first and the local `pendingTier` is cleared only after that write succeeds.
-   * A PayPal approval `redirect` has the customer's approval, so it clears the
-   * marker too (PayPal snapshots never carry a pending tier); a `portal` result
-   * means the change is unfinished, so the marker stays.
+   * A PayPal approval `redirect` is not approval yet: it records the undo as an
+   * approval-pending target and leaves `pendingTier` until the verified approval
+   * snapshot arrives. A `portal` result means the change is unfinished, so the
+   * marker stays.
    */
   private async _undoPendingTier(
     organizationId: string,
@@ -579,8 +600,15 @@ export class PaymentsService {
     if (result.kind === 'portal') {
       return this._planChangeResponse(result, identifier);
     }
+    if (result.kind === 'redirect') {
+      // The undo itself still needs PayPal approval. Keep the scheduled change
+      // in place until the approval snapshot confirms the restore to current.
+      await this._subscriptionService.setPendingApproval(organizationId, currentTier, period);
+      return this._planChangeResponse(result, identifier);
+    }
     await this._subscriptionService.clearPendingTier(organizationId);
-    return result.kind === 'redirect' ? { url: result.url } : { ok: true };
+    await this._subscriptionService.clearPendingApproval(organizationId);
+    return { ok: true };
   }
 
   async prorate(organizationId: string, body: BillingSubscribeDto) {
@@ -1357,25 +1385,66 @@ export class PaymentsService {
         // re-bound zombie row must not keep its old deferred downgrade either way.
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
+          await this._subscriptionService.clearPendingApproval(org.id);
         }
         const previous = dbSub ?? (await this._subscriptionService.getSubscription(org.id));
         const previousCancelAt = state.cancelAt ? previous?.cancelAt ?? null : null;
+        const previousTier = previous?.subscriptionTier as PaymentsTier | undefined;
+        const previousPeriod = ((previous?.period as PaymentsPeriod) || state.period) as PaymentsPeriod;
         // PayPal's approval snapshot exposes the revised plan immediately even
-        // though the revision is only paid for at the next cycle. When the
-        // local pending marker names this snapshot's tier, keep the paid tier
-        // (and its period) until `payment.succeeded` applies the target.
-        const deferredRevision =
+        // though the revision is only paid for at the next cycle. Match it
+        // against the separate approval-pending target (or an already approved
+        // pending change replayed by a later snapshot), keep the paid tier AND
+        // period, and carry the approved target (tier + period) as pending until
+        // `payment.succeeded`.
+        const approvalTier = previous?.pendingApprovalTier as PaymentsTier | null | undefined;
+        const approvalPeriod = previous?.pendingApprovalPeriod as PaymentsPeriod | null | undefined;
+        const approvalMatches =
           paid &&
           !!previous &&
           event.type === 'subscription.updated' &&
-          !!previous.pendingTier &&
-          state.tier === previous.pendingTier &&
-          previous.subscriptionTier !== previous.pendingTier;
+          !!approvalTier &&
+          state.tier === approvalTier &&
+          (!approvalPeriod || state.period === approvalPeriod);
+        const approvalTargetPeriod = approvalPeriod || previousPeriod;
+        const approvalUndo =
+          approvalMatches &&
+          approvalTier === previousTier &&
+          approvalTargetPeriod === previousPeriod;
+        // PayPal only changes a plan through an approved revision that starts at
+        // the next cycle. Any PayPal updated snapshot that reports a different
+        // plan/period is therefore a revision approval snapshot even if an older
+        // approval-pending marker was already discarded (a late approval).
+        const paypalPlanRevision =
+          paid &&
+          !!previous &&
+          event.type === 'subscription.updated' &&
+          providerId === 'paypal' &&
+          !!previousTier &&
+          (state.tier !== previousTier || state.period !== previousPeriod);
+        const approvalRevision =
+          (approvalMatches && !approvalUndo) || (!approvalMatches && paypalPlanRevision);
+
+        const pendingTier = previous?.pendingTier as PaymentsTier | null | undefined;
+        const pendingPeriod = previous?.pendingPeriod as PaymentsPeriod | null | undefined;
+        const pendingTargetTier = pendingTier ?? previousTier;
+        const pendingTargetPeriod = pendingPeriod ?? previousPeriod;
+        const pendingRevision =
+          paid &&
+          !!previous &&
+          event.type === 'subscription.updated' &&
+          (!!pendingTier || !!pendingPeriod) &&
+          !!pendingTargetTier &&
+          state.tier === pendingTargetTier &&
+          (!pendingPeriod || state.period === pendingPeriod) &&
+          (pendingTargetTier !== previousTier || (pendingPeriod || null) !== previousPeriod);
+
+        const deferredRevision = approvalRevision || pendingRevision;
         const appliedTier = deferredRevision
-          ? (previous!.subscriptionTier as PaymentsTier)
+          ? (previousTier as PaymentsTier)
           : state.tier;
         const appliedPeriod = deferredRevision
-          ? ((previous!.period as PaymentsPeriod) || state.period)
+          ? previousPeriod
           : state.period;
         // A snapshot that raises the tier means the customer upgraded. That
         // abandons a scheduled downgrade — even when a stale provider snapshot
@@ -1403,12 +1472,36 @@ export class PaymentsService {
             providerSubscriptionRef: state.providerSubscriptionRef,
           }
         );
-        if (deferredRevision) {
-          await this._subscriptionService.setPendingTier(org.id, previous!.pendingTier!);
+        if (approvalRevision) {
+          const targetTier = (
+            approvalMatches ? approvalTier : state.tier
+          ) as PaymentsTier;
+          const targetPeriod = (
+            approvalMatches ? approvalTargetPeriod : state.period
+          ) as PaymentsPeriod;
+          const nextTier = targetTier !== previousTier ? targetTier : null;
+          const nextPeriod = targetPeriod !== previousPeriod ? targetPeriod : null;
+          await this._setPendingTier(org.id, nextTier, nextPeriod);
+          await this._subscriptionService.clearPendingApproval(org.id);
+        } else if (pendingRevision) {
+          // Re-record the approved pending change and capture a period that an
+          // older pending marker did not carry (e.g. rows written before
+          // pendingPeriod existed).
+          const nextPeriod =
+            pendingPeriod ?? (state.period !== previousPeriod ? state.period : null);
+          await this._setPendingTier(org.id, pendingTier ?? null, nextPeriod);
+        } else if (approvalUndo) {
+          await this._subscriptionService.clearPendingTier(org.id);
+          await this._subscriptionService.clearPendingApproval(org.id);
         } else if (isUpgrade) {
           await this._subscriptionService.clearPendingTier(org.id);
+          await this._subscriptionService.clearPendingApproval(org.id);
         } else if (state.pendingTier && state.pendingTier !== state.tier) {
-          await this._subscriptionService.setPendingTier(org.id, state.pendingTier);
+          await this._setPendingTier(
+            org.id,
+            state.pendingTier,
+            state.period !== previousPeriod ? state.period : null
+          );
         }
         if (state.cancelAt && !previousCancelAt) {
           await this._notifyCancellation(org.id, appliedTier, state.cancelAt);
@@ -1509,21 +1602,40 @@ export class PaymentsService {
             });
           }
         }
-        // Apply a scheduled downgrade now that the period has been paid for and
-        // the new price is in effect — never from a stale sale processed after
-        // a suspension. Commit at the vendor BEFORE touching the local row: if
-        // the vendor write fails, the event is not recorded and the durable
-        // `pendingTier` marker lets the redelivery finish the whole transition.
-        // Clearing it first would leave Stripe on stale billing/pendingTier
-        // metadata that no later delivery can repair.
-        if (recovered && org && dbSub?.pendingTier) {
-          await cap.commitPendingTier?.(event.customerRef, dbSub.pendingTier, event.providerSubscriptionRef);
-          await this._subscriptionService.modifySubscriptionByOrg(
-            org.id,
-            pricing[dbSub.pendingTier].channel,
-            dbSub.pendingTier
-          );
+        // Apply a scheduled downgrade or approved PayPal revision now that the
+        // period has been paid for and the new price is in effect — never from
+        // a stale sale processed after a suspension. Commit at the vendor BEFORE
+        // touching the local row: if the vendor write fails, the event is not
+        // recorded and the durable pending marker lets the redelivery finish the
+        // whole transition. Clearing it first would leave Stripe on stale
+        // billing/pendingTier metadata that no later delivery can repair.
+        const pendingTier = dbSub?.pendingTier ?? null;
+        const pendingPeriod = (dbSub?.pendingPeriod as PaymentsPeriod | null) ?? null;
+        if (recovered && org && (pendingTier || pendingPeriod)) {
+          if (pendingTier) {
+            await cap.commitPendingTier?.(event.customerRef, pendingTier, event.providerSubscriptionRef);
+          }
+          const targetTier = (pendingTier ?? dbSub!.subscriptionTier) as BillingTier;
+          if (pendingPeriod) {
+            await this._subscriptionService.modifySubscriptionByOrg(
+              org.id,
+              pricing[targetTier].channel,
+              targetTier,
+              pendingPeriod
+            );
+          } else {
+            await this._subscriptionService.modifySubscriptionByOrg(
+              org.id,
+              pricing[targetTier].channel,
+              targetTier
+            );
+          }
           await this._subscriptionService.clearPendingTier(org.id);
+        }
+        // An unapproved/abandoned PayPal approval did not take effect for this
+        // cycle; discard its marker so it cannot linger as a pending request.
+        if (recovered && org && dbSub?.pendingApprovalTier) {
+          await this._subscriptionService.clearPendingApproval(org.id);
         }
         return { ok: true };
       }
