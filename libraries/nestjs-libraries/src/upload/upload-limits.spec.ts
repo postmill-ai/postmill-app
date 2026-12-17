@@ -5,14 +5,21 @@ import {
   POSTABLE_MEDIA_EXTENSIONS,
   POSTABLE_MEDIA_MIME_TYPES,
   UPLOAD_MIME_EXTENSIONS,
+  URL_IMPORT_MEDIA_EXTENSIONS,
   URL_IMPORT_MEDIA_MIME_TYPES,
   hasPostableMediaExtension,
+  hasUrlImportMediaExtension,
   uploadMaxBytesFor,
 } from '@postmill-ai/helpers/upload-limits.client';
-import { ValidUrlExtension } from '@postmill-ai/helpers/utils/valid.url.path';
+import {
+  ValidUrlExtension,
+  ValidUrlImportExtension,
+} from '@postmill-ai/helpers/utils/valid.url.path';
 
 const validatePostMediaPath = (path: string) =>
   new ValidUrlExtension().validate(path, {} as ValidationArguments);
+const validateUrlImportPath = (path: string) =>
+  new ValidUrlImportExtension().validate(path, {} as ValidationArguments);
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -173,6 +180,33 @@ describe('shared upload/post media allowlist', () => {
     }
     for (const mimetype of POSTABLE_MEDIA_MIME_TYPES) {
       expect(URL_IMPORT_MEDIA_MIME_TYPES.has(mimetype), mimetype).toBe(true);
+    }
+    expect(new Set(URL_IMPORT_MEDIA_EXTENSIONS)).toEqual(
+      new Set([
+        ...POSTABLE_MEDIA_EXTENSIONS,
+        ...UPLOAD_MIME_EXTENSIONS['image/avif'],
+        ...UPLOAD_MIME_EXTENSIONS['image/bmp'],
+      ]),
+    );
+    for (const extension of URL_IMPORT_MEDIA_EXTENSIONS) {
+      expect(
+        hasUrlImportMediaExtension(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(true);
+      expect(
+        validateUrlImportPath(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(true);
+    }
+    for (const extension of ['tif', 'tiff', 'webm', 'mov', 'pdf', 'exe']) {
+      expect(
+        hasUrlImportMediaExtension(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(false);
+      expect(
+        validateUrlImportPath(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(false);
     }
   });
 });
