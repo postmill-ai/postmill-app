@@ -856,6 +856,91 @@ describe('applyEvent — stale subscription refs (KAN-1376)', () => {
   });
 });
 
+describe('applyEvent — delayed failure for a replaced subscription (KAN-2320)', () => {
+  const liveB = {
+    provider: 'stripe',
+    providerSubscriptionRef: 'sub_B',
+    identifier: 'B',
+    subscriptionTier: 'TEAM',
+    pendingTier: null,
+  };
+
+  it('ignores a delayed invoice.payment_failed for A while live B uses the same customer', async () => {
+    const { service, subscriptionService, capability, paymentEventRepository, notificationService } = build();
+    subscriptionService.getSubscription.mockResolvedValue(liveB);
+    // The delayed event's own subscription A is still past_due at the vendor.
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ status: 'past_due', providerSubscriptionRef: 'sub_A' })
+    );
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'payment.failed',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_A',
+        isAddon: false,
+      })
+    ).toEqual({ ok: false });
+    expect(capability.fetchSubscriptionState).not.toHaveBeenCalled();
+    expect(paymentEventRepository.getGracePeriod).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+    expect(subscriptionService.endTrial).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
+  });
+
+  it('ignores a delayed subscription.past_due for A while live B uses the same customer', async () => {
+    const { service, subscriptionService, capability, paymentEventRepository, notificationService } = build();
+    subscriptionService.getSubscription.mockResolvedValue(liveB);
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ status: 'past_due', providerSubscriptionRef: 'sub_A' })
+    );
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'subscription.past_due',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_A',
+      })
+    ).toEqual({ ok: false });
+    expect(capability.fetchSubscriptionState).not.toHaveBeenCalled();
+    expect(paymentEventRepository.getGracePeriod).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+    expect(subscriptionService.endTrial).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
+  });
+
+  it('still enters grace on a failure that matches the live subscription ref', async () => {
+    const { service, subscriptionService, capability, paymentEventRepository, notificationService } = build();
+    subscriptionService.getSubscription.mockResolvedValue(liveB);
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ status: 'past_due', providerSubscriptionRef: 'sub_B' })
+    );
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'payment.failed',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_B',
+        isAddon: false,
+      })
+    ).toEqual({ ok: true, grace: true });
+    expect(paymentEventRepository.setGracePeriod).toHaveBeenCalledWith(
+      'cus_1',
+      'stripe',
+      expect.any(Date)
+    );
+    expect(notificationService.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: 'org-1', category: 'budget' })
+    );
+  });
+});
+
 describe('upcoming payment reminders', () => {
   it('emails active owners once with the trial amount, date, plan, and billing link', async () => {
     const { service, subscriptionService, notificationService, organizationService } = build();
