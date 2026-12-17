@@ -280,11 +280,21 @@ export function unresolvedStorageIdentityKey(): string {
 }
 
 /**
- * Identity keys persisted on each File row for its path/thumbnail. Computed
- * from the stored strings at write time (and backfilled for existing rows) so
- * the refusal-cleanup reference guard is a bounded indexed lookup instead of a
- * scan over every File row.
+ * Identity keys persisted on each File row for its path, thumbnail and
+ * metadata.generatedPosterUrl. Computed from the stored strings at write time
+ * (and backfilled for existing rows) so the reference guard is a bounded
+ * indexed lookup instead of a scan over every File row.
  */
+export function generatedPosterUrlFromMetadata(
+  metadata: unknown,
+): string | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return null;
+  }
+  const value = (metadata as Record<string, unknown>).generatedPosterUrl;
+  return typeof value === 'string' && value ? value : null;
+}
+
 export function storedStorageIdentityKeys(
   orgId: string,
   rawPath: string | null | undefined,
@@ -311,9 +321,10 @@ export function storedFileStorageIdentityKeys(
   orgId: string,
   path: string | null | undefined,
   thumbnail?: string | null,
+  generatedPosterUrl?: string | null,
 ): string[] {
   const keys = new Set<string>();
-  for (const candidate of [path, thumbnail]) {
+  for (const candidate of [path, thumbnail, generatedPosterUrl]) {
     if (!candidate) continue;
     for (const key of storedStorageIdentityKeys(orgId, candidate)) {
       keys.add(key);

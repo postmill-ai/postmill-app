@@ -326,6 +326,63 @@ describe('FileRepository — storage reference tracking', () => {
     await expect(repo.findStorageReferencesByPrefixes([])).resolves.toEqual([]);
     expect(model.file.findMany).not.toHaveBeenCalled();
   });
+
+  it('checks persisted identity keys plus raw path, thumbnail, and generated poster candidates', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'file-1' });
+
+    await expect(
+      repo.findStorageReference({
+        identityKeys: ['path:https://app.example.com/result.png', 'unresolved', ''],
+        rawPaths: [
+          'https://app.example.com/result.png',
+          'https://app.example.com/result.png',
+          '',
+        ],
+      })
+    ).resolves.toEqual({ id: 'file-1' });
+
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(1, {
+      where: { storageIdentityKeys: { isEmpty: true } },
+      select: { id: true },
+    });
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(2, {
+      where: {
+        OR: [
+          {
+            storageIdentityKeys: {
+              hasSome: ['path:https://app.example.com/result.png', 'unresolved'],
+            },
+          },
+          { path: { in: ['https://app.example.com/result.png'] } },
+          { thumbnail: { in: ['https://app.example.com/result.png'] } },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              equals: 'https://app.example.com/result.png',
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+  });
+
+  it('fails closed while any File row still has unfilled identity keys', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValueOnce({ id: 'legacy-row' });
+
+    await expect(
+      repo.findStorageReference({
+        identityKeys: ['path:https://app.example.com/result.png'],
+        rawPaths: ['https://app.example.com/result.png'],
+      })
+    ).resolves.toEqual({ id: 'legacy-row' });
+
+    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('FileRepository — save attempt identity', () => {

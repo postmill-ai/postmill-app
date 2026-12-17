@@ -12,7 +12,10 @@ import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-
 import { stat } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
-import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
+import {
+  generatedPosterUrlFromMetadata,
+  storedFileStorageIdentityKeys,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import {
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX,
@@ -1411,6 +1414,7 @@ export class BackfillService {
             row.organizationId,
             pngPath,
             row.thumbnail ?? null,
+            generatedPosterUrlFromMetadata(row.metadata),
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
@@ -1730,6 +1734,7 @@ export class BackfillService {
             row.organizationId,
             pngPath,
             row.thumbnail ?? null,
+            generatedPosterUrlFromMetadata(row.metadata),
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
@@ -2125,7 +2130,13 @@ export class BackfillService {
         },
         orderBy: { id: 'asc' },
         take: BATCH_SIZE,
-        select: { id: true, organizationId: true, path: true, thumbnail: true },
+        select: {
+          id: true,
+          organizationId: true,
+          path: true,
+          thumbnail: true,
+          metadata: true,
+        },
       });
       if (!rows.length) break;
       for (const row of rows) {
@@ -2138,6 +2149,7 @@ export class BackfillService {
               row.organizationId,
               row.path,
               row.thumbnail,
+              generatedPosterUrlFromMetadata(row.metadata),
             ),
           },
         });

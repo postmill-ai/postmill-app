@@ -10,6 +10,10 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 import { FileService, storagePathVariants } from './file.service';
 import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
+import {
+  generatedPosterUrlFromMetadata,
+  storedFileStorageIdentityKeys,
+} from './storage-object-path';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
@@ -3652,11 +3656,46 @@ describe('FileService — cross-provider source cleanup and content type', () =>
         adapter: destination,
         configId: 'byo-1',
       }),
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/']),
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     };
     return new FileService(repo as any, storage as any);
   };
+
+  const makeIndexedRepo = (
+    rows: Array<{
+      id: string;
+      path: string;
+      thumbnail?: string | null;
+      metadata?: Record<string, unknown> | null;
+    }>
+  ) => ({
+    findStorageReference: vi.fn(
+      async (candidate: { identityKeys: string[]; rawPaths: string[] }) => {
+        const keys = new Set(candidate.identityKeys);
+        const rawPaths = new Set(candidate.rawPaths);
+        const match = rows.find((row) => {
+          const poster = generatedPosterUrlFromMetadata(row.metadata);
+          const references = [row.path, row.thumbnail, poster].filter(
+            (value): value is string => typeof value === 'string' && !!value
+          );
+          if (references.some((reference) => rawPaths.has(reference))) {
+            return true;
+          }
+          return storedFileStorageIdentityKeys(
+            'org-1',
+            row.path,
+            row.thumbnail,
+            poster
+          ).some((key) => keys.has(key));
+        });
+        return match ? { id: match.id } : null;
+      }
+    ),
+  });
 
   it('removes the source object only when no File row references it', async () => {
     const source = {
@@ -3676,6 +3715,156 @@ describe('FileService — cross-provider source cleanup and content type', () =>
     expect(repo.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
     expect(source.removeFile).toHaveBeenCalledWith(filePath);
   });
+
+  it('uses the indexed reference lookup and removes an unreferenced source', async () => {
+    const source = {
+      readFile: vi.fn().mockResolvedValue(bytes),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const destination = {
+      writeBuffer: vi
+        .fn()
+        .mockResolvedValue('https://byo.example.com/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const repo = makeIndexedRepo([]);
+    const service = makeStorage(source, destination, repo);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+    await result.removeSource?.();
+
+    expect(repo.findStorageReference).toHaveBeenCalledTimes(1);
+    const candidate = repo.findStorageReference.mock.calls[0][0];
+    expect(candidate.identityKeys).toEqual(
+      expect.arrayContaining([
+        `path:${filePath}`,
+        'flat:result.png',
+        'key:org-1/result.png',
+        'unresolved',
+      ])
+    );
+    expect(candidate.rawPaths).toEqual(expect.arrayContaining([filePath]));
+    expect(source.removeFile).toHaveBeenCalledWith(filePath);
+  });
+
+  it.each([
+    [
+      'noncanonical path alias',
+      {
+        id: 'file-path-alias',
+        path: 'https://app.example.com/uploads/org-1/./result.png?cache=1',
+      },
+    ],
+    [
+      'noncanonical thumbnail alias',
+      {
+        id: 'file-thumb-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        thumbnail:
+          'https://app.example.com/uploads/org-1/%2e/result.png?cache=1',
+      },
+    ],
+    [
+      'noncanonical generated-poster alias',
+      {
+        id: 'file-poster-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        metadata: {
+          generatedPosterUrl:
+            'https://app.example.com/uploads/org-1//result.png',
+        },
+      },
+    ],
+    [
+      'flat-key directory alias',
+      {
+        id: 'file-flat-key-alias',
+        path: 'https://app.example.com/other-dir/result.png',
+      },
+    ],
+  ])(
+    'keeps the source object when a File row references it through a %s',
+    async (_label, row) => {
+      const source = {
+        readFile: vi.fn().mockResolvedValue(bytes),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const destination = {
+        writeBuffer: vi
+          .fn()
+          .mockResolvedValue('https://byo.example.com/copied.png'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const service = makeStorage(source, destination, makeIndexedRepo([row]));
+
+      const result = await service.importFromPath('org-1', filePath, 'folder-1');
+      await result.removeSource?.();
+
+      expect(source.removeFile).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    [
+      'path alias',
+      {
+        id: 'file-path-alias',
+        path: 'https://app.example.com/uploads/org-1/./result.png?cache=1',
+        thumbnail: null,
+        metadata: null,
+      },
+    ],
+    [
+      'thumbnail alias',
+      {
+        id: 'file-thumb-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        thumbnail:
+          'https://app.example.com/uploads/org-1/%2e/result.png?cache=1',
+        metadata: null,
+      },
+    ],
+    [
+      'generated-poster alias',
+      {
+        id: 'file-poster-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        thumbnail: null,
+        metadata: {
+          generatedPosterUrl:
+            'https://app.example.com/uploads/org-1//result.png',
+        },
+      },
+    ],
+  ])(
+    'keeps an aliased source object through the legacy prefix fallback (%s)',
+    async (_label, row) => {
+      const source = {
+        readFile: vi.fn().mockResolvedValue(bytes),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const destination = {
+        writeBuffer: vi
+          .fn()
+          .mockResolvedValue('https://byo.example.com/copied.png'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const repo = {
+        findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+        findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([row]),
+      };
+      const service = makeStorage(source, destination, repo);
+
+      const result = await service.importFromPath('org-1', filePath, 'folder-1');
+      await result.removeSource?.();
+
+      expect(repo.findAnyByStorageReference).toHaveBeenCalledTimes(1);
+      expect(repo.findStorageReferencesByPrefixes).toHaveBeenCalledWith([
+        'https://app.example.com/uploads/',
+      ]);
+      expect(source.removeFile).not.toHaveBeenCalled();
+    }
+  );
 
   it('keeps a referenced source object and rejects active HTML copies', async () => {
     const source = {
