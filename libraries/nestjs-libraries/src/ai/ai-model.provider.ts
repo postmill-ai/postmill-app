@@ -796,9 +796,9 @@ export class AIModelProvider {
   }
 
   /**
-   * Build the configured fallback provider for an operation that already
-   * resolved its primary config and names which setting supplies its fallback
-   * (text/embedding `fallbackProvider` vs image `fallbackImageProvider`).
+   * Build the configured fallback provider for a deferred operation that
+   * already resolved its primary config and names which setting supplies its
+   * fallback (embedding `fallbackProvider` vs image `fallbackImageProvider`).
    * Returns null when there is no usable fallback: unset, same provider,
    * unregistered, missing the operation's capability, missing org credentials,
    * disabled provider, or breaker open.
@@ -812,6 +812,7 @@ export class AIModelProvider {
     scope: AIScope,
     orgId: string | undefined,
     setting: 'fallbackProvider' | 'fallbackImageProvider',
+    embeddingOptions?: { modelId?: string; dimension?: number },
   ): Promise<ResolvedConfig | null> {
     const globalSettings = config.settings || await this._aiSettingsManager.getSettings();
     const fallbackProvider = globalSettings?.[setting];
@@ -835,12 +836,15 @@ export class AIModelProvider {
       return null;
     }
 
+    // Text/chat surface defaults are only for text operations. A deferred
+    // embedding fallback resolves its own embedding model below and must never
+    // inherit the scope's chat model id.
     const fallbackModelId =
       setting === 'fallbackImageProvider'
         ? (isActiveProvider ? fallbackOrgConfig?.defaultModel : undefined) ||
           SURFACE_DEFAULTS[scope].imageModel ||
           config.modelId
-        : fallbackOrgConfig?.defaultModel || SURFACE_DEFAULTS[scope].textModel;
+        : fallbackOrgConfig?.defaultModel?.trim() || '';
 
     const fallbackConfig: ResolvedConfig = {
       adapter: fallbackAdapter,
@@ -848,7 +852,7 @@ export class AIModelProvider {
       creds: fallbackCreds,
       providerId: fallbackRef.providerId,
       version: fallbackRef.version,
-      defaultSurface: SURFACE_DEFAULTS[scope],
+      defaultSurface: setting === 'fallbackImageProvider' ? SURFACE_DEFAULTS[scope] : undefined,
       settings: globalSettings,
     };
     if (!this._hasRequiredCredentials(fallbackConfig)) {
@@ -861,6 +865,31 @@ export class AIModelProvider {
     if (!this._circuitBreaker.canAttempt(circuitBreakerKey(orgId, fallbackRef.providerId))) {
       return null;
     }
+    if (setting === 'fallbackImageProvider') {
+      return fallbackConfig;
+    }
+
+    const selection = await this._pickEmbeddingModel(fallbackConfig, embeddingOptions);
+    if (!selection?.modelId?.trim()) {
+      this._logger.warn(
+        `Skipping AI fallback provider "${fallbackProvider}" for scope "${scope}": ` +
+        `no embedding model could be resolved.`,
+      );
+      return null;
+    }
+    if (
+      embeddingOptions?.dimension &&
+      selection.dimension &&
+      selection.dimension !== embeddingOptions.dimension
+    ) {
+      this._logger.warn(
+        `Skipping AI fallback provider "${fallbackProvider}" for scope "${scope}": ` +
+        `embedding model "${selection.modelId}" emits ${selection.dimension}-dimension vectors, ` +
+        `but the RAG vector store expects ${embeddingOptions.dimension}.`,
+      );
+      return null;
+    }
+    fallbackConfig.modelId = selection.modelId;
     return fallbackConfig;
   }
 
@@ -878,6 +907,7 @@ export class AIModelProvider {
     orgId?: string,
     deferOrSetting: boolean | 'fallbackProvider' | 'fallbackImageProvider' = false,
     signal?: AbortSignal,
+    embeddingOptions?: { modelId?: string; dimension?: number },
   ): Promise<T> {
     const isSetting = typeof deferOrSetting === 'string';
     const deferSuccessAccounting = deferOrSetting === true;
@@ -915,7 +945,13 @@ export class AIModelProvider {
     const fallbackConfig = isSetting
       ? signal?.aborted
         ? null
-        : await this._deferredFallbackConfig(primaryConfig, scope, orgId, deferOrSetting)
+        : await this._deferredFallbackConfig(
+            primaryConfig,
+            scope,
+            orgId,
+            deferOrSetting,
+            embeddingOptions,
+          )
       : await this._fallbackConfigFor(primaryConfig, scope, orgId);
     if (fallbackConfig) {
       try {
@@ -1234,6 +1270,7 @@ export class AIModelProvider {
         span,
         scope,
         orgId,
+        options,
       );
     }, { 'ai.scope': scope });
   }
@@ -1334,6 +1371,7 @@ export class AIModelProvider {
     span: { setAttribute: (key: string, value: any) => void },
     scope: AIScope,
     orgId: string | undefined,
+    embeddingOptions?: { modelId?: string; dimension?: number },
   ): any {
     return new Proxy(raw as object, {
       get: (target, prop) => {
@@ -1374,6 +1412,7 @@ export class AIModelProvider {
               orgId,
               'fallbackProvider',
               opts?.abortSignal,
+              embeddingOptions,
             );
         }
         return (target as any)[prop];
