@@ -633,6 +633,68 @@ describe('MediaStudioService', () => {
         expect.objectContaining({ reverseSpend: false }),
       );
     });
+
+    it('retries a transient spend-log failure on an accepted async video run', async () => {
+      const { service, adapter, lifecycle, aiSettings, budget } = makeService();
+      adapter.generateVideo.mockResolvedValue({ jobId: 'upstream-1' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-video' });
+      budget.recordSpend
+        .mockRejectedValueOnce(new Error('ledger connection reset'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(
+        service.generate('org-1', 'user-1', 'kling', {
+          operation: 'video',
+          model: 'kling-v2',
+          input: { prompt: 'a cat' },
+        }),
+      ).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(2);
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', { costUsd: 0.5 });
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'upstream-1', 'org-1');
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-video');
+    });
+
+    it('keeps the reservation lease when an accepted image run cannot record spend', async () => {
+      const { service, adapter, lifecycle, aiSettings, budget } = makeService();
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-image' });
+      budget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      await expect(
+        service.generate('org-1', 'user-1', 'runway', {
+          operation: 'image',
+          model: 'gen4_image',
+          input: { prompt: 'a cat' },
+        }),
+      ).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(lifecycle.completeJob).toHaveBeenCalled();
+      expect(budget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('keeps the reservation lease when an accepted async video run cannot record spend', async () => {
+      const { service, adapter, lifecycle, aiSettings, budget } = makeService();
+      adapter.generateVideo.mockResolvedValue({ jobId: 'upstream-1' });
+      budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-video' });
+      budget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      await expect(
+        service.generate('org-1', 'user-1', 'kling', {
+          operation: 'video',
+          model: 'kling-v2',
+          input: { prompt: 'a cat' },
+        }),
+      ).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'upstream-1', 'org-1');
+      expect(budget.releaseReservation).not.toHaveBeenCalled();
+    });
   });
 
   describe('generate sync image multi-artifact fan-out', () => {

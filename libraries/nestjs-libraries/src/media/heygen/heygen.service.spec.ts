@@ -686,5 +686,67 @@ describe('HeyGenService', () => {
       expect(budget.checkBudget).toHaveBeenCalledTimes(2);
       expect(mockSafeFetch).toHaveBeenCalledTimes(1);
     });
+
+    it('retries a transient spend-log failure and still charges the accepted avatar run', async () => {
+      const { service, lifecycle, aiSettings, budget } = makeService();
+      mockSafeFetch.mockResolvedValue(json({ data: { video_id: 'video-1', status: 'pending' } }));
+      budget.recordSpend
+        .mockRejectedValueOnce(new Error('ledger connection reset'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(service.createAvatarVideo('org-1', 'user-1', {
+        scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello' }],
+      })).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(2);
+      expect(aiSettings.updateMediaJob).toHaveBeenCalledWith('org-1', 'job-1', { costUsd: 0.5 });
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'video:video-1', 'org-1');
+      expect(budget.releaseReservation).toHaveBeenCalledWith('res-heygen');
+    });
+
+    it('keeps the admission lease as a backstop when spend recording keeps failing', async () => {
+      const { service, lifecycle, aiSettings, budget } = makeService();
+      mockSafeFetch.mockResolvedValue(json({ data: { video_id: 'video-1', status: 'pending' } }));
+      budget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      await expect(service.createAvatarVideo('org-1', 'user-1', {
+        scenes: [{ avatarId: 'look-1', voiceId: 'voice-1', inputText: 'Hello' }],
+      })).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'video:video-1', 'org-1');
+      expect(lifecycle.failJob).not.toHaveBeenCalled();
+      expect(budget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('keeps the voiceover lease as a backstop when spend recording keeps failing', async () => {
+      const { service, lifecycle, aiSettings, budget } = makeService();
+      budget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      await expect(service.textToSpeech('org-1', 'user-1', {
+        voiceId: 'voice-1',
+        text: 'Hello',
+      })).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(aiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(lifecycle.completeJob).toHaveBeenCalled();
+      expect(budget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('keeps the translation lease as a backstop when spend recording keeps failing', async () => {
+      const { service, lifecycle, budget } = makeService();
+      mockSafeFetch.mockResolvedValue(json({ data: { video_translation_ids: ['tr-es'] } }));
+      budget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      await expect(service.translateVideo('org-1', 'user-1', {
+        url: 'https://cdn.postmill.example/source.mp4',
+        languages: ['Spanish'],
+      })).resolves.toEqual({ jobs: [{ language: 'Spanish', jobId: 'job-1' }], refusedLanguages: [] });
+
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'translate:tr-es', 'org-1');
+      expect(budget.releaseReservation).not.toHaveBeenCalled();
+    });
   });
 });

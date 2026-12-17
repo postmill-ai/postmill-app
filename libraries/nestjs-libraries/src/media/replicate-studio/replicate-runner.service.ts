@@ -24,6 +24,10 @@ import { redactErrorForTelemetry } from '@postmill-ai/helpers/utils/url-redactio
 
 const BASE = 'https://api.replicate.com/v1';
 
+// Bounded retry for transient spend-ledger failures. If every attempt fails,
+// the admission lease is kept as a backstop instead of being released (KAN-2360).
+const SPEND_RECORD_ATTEMPTS = 3;
+
 // Same attribution the provider adapter uses (media.adapter.ts), so a
 // create-time 422 reaches the user verbatim through ProviderExceptionFilter
 // instead of a masked 500 "Replicate run failed".
@@ -436,6 +440,8 @@ export class ReplicateRunnerService {
   // Returns whether the spend row was written. Callers write AIMediaJob.costUsd
   // only on success: a submission failure must leave the job uncharged, so the
   // spend-reversal path (KAN-1549) never credits money that was never spent.
+  // Retries transient failures, and returns false if the charge still did not
+  // land so the caller can keep the reservation lease as a backstop (KAN-2360).
   private async _recordSpend(
     orgId: string,
     userId: string,
@@ -444,26 +450,33 @@ export class ReplicateRunnerService {
     reservationId?: string,
     chargeId?: string,
   ): Promise<boolean> {
-    try {
-      await this._budget.recordSpend({
-        id: chargeId,
-        scope: 'media',
-        organizationId: orgId,
-        userId: userId || undefined,
-        provider: 'replicate',
-        model: modelId,
-        inputTokens: 0,
-        outputTokens: 0,
-        costUsd,
-        reservationId,
-      });
-      return true;
-    } catch (err) {
-      this._logger.warn(
-        `Replicate spend recording failed for org ${orgId}: ${(err as Error)?.message}`,
-      );
-      return false;
+    for (let attempt = 1; attempt <= SPEND_RECORD_ATTEMPTS; attempt++) {
+      try {
+        await this._budget.recordSpend({
+          id: chargeId,
+          scope: 'media',
+          organizationId: orgId,
+          userId: userId || undefined,
+          provider: 'replicate',
+          model: modelId,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd,
+          reservationId,
+        });
+        return true;
+      } catch (err) {
+        // The deterministic charge row already exists (e.g. an earlier attempt
+        // committed before returning an error): the spend is recorded.
+        if ((err as { code?: string })?.code === 'P2002') {
+          return true;
+        }
+        this._logger.warn(
+          `Replicate spend recording failed for org ${orgId} (attempt ${attempt}/${SPEND_RECORD_ATTEMPTS}): ${(err as Error)?.message}`,
+        );
+      }
     }
+    return false;
   }
 
   // Mirror the job's cost after the provider has accepted the run. A failed
@@ -520,6 +533,8 @@ export class ReplicateRunnerService {
         params.operation,
       );
       const reservationId = await this._admitBudget(orgId, costUsd);
+      let providerAccepted = false;
+      let chargeRecorded = false;
 
       try {
         const pred = await this._pickCall(params.modelId, resolvedInput, apiKey, orgId, {
@@ -529,7 +544,8 @@ export class ReplicateRunnerService {
         if (params.operation === 'stt') {
           if (pred.status === 'succeeded') {
             const { text, segments } = this._normalizeSttOutput(pred.output);
-            await this._recordSpend(orgId, userId, params.modelId, costUsd, reservationId);
+            providerAccepted = true;
+            chargeRecorded = await this._recordSpend(orgId, userId, params.modelId, costUsd, reservationId);
             return { status: 'succeeded', kind: 'text', text, segments };
           }
           return {
@@ -543,7 +559,8 @@ export class ReplicateRunnerService {
         if (pred.status === 'succeeded') {
           const urls = this._normalizeUrls(pred.output);
           if (urls.length > 0) {
-            await this._recordSpend(orgId, userId, params.modelId, costUsd, reservationId);
+            providerAccepted = true;
+            chargeRecorded = await this._recordSpend(orgId, userId, params.modelId, costUsd, reservationId);
             return { status: 'succeeded', kind: 'image', urls };
           }
         }
@@ -556,6 +573,7 @@ export class ReplicateRunnerService {
           throw new Error('Replicate returned no prediction id');
         }
 
+        providerAccepted = true;
         const job = await this._aiSettings.createMediaJob({
           organizationId: orgId,
           // userId is an optional FK — an empty string would violate it, so coerce to undefined.
@@ -571,22 +589,25 @@ export class ReplicateRunnerService {
 
         // The provider accepted the run. Charge now under the job-keyed id the
         // reversal path looks up, and only then expose the cost on the job row.
-        if (
-          await this._recordSpend(
-            orgId,
-            userId,
-            params.modelId,
-            costUsd,
-            reservationId,
-            `media-charge-${job.id}`,
-          )
-        ) {
+        chargeRecorded = await this._recordSpend(
+          orgId,
+          userId,
+          params.modelId,
+          costUsd,
+          reservationId,
+          `media-charge-${job.id}`,
+        );
+        if (chargeRecorded) {
           await this._recordMediaJobCost(orgId, job.id, costUsd, params.modelId);
         }
 
         return { status: 'pending', kind: 'image', jobId: job.id };
       } finally {
-        await this._budget.releaseReservation(reservationId);
+        // Keep the admission lease when the provider accepted the run but the
+        // spend row could not be written (KAN-2360).
+        if (!providerAccepted || chargeRecorded) {
+          await this._budget.releaseReservation(reservationId);
+        }
       }
     });
   }
@@ -616,6 +637,8 @@ export class ReplicateRunnerService {
         params.operation,
       );
       const reservationId = await this._admitBudget(orgId, costUsd);
+      let providerAccepted = false;
+      let chargeRecorded = false;
 
       try {
         // Created before submission so a provider call that never returns still
@@ -663,6 +686,8 @@ export class ReplicateRunnerService {
           throw new Error(errorMsg);
         }
 
+        providerAccepted = true;
+
         // Persist the provider reference immediately after acceptance, BEFORE the
         // charge/cost writes: a later cost-row failure is non-fatal, and the
         // accepted job must remain pollable under the returned local id.
@@ -672,22 +697,25 @@ export class ReplicateRunnerService {
         // job-keyed charge id is what the reversal path looks up; writing
         // costUsd only after the row exists means a later failure cannot credit
         // a job that was never charged (KAN-1549).
-        if (
-          await this._recordSpend(
-            orgId,
-            userId,
-            params.modelId,
-            costUsd,
-            reservationId,
-            `media-charge-${job.id}`,
-          )
-        ) {
+        chargeRecorded = await this._recordSpend(
+          orgId,
+          userId,
+          params.modelId,
+          costUsd,
+          reservationId,
+          `media-charge-${job.id}`,
+        );
+        if (chargeRecorded) {
           await this._recordMediaJobCost(orgId, job.id, costUsd, params.modelId);
         }
 
         return { jobId: job.id };
       } finally {
-        await this._budget.releaseReservation(reservationId);
+        // Keep the admission lease when the provider accepted the run but the
+        // spend row could not be written (KAN-2360).
+        if (!providerAccepted || chargeRecorded) {
+          await this._budget.releaseReservation(reservationId);
+        }
       }
     });
   }

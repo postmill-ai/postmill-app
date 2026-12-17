@@ -313,6 +313,72 @@ describe('ReplicateRunnerService', () => {
       });
     });
 
+    it('retries a transient spend-log failure on an accepted pending sync run', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-1', status: 'starting' }),
+      );
+      mockBudget.recordSpend
+        .mockRejectedValueOnce(new Error('ledger connection reset'))
+        .mockResolvedValueOnce(undefined);
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(result).toMatchObject({ status: 'pending', kind: 'image', jobId: 'job-1' });
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(2);
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.025,
+      });
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('keeps the reservation lease when a succeeded sync run cannot record spend', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({
+          id: 'pred-1',
+          status: 'succeeded',
+          output: 'https://rep/out.png',
+        }),
+      );
+      mockBudget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      await expect(
+        runner.runSync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).resolves.toMatchObject({
+        status: 'succeeded',
+        kind: 'image',
+        urls: ['https://rep/out.png'],
+      });
+
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(mockBudget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('keeps the reservation lease when a pending sync run cannot record spend', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-1', status: 'starting' }),
+      );
+      mockBudget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(result).toMatchObject({ status: 'pending', kind: 'image', jobId: 'job-1' });
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(mockAiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(mockBudget.releaseReservation).not.toHaveBeenCalled();
+    });
+
     it('resolves fileId inputs to public https URLs', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({
@@ -445,6 +511,49 @@ describe('ReplicateRunnerService', () => {
         costUsd: 0.025,
       });
       expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('retries a transient spend-log failure on an accepted async run', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-2', status: 'starting' }),
+      );
+      mockBudget.recordSpend
+        .mockRejectedValueOnce(new Error('ledger connection reset'))
+        .mockResolvedValueOnce(undefined);
+
+      await expect(
+        runner.runAsync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(2);
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.025,
+      });
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('keeps the reservation lease when an accepted async run cannot record spend', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-2', status: 'starting' }),
+      );
+      mockBudget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      await expect(
+        runner.runAsync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(mockAiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(mockLifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'pred-2', 'org1');
+      expect(mockBudget.releaseReservation).not.toHaveBeenCalled();
     });
 
     it('attaches the provider prediction and returns the tracked job when the cost update fails', async () => {
