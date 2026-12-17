@@ -80,17 +80,6 @@ const assertInviteOrigin = (req: Request) => {
   }
 };
 
-const oauthStateCookieOptions = () => ({
-  domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-  path: '/',
-  httpOnly: true,
-  sameSite: 'lax' as const,
-  maxAge: OAUTH_STATE_TTL_SECONDS * 1000,
-  ...(!isNotSecuredDev(process.env)
-    ? { secure: true }
-    : {}),
-});
-
 const clearOAuthStateCookie = (response: Response) =>
   response.clearCookie(OAUTH_STATE_COOKIE, {
     domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
@@ -360,11 +349,14 @@ export class AuthController {
           'Sign-in could not be started. Please try again.'
         );
       }
-      response.cookie(
-        OAUTH_STATE_COOKIE,
-        state,
-        oauthStateCookieOptions()
-      );
+      response.cookie(OAUTH_STATE_COOKIE, state, {
+        domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
+        path: '/',
+        httpOnly: true,
+        sameSite: 'lax',
+        maxAge: OAUTH_STATE_TTL_SECONDS * 1000,
+        ...(isNotSecuredDev(process.env) ? {} : { secure: true }),
+      });
     }
 
     return link;

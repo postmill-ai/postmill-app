@@ -1605,7 +1605,9 @@ describe('AuthController — F1 behavioural tests', () => {
   });
 
   describe('GET /oauth/:provider', () => {
-    it('binds a browser-bound provider state with an HttpOnly SameSite=Lax cookie', async () => {
+    it('binds a browser-bound provider state with an HttpOnly Secure SameSite=Lax cookie', async () => {
+      process.env.NODE_ENV = 'production';
+      delete process.env.NOT_SECURED;
       const link =
         'https://github.com/login/oauth/authorize?client_id=id&state=postmill%3Agithub%3Aabcdefghijklmnop';
       const { controller } = makeController({
@@ -1624,11 +1626,86 @@ describe('AuthController — F1 behavioural tests', () => {
         'postmill:github:abcdefghijklmnop',
         expect.objectContaining({
           httpOnly: true,
+          secure: true,
           sameSite: 'lax',
           path: '/',
           maxAge: 600 * 1000,
         })
       );
+    });
+
+    it('keeps the OAuth state cookie Secure in production even when NOT_SECURED is set', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.NOT_SECURED = 'true';
+      const link =
+        'https://github.com/login/oauth/authorize?client_id=id&state=postmill%3Agithub%3Aabcdefghijklmnop';
+      const { controller } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue(link),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.oauthLink('GITHUB', {} as any, res);
+
+      expect(res.cookie).toHaveBeenCalledWith(
+        OAUTH_STATE_COOKIE,
+        'postmill:github:abcdefghijklmnop',
+        expect.objectContaining({
+          httpOnly: true,
+          secure: true,
+        })
+      );
+    });
+
+    it('keeps the OAuth state cookie Secure in development without NOT_SECURED', async () => {
+      process.env.NODE_ENV = 'development';
+      delete process.env.NOT_SECURED;
+      const link =
+        'https://github.com/login/oauth/authorize?client_id=id&state=postmill%3Agithub%3Aabcdefghijklmnop';
+      const { controller } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue(link),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.oauthLink('GITHUB', {} as any, res);
+
+      expect(res.cookie).toHaveBeenCalledWith(
+        OAUTH_STATE_COOKIE,
+        'postmill:github:abcdefghijklmnop',
+        expect.objectContaining({
+          httpOnly: true,
+          secure: true,
+        })
+      );
+    });
+
+    it('omits Secure only in development with NOT_SECURED enabled', async () => {
+      process.env.NODE_ENV = 'development';
+      process.env.NOT_SECURED = 'true';
+      const link =
+        'https://github.com/login/oauth/authorize?client_id=id&state=postmill%3Agithub%3Aabcdefghijklmnop';
+      const { controller } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue(link),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.oauthLink('GITHUB', {} as any, res);
+
+      const options = res.cookie.mock.calls[0][2];
+      expect(options).toEqual(
+        expect.objectContaining({
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 600 * 1000,
+        })
+      );
+      expect(options.secure).not.toBe(true);
     });
 
     it('fails closed when a browser-bound provider mints no state', async () => {
