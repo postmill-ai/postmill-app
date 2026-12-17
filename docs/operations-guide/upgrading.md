@@ -124,7 +124,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds seventy-three migrations since v1.6.0. They are schema-additive or
+- **Migrations.** v2.0.0 adds seventy-five migrations since v1.6.0. They are schema-additive or
   scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
   without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
   before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
@@ -292,6 +292,8 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261217140000_add_digest_delivery_claim_lease` adds nullable
     `NotificationDigestQueue.deliveryClaimToken` and `deliveryLeaseUntil` for the single-owner
     digest delivery claim lease.
+  - `20261217140000_file_purge_claimed_at` adds nullable `File.purgeClaimedAt` so a purge claim
+    is persisted before storage objects are deleted.
   - Twelve index-only migrations use `CREATE INDEX CONCURRENTLY`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a

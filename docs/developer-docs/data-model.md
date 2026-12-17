@@ -267,7 +267,7 @@ columns and associations; `20261119000000_designer_recent_opens` creates `Design
 `20261119024500_add_design_batches` creates `DesignBatch` and nullable `Design.batchId`; and
 `20261119162000_add_design_sharing` creates `DesignShare` plus `DesignShareComment`.
 
-The v1.7.0 and v2.0.0 migrations (seventy-three since v1.6.0) are backward-compatible. New tables
+The v1.7.0 and v2.0.0 migrations (seventy-five since v1.6.0) are backward-compatible. New tables
 include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261204172758_template_store_pairing`), `TemplateStoreSubmission`
 (`20261204182512_template_store_submissions`), `BrandHashtagSet`
@@ -281,14 +281,15 @@ include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261212120002_add_ai_budget_reservations`) and `NotificationDelivery`
 (`20261217130000_notification_deliveries`). The others add nullable or defaulted columns
 (`Subscription` schedule/expiry stamps, `File` usage, storage provenance
-(`storageProviderId`, `storageIdentityKeys`), and save-media reconciliation (`saveAttemptKey`),
-`Design.folderId` / `isUserNamed`, `Post`
+(`storageProviderId`, `storageIdentityKeys`), save-media reconciliation (`saveAttemptKey`) and purge
+claim (`purgeClaimedAt`), `Design.folderId` / `isUserNamed`, `Post`
 client-approval/publish/repeat/resume fields and `additionalReleases`, `SocialComment.handledById` /
 `handledAt`, `Organization.pausedAt` / `pausedById` and digest/resume stamps, `Post.pausedAt`,
 `Campaign.brandId` and copy-idempotency fields, `AIBrandProfile.timezone`,
 `Integration.commentsRefreshNeeded`, `OAuthAuthorization.previousRefreshToken`,
-`NotificationDigestQueue` delivery fields, `TemplateStoreSubmission` cleanup/destination/reserved
-fields, `Notifications.targetUserId`, `Subscription.providerSubscriptionRef`,
+`NotificationDigestQueue` delivery/claim-lease fields,
+`TemplateStoreSubmission` cleanup/destination/reserved fields, `Notifications.targetUserId`,
+`Subscription.providerSubscriptionRef`,
 `Subscription.staleStripeCheckedAt`, `Subscription.pendingPeriod` / `pendingApprovalTier` /
 `pendingApprovalPeriod`, `DesignTemplate.previewRevision`, `StripeEvent.leaseUntil`,
 `InstanceIdentity.singletonKey`, `User.emailVerified`, `Notifications.recipientScoped`,
