@@ -154,6 +154,12 @@ jobs:
           TEST_DATABASE_ADMIN_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres
         run: node --test tools/db/prisma-reset.test.mjs
 
+      - name: Migration upgrade regression test
+        env:
+          TEST_DATABASE_ADMIN_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres
+          MIGRATION_UPGRADE_BASE_REF: release/v1.7.0
+        run: node --test tools/db/migration-upgrade.test.mjs
+
       - name: Provider credential guard unit tests
         run: node --test tools/security/check-provider-credentials.test.mjs
 
