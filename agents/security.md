@@ -322,8 +322,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 - Frames received while socket authentication and room authorization are pending are buffered in
   arrival order and replayed only after access succeeds; refused sockets discard them without
-  joining a room. The pre-auth buffer is capped at 4 MiB per connection (crossing it closes with
-  `1009`) and is discarded when the client disconnects before authentication resolves.
+  joining a room. The pre-auth buffer is capped at 8 MiB per connection, matching the document and
+  frame limits (crossing it closes with `1009`), and is discarded when the client disconnects
+  before authentication resolves.
   Enforcement: `CollaborationGateway.initialize`, `CollaborationGateway._authorizeRoom`, and the
   authorized message handler in `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 
