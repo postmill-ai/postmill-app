@@ -19,7 +19,13 @@ export class StorageCleanupRepository {
   findOrganizationFiles(orgId: string, db: CleanupDb = this._prisma) {
     return db.file.findMany({
       where: { organizationId: orgId },
-      select: { id: true, path: true, folderId: true },
+      select: {
+        id: true,
+        path: true,
+        thumbnail: true,
+        metadata: true,
+        storageProviderId: true,
+      },
     });
   }
 

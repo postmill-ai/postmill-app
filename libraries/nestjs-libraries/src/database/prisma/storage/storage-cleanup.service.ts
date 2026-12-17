@@ -6,10 +6,33 @@ import { StorageObjectSnapshot, StorageService } from './storage.service';
 
 type StorageCleanupTarget = {
   path: string;
-  folderId?: string | null;
   providerId?: string | null;
   base?: boolean;
 };
+
+/**
+ * Every stored object a File row owns: its primary path, separately stored
+ * thumbnail, and rendered generated poster. A row's provenance is its own
+ * storageProviderId (null = platform base), never its current folder.
+ */
+function fileStorageTargets(file: {
+  path: string;
+  thumbnail?: string | null;
+  metadata?: unknown;
+  storageProviderId?: string | null;
+}): StorageCleanupTarget[] {
+  const providerId = file.storageProviderId ?? null;
+  const base = !providerId;
+  const metadata =
+    file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+      ? (file.metadata as Record<string, unknown>)
+      : null;
+  const generatedPosterUrl = metadata?.generatedPosterUrl;
+  const paths = [file.path, file.thumbnail, generatedPosterUrl];
+  return paths
+    .filter((path): path is string => typeof path === 'string' && !!path)
+    .map((path) => ({ path, providerId, base }));
+}
 
 type PendingTask = {
   id: string;
@@ -114,9 +137,9 @@ export class StorageCleanupService {
     ]);
 
     const fileIds = new Set(files.map((file) => file.id));
-    const targets: StorageCleanupTarget[] = files
-      .filter((file) => !!file.path)
-      .map((file) => ({ path: file.path, folderId: file.folderId }));
+    const targets: StorageCleanupTarget[] = files.flatMap((file) =>
+      fileStorageTargets(file),
+    );
 
     for (const submission of submissions) {
       if (submission.archivePath) {
@@ -296,16 +319,12 @@ export class StorageCleanupService {
     if (target.providerId) {
       return this._storage.snapshotForConfig(target.providerId, orgId);
     }
-    if (target.base) {
-      return Promise.resolve(this._storage.snapshotForBase(orgId));
-    }
-    return this._storage.snapshotForFolder(target.folderId, orgId);
+    return Promise.resolve(this._storage.snapshotForBase(orgId));
   }
 
   private _snapshotCacheKey(target: StorageCleanupTarget): string {
     if (target.providerId) return `config:${target.providerId}`;
-    if (target.base) return 'base';
-    return `folder:${target.folderId ?? ''}`;
+    return 'base';
   }
 
   private _dedupeKey(snapshot: StorageObjectSnapshot, path: string): string {

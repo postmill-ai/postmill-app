@@ -69,7 +69,16 @@ describe('StorageCleanupRepository', () => {
     await repository.findOrganizationFiles('org-1', tx);
     await repository.findOrganizationSubmissions('org-1', tx);
 
-    expect(tx.file.findMany).toHaveBeenCalled();
+    expect(tx.file.findMany).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1' },
+      select: {
+        id: true,
+        path: true,
+        thumbnail: true,
+        metadata: true,
+        storageProviderId: true,
+      },
+    });
     expect(tx.templateStoreSubmission.findMany).toHaveBeenCalled();
     expect(prisma.file.findMany).not.toHaveBeenCalled();
     expect(prisma.templateStoreSubmission.findMany).not.toHaveBeenCalled();
