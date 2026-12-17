@@ -15,11 +15,15 @@ import { Readable } from 'stream';
 
 const send = vi.fn();
 const remote = new Map<string, Buffer>();
+const s3ClientConfigs: any[] = [];
 let putCount = 0;
 
 vi.mock('@aws-sdk/client-s3', () => ({
   S3Client: class {
     send = send;
+    constructor(public config: any) {
+      s3ClientConfigs.push(config);
+    }
   },
   GetObjectCommand: class {
     constructor(public config: any) {}
@@ -58,6 +62,7 @@ describe('StorageMigration', () => {
     root = mkdtempSync(join(tmpdir(), 'storage-source-'));
     manifestDirectory = mkdtempSync(join(tmpdir(), 'storage-manifest-'));
     remote.clear();
+    s3ClientConfigs.length = 0;
     putCount = 0;
     Object.assign(process.env, {
       UPLOAD_DIRECTORY: root,
@@ -228,5 +233,22 @@ describe('StorageMigration', () => {
     await expect(new StorageMigration().run('delete' as any)).rejects.toThrow(
       'Mode must be inventory, copy, verify, or copy-back.',
     );
+  });
+
+  it('constructs the S3 client with finite transport timeouts', async () => {
+    sourceFile('org-1/image.png', 'image');
+
+    await new StorageMigration().run('copy');
+
+    expect(s3ClientConfigs).toHaveLength(1);
+    const handler = s3ClientConfigs[0].requestHandler;
+    expect(handler).toBeDefined();
+    const config = await (handler as any).configProvider;
+    expect(config.connectionTimeout).toBe(10_000);
+    expect(config.requestTimeout).toBeGreaterThan(0);
+    expect(Number.isFinite(config.requestTimeout)).toBe(true);
+    expect(config.socketTimeout).toBeGreaterThan(0);
+    expect(Number.isFinite(config.socketTimeout)).toBe(true);
+    expect(config.throwOnRequestTimeout).toBe(true);
   });
 });
