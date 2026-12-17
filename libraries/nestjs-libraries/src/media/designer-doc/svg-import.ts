@@ -95,18 +95,19 @@ interface SvgTagToken {
   selfClosing: boolean;
 }
 
+const COMMENT_END = /-->|--!>/g;
+
 /**
  * Index just past the HTML comment that opens at `start` (`<!--`), or -1 when
  * it is unterminated. HTML comments end at either `-->` or `--!>`; accepting
- * only `-->` would treat the rest of the document as commented out.
+ * only `-->` would treat the rest of the document as commented out. A single
+ * forward scan finds the earliest terminator without rescanning to EOF when
+ * one form is absent, keeping comment-heavy documents linear.
  */
 const htmlCommentEnd = (source: string, start: number): number => {
-  const standard = source.indexOf('-->', start + 4);
-  const bang = source.indexOf('--!>', start + 4);
-  if (standard === -1 && bang === -1) return -1;
-  if (standard === -1) return bang + 4;
-  if (bang === -1) return standard + 3;
-  return standard < bang ? standard + 3 : bang + 4;
+  COMMENT_END.lastIndex = start + 4;
+  const match = COMMENT_END.exec(source);
+  return match ? match.index + match[0].length : -1;
 };
 
 /**

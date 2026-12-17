@@ -529,6 +529,18 @@ describe('parseSvgDocument', () => {
     expect(performance.now() - started).toBeLessThan(50);
   });
 
+  it('scans a comment-heavy 40k-character document in linear time', () => {
+    // Searching for each comment terminator independently rescans to EOF when
+    // one form is absent, which is quadratic across thousands of comments.
+    const comments = `${'<!--c-->'.repeat(5_000)}<rect width="5" height="5"/>`;
+    const svg = `<svg viewBox="0 0 10 10">${comments}</svg>`;
+    expect(comments.length).toBeGreaterThanOrEqual(40_000);
+    const started = performance.now();
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
   it('applies a transform on the shape itself', () => {
     const [shape] = parseSvgDocument(
       '<svg viewBox="0 0 100 100"><rect width="10" height="10" transform="translate(50 20)"/></svg>'
