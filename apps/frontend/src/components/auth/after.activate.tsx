@@ -40,25 +40,41 @@ export const AfterActivate = () => {
   const onSubmit: SubmitHandler<Inputs> = async (data) => {
     setLoading(true);
     setFailureReason(null);
+    let activated = false;
 
-    const response = await fetch('/auth/activate', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...data,
-        datafast_visitor_id,
-      }),
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    });
-    const result = await response.json();
+    try {
+      const response = await fetch('/auth/activate', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...data,
+          datafast_visitor_id,
+        }),
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      });
+      const result = response.ok
+        ? await response.json().catch(() => null)
+        : null;
 
-    if (!result.can) {
-      setFailureReason(result.reason ?? 'invalid');
-      setLoading(false);
+      if (result?.can === false) {
+        setFailureReason(result.reason ?? 'invalid');
+        return;
+      }
+      if (result?.can !== true) {
+        setFailureReason('request_failed');
+        return;
+      }
+      activated = true;
       // A successful activation sets the auth cookie and an `onboarding`
       // header; the layout navigates to /dashboard for us, so keep the button
       // busy until that happens.
+    } catch {
+      setFailureReason('request_failed');
+    } finally {
+      if (!activated) {
+        setLoading(false);
+      }
     }
   };
 
@@ -87,23 +103,28 @@ export const AfterActivate = () => {
 
         {failureReason && (
           <div className="text-red-400 text-[13px] mt-4" role="alert">
-            {failureReason === 'already_activated'
-              ? t('user_already_activated', 'This user is already activated,')
-              : t(
+            {failureReason === 'already_activated' ? (
+              <>
+                {t('user_already_activated', 'This user is already activated,')}{' '}
+                <Link href="/auth/login" className="underline">
+                  {t(
+                    'click_here_to_go_back_to_login',
+                    'Click here to go back to login'
+                  )}
+                </Link>
+              </>
+            ) : failureReason === 'request_failed' ? (
+              t('error_occurred', 'An error occurred. Please try again.')
+            ) : (
+              <>
+                {t(
                   'invalid_activation_link',
                   'This activation link is invalid or has expired. Please request a new one.'
                 )}{' '}
-            {failureReason === 'already_activated' ? (
-              <Link href="/auth/login" className="underline">
-                {t(
-                  'click_here_to_go_back_to_login',
-                  'Click here to go back to login'
-                )}
-              </Link>
-            ) : (
-              <Link href="/auth/activate" className="underline">
-                {t('resend_activation_email', 'Resend Activation Email')}
-              </Link>
+                <Link href="/auth/activate" className="underline">
+                  {t('resend_activation_email', 'Resend Activation Email')}
+                </Link>
+              </>
             )}
           </div>
         )}
