@@ -169,7 +169,10 @@ old publish date and must not be flagged while it is still live. A row with no
 older than 3 h), so a run in flight at deploy is not flagged. The step returns only the rows
 this pass actually moved to `ERROR`; each flagged row's cancel and review notice then run in
 its own `step.run` from that memoized list (KAN-2371), so a failed send retries instead of
-being skipped after the rows have already left `PUBLISHING`. It partitions stale rows:
+being skipped after the rows have already left `PUBLISHING`. Those per-row steps are started
+independently and allowed to settle before any failure is re-thrown (KAN-2410), so one row
+that keeps failing cannot block later rows from receiving their cancel event and notice;
+completed rows stay memoized on replay while failed rows retry. It partitions stale rows:
 
 - **claimed but never attempted** (`publishClaimedAt` set, `publishAttemptedAt` null) — the
   run died before reaching the provider (for example in `get-posts-list`, a pause check or a
