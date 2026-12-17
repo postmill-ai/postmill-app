@@ -108,9 +108,11 @@ export class BillingController {
     return {
       finished: true,
       // The trial is over, but its first charge may have failed and the
-      // subscription may still be dunning. The dialog must not tell the
-      // customer they were charged while the grace window runs.
-      paymentFailed: !!gracePeriodEnd && gracePeriodEnd.getTime() > Date.now(),
+      // subscription may still be dunning. A surviving grace marker means the
+      // failure has not been cleared by a verified recovery or manual grant,
+      // even after the grace timestamp lapses; the lapsed row only loses paid
+      // access. The dialog must not turn an unpaid trial into a charge.
+      paymentFailed: !!gracePeriodEnd,
     };
   }
 

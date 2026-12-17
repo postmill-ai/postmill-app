@@ -132,7 +132,7 @@ describe('BillingController — plan changes and cancellations', () => {
       expect(subscriptionService.getSubscription).toHaveBeenCalledWith(org.id);
     });
 
-    it('reports a failed payment while the dunning window is open', async () => {
+    it('reports a failed payment while the dunning grace marker is active', async () => {
       const { controller, subscriptionService } = buildController();
 
       subscriptionService.getSubscription.mockResolvedValue({
@@ -142,9 +142,25 @@ describe('BillingController — plan changes and cancellations', () => {
         finished: true,
         paymentFailed: true,
       });
+    });
+
+    it('keeps reporting a failed payment after an unresolved grace marker lapses', async () => {
+      const { controller, subscriptionService } = buildController();
 
       subscriptionService.getSubscription.mockResolvedValue({
         gracePeriodEnd: new Date(Date.now() - 60 * 1000),
+      });
+      expect(await controller.isTrialFinished({ ...org, isTrailing: false })).toEqual({
+        finished: true,
+        paymentFailed: true,
+      });
+    });
+
+    it('reports no failed payment once recovery clears the grace marker', async () => {
+      const { controller, subscriptionService } = buildController();
+
+      subscriptionService.getSubscription.mockResolvedValue({
+        gracePeriodEnd: null,
       });
       expect(await controller.isTrialFinished({ ...org, isTrailing: false })).toEqual({
         finished: true,

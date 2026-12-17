@@ -28,37 +28,42 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+const FAILED_MESSAGE =
+  'We could not charge your credit card, please update your payment method';
+const CHARGED_MESSAGE =
+  'You trial has been successfully finished and you have been charged.';
+
+async function expectFailedCharge() {
+  expect(await screen.findByText(FAILED_MESSAGE)).toBeTruthy();
+  expect(screen.queryByText(CHARGED_MESSAGE)).toBeNull();
+  await waitFor(() =>
+    expect(mockFetch).toHaveBeenCalledWith('/billing/is-trial-finished')
+  );
+}
+
+async function expectCharged() {
+  expect(await screen.findByText(CHARGED_MESSAGE)).toBeTruthy();
+  expect(screen.queryByText(FAILED_MESSAGE)).toBeNull();
+}
+
 describe('FinishTrial payment outcome', () => {
-  it('reports a failed charge instead of telling the customer they were charged', async () => {
+  it('reports a failed charge for an active dunning grace marker', async () => {
     renderTrial({ finished: true, paymentFailed: true });
 
-    expect(
-      await screen.findByText(
-        'We could not charge your credit card, please update your payment method'
-      )
-    ).toBeTruthy();
-    expect(
-      screen.queryByText(
-        'You trial has been successfully finished and you have been charged.'
-      )
-    ).toBeNull();
-    await waitFor(() =>
-      expect(mockFetch).toHaveBeenCalledWith('/billing/is-trial-finished')
-    );
+    await expectFailedCharge();
   });
 
-  it('shows the charged message when the payment succeeded', async () => {
+  it('keeps reporting a failed charge after the dunning grace marker lapses', async () => {
+    // The API keeps returning paymentFailed:true for a surviving marker even
+    // when its timestamp has passed; the dialog must retain the failure copy.
+    renderTrial({ finished: true, paymentFailed: true });
+
+    await expectFailedCharge();
+  });
+
+  it('shows the charged message after recovery clears the grace marker', async () => {
     renderTrial({ finished: true, paymentFailed: false });
 
-    expect(
-      await screen.findByText(
-        'You trial has been successfully finished and you have been charged.'
-      )
-    ).toBeTruthy();
-    expect(
-      screen.queryByText(
-        'We could not charge your credit card, please update your payment method'
-      )
-    ).toBeNull();
+    await expectCharged();
   });
 });

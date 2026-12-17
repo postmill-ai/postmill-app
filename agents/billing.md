@@ -164,9 +164,10 @@ manual or lifetime grant (`provider: 'manual'`) clears it in
 `subscription.past_due` that engages dunning also clears the org's separate trial marker
 (`Organization.isTrailing`): a trial whose first charge failed is over, so
 `GET /billing/is-trial-finished` reports `{ finished: true }` for the whole grace window instead
-of leaving the finish-trial dialog polling. While that grace window is still open the response
-also carries `paymentFailed: true`, so the dialog reports the failed charge instead of telling
-the customer they were charged. The
+of leaving the finish-trial dialog polling. Any surviving grace marker also carries
+`paymentFailed: true` — including after its timestamp lapses, because only a verified recovery
+or manual grant clears the failure state — so the dialog reports the failed charge instead of
+turning an unpaid trial into a charge. The
 Public API v1 credentials (`PublicAuthMiddleware`: OAuth tokens and API keys) use the same liveness
 rule, so an unrevoked key/token cannot outlive the paid entitlement there and returns `401`. The
 MCP routes resolve credentials themselves and apply the same liveness rule (`checkMcpAccess` in
