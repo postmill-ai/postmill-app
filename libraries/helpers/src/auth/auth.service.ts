@@ -40,7 +40,12 @@ function encryptGcm(utf8Plaintext: string): string {
   return V2_PREFIX + Buffer.concat([iv, encrypted, tag]).toString('base64');
 }
 
-function decryptGcm(stored: string): string {
+function decryptGcm(stored: unknown): string {
+  if (typeof stored !== 'string') {
+    throw new Error(
+      'AuthService.fixedDecryption: cannot decrypt a non-string value'
+    );
+  }
   const payload = Buffer.from(stored.slice(V2_PREFIX.length), 'base64');
   const iv = payload.subarray(0, GCM_IV_LENGTH);
   const tag = payload.subarray(payload.length - GCM_TAG_LENGTH);
@@ -167,8 +172,8 @@ export class AuthService {
   // deterministic CBC writer are gone. Pre-v1 values are rewritten to `v2:`
   // by the ledger-gated "legacy secret re-encryption" backfill step
   // (libraries/nestjs-libraries/src/database/seeds/backfill.service.ts).
-  static fixedDecryption(hash: string) {
-    if (!hash) {
+  static fixedDecryption(hash: unknown) {
+    if (typeof hash !== 'string' || !hash) {
       throw new Error(
         'AuthService.fixedDecryption: cannot decrypt an empty value'
       );

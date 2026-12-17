@@ -23,7 +23,7 @@ import { ForgotPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth/forgo
 import { ResendActivationDto } from '@postmill-ai/nestjs-libraries/dtos/auth/resend-activation.dto';
 import { RefreshTokenDto } from '@postmill-ai/nestjs-libraries/dtos/auth/refresh-token.dto';
 import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth-link-query.dto';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
 import {
@@ -319,6 +319,7 @@ export class AuthController {
   }
 
   @Get('/oauth-mobile-callback')
+  @ApiQuery({ name: 'state', type: String, required: false })
   mobileCallback(
     @Query('code') code: string,
     @Query('state') state: string | string[] | undefined,

@@ -29,6 +29,7 @@ export class CommsOauthController {
     required: false,
     description: 'Authorization code returned by Slack on approval.',
   })
+  @ApiQuery({ name: 'state', type: String, required: false })
   @ApiQuery({
     name: 'error',
     required: false,

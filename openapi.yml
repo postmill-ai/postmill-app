@@ -269,7 +269,7 @@ paths:
           schema:
             type: string
         - name: state
-          required: true
+          required: false
           in: query
           schema:
             type: string
@@ -920,15 +920,15 @@ paths:
           description: Authorization code returned by Slack on approval.
           schema:
             type: string
-        - name: state
-          required: true
-          in: query
-          schema:
-            type: string
         - name: error
           required: false
           in: query
           description: Error returned by Slack when access is denied.
+          schema:
+            type: string
+        - name: state
+          required: false
+          in: query
           schema:
             type: string
       responses:

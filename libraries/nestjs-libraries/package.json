@@ -169,7 +169,7 @@
     "@types/jsdom": "^21.1.7",
     "@types/opentype.js": "^1.3.10",
     "@vitest/coverage-v8": "^4.1.11",
-    "vite": "^6.4.4"
+    "vite": "^6.4.6"
   },
   "engines": {
     "node": ">=24.0.0 <25.0.0"
