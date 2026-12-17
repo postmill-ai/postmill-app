@@ -117,6 +117,54 @@ export class CampaignsService {
     });
   }
 
+  // A completed copy is replayed with the same response shape as the original
+  // request. The draft ids and warning counts were persisted in the campaign.copy
+  // audit row; reconstruct them so a retry after a lost response still reports
+  // partial-copy warnings instead of looking like an unqualified success.
+  private async _replayCompletedCopy(
+    existing: NonNullable<
+      Awaited<ReturnType<CampaignsRepository['findByCopyIdempotencyKey']>>
+    >,
+    organizationId: string
+  ) {
+    const logs = await this._audit.findByEntity(
+      organizationId,
+      'campaign',
+      existing.id,
+      { limit: 20 }
+    );
+    const copyLog = (logs as { action?: string; details?: string | null }[]).find(
+      (log) => log.action === 'campaign.copy'
+    );
+    let details: Record<string, unknown> = {};
+    if (copyLog?.details) {
+      try {
+        const parsed = JSON.parse(copyLog.details);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          details = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Malformed audit details: replay the campaign with zero warnings.
+      }
+    }
+    const count = (value: unknown) => {
+      const n = Number(value);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    };
+    const ids = (value: unknown) =>
+      Array.isArray(value)
+        ? value.filter((id): id is string => typeof id === 'string')
+        : [];
+
+    return {
+      ...this._publicCampaign(existing),
+      draftsCopiedWithoutMedia: count(details.draftsCopiedWithoutMedia),
+      draftIdsCopiedWithoutMedia: ids(details.draftIdsCopiedWithoutMedia),
+      draftsFailedToCopy: count(details.draftsFailedToCopy),
+      draftIdsFailedToCopy: ids(details.draftIdsFailedToCopy),
+    };
+  }
+
   private static _copyClaimIsStale(
     campaign: { createdAt?: Date | string | null },
     now = Date.now(),
@@ -134,7 +182,9 @@ export class CampaignsService {
     fingerprint: string,
     existing: any,
   ): Promise<any | null> {
-    if (existing.copyCompletedAt) return this._publicCampaign(existing);
+    if (existing.copyCompletedAt) {
+      return this._replayCompletedCopy(existing, organizationId);
+    }
     if (!CampaignsService._copyClaimIsStale(existing)) {
       throw CampaignsService._copyInProgress();
     }
@@ -153,7 +203,9 @@ export class CampaignsService {
       fingerprint,
     );
     if (!current) return null;
-    if (current.copyCompletedAt) return this._publicCampaign(current);
+    if (current.copyCompletedAt) {
+      return this._replayCompletedCopy(current, organizationId);
+    }
     throw CampaignsService._copyInProgress();
   }
 
@@ -865,8 +917,10 @@ export class CampaignsService {
         }
       }
 
-      const draftsCopiedWithoutMedia = draftIdsCopiedWithoutMedia.size;
-      const draftsFailedToCopy = draftIdsFailedToCopy.size;
+      const copiedWithoutMediaIds = [...draftIdsCopiedWithoutMedia];
+      const failedIds = [...draftIdsFailedToCopy];
+      const draftsCopiedWithoutMedia = copiedWithoutMediaIds.length;
+      const draftsFailedToCopy = failedIds.length;
       if (fingerprint) {
         // Do not leave an audit row for a campaign another retry reclaimed.
         await this._assertCopyClaimActive(
@@ -887,6 +941,8 @@ export class CampaignsService {
           sourceName: source.name,
           draftsCopiedWithoutMedia,
           draftsFailedToCopy,
+          draftIdsCopiedWithoutMedia: copiedWithoutMediaIds,
+          draftIdsFailedToCopy: failedIds,
         }),
       });
 
@@ -912,9 +968,9 @@ export class CampaignsService {
       return {
         ...this._publicCampaign(claimedCopy),
         draftsCopiedWithoutMedia,
-        draftIdsCopiedWithoutMedia: [...draftIdsCopiedWithoutMedia],
+        draftIdsCopiedWithoutMedia: copiedWithoutMediaIds,
         draftsFailedToCopy,
-        draftIdsFailedToCopy: [...draftIdsFailedToCopy],
+        draftIdsFailedToCopy: failedIds,
       };
     } catch (err) {
       // KAN-2368: a failed idempotent copy must not strand its claim. Release
