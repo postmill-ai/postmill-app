@@ -750,8 +750,11 @@ export class AnalyticsService {
   }
 
   async pruneAndRollupSnapshots(orgId: string): Promise<void> {
-    // Hours subtract as exact milliseconds; `day` rounds 0.5 to zero.
-    const dailyCutoff = dayjs()
+    // Snapshot rows are UTC days, and hours subtract as exact milliseconds
+    // so fractional retention works; compute the cutoffs in UTC so they are
+    // DST-stable and aligned with the stored day.
+    const dailyCutoff = dayjs
+      .utc()
       .subtract(
         getRetentionDays(
           'ANALYTICS_DAILY_RETENTION_DAYS',
@@ -761,7 +764,8 @@ export class AnalyticsService {
       )
       .startOf('day')
       .toDate();
-    const postCutoff = dayjs()
+    const postCutoff = dayjs
+      .utc()
       .subtract(
         getRetentionDays(
           'ANALYTICS_POST_RETENTION_DAYS',
@@ -966,7 +970,8 @@ export class AnalyticsService {
       const z = envFloat('ANALYTICS_ANOMALY_Z', 3);
       const cooldownDays = getRetentionDays('ANALYTICS_ANOMALY_COOLDOWN_DAYS', 3);
 
-      const since = dayjs().subtract(35, 'day').startOf('day').toDate();
+      // Snapshot rows are UTC days, so bound the series window on UTC days too.
+      const since = dayjs.utc().subtract(35, 'day').startOf('day').toDate();
       const loaded =
         await this.analyticsRepository.getSnapshotsForOrgSince(orgId, since);
       // Exclude today's rows: the 02:00 UTC sweep upserts a ~2-hour PARTIAL day
@@ -1006,7 +1011,8 @@ export class AnalyticsService {
         g.series.push({ date: s.date, value: s.value, createdAt: s.createdAt });
       }
 
-      const cooldownFrom = dayjs()
+      const cooldownFrom = dayjs
+        .utc()
         .subtract(cooldownDays * 24, 'hour')
         .startOf('day')
         .toDate();

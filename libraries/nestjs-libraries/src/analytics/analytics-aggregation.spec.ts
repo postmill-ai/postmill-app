@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import dayjs from 'dayjs';
 import {
   aggregatePostSnapshotTotal,
@@ -607,5 +607,25 @@ describe('tagSeriesGranularity', () => {
     expect(
       tagSeriesGranularity(series, now).map((point) => point.granularity)
     ).toEqual(['daily', 'weekly']);
+  });
+
+  it('uses a UTC-day cutoff when tagging on a non-UTC host', async () => {
+    // 2026-11-01 23:30 America/Los_Angeles (PST, after the fall-back).
+    const now = new Date('2026-11-02T07:30:00.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      const cutoffDay = dayjs.utc(now).subtract(90 * 24, 'hour').startOf('day');
+      const series = [
+        { date: cutoffDay.toISOString(), value: 1 },
+        { date: cutoffDay.subtract(1, 'day').toISOString(), value: 2 },
+      ];
+
+      expect(
+        tagSeriesGranularity(series).map((point) => point.granularity)
+      ).toEqual(['daily', 'weekly']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
