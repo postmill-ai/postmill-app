@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { Logger } from '@nestjs/common';
 import { StorageProviderType } from '@prisma/client';
 import { StorageCleanupService } from './storage-cleanup.service';
 import type { StorageCleanupRepository } from './storage-cleanup.repository';
@@ -425,5 +426,69 @@ describe('StorageCleanupService', () => {
     const delaySeconds =
       (nextAttemptAt as Date).getTime() - Date.now();
     expect(delaySeconds).toBeGreaterThan(24 * 60 * 60 * 1000);
+  });
+
+  it('logs canonical paths and redacts signed URLs when adapter resolution fails', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const signedUrl =
+      'https://cdn.example.com/org-1/a.png?X-Amz-Signature=sekret&token=t0k#frag';
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        { id: 'f1', path: signedUrl, storageProviderId: 'gone', folderId: null },
+      ]),
+    });
+    const storage = makeStorage({
+      snapshotForConfig: vi.fn().mockRejectedValue(
+        new Error(
+          'snapshot failed for https://bucket.s3.amazonaws.com/key?X-Amz-Signature=errsecret'
+        )
+      ),
+    });
+    const service = new StorageCleanupService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({ queued: 0, unreachable: [signedUrl] });
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('file=f1');
+    expect(logged).toContain('https://cdn.example.com/org-1/a.png');
+    expect(logged).toContain('https://bucket.s3.amazonaws.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('t0k');
+    expect(logged).not.toContain('errsecret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    warn.mockRestore();
+  });
+
+  it('logs canonical task paths and redacts signed URLs on cleanup failure', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const signedPath =
+      'https://bucket.s3.amazonaws.com/org-1/a.png?X-Amz-Signature=sekret#frag';
+    const repository = makeRepository({
+      findOrganizationTasks: vi
+        .fn()
+        .mockResolvedValue([task('t1', signedPath)]),
+    });
+    const storage = makeStorage({
+      removeObjectForSnapshot: vi.fn().mockRejectedValue(
+        new Error('denied for https://cdn.example.com/x?token=errsecret')
+      ),
+    });
+    const service = new StorageCleanupService(repository, storage);
+
+    const result = await service.processOrganizationTasks('org-1');
+
+    expect(result).toEqual({ removed: 0, pending: 1 });
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('t1');
+    expect(logged).toContain('https://bucket.s3.amazonaws.com/org-1/a.png');
+    expect(logged).toContain('https://cdn.example.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('errsecret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    const failedError = vi.mocked(repository.markFailed).mock.calls[0][1];
+    expect(failedError).not.toContain('errsecret');
+    expect(failedError).not.toContain('X-Amz-Signature');
+    warn.mockRestore();
   });
 });

@@ -3299,6 +3299,64 @@ describe('FileService — discarding a refused import', () => {
     expect(folder.removeFile).not.toHaveBeenCalled();
   });
 
+
+  it('logs the canonical path and redacts signed URL credentials on cleanup failure', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const signedUrl =
+      'https://app.example.com/uploads/org-1/export.png?X-Amz-Signature=sekret&token=t0k#frag';
+    const { service } = makeImportService({
+      removeFile: async () => {
+        throw new Error(
+          'delete failed for https://cdn.example.com/object.png?X-Amz-Signature=errsecret'
+        );
+      },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', signedUrl)
+    ).resolves.toBe(false);
+
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('https://app.example.com/uploads/org-1/export.png');
+    expect(logged).toContain('org-1');
+    expect(logged).toContain('https://cdn.example.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('t0k');
+    expect(logged).not.toContain('errsecret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    warn.mockRestore();
+  });
+
+  it('logs the canonical path when the indexed reference lookup is unavailable', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const signedUrl =
+      'https://app.example.com/uploads/org-1/export.png?X-Amz-Signature=sekret#frag';
+    const adapter = { removeFile: vi.fn() };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', signedUrl)
+    ).resolves.toBe(false);
+
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('https://app.example.com/uploads/org-1/export.png');
+    expect(logged).toContain('org-1');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('does not fall back to the folder adapter when path ownership cannot be resolved', async () => {
     const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
     const repository = {
