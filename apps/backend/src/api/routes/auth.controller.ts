@@ -321,13 +321,17 @@ export class AuthController {
   @Get('/oauth-mobile-callback')
   mobileCallback(
     @Query('code') code: string,
-    @Query('state') state: string,
+    @Query('state') state: string | string[] | undefined,
     @Res({ passthrough: false }) response: Response
   ) {
+    const singleState = typeof state === 'string' ? state : undefined;
+    if (state !== undefined && singleState === undefined) {
+      throw new BadRequestException('Invalid state');
+    }
     const scheme = process.env.MOBILE_APP_SCHEME || 'postmill://auth/callback';
     const params = new URLSearchParams();
     if (code) params.set('code', code);
-    if (state) params.set('state', state);
+    if (singleState) params.set('state', singleState);
     return response.redirect(302, `${scheme}?${params.toString()}`);
   }
 
@@ -441,12 +445,16 @@ export class AuthController {
     @Body('redirect_uri') redirect_uri: string,
     // OAuth state echoed by the provider callback (X binds its PKCE verifier
     // to the per-attempt nonce inside it).
-    @Body('state') state: string | undefined,
+    @Body('state') state: string | string[] | undefined,
     @Param('provider') provider: string,
     @Res({ passthrough: false }) response: Response,
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    const callbackState = typeof state === 'string' ? state : undefined;
+    if (state !== undefined && callbackState === undefined) {
+      throw new BadRequestException('Invalid state');
+    }
     assertInviteOrigin(req);
     assertTrustedAuthOrigin(req);
     // Read the browser binding before clearing it. Only the attempt this
@@ -454,7 +462,7 @@ export class AuthController {
     // attempt's cookie would cancel a second sign-in started in another tab,
     // or one the victim started before opening a foreign callback link.
     const stateCookie = req.cookies?.[OAUTH_STATE_COOKIE];
-    if (oauthStateMatchesCookie(state, stateCookie)) {
+    if (oauthStateMatchesCookie(callbackState, stateCookie)) {
       clearOAuthStateCookie(response);
     }
 
@@ -475,7 +483,7 @@ export class AuthController {
         provider,
         code,
         redirect_uri,
-        state,
+        callbackState,
         stateCookie,
         invite,
         ip,
