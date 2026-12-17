@@ -368,10 +368,7 @@ export const LineChart: FC<LineChartProps> = ({
       labelHeader={t('chart_date_column', 'Date')}
       columns={
         comparisonSeries && comparisonSeries.length
-          ? [
-              t('analytics_this_period', 'This period'),
-              t('analytics_previous_period', 'Previous period'),
-            ]
+          ? [seriesLabel, comparisonLabel]
           : [t('chart_value_column', 'Value')]
       }
       rows={tableRows}

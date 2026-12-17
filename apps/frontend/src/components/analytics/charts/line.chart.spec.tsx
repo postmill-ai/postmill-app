@@ -121,6 +121,20 @@ describe('LineChart', () => {
     ).toBe('Rival Co: 20');
   });
 
+  it('uses caller-provided account labels for comparison table headers', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 10 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 20 }]}
+        seriesLabel="You"
+        comparisonLabel="Rival Co"
+      />
+    );
+
+    expect(screen.getByRole('columnheader', { name: 'You' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Rival Co' })).toBeTruthy();
+  });
+
   it('renders the watched line when the own series is empty (watchlist case)', () => {
     render(
       <LineChart
@@ -353,7 +367,7 @@ describe('LineChart', () => {
       />
     );
 
-    expect(screen.getByRole('columnheader', { name: 'This period' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Current period' })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: 'Previous period' })).toBeTruthy();
     expect(screen.getByRole('cell', { name: '2' })).toBeTruthy();
     expect(screen.getByRole('cell', { name: '1' })).toBeTruthy();
