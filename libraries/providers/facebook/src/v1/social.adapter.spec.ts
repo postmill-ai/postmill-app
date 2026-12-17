@@ -386,3 +386,85 @@ describe('FacebookProvider.post — multiple stories in one call', () => {
     expect(publishCalls).toHaveLength(4);
   });
 });
+
+describe('FacebookProvider.replyToComment — KAN-2448', () => {
+  const integration = {
+    internalId: 'page-1',
+    name: 'Test Page',
+    profile: 'testpage',
+    picture: 'https://cdn.example.com/page.jpg',
+  } as any;
+
+  class CapturingBadBodyError extends Error {
+    constructor(
+      public identifier: string,
+      public json: string,
+      public body: unknown,
+      message = '',
+      public status?: number
+    ) {
+      super(message);
+      this.name = 'BadBodyError';
+    }
+  }
+
+  it('passes a credential-free identifier so timeout errors cannot leak the access token', async () => {
+    setupPorts(
+      () => {
+        throw Object.assign(new Error('The operation was aborted'), {
+          name: 'TimeoutError',
+        });
+      },
+      { BadBodyError: CapturingBadBodyError }
+    );
+    const provider = new FacebookProvider();
+    const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+    const err = await provider
+      .replyToComment('page-1', 'secret-token', 'post-1', 'comment-1', 'hi', integration)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.name).toBe('TimeoutError');
+    expect(err.message).toContain('Outbound request to facebook timed out');
+    expect(err.message).not.toContain('secret-token');
+    expect(loggerError).toHaveBeenCalledTimes(1);
+    expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+  });
+
+  it('redacts credentials in logged errors and rethrows the original error', async () => {
+    const provider = new FacebookProvider();
+    const original = new Error(
+      'request failed: https://graph.facebook.com/v20.0/comment-1/comments?access_token=secret-token'
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw original;
+    });
+    const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+    const err = await provider
+      .replyToComment('page-1', 'secret-token', 'post-1', 'comment-1', 'hi', integration)
+      .catch((e) => e);
+
+    expect(err).toBe(original);
+    expect(loggerError).toHaveBeenCalledTimes(1);
+    expect(loggerError.mock.calls[0][0]).toContain('access_token=[REDACTED]');
+    expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+  });
+
+  it('throws when a 2xx response carries no comment id', async () => {
+    setupPorts(
+      () => mockResponse({ success: true }),
+      { BadBodyError: CapturingBadBodyError }
+    );
+    const provider = new FacebookProvider();
+    vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    const err = await provider
+      .replyToComment('page-1', 'token', 'post-1', 'comment-1', 'hi', integration)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(CapturingBadBodyError);
+    expect(err.message).toMatch(/returned no comment id/);
+  });
+});

@@ -26,6 +26,7 @@ import { Rules } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 import {
   isMetaGraphTokenError,
+  redactError,
   runSocialDelete,
 } from '@postmill-ai/provider-kernel';
 
@@ -1002,13 +1003,22 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ message }),
-        }
+        },
+        this.identifier
       );
 
       const json = await response.json() as any;
+      if (!json?.id) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(json),
+          '{}',
+          'Facebook replyToComment returned no comment id'
+        );
+      }
 
       return {
-        platformCommentId: json.id || '',
+        platformCommentId: json.id,
         parentPlatformCommentId: parentCommentId,
         author: {
           id: integration.internalId,
@@ -1021,19 +1031,12 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       };
     } catch (err) {
       this.logger.error(
-        `Facebook replyToComment error: ${(err as Error)?.message || 'unknown'}`
+        `Facebook replyToComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
       );
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration?.internalId || '',
-          name: integration?.name || '',
-          username: integration?.profile || '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      throw err;
     }
   }
 
