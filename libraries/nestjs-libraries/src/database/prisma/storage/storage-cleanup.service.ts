@@ -3,11 +3,14 @@ import { Prisma, StorageProviderType } from '@prisma/client';
 import { StorageCleanupRepository } from './storage-cleanup.repository';
 import { isStorageObjectAlreadyAbsent } from './storage-object-absence';
 import { StorageObjectSnapshot, StorageService } from './storage.service';
+import { storagePathForLog } from '../file/file.service';
+import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 
 type StorageCleanupTarget = {
   path: string;
   providerId?: string | null;
   base?: boolean;
+  fileId?: string;
 };
 
 /**
@@ -16,6 +19,7 @@ type StorageCleanupTarget = {
  * storageProviderId (null = platform base), never its current folder.
  */
 function fileStorageTargets(file: {
+  id: string;
   path: string;
   thumbnail?: string | null;
   metadata?: unknown;
@@ -31,7 +35,7 @@ function fileStorageTargets(file: {
   const paths = [file.path, file.thumbnail, generatedPosterUrl];
   return paths
     .filter((path): path is string => typeof path === 'string' && !!path)
-    .map((path) => ({ path, providerId, base }));
+    .map((path) => ({ path, providerId, base, fileId: file.id }));
 }
 
 type PendingTask = {
@@ -63,8 +67,7 @@ const BASE_BACKOFF_SECONDS = 30;
 const MAX_BACKOFF_SECONDS = 7 * 24 * 60 * 60;
 
 const safeError = (error: unknown): string =>
-  ((error as Error)?.message || 'Storage removal failed')
-    .replace(/https?:\/\/\S+/gi, '[url]')
+  (redactErrorForTelemetry(error, 300) || 'Storage removal failed')
     .replace(/data:\S+/gi, '[data]')
     .replace(/v2:\S+/gi, '[encrypted]')
     .replace(/\s+/g, ' ')
@@ -192,7 +195,7 @@ export class StorageCleanupService {
       } catch (error) {
         unreachable.push(target.path);
         this._logger.warn(
-          `Organization ${orgId}: could not resolve the storage adapter for ${target.path}; object was not queued (${safeError(error)})`,
+          `Organization ${orgId}${target.fileId ? ` file=${target.fileId}` : ''}: could not resolve the storage adapter for ${storagePathForLog(target.path)}; object was not queued (${safeError(error)})`,
         );
         continue;
       }
@@ -306,7 +309,7 @@ export class StorageCleanupService {
         new Date(Date.now() + delay * 1000),
       );
       this._logger.warn(
-        `Storage cleanup ${task.id} (${task.path}) failed; retrying in ${delay}s: ${safeError(error)}`,
+        `Storage cleanup ${task.id} (${storagePathForLog(task.path)}) failed; retrying in ${delay}s: ${safeError(error)}`,
       );
       return false;
     }
