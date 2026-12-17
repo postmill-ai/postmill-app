@@ -251,43 +251,49 @@ export class IntegrationsController {
   @ApiQuery({
     name: 'refresh',
     required: false,
+    type: String,
     description:
       'Optional id of an existing channel to reconnect. Omit it for a fresh connection.',
   })
   @ApiQuery({
     name: 'externalUrl',
     required: false,
+    type: String,
     description:
       'Instance URL for providers that register a per-instance app (e.g. Mastodon). Required only for those providers.',
   })
   @ApiQuery({
     name: 'redirectUrl',
     required: false,
+    type: String,
     description: 'Optional return URL after the OAuth flow.',
   })
   @ApiQuery({
     name: 'onboarding',
     required: false,
+    type: String,
     description: 'Set to "true" to start the connect flow from onboarding.',
   })
   @ApiQuery({
     name: 'config',
     required: false,
+    type: String,
     description: 'Optional id of the channel credential set to connect with.',
   })
   @ApiQuery({
     name: 'campaign',
     required: false,
+    type: String,
     description: 'Optional campaign id to scope the connect flow to.',
   })
   async getIntegrationUrl(
     @Param('integration') integration: string,
-    @Query('refresh') refreshParam: unknown,
-    @Query('externalUrl') externalUrlParam: unknown,
-    @Query('redirectUrl') redirectUrlParam: unknown,
-    @Query('onboarding') onboardingParam: unknown,
-    @Query('config') configParam: unknown,
-    @Query('campaign') campaignParam: unknown,
+    @Query('refresh') refreshParam: string | undefined,
+    @Query('externalUrl') externalUrlParam: string | undefined,
+    @Query('redirectUrl') redirectUrlParam: string | undefined,
+    @Query('onboarding') onboardingParam: string | undefined,
+    @Query('config') configParam: string | undefined,
+    @Query('campaign') campaignParam: string | undefined,
     @GetOrgFromRequest() org: Organization
   ) {
     const refresh = singleQueryString(refreshParam);
