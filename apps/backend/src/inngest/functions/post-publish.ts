@@ -522,15 +522,22 @@ const runPostPublish = (postActivity: PostActivity) =>
                 }
               }
             );
-            if (!commentStep?.ok) {
+            // In-flight runs that memoized the pre-partial-result step output
+            // replay the legacy bare PostResponse[] array here. Normalize it to
+            // the new success shape so those runs don't mark a successfully
+            // commented child ERROR (which would duplicate comments on retry).
+            const normalizedCommentStep = Array.isArray(commentStep)
+              ? { ok: true as const, responses: commentStep }
+              : commentStep;
+            if (!normalizedCommentStep?.ok) {
               throw new PartialCommentStepError(
-                commentStep?.responses ?? [],
-                commentStep?.totalTargets,
-                commentStep?.status,
-                commentStep?.message ?? 'Partial comment failure'
+                normalizedCommentStep?.responses ?? [],
+                normalizedCommentStep?.totalTargets,
+                normalizedCommentStep?.status,
+                normalizedCommentStep?.message ?? 'Partial comment failure'
               );
             }
-            let result = commentStep.responses;
+            let result = normalizedCommentStep.responses;
             // Same deleted-after-claim bail as post-social above.
             if (!result?.length) {
               return;

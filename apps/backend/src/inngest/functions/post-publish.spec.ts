@@ -1918,6 +1918,73 @@ describe('runPostPublish handler', () => {
     });
   });
 
+  it('KAN-2387 — accepts a legacy memoized PostResponse[] post-comment step result', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'a',
+      releaseURL: 'http://reddit/a',
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier: 'reddit',
+        name: 'Reddit',
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      settings: JSON.stringify({ subreddit: ['a', 'b'] }),
+      integration: root.integration,
+    };
+    const legacyResponses = [
+      { id: child.id, postId: 'c1', releaseURL: 'http://reddit/c1' },
+    ];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => {
+        throw new Error('memoized post-comment step must not re-run');
+      }),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const step = {
+      ...baseStep,
+      run: vi.fn(async (id: string, fn: () => any) =>
+        id === 'post-comment'
+          ? JSON.parse(JSON.stringify(legacyResponses))
+          : fn()
+      ),
+    };
+
+    await handler({
+      step,
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(activity.postComment).not.toHaveBeenCalled();
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      child.id,
+      'c1',
+      'http://reddit/c1',
+      'org-1',
+      undefined,
+      undefined
+    );
+    expect(activity.changeState).not.toHaveBeenCalledWith(
+      child.id,
+      'ERROR',
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
+    expect(activity.updatePostSettings).not.toHaveBeenCalled();
+  });
+
   it('4.4f — a legacy repeat without occurrenceDate anchors on publishDate', async () => {
     const publishDate = '2026-07-10T00:00:00.000Z';
     const post = rootPost({ intervalInDays: 2, publishDate });
