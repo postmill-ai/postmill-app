@@ -726,10 +726,11 @@ export class FilesController {
   }
 
   @Post('/bulk/save')
-  @CheckPolicies(
-    [AuthorizationActions.Create, Sections.MEDIA],
-    [AuthorizationActions.Create, Sections.STORAGE]
-  )
+  // STORAGE intentionally stays out of the policy list, matching saveMedia:
+  // the guard would 402 before the handler can discard already-exported
+  // objects. FileService's quota checks (importFromPath/saveFile) enforce the
+  // same cap inside the handler, so a refusal still triggers cleanup.
+  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   async bulkSaveFiles(
     @GetOrgFromRequest() org: Organization,
