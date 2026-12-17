@@ -657,7 +657,11 @@ describe('AnalyticsActivity — short-link snapshots', () => {
         const expectedBefore = dayjs().subtract(30, 'day').startOf('day').toDate();
         expect(before.getTime()).toBe(expectedBefore.getTime());
       } finally {
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        }
       }
     });
 
@@ -674,7 +678,11 @@ describe('AnalyticsActivity — short-link snapshots', () => {
         const expectedBefore = dayjs().subtract(90, 'day').startOf('day').toDate();
         expect(before.getTime()).toBe(expectedBefore.getTime());
       } finally {
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        }
       }
     });
 
@@ -691,7 +699,11 @@ describe('AnalyticsActivity — short-link snapshots', () => {
         const expectedBefore = dayjs().subtract(90, 'day').startOf('day').toDate();
         expect(before.getTime()).toBe(expectedBefore.getTime());
       } finally {
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        }
       }
     });
 
@@ -708,7 +720,11 @@ describe('AnalyticsActivity — short-link snapshots', () => {
         const expectedBefore = dayjs().subtract(90, 'day').startOf('day').toDate();
         expect(before.getTime()).toBe(expectedBefore.getTime());
       } finally {
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        }
       }
     });
   });
