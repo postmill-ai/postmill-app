@@ -1,4 +1,9 @@
 import { StorageProviderType } from '@prisma/client';
+import {
+  resolveS3PublicBaseUrl,
+  resolveS3StorageEndpoint,
+  resolveS3StorageRegion,
+} from '@postmill-ai/provider-kernel';
 
 export interface StorageProvenanceConfig {
   id: string;
@@ -7,6 +12,7 @@ export interface StorageProvenanceConfig {
   publicUrl: string | null;
   bucket: string | null;
   region: string | null;
+  endpoint: string | null;
 }
 
 export interface StorageProvenancePlatform {
@@ -20,6 +26,15 @@ interface PrefixBinding {
 }
 
 const trimSlash = (value: string) => value.replace(/\/+$/, '');
+
+// R2 and MediaLocker use bespoke adapters whose persisted references do not
+// follow the S3StorageBase public-base contract (R2 falls back to root-relative
+// keys, MediaLocker may presign). Every other non-LOCAL type is an S3-family
+// adapter that persists resolveS3PublicBaseUrl(...) + '/' + encoded key.
+const isS3FamilyConfig = (type: StorageProviderType) =>
+  type !== StorageProviderType.LOCAL &&
+  type !== StorageProviderType.CLOUDFLARE_R2 &&
+  type !== StorageProviderType.MEDIALOCKER;
 
 /**
  * Build a `(organizationId, path) => providerId | null | undefined` resolver for
@@ -68,17 +83,51 @@ export function createStorageProvenanceResolver(
       }
       if (config.publicUrl) {
         bindings.push({ prefix: `${trimSlash(config.publicUrl)}/`, providerId: config.id });
-      } else if (
-        config.bucket &&
-        config.region &&
-        (config.type === StorageProviderType.S3 ||
-          config.type === StorageProviderType.S3_COMPATIBLE)
-      ) {
-        // Default S3 virtual-hosted URL, mirroring getOrgStoragePublicPrefixes.
-        bindings.push({
-          prefix: `https://${config.bucket}.s3.${config.region}.amazonaws.com/`,
-          providerId: config.id,
-        });
+      } else if (isS3FamilyConfig(config.type) && config.bucket) {
+        // Mirror the adapter's persisted public base: resolve the same vendor
+        // region/endpoint defaults the provider module applies, then derive
+        // path-style `<endpoint>/<encoded bucket>` (or native AWS virtual
+        // hosting when no endpoint exists).
+        let region: string | undefined;
+        let endpoint: string | undefined;
+        try {
+          region = resolveS3StorageRegion(config.type, config.region ?? undefined);
+          endpoint = resolveS3StorageEndpoint(config.type, region, config.endpoint ?? undefined);
+        } catch {
+          // The adapter rejects this config before it can persist a URL.
+        }
+
+        if (config.type !== StorageProviderType.S3 || region) {
+          const base = resolveS3PublicBaseUrl({
+            type: config.type,
+            region: region ?? '',
+            bucket: config.bucket,
+            endpoint,
+          });
+          if (base) {
+            bindings.push({ prefix: `${trimSlash(base)}/`, providerId: config.id });
+          }
+        }
+
+        // Pre-v2 adapters persisted virtual-hosted AWS URLs even when a custom
+        // endpoint is configured; keep recognizing them as a fallback after the
+        // endpoint path-style prefix.
+        if (
+          (config.type === StorageProviderType.S3 ||
+            config.type === StorageProviderType.S3_COMPATIBLE) &&
+          config.region
+        ) {
+          const legacyPrefix = `https://${config.bucket}.s3.${config.region}.amazonaws.com/`;
+          if (
+            !bindings.some(
+              (binding) =>
+                binding.prefix === legacyPrefix &&
+                binding.providerId === config.id,
+            )
+          ) {
+            bindings.push({ prefix: legacyPrefix, providerId: config.id });
+          }
+        }
       }
     }
 

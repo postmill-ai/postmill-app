@@ -40,6 +40,8 @@ import {
   PlatformS3StorageBase,
   S3StorageBase,
   makeS3StorageModule,
+  resolveS3StorageEndpoint,
+  resolveS3StorageRegion,
   storedArtifactFile,
 } from '../domains/storage-helpers';
 import type { SafeFetchPort, LoggerPort } from '../ports';
@@ -904,6 +906,37 @@ describe('S3StorageBase', () => {
       expect(s3ClientMock.send.mock.calls[0][0].config.Prefix).toBe('org-1/');
       expect(s3ClientMock.send.mock.calls[1][0].config.Prefix).toBe('org-1/');
     });
+  });
+});
+
+describe('S3-family shared connection defaults', () => {
+  it('derives vendor region defaults from the provider type', () => {
+    expect(resolveS3StorageRegion('WASABI', undefined)).toBe('us-east-1');
+    expect(resolveS3StorageRegion('DIGITALOCEAN_SPACES', undefined)).toBe('nyc3');
+    expect(resolveS3StorageRegion('STORJ', undefined)).toBe('us-1');
+    expect(resolveS3StorageRegion('S3', undefined)).toBeUndefined();
+  });
+
+  it('derives vendor endpoint defaults from the resolved region', () => {
+    expect(resolveS3StorageEndpoint('WASABI', 'us-east-1', undefined)).toBe(
+      'https://s3.us-east-1.wasabisys.com',
+    );
+    expect(resolveS3StorageEndpoint('BACKBLAZE_B2', 'us-west-004', undefined)).toBe(
+      'https://s3.us-west-004.backblazeb2.com',
+    );
+    expect(resolveS3StorageEndpoint('STORJ', 'us-1', undefined)).toBe(
+      'https://gateway.storjshare.io',
+    );
+    expect(resolveS3StorageEndpoint('S3', 'us-east-1', undefined)).toBeUndefined();
+  });
+
+  it('keeps explicit endpoints and rejects a missing S3-compatible endpoint', () => {
+    expect(
+      resolveS3StorageEndpoint('WASABI', 'us-east-1', 'https://minio.example.com'),
+    ).toBe('https://minio.example.com');
+    expect(() =>
+      resolveS3StorageEndpoint('S3_COMPATIBLE', 'us-east-1', undefined),
+    ).toThrow('custom endpoint URL');
   });
 });
 
