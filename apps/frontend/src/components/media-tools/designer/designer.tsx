@@ -9,6 +9,7 @@ import { moveDesignToFolder } from './designer-move';
 import { applyRemoteDoc, useCollaboration } from './collaboration';
 import { subscribeToBaseDocument } from './collaboration-doc';
 import type { TimelineAwareness, ImageAwareness, CollaborationUnavailableReason } from './collaboration';
+import { createCollaborationStatusStore, useCollaborationStatus } from './collaboration-status';
 import { CollaborationCursors, type PeerTimelineState } from './collaboration-cursors';
 import { DesignerCanvas } from './canvas';
 import { setImageFetch, clearImageCache, probeImageNaturalSize } from './elements';
@@ -539,7 +540,24 @@ const DesignerContent: FC<
     [activeTool, setToolOption]
   );
 
-  const [collabEnabled, setCollabEnabled] = useState(false);
+  // Shared with the Share modal so an already-open dialog follows live socket
+  // refusals and peer counts instead of a snapshot from when it opened.
+  const collaborationStatus = useMemo(() => createCollaborationStatusStore(), []);
+  const {
+    collabEnabled,
+    collaborationUnavailable: collabUnavailable,
+    connectedCount,
+  } = useCollaborationStatus(collaborationStatus);
+  const setCollabEnabled = useCallback(
+    (enabled: boolean) => {
+      collaborationStatus.update(
+        enabled
+          ? { collabEnabled: enabled, collaborationUnavailable: null }
+          : { collabEnabled: enabled },
+      );
+    },
+    [collaborationStatus],
+  );
   // Read the live collaboration flag through a ref: putting it in the autosave
   // `useMemo` deps would rebuild the instance on toggle, and its subscription
   // cleanup drops a pending debounce while the new instance starts empty.
@@ -547,9 +565,6 @@ const DesignerContent: FC<
   useEffect(() => {
     collabEnabledRef.current = collabEnabled;
   }, [collabEnabled]);
-  const [collabUnavailable, setCollabUnavailable] =
-    useState<CollaborationUnavailableReason | null>(null);
-  const [connectedCount, setConnectedCount] = useState(0);
   const [peerTimelines, setPeerTimelines] = useState<PeerTimelineState[]>([]);
   const [peerImages, setPeerImages] = useState<ImageAwareness[]>([]);
 
@@ -560,13 +575,13 @@ const DesignerContent: FC<
     applyRemoteDoc(store, migrateDoc(remoteDoc));
   }, [store]);
   const onConnectedChange = useCallback((count: number) => {
-    setConnectedCount(count);
-  }, []);
+    collaborationStatus.update({ connectedCount: count });
+  }, [collaborationStatus]);
   const onCollaborationUnavailableChange = useCallback(
     (reason: CollaborationUnavailableReason | null) => {
-      setCollabUnavailable(reason);
+      collaborationStatus.update({ collaborationUnavailable: reason });
     },
-    [],
+    [collaborationStatus],
   );
   const onPeerTimeline = useCallback((peers: TimelineAwareness[]) => {
     setPeerTimelines(
@@ -600,14 +615,12 @@ const DesignerContent: FC<
       children: (
         <ShareDialog
           designId={id}
-          initialCollabEnabled={collabEnabled}
-          collaborationUnavailable={collabUnavailable}
-          connectedCount={connectedCount}
+          collaborationStatus={collaborationStatus}
           onToggleCollaboration={setCollabEnabled}
         />
       ),
     });
-  }, [collabEnabled, collabUnavailable, connectedCount, modals, store, translate]);
+  }, [collaborationStatus, modals, setCollabEnabled, store, translate]);
 
   useEffect(() => {
     if (!collabEnabled || !currentDesignId) return;

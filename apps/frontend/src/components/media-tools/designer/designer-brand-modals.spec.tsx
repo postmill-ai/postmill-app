@@ -13,6 +13,11 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   toastShow: vi.fn(),
   permissions: { isAdmin: true },
+  collabOptions: null as null | {
+    enabled: boolean;
+    onConnectedChange?: (count: number) => void;
+    onUnavailableChange?: (reason: 'refused' | 'too_large' | null) => void;
+  },
   brands: {
     data: [
       {
@@ -49,7 +54,11 @@ vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: mocks.toastShow }),
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string) => fallback,
+  useT: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>
+    Object.entries(params || {})
+      .filter(([key]) => key !== 'interpolation')
+      .reduce((text, [key, value]) => text.replaceAll(`{{${key}}}`, String(value)), fallback),
+  useTranslationSettings: () => ({ resolvedLanguage: 'en' }),
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
@@ -64,11 +73,14 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   usePermissions: () => ({ isResolved: true, isAdmin: mocks.permissions.isAdmin, hasPermission: () => true }),
 }));
 vi.mock('./collaboration', () => ({
-  useCollaboration: () => ({
-    sendUpdate: vi.fn(),
-    sendImageAwareness: vi.fn(),
-    sendTimelineAwareness: vi.fn(),
-  }),
+  useCollaboration: (options: NonNullable<typeof mocks.collabOptions>) => {
+    mocks.collabOptions = options;
+    return {
+      sendUpdate: vi.fn(),
+      sendImageAwareness: vi.fn(),
+      sendTimelineAwareness: vi.fn(),
+    };
+  },
 }));
 vi.mock('./use-pixel-ops', () => ({
   usePixelOps: () => ({
@@ -165,7 +177,9 @@ describe('Designer app-root behavior', () => {
     mocks.fetch.mockImplementation(async (url: string) => {
       const body = url.startsWith('/media/design-templates?')
         ? { templates: [], total: 0, page: 1, limit: 24 }
-        : [];
+        : url.endsWith('/share')
+          ? null
+          : [];
       return {
         ok: true,
         status: 200,
@@ -182,6 +196,7 @@ describe('Designer app-root behavior', () => {
     mocks.actionCtx = null;
     mocks.store = null;
     mocks.closeAll = null;
+    mocks.collabOptions = null;
     mocks.kebabItems = [];
     localStorage.removeItem('designer-workspace-panel-org-1');
   });
@@ -250,6 +265,33 @@ describe('Designer app-root behavior', () => {
     await act(async () => mocks.actionCtx?.onExport());
 
     expect(await screen.findByText('Export Design')).toBeTruthy();
+  });
+
+  it('updates an open Share dialog with live collaboration refusals and peer counts', async () => {
+    renderDesigner();
+    const store = mocks.store!;
+    act(() => store.getState().loadDesign(store.getState().doc, 'design-share', 'Shared design'));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Share design' });
+    expect(within(dialog).getByText('Collaboration is off')).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Enable collaboration' }));
+    expect(mocks.collabOptions?.enabled).toBe(true);
+
+    act(() => mocks.collabOptions?.onConnectedChange?.(3));
+    expect(within(dialog).getByText('3 connected')).toBeTruthy();
+
+    act(() => mocks.collabOptions?.onUnavailableChange?.('too_large'));
+    expect(within(dialog).getByRole('status').textContent).toBe('Too large for live collaboration');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop Sharing' }));
+    expect(mocks.collabOptions?.enabled).toBe(false);
+    act(() => mocks.collabOptions?.onConnectedChange?.(0));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Enable collaboration' }));
+    expect(mocks.collabOptions?.enabled).toBe(true);
+    expect(within(dialog).queryByRole('status')).toBeNull();
+    expect(within(dialog).getByText('0 connected')).toBeTruthy();
   });
 
   it('renders TemplatesPanel through the real modal manager with the selected brand', async () => {
