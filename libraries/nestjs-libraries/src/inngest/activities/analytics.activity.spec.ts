@@ -1671,9 +1671,9 @@ describe('AnalyticsActivity', () => {
       const prevPost = process.env.ANALYTICS_POST_RETENTION_DAYS;
       const prevDaily = process.env.ANALYTICS_DAILY_RETENTION_DAYS;
       process.env.ANALYTICS_POST_RETENTION_DAYS = '0.5';
-      const now = dayjs('2026-12-11T09:00:00');
+      const now = new Date('2026-12-11T09:00:00.000Z');
       vi.useFakeTimers();
-      vi.setSystemTime(now.toDate());
+      vi.setSystemTime(now);
 
       try {
         await activity.pruneAndRollupSnapshots('org-1');
@@ -1681,8 +1681,8 @@ describe('AnalyticsActivity', () => {
         const postCutoff = dayjs(
           (analyticsRepository.findPostSnapshotsBefore as any).mock.calls[0][2]
         );
-        expect(postCutoff.format('YYYY-MM-DDTHH:mm')).toBe(
-          now.subtract(12, 'hour').startOf('day').format('YYYY-MM-DDTHH:mm')
+        expect(postCutoff.toISOString()).toBe(
+          dayjs.utc(now).subtract(12, 'hour').startOf('day').toISOString()
         );
       } finally {
         vi.useRealTimers();
@@ -2179,6 +2179,24 @@ describe('AnalyticsActivity', () => {
       expect(analyticsRepository.createAnomaliesAndStampRules).toHaveBeenCalledTimes(1);
       const persisted = analyticsRepository.createAnomaliesAndStampRules.mock.calls[0][0];
       expect(persisted[0].direction).toBe('spike');
+    });
+
+    it('computes the anomaly series window and cooldown as UTC days', async () => {
+      // 2026-11-01 23:30 America/Los_Angeles (PST, after the fall-back).
+      const now = new Date('2026-11-02T07:30:00.000Z');
+      vi.useFakeTimers();
+      vi.setSystemTime(now);
+      try {
+        analyticsRepository.getSnapshotsForOrgSince.mockResolvedValue(spikeSeries());
+        await activity.detectAnomalies('org-1');
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const sinceArg = analyticsRepository.getSnapshotsForOrgSince.mock.calls[0][1];
+      expect(sinceArg.toISOString()).toBe('2026-09-28T00:00:00.000Z');
+      const cooldownArg = analyticsRepository.getRecentAnomaly.mock.calls[0][4];
+      expect(cooldownArg.toISOString()).toBe('2026-10-30T00:00:00.000Z');
     });
 
     // ── 7.3: user-defined alert rules ──

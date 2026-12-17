@@ -273,11 +273,15 @@ export function tagSeriesGranularity(
   now: dayjs.Dayjs = dayjs()
 ): MetricSeries[] {
   // Hours subtract as exact milliseconds; `day` would round 0.5 to zero.
-  const cutoff = now
+  // Snapshot days are UTC, so compare against a UTC-day cutoff.
+  const cutoff = dayjs
+    .utc(now.toDate())
     .subtract(postSnapshotRetentionDays() * 24, 'hour')
     .startOf('day');
   for (const point of series) {
-    point.granularity = dayjs(point.date).isBefore(cutoff) ? 'weekly' : 'daily';
+    point.granularity = dayjs.utc(point.date).isBefore(cutoff)
+      ? 'weekly'
+      : 'daily';
   }
   return series;
 }

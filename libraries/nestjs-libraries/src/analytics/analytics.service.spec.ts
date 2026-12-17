@@ -2326,6 +2326,28 @@ describe('AnalyticsService', () => {
       expect(channelWeeklyRows).toHaveLength(1);
       expect(channelWeeklyRows[0].date.toISOString()).toBe('2020-12-07T00:00:00.000Z');
     });
+
+    it('computes both rollup cutoffs as UTC days instead of server-local days', async () => {
+      // 2026-11-01 23:30 America/Los_Angeles (PST, after the fall-back):
+      // snapshot rows are UTC days, so both cutoffs must land on UTC midnight.
+      const now = new Date('2026-11-02T07:30:00.000Z');
+      vi.useFakeTimers();
+      vi.setSystemTime(now);
+      try {
+        await service.pruneAndRollupSnapshots('org1');
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const postCutoff = (analyticsRepository.findPostSnapshotsBefore as any)
+        .mock.calls[0][2];
+      const dailyCutoff = (analyticsRepository.findChannelSnapshotsBefore as any)
+        .mock.calls[0][1];
+      expect(postCutoff.toISOString()).toBe('2026-08-04T00:00:00.000Z');
+      expect(dailyCutoff.toISOString()).toBe(
+        dayjs.utc(now).subtract(548 * 24, 'hour').startOf('day').toISOString()
+      );
+    });
   });
 
   describe('getPostDetail', () => {
