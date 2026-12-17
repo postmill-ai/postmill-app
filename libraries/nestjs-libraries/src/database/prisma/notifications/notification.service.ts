@@ -288,9 +288,9 @@ export class NotificationService {
     const organizationIds = await this._digestService.getOrganizationIdsForUser(userId);
     for (const organizationId of organizationIds) {
       // Same claim protocol and drain-time gates as DigestActivity.sendOneDigest.
-      // A batch an in-flight cron delivery already claimed comes back first and
-      // keeps its delivery key, so the email is sent once; the next claim takes
-      // the rows outside it. Repeat until nothing is left for this organization.
+      // A caller that does not win the claim gets no rows, so an in-flight cron
+      // delivery's batch is never sent or deleted from this flush; repeat until
+      // no claimable batch is left for this organization.
       for (;;) {
         const pending = await this._digestService.claimPendingForUser(
           userId,
@@ -299,8 +299,12 @@ export class NotificationService {
         if (pending.length === 0) break;
 
         const deliveryId = pending[0].deliveryId;
+        const claimToken = pending[0].deliveryClaimToken;
         if (!deliveryId) {
           throw new Error('Claimed digest batch is missing its delivery id');
+        }
+        if (!claimToken) {
+          throw new Error('Claimed digest batch is missing its claim token');
         }
 
         if (!pending[0].deliveryEnqueuedAt) {
@@ -316,22 +320,52 @@ export class NotificationService {
           );
 
           if (deliverable.length > 0) {
-            const result = await this._emailService.sendEmailSync(
-              email,
-              subject,
-              formatDigestBody(deliverable),
-              undefined,
-              undefined,
-              `digest_delivery_${deliveryId}`
-            );
-            // A skipped send keeps the batch claimed for the retry or the next
-            // sweep; stop instead of re-claiming the same batch forever.
-            if (result?.status !== 'sent') break;
-            await this._digestService.markDeliveryEnqueued(deliveryId);
+            let result;
+            try {
+              result = await this._emailService.sendEmailSync(
+                email,
+                subject,
+                formatDigestBody(deliverable),
+                undefined,
+                undefined,
+                `digest_delivery_${deliveryId}`
+              );
+            } catch (err) {
+              await this._releaseDigestClaimQuietly(deliveryId, claimToken);
+              throw err;
+            }
+            // A skipped send releases the claim while keeping the batch rows
+            // for the retry or the next sweep; stop instead of re-claiming the
+            // same batch forever.
+            if (result?.status !== 'sent') {
+              await this._releaseDigestClaimQuietly(deliveryId, claimToken);
+              break;
+            }
+            await this._digestService.markDeliveryEnqueued(deliveryId, claimToken);
           }
         }
-        await this._digestService.deleteByDeliveryId(deliveryId);
+        try {
+          await this._digestService.deleteByDeliveryId(deliveryId, claimToken);
+        } catch (err) {
+          await this._releaseDigestClaimQuietly(deliveryId, claimToken);
+          throw err;
+        }
       }
+    }
+  }
+
+  private async _releaseDigestClaimQuietly(
+    deliveryId: string,
+    claimToken: string
+  ): Promise<void> {
+    try {
+      await this._digestService.releaseDeliveryClaim(deliveryId, claimToken);
+    } catch (err) {
+      new Logger(NotificationService.name).warn(
+        `Failed to release digest delivery claim ${deliveryId}: ${
+          (err as Error)?.message ?? err
+        }`
+      );
     }
   }
 

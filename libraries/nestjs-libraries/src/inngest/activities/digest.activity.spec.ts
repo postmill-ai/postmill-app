@@ -13,6 +13,8 @@ type PendingRow = {
   createdAt: Date;
   deliveryId: string;
   deliveryEnqueuedAt: Date | null;
+  deliveryClaimToken: string;
+  deliveryLeaseUntil: Date | null;
 };
 
 const pendingRow = (overrides: Partial<PendingRow> = {}): PendingRow => ({
@@ -24,6 +26,8 @@ const pendingRow = (overrides: Partial<PendingRow> = {}): PendingRow => ({
   createdAt: new Date(),
   deliveryId: 'delivery-1',
   deliveryEnqueuedAt: null,
+  deliveryClaimToken: 'claim-1',
+  deliveryLeaseUntil: new Date(Date.now() + 60_000),
   ...overrides,
 });
 
@@ -65,6 +69,7 @@ describe('DigestActivity', () => {
       deleteForUser: vi.fn().mockResolvedValue(undefined),
       markDeliveryEnqueued: vi.fn().mockResolvedValue(undefined),
       deleteByDeliveryId: vi.fn().mockResolvedValue(undefined),
+      releaseDeliveryClaim: vi.fn().mockResolvedValue(undefined),
     } as unknown as NotificationDigestService;
 
     preferenceService = {
@@ -110,8 +115,8 @@ describe('DigestActivity', () => {
       undefined,
       'digest_delivery_delivery-1'
     );
-    expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
-    expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
+    expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1', 'claim-1');
+    expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1', 'claim-1');
   });
 
   it('KAN-1401: escapes queued title and message markup in the digest HTML', async () => {
@@ -238,7 +243,7 @@ describe('DigestActivity', () => {
         undefined,
         'digest_delivery_delivery-1'
       );
-      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1', 'claim-1');
       expect(digestService.deleteByDeliveryId).toHaveBeenCalledTimes(1);
     });
 
@@ -263,8 +268,8 @@ describe('DigestActivity', () => {
         undefined,
         'digest_delivery_delivery-1'
       );
-      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
-      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1', 'claim-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1', 'claim-1');
     });
 
     it('sendOneDigest returns sent:false when no pending items exist', async () => {
@@ -312,6 +317,7 @@ describe('DigestActivity', () => {
       expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
       expect(digestService.markDeliveryEnqueued).toHaveBeenCalledTimes(1);
       expect(digestService.deleteByDeliveryId).toHaveBeenCalledTimes(2);
+      expect(digestService.releaseDeliveryClaim).toHaveBeenCalledWith('delivery-1', 'claim-1');
     });
 
     it('reuses the same delivery key when delivery failed', async () => {
@@ -331,6 +337,7 @@ describe('DigestActivity', () => {
 
       expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
       expect(digestService.deleteByDeliveryId).not.toHaveBeenCalled();
+      expect(digestService.releaseDeliveryClaim).toHaveBeenCalledWith('delivery-1', 'claim-1');
 
       const result = await activity.sendOneDigest({
         userId: 'user-1',
@@ -358,8 +365,8 @@ describe('DigestActivity', () => {
         undefined,
         'digest_delivery_delivery-1'
       );
-      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
-      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1', 'claim-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1', 'claim-1');
     });
 
     it('keeps the claimed batch when delivery is skipped', async () => {
@@ -379,6 +386,7 @@ describe('DigestActivity', () => {
       expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
       expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
       expect(digestService.deleteByDeliveryId).not.toHaveBeenCalled();
+      expect(digestService.releaseDeliveryClaim).toHaveBeenCalledWith('delivery-1', 'claim-1');
     });
 
     it('counts a terminal delivery failure and leaves the batch for the next sweep', async () => {
@@ -396,6 +404,24 @@ describe('DigestActivity', () => {
       expect(result).toEqual({ sent: 0, failed: 1 });
       expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
       expect(digestService.deleteByDeliveryId).not.toHaveBeenCalled();
+      expect(digestService.releaseDeliveryClaim).toHaveBeenCalledWith('delivery-1', 'claim-1');
+    });
+
+    it('does not mask the provider error when releasing the claim also fails', async () => {
+      vi.mocked(digestService.claimPendingForUser).mockResolvedValue([pendingRow()] as any);
+      vi.mocked(emailService.sendEmailSync).mockRejectedValue(new Error('provider down'));
+      vi.mocked(digestService.releaseDeliveryClaim).mockRejectedValue(
+        new Error('release failed')
+      );
+
+      await expect(
+        activity.sendOneDigest({
+          userId: 'user-1',
+          email: 'a@b.com',
+          organizationId: 'org-1',
+          frequency: 'daily',
+        })
+      ).rejects.toThrow('provider down');
     });
   });
 
@@ -464,8 +490,8 @@ describe('DigestActivity', () => {
         undefined,
         'digest_delivery_delivery-1'
       );
-      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
-      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1', 'claim-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1', 'claim-1');
     });
 
     it('does not email when every queued category is disabled, and discards those rows', async () => {
@@ -490,7 +516,7 @@ describe('DigestActivity', () => {
       expect(result).toEqual({ sent: false });
       expect(emailService.sendEmailSync).not.toHaveBeenCalled();
       expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
-      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1', 'claim-1');
     });
 
     it('does not send a digest for a frequency the recipient no longer uses', async () => {
@@ -542,6 +568,7 @@ describe('DigestActivity', () => {
       expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
       expect(digestService.markDeliveryEnqueued).toHaveBeenCalledTimes(1);
       expect(digestService.deleteByDeliveryId).toHaveBeenCalledTimes(2);
+      expect(digestService.releaseDeliveryClaim).toHaveBeenCalledWith('delivery-1', 'claim-1');
     });
 
     it('reuses the same event id when enqueueing itself failed', async () => {
@@ -561,6 +588,7 @@ describe('DigestActivity', () => {
 
       expect(digestService.markDeliveryEnqueued).not.toHaveBeenCalled();
       expect(digestService.deleteByDeliveryId).not.toHaveBeenCalled();
+      expect(digestService.releaseDeliveryClaim).toHaveBeenCalledWith('delivery-1', 'claim-1');
 
       const result = await activity.sendOneDigest({
         userId: 'user-1',
@@ -588,8 +616,8 @@ describe('DigestActivity', () => {
         undefined,
         'digest_delivery_delivery-1'
       );
-      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1');
-      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1');
+      expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1', 'claim-1');
+      expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1', 'claim-1');
     });
   });
 });

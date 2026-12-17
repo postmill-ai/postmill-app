@@ -19,6 +19,7 @@ const mockGetOrganizationIdsForUser = vi.fn().mockResolvedValue([]);
 const mockClaimPendingForUser = vi.fn().mockResolvedValue([]);
 const mockMarkDeliveryEnqueued = vi.fn().mockResolvedValue(undefined);
 const mockDeleteByDeliveryId = vi.fn().mockResolvedValue(undefined);
+const mockReleaseDeliveryClaim = vi.fn().mockResolvedValue(undefined);
 const mockDeleteForUserAcrossOrganizations = vi.fn().mockResolvedValue(undefined);
 const mockGetUserEmail = vi.fn().mockResolvedValue('a@b.com');
 const mockGetPreferences = vi.fn();
@@ -106,6 +107,7 @@ vi.mock(
       claimPendingForUser = mockClaimPendingForUser;
       markDeliveryEnqueued = mockMarkDeliveryEnqueued;
       deleteByDeliveryId = mockDeleteByDeliveryId;
+      releaseDeliveryClaim = mockReleaseDeliveryClaim;
       deleteForUserAcrossOrganizations = mockDeleteForUserAcrossOrganizations;
     },
   })
@@ -1811,6 +1813,8 @@ describe('NotificationService', () => {
       createdAt: new Date(),
       deliveryId: 'd-1',
       deliveryEnqueuedAt: null,
+      deliveryClaimToken: 'c-1',
+      deliveryLeaseUntil: new Date(Date.now() + 60_000),
       ...overrides,
     });
 
@@ -1834,8 +1838,8 @@ describe('NotificationService', () => {
         undefined,
         'digest_delivery_d-1'
       );
-      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledWith('d-1');
-      expect(mockDeleteByDeliveryId).toHaveBeenCalledWith('d-1');
+      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledWith('d-1', 'c-1');
+      expect(mockDeleteByDeliveryId).toHaveBeenCalledWith('d-1', 'c-1');
       expect(mockDeleteForUserAcrossOrganizations).not.toHaveBeenCalled();
       expect(mockUpdatePreferences).toHaveBeenCalled();
     });
@@ -1862,42 +1866,18 @@ describe('NotificationService', () => {
       );
     });
 
-    it('reuses a batch an in-flight cron delivery claimed, then flushes the rest', async () => {
+    it('does not touch a batch owned by an in-flight cron delivery', async () => {
       mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
-      mockClaimPendingForUser
-        .mockResolvedValueOnce([
-          queuedRow({
-            id: 'q-cron',
-            title: 'T-cron',
-            message: 'M-cron',
-            deliveryId: 'd-cron',
-            deliveryEnqueuedAt: new Date(),
-          }),
-        ])
-        .mockResolvedValueOnce([
-          queuedRow({
-            id: 'q-2',
-            title: 'T2',
-            message: 'M2',
-            deliveryId: 'd-2',
-          }),
-        ])
-        .mockResolvedValueOnce([]);
+      // The claim service returns no rows for a batch another caller owns.
+      mockClaimPendingForUser.mockResolvedValueOnce([]);
 
       await service.updatePreferences('user-1', { digestFrequency: 'instant' });
 
-      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
-      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
-        'a@b.com',
-        '[Postmill] Daily digest',
-        '<p><strong>T2</strong><br/>M2</p>',
-        undefined,
-        undefined,
-        'digest_delivery_d-2'
-      );
-      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledTimes(1);
-      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledWith('d-2');
-      expect(mockDeleteByDeliveryId.mock.calls).toEqual([['d-cron'], ['d-2']]);
+      expect(mockClaimPendingForUser).toHaveBeenCalledTimes(1);
+      expect(emailService.sendEmailSync).not.toHaveBeenCalled();
+      expect(mockMarkDeliveryEnqueued).not.toHaveBeenCalled();
+      expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      expect(mockReleaseDeliveryClaim).not.toHaveBeenCalled();
     });
 
     it('keeps the old frequency and the claimed batch when the flush send fails', async () => {
@@ -1912,6 +1892,7 @@ describe('NotificationService', () => {
       ).rejects.toThrow('smtp down');
 
       expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      expect(mockReleaseDeliveryClaim).toHaveBeenCalledWith('d-1', 'c-1');
       // The upsert commits before the flush; a failed flush rejects the write
       // and compensates by restoring the previous frequency.
       expect(mockUpdatePreferences).toHaveBeenCalledTimes(1);
@@ -1979,6 +1960,7 @@ describe('NotificationService', () => {
       expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
       expect(mockMarkDeliveryEnqueued).not.toHaveBeenCalled();
       expect(mockDeleteByDeliveryId).not.toHaveBeenCalled();
+      expect(mockReleaseDeliveryClaim).toHaveBeenCalledWith('d-1', 'c-1');
       expect(mockUpdatePreferences).toHaveBeenCalled();
     });
 
@@ -2020,8 +2002,11 @@ describe('NotificationService', () => {
         undefined,
         'digest_delivery_d-1'
       );
-      expect(mockMarkDeliveryEnqueued.mock.calls).toEqual([['d-1']]);
-      expect(mockDeleteByDeliveryId.mock.calls).toEqual([['d-1'], ['d-2']]);
+      expect(mockMarkDeliveryEnqueued.mock.calls).toEqual([['d-1', 'c-1']]);
+      expect(mockDeleteByDeliveryId.mock.calls).toEqual([
+        ['d-1', 'c-1'],
+        ['d-2', 'c-1'],
+      ]);
     });
 
     it('discards the queue when the email master is turned off in the same instant switch', async () => {
@@ -2076,8 +2061,8 @@ describe('NotificationService', () => {
         undefined,
         'digest_delivery_d-1'
       );
-      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledWith('d-1');
-      expect(mockDeleteByDeliveryId).toHaveBeenCalledWith('d-1');
+      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledWith('d-1', 'c-1');
+      expect(mockDeleteByDeliveryId).toHaveBeenCalledWith('d-1', 'c-1');
     });
   });
 });

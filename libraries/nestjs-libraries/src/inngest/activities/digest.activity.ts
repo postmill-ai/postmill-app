@@ -89,8 +89,12 @@ export class DigestActivity {
     }
 
     const deliveryId = pending[0].deliveryId;
+    const claimToken = pending[0].deliveryClaimToken;
     if (!deliveryId) {
       throw new Error('Claimed digest batch is missing its delivery id');
+    }
+    if (!claimToken) {
+      throw new Error('Claimed digest batch is missing its claim token');
     }
 
     // Per-category toggles are re-checked after the claim too. Withheld items
@@ -101,9 +105,10 @@ export class DigestActivity {
     );
 
     // Delivery is synchronous inside this Inngest step. A provider error or a
-    // skipped send leaves the batch claimed for the retry or the next sweep;
-    // a retry after a successful send only finishes cleanup. The delivery key
-    // is also the provider idempotency key.
+    // skipped send releases the claim while keeping the batch rows, so a retry
+    // or the next sweep can take over the same delivery id; a retry after a
+    // successful send only finishes cleanup. The delivery key is also the
+    // provider idempotency key.
     const alreadyEnqueued = Boolean(pending[0].deliveryEnqueuedAt);
     let enqueued = false;
 
@@ -115,27 +120,54 @@ export class DigestActivity {
         weekly: '[Postmill] Weekly digest',
       }[frequency];
 
-      const result = await this._emailService.sendEmailSync(
-        email,
-        subject,
-        body,
-        undefined,
-        undefined,
-        `digest_delivery_${deliveryId}`
-      );
+      let result;
+      try {
+        result = await this._emailService.sendEmailSync(
+          email,
+          subject,
+          body,
+          undefined,
+          undefined,
+          `digest_delivery_${deliveryId}`
+        );
+      } catch (err) {
+        await this._releaseClaimQuietly(deliveryId, claimToken);
+        throw err;
+      }
       if (result?.status !== 'sent') {
         this._logger.warn(
           `Digest delivery was skipped (${frequency}); ${deliverable.length} queued item(s) left pending`
         );
+        await this._releaseClaimQuietly(deliveryId, claimToken);
         return { sent: false };
       }
 
-      await this._digestService.markDeliveryEnqueued(deliveryId);
+      await this._digestService.markDeliveryEnqueued(deliveryId, claimToken);
       enqueued = true;
     }
 
-    await this._digestService.deleteByDeliveryId(deliveryId);
+    try {
+      await this._digestService.deleteByDeliveryId(deliveryId, claimToken);
+    } catch (err) {
+      await this._releaseClaimQuietly(deliveryId, claimToken);
+      throw err;
+    }
     return { sent: enqueued || alreadyEnqueued };
+  }
+
+  private async _releaseClaimQuietly(
+    deliveryId: string,
+    claimToken: string
+  ): Promise<void> {
+    try {
+      await this._digestService.releaseDeliveryClaim(deliveryId, claimToken);
+    } catch (err) {
+      this._logger.warn(
+        `Failed to release digest delivery claim ${deliveryId}: ${
+          (err as Error)?.message ?? err
+        }`
+      );
+    }
   }
 
   /**

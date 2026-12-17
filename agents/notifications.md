@@ -384,13 +384,18 @@ inside either critical section.
   (`DigestActivity.getPendingDigestTargets`), then fan out `digest/send-one` events
   with id `` `digest:{daily|weekly}:{userId}:{orgId}:{YYYY-MM-DD}` `` →
   `DigestActivity.sendOneDigest` claims the user/org's unclaimed rows as one durable
-  delivery (`NotificationDigestQueue.deliveryId`) and delivers synchronously through
-  `EmailService.sendEmailSync` with `digest_delivery_{deliveryId}` as the provider
-  idempotency key; it marks `deliveryEnqueuedAt` after the provider reports `sent`,
-  then deletes that batch. A provider error or a skipped send leaves the batch claimed
-  for the retry or the next sweep; a retry that only has to finish cleanup does not
-  send again. Rows queued after the claim belong to the next delivery. Digest mail
-  does not use the `email/send` path.
+  single-owner delivery (`NotificationDigestQueue.deliveryId`, `deliveryClaimToken`,
+  `deliveryLeaseUntil`) and delivers synchronously through `EmailService.sendEmailSync`
+  with `digest_delivery_{deliveryId}` as the provider idempotency key; it marks
+  `deliveryEnqueuedAt` after the provider reports `sent`, then deletes that batch.
+  Only the caller that wins the claim (or owns the active lease) receives the rows: a
+  concurrent caller gets no batch instead of the winner's rows, so SMTP/SendGrid cannot
+  send a duplicate. A failed, skipped, or cleanup-failed send releases its claim while
+  keeping the batch rows for the retry or the next sweep on the same delivery id; a
+  crashed owner's lease expires after 10 minutes and exactly one caller can take over
+  the batch. A retry that only has to finish cleanup does not send again. Rows queued
+  after the claim belong to the next delivery. Digest mail does not use the `email/send`
+  path.
   - **Instant leftovers are swept by the daily run.** If the process dies after a
     daily/weekly → instant preference commit but before its post-commit flush, the
     user is on `instant` with queued rows that no scheduled cadence owns. The daily
@@ -415,9 +420,11 @@ inside either critical section.
   final digest email per organization through the same claim protocol and drain-time
   gates as `sendOneDigest` (no email master discards the queue; disabled categories are
   withheld and deleted with the batch). It sends synchronously through `sendEmailSync`
-  with the `digest_delivery_{deliveryId}` delivery key, so a batch an in-flight cron
-  delivery already claimed is reused and sent once, repeating until no rows are left;
-  a skipped send keeps the claimed batch and stops for that organization. Switching
+  with the `digest_delivery_{deliveryId}` delivery key, repeating until no claimable
+  batch is left. Only the owner of a batch may send or delete it: an in-flight cron
+  claim is left untouched (the flush gets no rows and stops, and the daily instant
+  sweep drains anything left after cleanup). A failed or skipped send releases its
+  claim while keeping the batch rows and stops for that organization. Switching
   any → never discards them; daily ↔ weekly keeps them for the newly selected cadence;
   instant/never → daily/weekly deletes stale rows so old content cannot resurface.
   Discards run inside the locked preference transaction; the daily/weekly → instant
