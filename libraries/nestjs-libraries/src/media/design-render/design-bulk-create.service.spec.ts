@@ -5,6 +5,7 @@ import { strFromU8, unzipSync } from 'fflate';
 import sharp from 'sharp';
 
 const redis = new Map<string, string>();
+const redisSets = new Map<string, Set<string>>();
 const redisExpiry = new Map<string, number>();
 const dropExpiredRedisKeys = () => {
   const now = Date.now();
@@ -45,6 +46,27 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
       redisExpiry.delete(key);
       return existed ? 1 : 0;
     }),
+    sadd: vi.fn(async (key: string, ...members: string[]) => {
+      const set = redisSets.get(key) ?? new Set<string>();
+      let added = 0;
+      for (const member of members) {
+        if (!set.has(member)) {
+          set.add(member);
+          added++;
+        }
+      }
+      redisSets.set(key, set);
+      return added;
+    }),
+    srem: vi.fn(async (key: string, ...members: string[]) => {
+      const set = redisSets.get(key);
+      let removed = 0;
+      for (const member of members) {
+        if (set?.delete(member)) removed++;
+      }
+      return removed;
+    }),
+    smembers: vi.fn(async (key: string) => [...(redisSets.get(key) ?? [])]),
     eval: vi.fn(async (
       script: string,
       _numKeys: number,
@@ -331,6 +353,7 @@ const PORTRAIT_BYTES = Buffer.from(
 
 beforeEach(() => {
   redis.clear();
+  redisSets.clear();
   redisExpiry.clear();
   vi.clearAllMocks();
   mockSafeFetch.mockReset();
@@ -1940,7 +1963,7 @@ describe('DesignBulkCreateService lease renewal (KAN-2362)', () => {
     expect(notificationService.notify).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps waiting past the sweep lease window while renewal is active and rolls back after the late write', async () => {
+  it('stops renewing after a sweep failure so the bounded sweep settles while the ZIP write is still hung', async () => {
     vi.useFakeTimers();
     const { service, designService, fileService, notificationService, job } = makeService();
     seedPayload([{ name: 'Only', image: 'https://cdn.example.test/a.png' }]);
@@ -1986,23 +2009,24 @@ describe('DesignBulkCreateService lease renewal (KAN-2362)', () => {
     }, 'sweep owns failed');
     let sweepSettled = false;
     void sweep.then(() => { sweepSettled = true; }, () => { sweepSettled = true; });
-    // Renewal keeps the lease alive well past the old fixed 35-second wait.
+    // The runner must stop renewing once the sweep owns `failed`; the lease
+    // expires within the TTL so the bounded sweep settles even though the ZIP
+    // write is still hung.
     await vi.advanceTimersByTimeAsync(36_000);
 
     expect(job.status).toBe('failed');
-    expect(sweepSettled).toBe(false);
-    expect(events).toEqual(['zip-start']);
-    expect(fileService.deleteFile).not.toHaveBeenCalled();
-    expect(notificationService.notify).not.toHaveBeenCalled();
+    expect(sweepSettled).toBe(true);
+    await expect(sweep).resolves.toBe(true);
+    expect(events).toContain('snapshot');
+    expect(events).toContain('delete-design');
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
 
     releaseZip();
     await vi.advanceTimersByTimeAsync(500);
-    const [won] = await Promise.all([sweep, processing]);
+    await processing;
 
-    expect(won).toBe(true);
     expect(zipId).not.toBe('');
-    expect(events).toContain('snapshot');
-    expect(events).toContain('delete-design');
+    expect(events.indexOf('zip-end')).toBeGreaterThan(events.indexOf('snapshot'));
     expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', zipId);
     expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
     expect(notificationService.notify).toHaveBeenCalledTimes(1);
@@ -2075,6 +2099,47 @@ describe('DesignBulkCreateService lease renewal (KAN-2362)', () => {
     expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', zipId);
     expect(fileService.deleteFile.mock.calls.length).toBe(sweepDeletes + 1);
     expect(notificationService.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues cleanup for a later sweep when the lease stays held past the bounded wait', async () => {
+    vi.useFakeTimers();
+    const { service, designService, fileService, notificationService, job } = makeService();
+    job.status = 'processing';
+    seedPayload();
+    designService.getBatch.mockResolvedValue({
+      id: 'batch-1', name: 'Launch', designs: [{ id: 'design-1' }] as any[],
+    });
+    // Simulate a lease that never expires within the bounded sweep wait (e.g. a
+    // different process that has not yet stopped renewing).
+    redis.set('design-bulk:lease:job-1', 'other-owner');
+
+    const sweep = service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1', folderId: 'batch-folder' },
+      'sweep owns failed',
+    );
+    let settled = false;
+    void sweep.then(() => { settled = true; }, () => { settled = true; });
+    await vi.advanceTimersByTimeAsync(36_000);
+
+    expect(settled).toBe(true);
+    await expect(sweep).resolves.toBe(true);
+    expect(notificationService.notify).not.toHaveBeenCalled();
+    expect(designService.deleteDesign).not.toHaveBeenCalled();
+    const queued = [...redisSets.get('design-bulk:sweep-cleanup') ?? []];
+    expect(queued).toHaveLength(1);
+    expect(JSON.parse(queued[0])).toMatchObject({
+      jobId: 'job-1', organizationId: 'org-1', error: 'sweep owns failed',
+    });
+
+    // Once the lease frees, a later sweep pass completes the rollback and sends
+    // the single failure notice, then clears the queued marker.
+    redis.delete('design-bulk:lease:job-1');
+    await expect(service.resumeStuckBulkCreateCleanups()).resolves.toBe(1);
+
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
+    expect(fileService.deleteFolder).toHaveBeenCalledWith('org-1', 'batch-folder');
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(redisSets.get('design-bulk:sweep-cleanup')?.size ?? 0).toBe(0);
   });
 });
 

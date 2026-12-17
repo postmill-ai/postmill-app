@@ -41,9 +41,11 @@ const MAX_BULK_CREATE_PNG_BYTES = 128 * 1024 * 1024;
 const MAX_BULK_CREATE_OUTPUT_BYTES = 1024 * 1024 * 1024;
 const PAYLOAD_TTL_SECONDS = 24 * 60 * 60;
 const LEASE_TTL_SECONDS = 30;
+const SWEEP_LEASE_WAIT_MS = (LEASE_TTL_SECONDS + 5) * 1000;
 const LEASE_RENEW_INTERVAL_MS = Math.floor((LEASE_TTL_SECONDS * 1000) / 3);
 const LEASE_RENEW_SCRIPT =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end";
+const PENDING_SWEEP_CLEANUP_KEY = 'design-bulk:sweep-cleanup';
 const payloadKey = (jobId: string) => `design-bulk:payload:${jobId}`;
 const claimKey = (jobId: string) => `design-bulk:claim:${jobId}`;
 const progressKey = (jobId: string) => `design-bulk:progress:${jobId}`;
@@ -512,11 +514,11 @@ export class DesignBulkCreateService extends DesignBulkService {
 
   private async _acquireLease(
     jobId: string,
-    waitMs: number | null = 0,
+    waitMs = 0,
   ): Promise<{ key: string; token: string } | null> {
     const key = leaseKey(jobId);
     const token = randomUUID();
-    const deadline = waitMs === null ? Number.POSITIVE_INFINITY : Date.now() + waitMs;
+    const deadline = Date.now() + waitMs;
     for (;;) {
       const acquired = await ioRedis.set(key, token, 'EX', LEASE_TTL_SECONDS, 'NX');
       if (acquired) return { key, token };
@@ -586,6 +588,15 @@ export class DesignBulkCreateService extends DesignBulkService {
     }
   }
 
+  private async _jobStillProcessing(orgId: string, jobId: string): Promise<boolean> {
+    try {
+      const job = await this._aiSettings.getMediaJobById(orgId, jobId);
+      return job?.status === 'processing';
+    } catch {
+      return false;
+    }
+  }
+
   private async _discardWrittenFile(orgId: string, fileId: string): Promise<void> {
     try {
       await this._fileService.deleteFile(orgId, fileId);
@@ -621,11 +632,13 @@ export class DesignBulkCreateService extends DesignBulkService {
    * Serialize one artifact mutation with the sweep's rollback. The lease is
    * acquired before re-checking `processing`, so once the sweep claims
    * processing -> failed no runner write can land after the rollback snapshot.
-   * While the write is in flight the owner renews the lease; after it finishes
+   * While the write is in flight the owner renews the lease only while the job
+   * is still `processing`; once a sweep owns the failed outcome renewal stops so
+   * the lease expires within the bounded sweep wait. After the write finishes
    * the runner re-checks both lease ownership and that the job is still
    * processing. If either was lost (a stalled renewal or a sweep-declared
-   * failure while the lease stayed renewed), the just-written artifact is rolled
-   * back before cancelling so it cannot outlive the sweep's snapshot.
+   * failure), the just-written artifact is rolled back before cancelling so it
+   * cannot outlive the sweep's snapshot.
    */
   private async _withJobLease<T>(
     orgId: string,
@@ -636,17 +649,38 @@ export class DesignBulkCreateService extends DesignBulkService {
     const lease = await this._acquireLease(jobId);
     if (!lease) throw new BulkCreateCancelledError();
     let renewTimer: ReturnType<typeof setInterval> | undefined;
+    let renewalStopped = false;
+    const stopRenewing = () => {
+      renewalStopped = true;
+      if (renewTimer) {
+        clearInterval(renewTimer);
+        renewTimer = undefined;
+      }
+    };
     try {
       if (!(await this._touchProcessing(orgId, jobId))) {
         throw new BulkCreateCancelledError();
       }
       let renewing = false;
       renewTimer = setInterval(() => {
-        if (renewing) return;
+        if (renewing || renewalStopped) return;
         renewing = true;
-        void this._renewLease(lease).finally(() => {
-          renewing = false;
-        });
+        void (async () => {
+          try {
+            // A sweep-declared failure ends runner ownership. Stop renewing so
+            // the lease expires and the sweep's bounded wait can acquire it; any
+            // late write still self-discards via the post-write check below.
+            if (!(await this._jobStillProcessing(orgId, jobId))) {
+              stopRenewing();
+              return;
+            }
+            if (!(await this._renewLease(lease))) {
+              stopRenewing();
+            }
+          } finally {
+            renewing = false;
+          }
+        })();
       }, LEASE_RENEW_INTERVAL_MS);
       renewTimer.unref?.();
       const result = await write();
@@ -668,7 +702,7 @@ export class DesignBulkCreateService extends DesignBulkService {
       }
       return result;
     } finally {
-      if (renewTimer) clearInterval(renewTimer);
+      stopRenewing();
       await this._releaseLease(lease);
     }
   }
@@ -1440,16 +1474,7 @@ export class DesignBulkCreateService extends DesignBulkService {
     }
   }
 
-  /**
-   * Recovery for a Bulk Create runner that died before its own catch ran. The
-   * media-jobs sweep calls this once the export budget is spent: claim the job
-   * processing -> failed atomically, wait for any in-flight artifact lease,
-   * roll back every persisted batch artifact (designs, previews, generated or
-   * imported job files, owned folder, batch row), clear batch Redis state, and
-   * notify the initiator. A lost claim leaves the completed/failed outcome and
-   * its notice untouched.
-   */
-  async failStuckBulkCreate(
+  private async _recoverFailedBulkCreate(
     job: {
       id: string;
       organizationId: string;
@@ -1458,6 +1483,7 @@ export class DesignBulkCreateService extends DesignBulkService {
       inputJson?: string | null;
     },
     error: string,
+    waitMs: number,
   ): Promise<boolean> {
     const orgId = job.organizationId;
     let payload: DesignBulkCreatePayload | undefined;
@@ -1470,26 +1496,12 @@ export class DesignBulkCreateService extends DesignBulkService {
       );
     }
 
-    const claimed = await this._aiSettings.claimMediaJobStatus(
-      orgId,
-      job.id,
-      ['processing'],
-      'failed',
-      { error: error.slice(0, 1000) },
-    );
-    if (!claimed) return false;
-
-    // Wait for a renewed in-flight write lease instead of giving up on a fixed
-    // timeout: the runner re-checks `processing` after its write, discards the
-    // late artifact and releases promptly, so this sweep still owns the rollback
-    // and the single failure notice.
-    const lease = await this._acquireLease(job.id, null);
-    if (!lease) {
-      this._logger.warn(
-        `Bulk Create ${job.id}: could not acquire the rollback lease; leaving artifacts for inspection`
-      );
-      return true;
-    }
+    // Bounded so one hung artifact write cannot freeze the global media-jobs
+    // sweep. A failed job's runner stops renewing its lease on the next tick
+    // (and discards any late write), so the lease frees within TTL; if it still
+    // does not, the caller queues cleanup for a later sweep pass.
+    const lease = await this._acquireLease(job.id, waitMs);
+    if (!lease) return false;
     try {
       const designIds: string[] = [];
       const previewFileIds: string[] = [];
@@ -1558,6 +1570,160 @@ export class DesignBulkCreateService extends DesignBulkService {
       }
     } finally {
       await this._releaseLease(lease);
+    }
+    return true;
+  }
+
+  private async _rememberPendingSweepCleanup(
+    job: { id: string; organizationId: string },
+    error: string,
+  ): Promise<void> {
+    try {
+      const maybeSadd = (
+        ioRedis as unknown as { sadd?: (key: string, member: string) => Promise<unknown> }
+      ).sadd;
+      if (typeof maybeSadd === 'function') {
+        await maybeSadd.call(
+          ioRedis,
+          PENDING_SWEEP_CLEANUP_KEY,
+          JSON.stringify({
+            jobId: job.id,
+            organizationId: job.organizationId,
+            error: error.slice(0, 1000),
+          }),
+        );
+      }
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${job.id}: could not queue stuck-job cleanup retry: ${(err as Error)?.message}`
+      );
+    }
+  }
+
+  private async _forgetPendingSweepCleanup(member: string): Promise<void> {
+    try {
+      const maybeSrem = (
+        ioRedis as unknown as { srem?: (key: string, member: string) => Promise<unknown> }
+      ).srem;
+      if (typeof maybeSrem === 'function') {
+        await maybeSrem.call(ioRedis, PENDING_SWEEP_CLEANUP_KEY, member);
+      }
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create: could not clear queued cleanup retry: ${(err as Error)?.message}`
+      );
+    }
+  }
+
+  /**
+   * Retry sweep-closed Bulk Create rollbacks whose lease was still held when the
+   * bounded sweep wait expired. Each entry is removed only after its rollback
+   * and single failure notice complete, so a later sweep pass finishes recovery
+   * instead of abandoning artifacts or blocking the media-job queue.
+   */
+  async resumeStuckBulkCreateCleanups(): Promise<number> {
+    let members: string[] = [];
+    try {
+      const maybeSmembers = (
+        ioRedis as unknown as { smembers?: (key: string) => Promise<string[]> }
+      ).smembers;
+      if (typeof maybeSmembers !== 'function') return 0;
+      members = (await maybeSmembers.call(ioRedis, PENDING_SWEEP_CLEANUP_KEY)) ?? [];
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create: could not read queued cleanup retries: ${(err as Error)?.message}`
+      );
+      return 0;
+    }
+    let cleaned = 0;
+    for (const member of members) {
+      let entry: { jobId?: string; organizationId?: string; error?: string };
+      try {
+        entry = JSON.parse(member) as typeof entry;
+      } catch {
+        await this._forgetPendingSweepCleanup(member);
+        continue;
+      }
+      if (!entry?.jobId || !entry?.organizationId) {
+        await this._forgetPendingSweepCleanup(member);
+        continue;
+      }
+      try {
+        const job = await this._aiSettings.getMediaJobById(entry.organizationId, entry.jobId);
+        if (
+          !job ||
+          job.status !== 'failed' ||
+          job.operation !== DESIGN_BULK_CREATE_OPERATION
+        ) {
+          await this._forgetPendingSweepCleanup(member);
+          continue;
+        }
+        const recovered = await this._recoverFailedBulkCreate(
+          job,
+          entry.error || job.error || 'Bulk Create recovery failed',
+          0,
+        );
+        if (recovered) {
+          await this._forgetPendingSweepCleanup(member);
+          cleaned++;
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Bulk Create ${entry.jobId}: queued cleanup retry failed: ${(err as Error)?.message}`
+        );
+      }
+    }
+    return cleaned;
+  }
+
+  /**
+   * Recovery for a Bulk Create runner that died before its own catch ran. The
+   * media-jobs sweep calls this once the export budget is spent: claim the job
+   * processing -> failed atomically, wait a bounded window for any in-flight
+   * artifact lease, roll back every persisted batch artifact (designs, previews,
+   * generated or imported job files, owned folder, batch row), clear batch
+   * Redis state, and notify the initiator. A lost claim leaves the
+   * completed/failed outcome and its notice untouched. If the lease is still
+   * held past the bounded wait, cleanup is queued for a later sweep pass rather
+   * than blocking media-job recovery or abandoning the rollback.
+   */
+  async failStuckBulkCreate(
+    job: {
+      id: string;
+      organizationId: string;
+      userId?: string | null;
+      folderId?: string | null;
+      inputJson?: string | null;
+    },
+    error: string,
+  ): Promise<boolean> {
+    const orgId = job.organizationId;
+    const claimed = await this._aiSettings.claimMediaJobStatus(
+      orgId,
+      job.id,
+      ['processing'],
+      'failed',
+      { error: error.slice(0, 1000) },
+    );
+    if (!claimed) return false;
+
+    let recovered = false;
+    try {
+      recovered = await this._recoverFailedBulkCreate(
+        job,
+        error,
+        SWEEP_LEASE_WAIT_MS,
+      );
+    } catch (err) {
+      this._logger.warn(
+        `Bulk Create ${job.id}: swept rollback failed: ${(err as Error)?.message}`
+      );
+    }
+    if (!recovered) {
+      await this._rememberPendingSweepCleanup(job, error);
+      this._logger.warn(
+        `Bulk Create ${job.id}: rollback incomplete after ${SWEEP_LEASE_WAIT_MS}ms; queued cleanup for the next sweep`
+      );
     }
     return true;
   }
