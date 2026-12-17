@@ -1,4 +1,4 @@
-import { test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PageAuditor } from './lib/audit';
@@ -317,6 +317,46 @@ test('analytics v2 deep audit', async ({ page }) => {
   }
 
   finish(findings, auditor);
+});
+
+// ===== Channel health (v1.7.0 #655) =====
+// The Insights tab's Channel health section surfaces per-channel snapshot freshness
+// and reconnect/refresh controls; the deep audit above only exercises Best time.
+test('channel health section lists connected channels', async ({ page }) => {
+  test.setTimeout(120_000);
+
+  const healthResponsePromise = page.waitForResponse(
+    (r) =>
+      r.request().method() === 'GET' &&
+      new URL(r.url()).pathname === '/public/v1/analytics/health',
+    { timeout: 30000 }
+  );
+
+  await page.goto('/analytics', { timeout: 25000 });
+  await expect(page).not.toHaveURL(/\/auth(\/|$)/);
+
+  await page.getByRole('tab', { name: 'Insights', exact: true }).first().click();
+  await page.getByRole('tab', { name: 'Channel health', exact: true }).first().click();
+
+  const healthResponse = await healthResponsePromise;
+  expect(healthResponse.status()).toBe(200);
+  await expect(page.getByText(/Failed to load channel health/i)).toHaveCount(0);
+
+  const rows = page.locator('[data-testid^="health-row-"]');
+  const empty = page.getByText(/No channels connected/i);
+  await expect
+    .poll(
+      async () => (await rows.count()) > 0 || (await empty.isVisible().catch(() => false)),
+      { timeout: 15000 }
+    )
+    .toBe(true);
+
+  if ((await rows.count()) > 0) {
+    await expect(rows.first()).toBeVisible();
+    await expect(rows.first()).toContainText(
+      /Up to date|Not updated for|No data collected yet|Paused|Analytics not supported|Disconnected/i
+    );
+  }
 });
 
 // ===== Summarize: write JSON + console, record api/console errors + throttle =====
