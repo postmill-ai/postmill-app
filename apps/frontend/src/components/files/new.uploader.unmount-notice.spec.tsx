@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   folderHref: null as string | null,
   toasts: [] as any[][],
   cancelCalls: 0,
+  destroyCalls: 0,
 }));
 
 vi.mock('@uppy/core', () => {
@@ -77,6 +78,10 @@ vi.mock('@uppy/core', () => {
     cancelAll() {
       h.cancelCalls += 1;
       this.files = {};
+    }
+
+    destroy() {
+      h.destroyCalls += 1;
     }
   }
 
@@ -265,6 +270,7 @@ beforeEach(() => {
   h.folderHref = null;
   h.toasts = [];
   h.cancelCalls = 0;
+  h.destroyCalls = 0;
   h.fetch = vi.fn((url: string, init?: any) => {
     if (url === '/files/limits') return Promise.resolve(response(limits));
     if (url === '/files/save-media') {
@@ -575,6 +581,55 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toasts).toHaveLength(0);
+  });
+
+  it('destroys an idle detached uploader when its host unmounts', async () => {
+    const { unmount } = rendered(true, false);
+    await act(async () => {});
+
+    unmount();
+
+    expect(h.cancelCalls).toBe(0);
+    expect(h.destroyCalls).toBe(1);
+  });
+
+  it('keeps a detached uploader until its batch settles, then destroys it once', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets';
+    h.folderHref = '/files/Brand%20assets';
+    const onLateSavedMedia = vi.fn();
+    const { uppy, onUploadSuccess, unmount } = rendered(
+      true,
+      false,
+      undefined,
+      { onLateSavedMedia }
+    );
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    // The queued batch still has to persist and report its late save.
+    expect(h.destroyCalls).toBe(0);
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
+    });
+
+    expect(h.destroyCalls).toBe(1);
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onLateSavedMedia).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png', folderId: 'folder-1' }),
+    ]);
+    expect(h.toasts).toEqual([
+      [
+        'The upload finished after this page closed. Your files were saved to “Brand assets”.',
+        'success',
+        '/files/Brand%20assets',
+        'Open folder',
+        true,
+      ],
+    ]);
   });
 });
 
