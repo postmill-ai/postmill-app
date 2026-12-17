@@ -52,8 +52,8 @@ interface LineChartProps {
 export const LineChart: FC<LineChartProps> = ({
   series,
   comparisonSeries,
-  seriesLabel = 'Current period',
-  comparisonLabel = 'Previous period',
+  seriesLabel,
+  comparisonLabel,
   color = 'var(--chart-1, #2b5cd3)',
   comparisonColor = 'var(--chart-muted, #71767b)',
   height = 300,
@@ -64,6 +64,10 @@ export const LineChart: FC<LineChartProps> = ({
   formatTooltipDate,
 }) => {
   const t = useT();
+  const resolvedSeriesLabel =
+    seriesLabel ?? t('analytics_this_period', 'This period');
+  const resolvedComparisonLabel =
+    comparisonLabel ?? t('analytics_previous_period', 'Previous period');
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
   useEffect(() => {
@@ -176,7 +180,7 @@ export const LineChart: FC<LineChartProps> = ({
 
     if (comparisonSeries && comparisonSeries.length) {
       datasets.push({
-        label: comparisonLabel,
+        label: resolvedComparisonLabel,
           data: labels.map(d => comparisonSeries.find(p => p.date === d)?.value ?? null),
           borderColor: resolvedComparisonColor,
           backgroundColor: 'transparent',
@@ -190,7 +194,7 @@ export const LineChart: FC<LineChartProps> = ({
       }
 
       datasets.push({
-        label: seriesLabel,
+        label: resolvedSeriesLabel,
         data:
           comparisonSeries && comparisonSeries.length
             ? labels.map(d => series.find(p => p.date === d)?.value ?? null)
@@ -360,7 +364,7 @@ export const LineChart: FC<LineChartProps> = ({
       chartRef.current?.destroy();
       chartRef.current = null;
     };
-  }, [series, comparisonSeries, seriesLabel, comparisonLabel, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
+  }, [series, comparisonSeries, resolvedSeriesLabel, resolvedComparisonLabel, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
 
   return (
     <ChartDataTable
@@ -368,10 +372,7 @@ export const LineChart: FC<LineChartProps> = ({
       labelHeader={t('chart_date_column', 'Date')}
       columns={
         comparisonSeries && comparisonSeries.length
-          ? [
-              t('analytics_this_period', 'This period'),
-              t('analytics_previous_period', 'Previous period'),
-            ]
+          ? [resolvedSeriesLabel, resolvedComparisonLabel]
           : [t('chart_value_column', 'Value')]
       }
       rows={tableRows}

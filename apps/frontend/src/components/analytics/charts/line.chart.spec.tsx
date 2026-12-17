@@ -4,12 +4,25 @@ import { act, render, screen, fireEvent } from '@testing-library/react';
 import i18next from 'i18next';
 import { dayjsForLanguage } from '../../dashboard/dayjs-locale';
 
-vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT:
-    () =>
-    (_k: string, d: string, vars?: Record<string, unknown>) =>
-      vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
-}));
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', async () => {
+  const i18next = (await import('i18next')).default;
+  const de = (
+    await import(
+      '../../../../../../libraries/react-shared-libraries/src/translation/locales/de/translation.json'
+    )
+  ).default as Record<string, string>;
+  return {
+    useT:
+      () =>
+      (k: string, d: string, vars?: Record<string, unknown>) => {
+        const template =
+          i18next.resolvedLanguage === 'de' && de[k] ? de[k] : d;
+        return vars
+          ? template.replace(/\{\{(\w+)\}\}/g, (_m, key) => String(vars[key]))
+          : template;
+      },
+  };
+});
 
 // Capture every chart.js instantiation so the specs can assert on the config
 // (labels/datasets) and on how often the chart is torn down + recreated.
@@ -92,7 +105,7 @@ describe('LineChart', () => {
     const [comparison, main] = config.data.datasets;
     expect(comparison.label).toBe('Previous period');
     expect(comparison.data).toEqual([1, 2, 3, null]);
-    expect(main.label).toBe('Current period');
+    expect(main.label).toBe('This period');
     expect(main.data).toEqual([null, 20, null, 40]);
     // Chart.js default (spanGaps unset = false) breaks lines at nulls instead
     // of drawing misleading bridges.
@@ -119,6 +132,40 @@ describe('LineChart', () => {
         parsed: { y: 20 },
       })
     ).toBe('Rival Co: 20');
+  });
+
+  it('uses caller-provided account labels for comparison table headers', () => {
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 10 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 20 }]}
+        seriesLabel="You"
+        comparisonLabel="Rival Co"
+      />
+    );
+
+    expect(screen.getByRole('columnheader', { name: 'You' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Rival Co' })).toBeTruthy();
+  });
+
+  it('localizes default comparison labels in datasets and table headers', () => {
+    i18next.resolvedLanguage = 'de';
+    render(
+      <LineChart
+        series={[{ date: '2026-06-01', value: 10 }]}
+        comparisonSeries={[{ date: '2026-06-01', value: 20 }]}
+      />
+    );
+
+    const config = lastConfig();
+    expect(config.data.datasets[0].label).toBe('Vorheriger Zeitraum');
+    expect(config.data.datasets[1].label).toBe('Aktueller Zeitraum');
+    expect(
+      screen.getByRole('columnheader', { name: 'Aktueller Zeitraum' })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('columnheader', { name: 'Vorheriger Zeitraum' })
+    ).toBeTruthy();
   });
 
   it('renders the watched line when the own series is empty (watchlist case)', () => {
