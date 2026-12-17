@@ -1806,6 +1806,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         getActiveCommentIds: vi.fn().mockResolvedValue([
           { id: 'stored-comment', platformCommentId: 'platform-old', parentPlatformCommentId: null },
         ]),
+        getCommentQueueIntegrationIds: vi.fn().mockResolvedValue(['integration-1']),
         getPostsByCommentQueueTargets: vi.fn().mockResolvedValue([]),
         getCommentsByCommentQueueReplyTargets: vi.fn().mockResolvedValue([]),
         softDeleteCommentsByIds: vi.fn().mockResolvedValue({ count: 1 }),
@@ -2879,6 +2880,55 @@ describe('SocialCommentsService — controller-moved logic', () => {
         },
       });
 
+      it('scopes the drain to unbound integrations sharing the platform env bot', async () => {
+        const fetchCommentUpdates = vi.fn().mockResolvedValue({
+          updates: [makeUpdate('-1001', '42', 'comment-1', 'hello')],
+          nextCursor: '11',
+        });
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([]);
+        const queuedService = makeQueuedService(fetchCommentUpdates);
+
+        await queuedService.syncComments('org-1', telegramPost);
+
+        expect(syncRepository.getCommentQueueIntegrationIds).toHaveBeenCalledWith(
+          'telegram',
+          null,
+        );
+        expect(syncRepository.getPostsByCommentQueueTargets).toHaveBeenCalledWith(
+          'telegram',
+          ['-1001'],
+          ['42'],
+          ['integration-1'],
+        );
+      });
+
+      it('scopes a BYO-bot drain to integrations bound to its provider config', async () => {
+        const fetchCommentUpdates = vi.fn().mockResolvedValue({
+          updates: [makeUpdate('-1001', '42', 'comment-1', 'hello')],
+          nextCursor: '11',
+        });
+        syncRepository.getCommentQueueIntegrationIds.mockResolvedValue(['integration-byo']);
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([]);
+        const byoPost = {
+          ...telegramPost,
+          integration: { ...telegramPost.integration, providerConfigId: 'cfg-bot' },
+        };
+        const queuedService = makeQueuedService(fetchCommentUpdates);
+
+        await queuedService.syncComments('org-1', byoPost as any);
+
+        expect(syncRepository.getCommentQueueIntegrationIds).toHaveBeenCalledWith(
+          'telegram',
+          'cfg-bot',
+        );
+        expect(syncRepository.getPostsByCommentQueueTargets).toHaveBeenCalledWith(
+          'telegram',
+          ['-1001'],
+          ['42'],
+          ['integration-byo'],
+        );
+      });
+
       it('keeps stored comments across consecutive syncs with an empty update queue', async () => {
         syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
           {
@@ -2975,7 +3025,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
         expect(
           syncRepository.getPostsByCommentQueueTargets,
-        ).toHaveBeenCalledWith('telegram', ['-1001'], ['42', '77']);
+        ).toHaveBeenCalledWith('telegram', ['-1001'], ['42', '77'], ['integration-1']);
         expect(syncRepository.upsertComment).toHaveBeenCalledWith(
           expect.objectContaining({
             postId: 'post-b',
@@ -3016,7 +3066,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
         expect(
           syncRepository.getPostsByCommentQueueTargets,
-        ).toHaveBeenCalledWith('telegram', ['-1001'], ['42', '43']);
+        ).toHaveBeenCalledWith('telegram', ['-1001'], ['42', '43'], ['integration-1']);
         expect(syncRepository.upsertComment).toHaveBeenCalledWith(
           expect.objectContaining({
             postId: 'album-post',
@@ -3062,7 +3112,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         // Both chats are queried, but only the synced chat's post matches.
         expect(
           syncRepository.getPostsByCommentQueueTargets,
-        ).toHaveBeenCalledWith('telegram', ['-1001', '-2002'], ['42']);
+        ).toHaveBeenCalledWith('telegram', ['-1001', '-2002'], ['42'], ['integration-1']);
         expect(syncRepository.upsertComment).toHaveBeenCalledTimes(1);
         expect(syncRepository.upsertComment).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -3099,7 +3149,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
 
         expect(
           syncRepository.getCommentsByCommentQueueReplyTargets,
-        ).toHaveBeenCalledWith('telegram', ['-1001'], ['100']);
+        ).toHaveBeenCalledWith('telegram', ['-1001'], ['100'], ['integration-1']);
         expect(syncRepository.upsertComment).toHaveBeenCalledWith(
           expect.objectContaining({
             organizationId: 'org-1',
@@ -3150,6 +3200,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
           'telegram',
           ['-1001'],
           ['101'],
+          ['integration-1'],
         );
         expect(syncRepository.upsertComment).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -3282,7 +3333,8 @@ describe('SocialCommentsService — controller-moved logic', () => {
           'telegram',
           [makeUpdate('-1001', '42', 'comment-connect', 'reply while connecting')],
           '21',
-          { client_id: 'bot-token' }
+          { client_id: 'bot-token' },
+          null
         );
 
         // Same resolution and write path as a drain: the reply is stored before
@@ -3296,6 +3348,10 @@ describe('SocialCommentsService — controller-moved logic', () => {
           })
         );
         expect(syncPostsService.updateCommentCount).toHaveBeenCalled();
+        expect(syncRepository.getCommentQueueIntegrationIds).toHaveBeenCalledWith(
+          'telegram',
+          null,
+        );
         expect(mockRedisSet).toHaveBeenCalledWith(
           expect.stringContaining('comments:update-cursor:telegram:'),
           '21',

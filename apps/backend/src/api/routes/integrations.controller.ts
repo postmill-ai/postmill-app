@@ -572,7 +572,11 @@ export class IntegrationsController {
               'telegram',
               batch.updates,
               batch.nextCursor,
-              info ?? undefined
+              info ?? undefined,
+              // `getClientInformation('telegram', org.id)` above resolves the
+              // platform env bot (token-only app) for the connect poll, which
+              // every unbound Telegram integration shares.
+              null
             ),
         }),
         // Bot identity is best-effort display copy for the connect dialog.
