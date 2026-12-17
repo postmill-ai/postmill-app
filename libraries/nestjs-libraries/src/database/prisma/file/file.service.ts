@@ -642,7 +642,10 @@ export class FileService {
     // current folder): a forced folder delete unfiles the row while its bytes
     // stay on the original backend. Cache per org+provider so a large sweep
     // does not rebuild the same adapter for every row.
-    const adapters = new Map<string, Promise<IStorageAdapter>>();
+    const adapters = new Map<
+      string,
+      Promise<{ adapter: IStorageAdapter; configId: string | null }>
+    >();
     const adapterFor = (file: {
       organizationId: string;
       folderId: string | null;
@@ -651,9 +654,10 @@ export class FileService {
       const key = `${file.organizationId}\0${file.storageProviderId ?? ''}`;
       let adapter = adapters.get(key);
       if (!adapter) {
-        adapter = this._storageService
-          .resolveAdapterForFile(file, file.organizationId)
-          .then(({ adapter }) => adapter);
+        adapter = this._storageService.resolveAdapterForFile(
+          file,
+          file.organizationId
+        );
         adapters.set(key, adapter);
       }
       return adapter;
@@ -700,9 +704,27 @@ export class FileService {
             [...storagePaths]
           );
 
-          const adapter = await adapterFor(file);
+          const { adapter, configId } = await adapterFor(file);
+          // Match deleteFile's defence in depth: a shared base adapter can reach
+          // every organization's objects, so a legacy/tampered row whose path
+          // falls outside this org's namespace must not unlink someone else's
+          // bytes. A BYO adapter only reaches the org's own bucket.
+          const sharedBase = configId === null || adapter.type === 'LOCAL';
           for (const storagePath of storagePaths) {
             if (referencedPaths.has(storagePath)) continue;
+            if (
+              sharedBase &&
+              typeof this._storageService.isOrgStoragePath === 'function' &&
+              !(await this._storageService.isOrgStoragePath(
+                file.organizationId,
+                storagePath
+              ))
+            ) {
+              this._logger.warn(
+                `Retention: skipping storage removal for file ${file.id}: path is outside the org's storage namespace`
+              );
+              continue;
+            }
             try {
               await adapter.removeFile(storagePath);
             } catch (err) {
