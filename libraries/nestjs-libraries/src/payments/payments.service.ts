@@ -1277,11 +1277,16 @@ export class PaymentsService {
         // Vendor events are unordered snapshots. An activation or update for
         // an old subscription that lands after the org resubscribed must not
         // overwrite the live row (that would also resurrect its stale pending
-        // downgrade). Only a row this provider bills can be replaced: an event
-        // over a manual (admin-granted) or lifetime row is the checkout that
-        // supersedes it, and may arrive before its `created` event.
+        // downgrade). Only a live row this provider bills blocks replacement:
+        // a lapsed row re-binds freely (the reconciliation live-vendor check
+        // still protects it), an event over a manual (admin-granted) or
+        // lifetime row is the checkout that supersedes it and may arrive before
+        // its `created` event, and a vendor-asserted rotation explicitly names
+        // the ref it supersedes.
         if (
           dbSub?.provider === providerId &&
+          isSubscriptionLive(dbSub) &&
+          !this._eventSupersedesSubscription(dbSub, event.previousCustomerRef) &&
           this._isStaleSubscriptionEvent(dbSub, state.providerSubscriptionRef, state.identifier)
         ) {
           this._warnStaleSubscriptionEvent(
@@ -1764,6 +1769,23 @@ export class PaymentsService {
       return identifier !== subscription.identifier;
     }
     return false;
+  }
+
+  /**
+   * True when the vendor explicitly links an activation to the stored row it
+   * replaces (e.g. Google's `linkedPurchaseToken` on a plan-change token
+   * rotation), so the differing ref is a legitimate rotation rather than a
+   * delayed snapshot for a replaced subscription.
+   */
+  private _eventSupersedesSubscription(
+    subscription: { providerSubscriptionRef?: string | null; identifier?: string | null } | null,
+    previousCustomerRef?: string
+  ): boolean {
+    if (!subscription || !previousCustomerRef) {
+      return false;
+    }
+    const storedRef = subscription.providerSubscriptionRef ?? subscription.identifier;
+    return !!storedRef && previousCustomerRef === storedRef;
   }
 
   private _warnStaleSubscriptionEvent(
