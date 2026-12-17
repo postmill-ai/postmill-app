@@ -447,6 +447,113 @@ describe('AIModelProvider', () => {
       expect(health.recordError).not.toHaveBeenCalled();
     });
 
+    it('uses the configured embedding fallback when the primary is text-only', async () => {
+      const fallbackDoEmbed = vi.fn().mockResolvedValue({ embeddings: [[0.1, 0.2]] });
+      const createFallbackEmbeddingModel = vi.fn().mockReturnValue({ doEmbed: fallbackDoEmbed });
+      const anthropic = makeAdapter({
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        createEmbeddingModel: undefined,
+      });
+      const cohere = makeAdapter({
+        identifier: 'cohere',
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'command-r',
+            label: 'Command R',
+            kind: 'text',
+            capabilities: { text: true, image: false, vision: false, embeddings: false, speech: false, tools: true },
+          },
+          {
+            id: 'embed-english-v3.0',
+            label: 'Embed English v3',
+            kind: 'embedding',
+            dimension: 1024,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+        createEmbeddingModel: createFallbackEmbeddingModel,
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return anthropic;
+        if (id === 'cohere') return cohere;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'cohere',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'cohere'
+          ? { credentials: { apiKey: 'cohere-own' }, defaultModel: 'command-r' }
+          : null,
+      );
+
+      const model = await provider.embeddingModel('utility', 'org-1', { dimension: 1024 });
+
+      expect(createFallbackEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'cohere-own' },
+        'embed-english-v3.0',
+      );
+      expect(anthropic.createEmbeddingModel).toBeUndefined();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      await expect(model.doEmbed({ values: ['hello'] })).resolves.toEqual({
+        embeddings: [[0.1, 0.2]],
+      });
+      expect(health.recordSuccess).toHaveBeenCalledWith('cohere');
+      expect(health.recordError).not.toHaveBeenCalled();
+    });
+
+    it('validates the selected embedding fallback model width against the vector store', async () => {
+      const createFallbackEmbeddingModel = vi.fn().mockReturnValue({});
+      const anthropic = makeAdapter({
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        createEmbeddingModel: undefined,
+      });
+      const google = makeAdapter({
+        identifier: 'google',
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'text-embedding-004',
+            label: 'Text Embedding 004',
+            kind: 'embedding',
+            dimension: 768,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+        createEmbeddingModel: createFallbackEmbeddingModel,
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return anthropic;
+        if (id === 'google') return google;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'google',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'google-own' },
+        defaultModel: 'gemini-2.0-flash',
+      });
+
+      await expect(
+        provider.embeddingModel('utility', 'org-1', { dimension: 1536 }),
+      ).rejects.toBeInstanceOf(CapabilityNotAvailable);
+      expect(createFallbackEmbeddingModel).not.toHaveBeenCalled();
+    });
+
     it('throws CapabilityNotAvailable when the catalog has no embedding model', async () => {
       const openai = makeAdapter({
         listModels: vi.fn().mockResolvedValue([
@@ -525,6 +632,49 @@ describe('AIModelProvider', () => {
       (resolution.resolveAI as any).mockReturnValue(anthropic);
 
       await expect(provider.resolveEmbeddingModel('utility', 'org-1')).resolves.toBeNull();
+    });
+
+    it('resolveEmbeddingModel reports the effective fallback embedding model for status', async () => {
+      const anthropic = makeAdapter({
+        identifier: 'anthropic',
+        createEmbeddingModel: undefined,
+      });
+      const cohere = makeAdapter({
+        identifier: 'cohere',
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'embed-english-v3.0',
+            label: 'Embed English v3',
+            kind: 'embedding',
+            dimension: 1024,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return anthropic;
+        if (id === 'cohere') return cohere;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'cohere',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'cohere-own' },
+        defaultModel: 'command-r',
+      });
+
+      await expect(provider.resolveEmbeddingModel('utility', 'org-1')).resolves.toEqual({
+        providerId: 'cohere',
+        modelId: 'embed-english-v3.0',
+        dimension: 1024,
+      });
     });
 
     it('does not record a provider failure when the provider cannot embed', async () => {
