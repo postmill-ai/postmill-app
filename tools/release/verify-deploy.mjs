@@ -159,6 +159,29 @@ export function parseEnvBlock(input) {
   return env;
 }
 
+const MIN_SHA_ABBREVIATION_LENGTH = 7;
+const HEX_SHA_PATTERN = /^[0-9a-f]+$/i;
+
+/**
+ * Match a reported Sentry release against the expected revision. Tags must
+ * match exactly; only hex git SHAs may match by abbreviation, and only when
+ * the shorter value is at least 7 characters so a stale `v1` or `abc` cannot
+ * validate a different release.
+ */
+export function sentryReleaseMatches(release, expected) {
+  if (release === expected) return true;
+  if (!HEX_SHA_PATTERN.test(release) || !HEX_SHA_PATTERN.test(expected)) return false;
+
+  const lowerRelease = release.toLowerCase();
+  const lowerExpected = expected.toLowerCase();
+  const shorterLength = Math.min(lowerRelease.length, lowerExpected.length);
+  if (shorterLength < MIN_SHA_ABBREVIATION_LENGTH) return false;
+
+  return (
+    lowerRelease.startsWith(lowerExpected) || lowerExpected.startsWith(lowerRelease)
+  );
+}
+
 /**
  * Decide whether the backend environment would produce Sentry events tagged
  * with the deployed release.
@@ -183,8 +206,7 @@ export function evaluateSentryEnv(env, { expectSha } = {}) {
 
   if (expectSha) {
     const expected = String(expectSha).trim();
-    const matches = release === expected || release.startsWith(expected) || expected.startsWith(release);
-    if (!matches) {
+    if (!sentryReleaseMatches(release, expected)) {
       return {
         status: 'fail',
         release,
