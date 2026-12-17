@@ -100,6 +100,10 @@ const RAG_EMBEDDING_CACHE_TTL_SEC = 60 * 60;
 // The local pgvector write still persists them for the normal local-store path.
 const RAG_EMBEDDING_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 const RAG_DEAD_LETTER_MAX_ERROR_CHARS = 500;
+// Dead letters are scoped per organization so status reads stay O(org), and each
+// org hash is bounded in both size and lifetime so abandoned warnings expire.
+const RAG_DEAD_LETTER_MAX_ENTRIES = 100;
+const RAG_DEAD_LETTER_TTL_SEC = 30 * 24 * 60 * 60;
 
 interface RagHit {
   text: string;
@@ -1436,7 +1440,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   private readonly _HEARTBEAT_INTERVAL_MS = 10_000;
   private readonly _RECOVERY_INTERVAL_MS = 60_000;
   private readonly _DELAYED_KEY = 'rag:index:delayed';
-  private readonly _DEAD_LETTER_KEY = 'rag:index:dead-letter';
+  private readonly _DEAD_LETTER_KEY_PREFIX = 'rag:index:dead-letter:';
+  // Pre-v2 single deployment-wide hash. Kept for O(1) reads/clears of entries
+  // written by older replicas during a rolling deploy; never scanned.
+  private readonly _LEGACY_DEAD_LETTER_KEY = 'rag:index:dead-letter';
   private readonly _RECOVERY_LOCK_KEY = 'rag:index:processing:recovery';
   private readonly _RECOVERY_LOCK_TTL_SEC = 30;
   private readonly _workerRedis = ioRedis.duplicate();
@@ -1637,6 +1644,41 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     ].join(':');
   }
 
+  private _deadLetterKey(organizationId: string): string {
+    return `${this._DEAD_LETTER_KEY_PREFIX}${organizationId || 'unknown'}`;
+  }
+
+  // Bound the org's dead-letter hash by evicting the oldest failures. Runs only
+  // on a dead-letter write (never on the status request path) and reads at most
+  // one org's capped set.
+  private async _trimDeadLetters(
+    client: Pick<typeof ioRedis, 'hlen' | 'hvals' | 'hdel'>,
+    key: string,
+  ): Promise<void> {
+    const count = await client.hlen(key);
+    if (count <= RAG_DEAD_LETTER_MAX_ENTRIES) return;
+    const values = (await client.hvals(key)) as string[];
+    const entries: RagDeadLetterEntry[] = [];
+    for (const value of values) {
+      try {
+        const entry = JSON.parse(value) as RagDeadLetterEntry;
+        if (entry && entry.organizationId !== undefined) entries.push(entry);
+      } catch {
+        // Ignore malformed entries; they cannot be matched to a field anyway.
+      }
+    }
+    const excess = count - RAG_DEAD_LETTER_MAX_ENTRIES;
+    if (excess <= 0 || entries.length === 0) return;
+    entries.sort((a, b) => {
+      const byTime = (a.lastFailedAt ?? '').localeCompare(b.lastFailedAt ?? '');
+      if (byTime !== 0) return byTime;
+      return this._deadLetterField(a).localeCompare(this._deadLetterField(b));
+    });
+    for (const entry of entries.slice(0, Math.min(excess, entries.length))) {
+      await client.hdel(key, this._deadLetterField(entry));
+    }
+  }
+
   private _truncateError(message: string): string {
     return message.length > RAG_DEAD_LETTER_MAX_ERROR_CHARS
       ? `${message.slice(0, RAG_DEAD_LETTER_MAX_ERROR_CHARS)}…`
@@ -1709,11 +1751,22 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     // Write the durable dead letter before dropping the processing copy. If the
     // write fails the item stays in processing for recovery; if only lrem fails
     // the same request is retried and overwrites the same registry field.
+    const deadLetterKey = this._deadLetterKey(entry.organizationId);
     await this._workerRedis.hset(
-      this._DEAD_LETTER_KEY,
+      deadLetterKey,
       this._deadLetterField(entry),
       JSON.stringify(entry),
     );
+    try {
+      await this._workerRedis.expire(deadLetterKey, RAG_DEAD_LETTER_TTL_SEC);
+      await this._trimDeadLetters(this._workerRedis, deadLetterKey);
+    } catch (err) {
+      // The durable warning is already written; a failed TTL/trim sweep must not
+      // leave the job stuck in the processing list. The next write retries it.
+      this._logger.warn(
+        `RAG worker could not bound the dead-letter registry: ${(err as Error).message}`,
+      );
+    }
     await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
     this._logger.error(
       `RAG worker dead-lettered ${entry.sourceType}:${entry.sourceId} after ` +
@@ -1747,7 +1800,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   private async _clearDeadLetter(job: RagQueueJob): Promise<void> {
     if (!job.organizationId || !job.sourceType || !job.sourceId) return;
     try {
-      await this._workerRedis.hdel(this._DEAD_LETTER_KEY, this._deadLetterField(job));
+      const field = this._deadLetterField(job);
+      await this._workerRedis.hdel(this._deadLetterKey(job.organizationId), field);
+      await this._workerRedis.hdel(this._LEGACY_DEAD_LETTER_KEY, field);
     } catch (err) {
       this._logger.warn(`RAG worker could not clear the dead letter: ${(err as Error).message}`);
     }
@@ -1764,7 +1819,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   }): Promise<void> {
     if (!job.organizationId || !job.sourceType || !job.sourceId) return;
     try {
-      await ioRedis.hdel(this._DEAD_LETTER_KEY, this._deadLetterField(job));
+      const field = this._deadLetterField(job);
+      await ioRedis.hdel(this._deadLetterKey(job.organizationId), field);
+      await ioRedis.hdel(this._LEGACY_DEAD_LETTER_KEY, field);
     } catch (err) {
       this._logger.warn(`RAG could not clear the dead letter: ${(err as Error).message}`);
     }
@@ -1783,9 +1840,13 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   }): Promise<boolean> {
     if (!job.organizationId || !job.sourceType || !job.sourceId) return false;
     try {
-      return (
-        (await ioRedis.hexists(this._DEAD_LETTER_KEY, this._deadLetterField(job))) === 1
-      );
+      const field = this._deadLetterField(job);
+      if ((await ioRedis.hexists(this._deadLetterKey(job.organizationId), field)) === 1) {
+        return true;
+      }
+      // Fall back to the legacy global hash with an O(1) field lookup so a
+      // dead-lettered source written before the per-org split still retries.
+      return (await ioRedis.hexists(this._LEGACY_DEAD_LETTER_KEY, field)) === 1;
     } catch (err) {
       this._logger.debug(`RAG dead-letter check failed: ${(err as Error).message}`);
       return false;
@@ -2092,8 +2153,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     try {
       // Request path (`GET /rag/status`, `/rag/settings`, reindex tool): use the
       // shared client, never the worker's duplicate that can be blocked in
-      // BRPOPLPUSH for up to 5 s per call.
-      const values = (await ioRedis.hvals(this._DEAD_LETTER_KEY)) as string[];
+      // BRPOPLPUSH for up to 5 s per call. Read only this org's bounded hash,
+      // never a deployment-wide registry.
+      const values = (await ioRedis.hvals(this._deadLetterKey(organizationId))) as string[];
       return values
         .map((value) => {
           try {

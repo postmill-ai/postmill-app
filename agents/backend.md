@@ -287,11 +287,12 @@ Invariants:
   (`rag:index:worker:<id>`), and removes the item only after the job succeeds or is requeued.
   A failed index job is parked in the `rag:index:delayed` sorted set with exponential backoff
   (5s, 10s, 20s, 40s) and promoted back once due; after five attempts it moves to the
-  `rag:index:dead-letter` hash, which `GET /rag/status` surfaces as `failedJobs`/`failedSources`.
-  Removal jobs never dead-letter: they retry at the capped 5-minute backoff until the store accepts
-  the delete, because dropping one would leave deleted text searchable in the external store. A
-  successful retry clears that source's dead-letter entry. The local content hash is written with
-  the rows before the external upsert. An upsert or prune failure clears it on that generation's
+  per-organization `rag:index:dead-letter:<organizationId>` hash (capped at 100 entries with a 30-day
+  TTL), which `GET /rag/status` surfaces as `failedJobs`/`failedSources` by reading only the requesting
+  org's bounded set. Removal jobs never dead-letter: they retry at the capped 5-minute backoff until
+  the store accepts the delete, because dropping one would leave deleted text searchable in the
+  external store. A successful retry clears that source's dead-letter entry. The local content hash is
+  written with the rows before the external upsert. An upsert or prune failure clears it on that generation's
   rows, so the next submission or backfill re-indexes instead of treating a source missing from the
   store as indexed. Re-saving unchanged content and an admin backfill retry a dead-lettered source
   even though the stored hash matches (the hash is committed before the failed store write, and

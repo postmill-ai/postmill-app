@@ -12,12 +12,15 @@ const livenessKeys = new Set<string>();
 let redisKv = new Map<string, string>();
 let redisDelayed = new Map<string, number>();
 let redisDeadLetters = new Map<string, string>();
+let redisDeadLetterTtls = new Map<string, number>();
 const QUEUE_KEY = 'rag:index:queue';
 const LEGACY_PROCESSING_KEY = 'rag:index:processing';
 const PROCESSING_PREFIX = 'rag:index:processing:worker:';
 const WORKER_KEY_PREFIX = 'rag:index:worker:';
 const DELAYED_KEY = 'rag:index:delayed';
-const DEAD_LETTER_KEY = 'rag:index:dead-letter';
+const DEAD_LETTER_KEY_PREFIX = 'rag:index:dead-letter:';
+const deadLetterStorageKey = (key: string, field: string) => `${key}\u0000${field}`;
+const deadLetterHashPrefix = (key: string) => `${key}\u0000`;
 
 const lockState = vi.hoisted(() => ({ held: new Set<string>() }));
 
@@ -43,6 +46,7 @@ function resetRedisState(): void {
   redisKv = new Map();
   redisDelayed = new Map();
   redisDeadLetters = new Map();
+  redisDeadLetterTtls = new Map();
 }
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
@@ -130,19 +134,35 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
       return redisDelayed.delete(value) ? 1 : 0;
     }),
     hset: vi.fn(async (key: string, field: string, value: string) => {
-      if (key === DEAD_LETTER_KEY) redisDeadLetters.set(field, value);
+      redisDeadLetters.set(deadLetterStorageKey(key, field), value);
       return 1;
     }),
     hdel: vi.fn(async (key: string, field: string) => {
-      if (key !== DEAD_LETTER_KEY) return 0;
-      return redisDeadLetters.delete(field) ? 1 : 0;
+      const removed = redisDeadLetters.delete(deadLetterStorageKey(key, field));
+      if (![...redisDeadLetters.keys()].some((k) => k.startsWith(deadLetterHashPrefix(key)))) {
+        redisDeadLetterTtls.delete(key);
+      }
+      return removed ? 1 : 0;
     }),
-    hvals: vi.fn(async (key: string) =>
-      key === DEAD_LETTER_KEY ? Array.from(redisDeadLetters.values()) : [],
-    ),
+    hvals: vi.fn(async (key: string) => {
+      const prefix = deadLetterHashPrefix(key);
+      return Array.from(redisDeadLetters.entries())
+        .filter(([storageKey]) => storageKey.startsWith(prefix))
+        .map(([, value]) => value);
+    }),
+    hlen: vi.fn(async (key: string) => {
+      const prefix = deadLetterHashPrefix(key);
+      return [...redisDeadLetters.keys()].filter((k) => k.startsWith(prefix)).length;
+    }),
     hexists: vi.fn(async (key: string, field: string) =>
-      key === DEAD_LETTER_KEY && redisDeadLetters.has(field) ? 1 : 0,
+      redisDeadLetters.has(deadLetterStorageKey(key, field)) ? 1 : 0,
     ),
+    expire: vi.fn(async (key: string, seconds: number) => {
+      const prefix = deadLetterHashPrefix(key);
+      if (![...redisDeadLetters.keys()].some((k) => k.startsWith(prefix))) return 0;
+      redisDeadLetterTtls.set(key, seconds);
+      return 1;
+    }),
     quit: vi.fn().mockResolvedValue(undefined),
     on: vi.fn(),
     duplicate: vi.fn(() => mock),
@@ -2926,7 +2946,7 @@ describe('RagService', () => {
       await (service as any)._handleJobFailure(item, job, new Error('still offline'));
       expect(ioRedis.zadd).toHaveBeenCalledTimes(4);
       expect(ioRedis.hset).toHaveBeenCalledWith(
-        DEAD_LETTER_KEY,
+        `${DEAD_LETTER_KEY_PREFIX}org-1`,
         expect.any(String),
         expect.stringContaining('"attempts":5'),
       );
@@ -2988,6 +3008,91 @@ describe('RagService', () => {
 
       await (service as any)._clearDeadLetter(job);
       await expect(service.getStatus('org-1')).resolves.toMatchObject({ failedJobs: 0 });
+    });
+
+    it('stores and reads dead letters in per-organization hashes only', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const jobA = makeJob();
+      const jobB = { ...makeJob(), organizationId: 'org-2', sourceId: 'p2' };
+
+      await (service as any)._deadLetter(JSON.stringify(jobA), jobA, 5, new Error('offline'));
+      await (service as any)._deadLetter(JSON.stringify(jobB), jobB, 5, new Error('offline'));
+
+      expect(ioRedis.hset).toHaveBeenCalledWith(
+        `${DEAD_LETTER_KEY_PREFIX}org-1`,
+        expect.any(String),
+        expect.stringContaining('"sourceId":"p1"'),
+      );
+      expect(ioRedis.hset).toHaveBeenCalledWith(
+        `${DEAD_LETTER_KEY_PREFIX}org-2`,
+        expect.any(String),
+        expect.stringContaining('"sourceId":"p2"'),
+      );
+
+      await expect(service.getStatus('org-1')).resolves.toMatchObject({
+        failedJobs: 1,
+        failedSources: [expect.objectContaining({ sourceId: 'p1' })],
+      });
+      expect(ioRedis.hvals).toHaveBeenCalledWith(`${DEAD_LETTER_KEY_PREFIX}org-1`);
+      expect(ioRedis.hvals).not.toHaveBeenCalledWith('rag:index:dead-letter');
+
+      await expect(service.getStatus('org-2')).resolves.toMatchObject({
+        failedJobs: 1,
+        failedSources: [expect.objectContaining({ sourceId: 'p2' })],
+      });
+    });
+
+    it('bounds each organization dead-letter hash with a TTL and entry cap', async () => {
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      vi.useFakeTimers();
+      try {
+        for (let i = 0; i < 105; i++) {
+          vi.setSystemTime(new Date(Date.UTC(2026, 0, 1, 0, 0, 0) + i * 1000));
+          const job = { ...makeJob(), sourceId: `p${i}` };
+          await (service as any)._deadLetter(JSON.stringify(job), job, 5, new Error('offline'));
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(ioRedis.expire).toHaveBeenCalledWith(
+        `${DEAD_LETTER_KEY_PREFIX}org-1`,
+        30 * 24 * 60 * 60,
+      );
+      expect(redisDeadLetters.size).toBe(100);
+      expect(redisDeadLetterTtls.get(`${DEAD_LETTER_KEY_PREFIX}org-1`)).toBe(30 * 24 * 60 * 60);
+      const fields = [...redisDeadLetters.keys()];
+      expect(fields.some((key) => key.endsWith(':post:p0:'))).toBe(false);
+      expect(fields.some((key) => key.endsWith(':post:p104:'))).toBe(true);
+    });
+
+    it('retries a dead-lettered source recorded in the legacy global hash', async () => {
+      enableRag();
+      const service = createService();
+      const content = 'legacy content';
+      const contentHash = createHash('sha256').update(content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash });
+      const params = {
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'legacy-1',
+        content,
+      };
+      const field = `index:org-1:post:legacy-1:`;
+      redisDeadLetters.set(
+        deadLetterStorageKey('rag:index:dead-letter', field),
+        JSON.stringify({ organizationId: 'org-1', sourceType: 'post', sourceId: 'legacy-1' }),
+      );
+
+      await service.indexContent(params);
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      expect(ioRedis.lpush).toHaveBeenCalledWith(
+        QUEUE_KEY,
+        expect.stringContaining('"sourceId":"legacy-1"'),
+      );
     });
 
     it('keeps request-path reads off the worker connection that is blocked in BRPOPLPUSH', async () => {
