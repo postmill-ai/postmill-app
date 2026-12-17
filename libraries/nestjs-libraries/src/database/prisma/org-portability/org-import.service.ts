@@ -485,7 +485,15 @@ export class OrgImportService {
       archiveKey = undefined;
       const stages = await this._stageAssets(jobId, extraction, job.organizationId, stagedPaths, job.progress || {});
       const secrets = new Map(secretRefs.map((secret) => [`${secret.model}:${secret.id}:${secret.field}`, secret.value]));
+      const incomingBytes = orgArchiveAssetBytes(extraction.manifest);
       const result = await this._repository.transaction(async (tx) => {
+        // Take the quota lock before the destination row/FK locks so it matches
+        // the upload lock order (quota lock -> row/FK locks) and cannot
+        // deadlock with a concurrent upload. The authoritative check runs again
+        // immediately before the File rows are inserted below.
+        if (incomingBytes > 0) {
+          await this._storage.lockHostedStorageQuotaInTransaction(tx, job.organizationId);
+        }
         await this._assertDestinationAtCommit(
           tx,
           job.organizationId,
@@ -501,6 +509,9 @@ export class OrgImportService {
         const collapsedRows: Record<string, number> = {};
         const skippedRows: Record<string, number> = {};
         for (const model of orgPortabilityImportOrder()) {
+          if (model === 'File') {
+            await this._assertArchiveWithinQuota(job.organizationId, extraction!.manifest, tx);
+          }
           const report = await this._importModel(tx, model, extraction!, maps, secrets);
           if (report.collapsed) collapsedRows[model] = report.collapsed;
           if (report.skipped) skippedRows[model] = report.skipped;
@@ -666,10 +677,13 @@ export class OrgImportService {
   }
 
   /**
-   * Enforce the hosted storage cap before any asset bytes are written. The
-   * check runs through the quota lock so concurrent writes cannot race it.
-   * Self-host / unmetered deployments return immediately inside the storage
-   * service, so billing-off installations are unaffected.
+   * Enforce the hosted storage cap before asset bytes are written and again
+   * under the quota lock inside the row-insert transaction (when `tx` is
+   * supplied). The pre-staging call is only a fail-fast preflight: staging and
+   * network writes happen outside a DB transaction, so the commit-time check is
+   * the authoritative one and holds the same per-org lock until the File rows
+   * commit. Self-host / unmetered deployments return immediately inside the
+   * storage service, so billing-off installations are unaffected.
    *
    * The storage service's generic 402 ("Hosted storage limit reached") is
    * replaced with an import-specific message so the setup screen can explain
@@ -678,11 +692,16 @@ export class OrgImportService {
   private async _assertArchiveWithinQuota(
     orgId: string,
     manifest: OrgPortabilityManifest,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
     const incomingBytes = orgArchiveAssetBytes(manifest);
     if (incomingBytes <= 0) return;
     try {
-      await this._storage.withHostedStorageQuota(orgId, incomingBytes, async () => undefined);
+      if (tx) {
+        await this._storage.assertHostedStorageQuotaInTransaction(tx, orgId, incomingBytes);
+      } else {
+        await this._storage.withHostedStorageQuota(orgId, incomingBytes, async () => undefined);
+      }
     } catch (error) {
       if (error instanceof HttpException && error.getStatus() === 402) {
         throw new HttpException(

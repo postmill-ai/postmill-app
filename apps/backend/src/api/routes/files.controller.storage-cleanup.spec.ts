@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Logger } from '@nestjs/common';
 import { Organization, StorageProviderType, User } from '@prisma/client';
 import { FilesController } from './files.controller';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
@@ -124,6 +125,10 @@ function matchesStorageReferenceWhere(where: any, row: any): boolean {
   if (where?.NOT?.storageIdentityKeys?.has) {
     const keys = rowKeys();
     return !Array.isArray(keys) || !keys.includes(where.NOT.storageIdentityKeys.has);
+  }
+  if (where?.storageIdentityKeys?.has) {
+    const keys = rowKeys();
+    return Array.isArray(keys) && keys.includes(where.storageIdentityKeys.has);
   }
   return (where?.OR || []).some((clause: any) => {
     if (clause.storageIdentityKeys?.hasSome) {
@@ -259,7 +264,7 @@ describe('FilesController — storage cleanup on permanent delete', () => {
       data: { deletedAt: expect.any(Date) },
     });
     expect(model.file.update).toHaveBeenNthCalledWith(2, {
-      where: { id: 'file-3', organizationId: 'org-1' },
+      where: { id: 'file-3', organizationId: 'org-1', purgeClaimedAt: null },
       data: { deletedAt: null },
     });
   });
@@ -804,5 +809,43 @@ describe('FilesController — canonical persisted paths and legacy alias rows', 
     await expect(fs.access(foreign.fullPath)).resolves.toBeUndefined();
 
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+});
+
+describe('FilesController — signed-URL log redaction (KAN-2354)', () => {
+  it('logs the canonical path and redacts signed URL credentials on discard failure', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const signedUrl =
+      'https://app.example.com/uploads/org-1/export.png?X-Amz-Signature=sekret&token=t0k#frag';
+    const fileService = {
+      discardUntrackedStorageObject: vi.fn().mockRejectedValue(
+        new Error(
+          'cleanup failed for https://cdn.example.com/a.png?X-Amz-Signature=errsecret'
+        )
+      ),
+    };
+    const ctrl = new FilesController(
+      fileService as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    const removed = await (ctrl as any)._discardUntrackedObjects('org-1', [
+      { path: signedUrl },
+    ]);
+
+    expect(removed).toBe(false);
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('https://app.example.com/uploads/org-1/export.png');
+    expect(logged).toContain('org-1');
+    expect(logged).toContain('https://cdn.example.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('t0k');
+    expect(logged).not.toContain('errsecret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    warn.mockRestore();
   });
 });

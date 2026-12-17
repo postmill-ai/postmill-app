@@ -340,7 +340,7 @@ export const ApiKeysSection: FC<{ onKeyCreated?: (key: CreatedKey) => void }> = 
           t('failed_to_revoke_api_key', 'Failed to revoke API key'),
           'warning'
         );
-        // Refetch so the row shows the server's state: still active after a 403/429/500, revoked if another session already revoked it (404).
+        // Refetch so the row shows the server's state: still active after a 403/429/500, or refreshed when the key is not found (404). Revoking an already-revoked key succeeds, so a concurrent revoke lands on the success path.
         mutate('api-keys');
         return;
       }

@@ -130,48 +130,57 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
       return redisDelayed.delete(value) ? 1 : 0;
     }),
     eval: vi.fn(
-      async (
-        _script: string,
-        _numKeys: number,
-        key: string,
-        op: string,
-        field: string,
-        version: string,
-        value: string,
-      ) => {
-        if (key !== DEAD_LETTER_KEY) return 0;
-        const incoming = version === '' ? 0n : BigInt(version);
-        const raw = redisDeadLetters.get(field);
-        let entry: any = null;
-        if (raw !== undefined) {
-          try {
-            entry = JSON.parse(raw);
-          } catch {
-            entry = null;
+      async (_script: string, numKeys: number, ...args: string[]) => {
+        if (numKeys === 1 && args[0] === DEAD_LETTER_KEY) {
+          const [, op, field, version, value] = args;
+          const incoming = version === '' ? 0n : BigInt(version);
+          const raw = redisDeadLetters.get(field);
+          let entry: any = null;
+          if (raw !== undefined) {
+            try {
+              entry = JSON.parse(raw);
+            } catch {
+              entry = null;
+            }
           }
-        }
-        if (op === 'set') {
-          const existing =
-            entry?.indexVersion === undefined || entry?.indexVersion === null || entry?.indexVersion === ''
-              ? 0n
-              : BigInt(entry.indexVersion);
-          if (entry === null || existing <= incoming) {
-            redisDeadLetters.set(field, value);
-            return 1;
+          if (op === 'set') {
+            const existing =
+              entry?.indexVersion === undefined || entry?.indexVersion === null || entry?.indexVersion === ''
+                ? 0n
+                : BigInt(entry.indexVersion);
+            if (entry === null || existing <= incoming) {
+              redisDeadLetters.set(field, value);
+              return 1;
+            }
+            return 0;
           }
-          return 0;
-        }
-        if (op === 'clear') {
-          if (entry === null) return 0;
-          const existing =
-            entry?.indexVersion === undefined || entry?.indexVersion === null || entry?.indexVersion === ''
-              ? 0n
-              : BigInt(entry.indexVersion);
-          if (existing <= incoming) {
-            return redisDeadLetters.delete(field) ? 1 : 0;
+          if (op === 'clear') {
+            if (entry === null) return 0;
+            const existing =
+              entry?.indexVersion === undefined || entry?.indexVersion === null || entry?.indexVersion === ''
+                ? 0n
+                : BigInt(entry.indexVersion);
+            if (existing <= incoming) {
+              return redisDeadLetters.delete(field) ? 1 : 0;
+            }
+            return 0;
           }
           return 0;
         }
+
+        if (numKeys === 2 && args[0] === DELAYED_KEY && args[1] === QUEUE_KEY) {
+          const [, , value, now] = args;
+          const score = redisDelayed.get(value);
+          if (score === undefined || score > Number(now)) return 0;
+          // Simulate the script's atomic ZREM+LPUSH: no await sits between the
+          // check and the mutation, so concurrent promotions truly race.
+          redisDelayed.delete(value);
+          const list = redisListFor(QUEUE_KEY, true) ?? redisList;
+          list.unshift(value);
+          redisEmitter.emit('push');
+          return 1;
+        }
+
         return 0;
       },
     ),
@@ -2147,12 +2156,39 @@ describe('RagService', () => {
 
       expect(ioRedis.lrem).toHaveBeenCalledWith((service as any)._PROCESSING_KEY, 1, job);
       expect(ioRedis.lpush).toHaveBeenCalledWith(QUEUE_KEY, job);
+      expect(vi.mocked(ioRedis.lpush).mock.invocationCallOrder.at(-1)!).toBeLessThan(
+        vi.mocked(ioRedis.lrem).mock.invocationCallOrder.at(-1)!,
+      );
       expect(redisList).toContain(job);
       expect(ioRedis.quit).toHaveBeenCalled();
 
       // The detached job settles after shutdown without losing the requeued item.
       release();
       await new Promise((r) => setTimeout(r, 5));
+    });
+
+    it('keeps the requeued item in the queue when removing the processing copy fails', async () => {
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const processingKey = (service as any)._PROCESSING_KEY;
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'requeue-lrem-fails',
+        chunks: ['requeue chunk.'],
+        contentHash: 'requeue-hash',
+        indexVersion: '8',
+      });
+      (redisListFor(processingKey, true) ?? []).unshift(job);
+      vi.mocked(ioRedis.lrem).mockRejectedValueOnce(new Error('redis connection lost'));
+
+      await expect((service as any)._requeue(job)).rejects.toThrow('redis connection lost');
+
+      expect(redisList).toEqual([job]);
+      expect(redisListFor(processingKey)).toEqual([job]);
+      expect(vi.mocked(ioRedis.lpush).mock.invocationCallOrder.at(-1)!).toBeLessThan(
+        vi.mocked(ioRedis.lrem).mock.invocationCallOrder.at(-1)!,
+      );
     });
   });
 
@@ -3004,6 +3040,38 @@ describe('RagService', () => {
       expect(redisList).not.toContain(future);
       expect(redisDelayed.has(due)).toBe(false);
       expect(redisDelayed.has(future)).toBe(true);
+    });
+
+    it('promotes a due retry once when two replicas race to promote it', async () => {
+      const replicaA = createService();
+      const replicaB = createService();
+      const due = JSON.stringify(makeJob());
+      redisDelayed.set(due, 0);
+
+      await Promise.all([
+        (replicaA as any)._promoteDueJobs(),
+        (replicaB as any)._promoteDueJobs(),
+      ]);
+
+      expect(redisList.filter((item) => item === due)).toHaveLength(1);
+      expect(redisDelayed.has(due)).toBe(false);
+    });
+
+    it('ignores a stale candidate whose delayed member a peer already claimed', async () => {
+      const service = createService();
+      const due = JSON.stringify(makeJob());
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      vi.mocked(ioRedis.zrangebyscore).mockResolvedValueOnce([due]);
+      redisDelayed.set(due, 0);
+      await (service as any)._promoteDueJobs();
+
+      // The second listing is stale: ZRANGEBYSCORE returned the member even
+      // though the earlier claim already moved it out of the delayed set.
+      vi.mocked(ioRedis.zrangebyscore).mockResolvedValueOnce([due]);
+      await (service as any)._promoteDueJobs();
+
+      expect(redisList.filter((item) => item === due)).toHaveLength(1);
+      expect(redisDelayed.has(due)).toBe(false);
     });
 
     it('reuses embeddings across a retry after the vector store write fails', async () => {

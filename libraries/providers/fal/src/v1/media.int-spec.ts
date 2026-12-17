@@ -380,4 +380,24 @@ describe('fal video orientation', () => {
     expect(body.aspect_ratio).toBeUndefined();
     expect(body.start_image_url).toBe('https://cdn.fal/source.png');
   });
+
+  it('uses the image-to-video default and reports no orientation for model-less source-driven requests', async () => {
+    const i2v = 'fal-ai/kling-video/v2.5-turbo/pro/image-to-video';
+    const { recs, ctx } = makeCtx(() => res({ request_id: 'req-1' }));
+    const adapter: any = falMediaModule.create(ctx as any);
+
+    expect(adapter.videoOrientationApplies({ sourceUrl: 'https://cdn.fal/source.png' })).toBe(false);
+    expect(adapter.videoOrientationApplies({ input: { image_url: 'https://cdn.fal/source.png' } })).toBe(false);
+    expect(adapter.videoOrientationApplies({})).toBe(true);
+
+    await adapter.generateVideo('she turns and waves', {
+      apiKey: 'fal-key',
+      sourceUrl: 'https://cdn.fal/source.png',
+      aspectRatio: '9:16',
+    });
+    expect(recs[0].url).toBe(`https://queue.fal.run/${i2v}`);
+    const body = JSON.parse(recs[0].body);
+    expect(body.image_url).toBe('https://cdn.fal/source.png');
+    expect(body.aspect_ratio).toBeUndefined();
+  });
 });

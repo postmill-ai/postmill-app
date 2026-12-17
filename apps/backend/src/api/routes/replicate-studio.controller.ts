@@ -290,6 +290,7 @@ export class ReplicateStudioController {
           operation,
         },
         targetUserIds: [userId],
+        inAppTargetUserId: userId,
         channels: { email: false, push: false, inApp: true, comms: false },
       });
     } catch (err) {
