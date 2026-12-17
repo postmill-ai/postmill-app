@@ -5,10 +5,10 @@ import { validateAnalyticsShareConfig } from '@postmill-ai/nestjs-libraries/dtos
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/provider-kernel';
 import { DemoSeeder } from './demo-seeder';
 
-// The cast contract the e2e personas bind to. e2e/tests/auth.setup.ts signs in
-// as these addresses via E2E_MEMBER_EMAIL / E2E_FREE_EMAIL, so a change here is
-// a breaking change to the test suite — pinned deliberately rather than
-// imported from the seeder's private CAST array.
+// The cast contract the e2e personas bind to. e2e/tests/auth.setup.ts defaults
+// member/free to demo-sam@solstice.demo and demo-priya@solstice.demo (env
+// overrides still win), so a change here is a breaking change to the test suite
+// — pinned deliberately rather than imported from the seeder's private CAST array.
 const CAST = [
   { email: 'demo-jordan@solstice.demo', roleKey: 'editor' },
   { email: 'demo-sam@solstice.demo', roleKey: 'member' },
