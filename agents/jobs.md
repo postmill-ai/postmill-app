@@ -207,7 +207,9 @@ published automatically; review the channel and retry only the posts that should
 Do not "simplify" this back to an unconditional `PUBLISHING → QUEUE` update: that was the
 double-publish bug. The flagging pass removes rows from `PUBLISHING`, and the reset write
 re-checks `publishAttemptedAt: null`, so re-running the sweep is idempotent and cannot race a
-live attempt into a re-queue.
+live attempt into a re-queue. The `ERROR` flags are committed in one conditional batch update
+(`updateManyAndReturn`), so a mid-batch write failure commits none of them and the retried
+Inngest recovery step still reports every eligible row for cancel/review-notice side effects.
 
 ## 4. Recipe: add a new function (5 steps)
 
