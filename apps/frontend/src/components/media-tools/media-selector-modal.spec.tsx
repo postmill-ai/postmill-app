@@ -978,6 +978,30 @@ describe('MediaSelectorModal upload destination receipt', () => {
     ).toBeTruthy();
   });
 
+  it('keeps a late receipt for the root folder on reopen', async () => {
+    render(<PickerHost />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    const lateSavedMedia = mockUploaderProps.current.onLateSavedMedia;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close media selector' }));
+    act(() => {
+      lateSavedMedia([savedRow('saved-1', 'first.png', null)]);
+    });
+
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(
+          ([url]) => url === '/notifications/upload-complete'
+        )
+      ).toBe(true)
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    expect(
+      await screen.findByText('Files uploaded to "All Files"')
+    ).toBeTruthy();
+  });
+
   it('keeps a dismissed late receipt cleared on reopen', async () => {
     render(<PickerHost />);
     fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));

@@ -309,11 +309,20 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   }, [open]);
 
   // Opening the folder a batch landed in makes its rows visible, so its
-  // receipt has done its job. Receipts for other destinations stay.
+  // receipt has done its job. Receipts for other destinations stay. Only a
+  // folder change counts as opening it: the initial mount while a picker
+  // reopens must not discard a late receipt for the root folder (which is
+  // also the picker's initial folder id).
+  const previousFolderIdRef = useRef<string | null>(myFilesFolderId);
   useEffect(() => {
-    setUploadDestinations((previous) =>
-      previous.filter((destination) => destination !== myFilesFolderId)
-    );
+    if (previousFolderIdRef.current === myFilesFolderId) return;
+    previousFolderIdRef.current = myFilesFolderId;
+    setUploadDestinations((previous) => {
+      const next = previous.filter(
+        (destination) => destination !== myFilesFolderId
+      );
+      return next.length === previous.length ? previous : next;
+    });
   }, [myFilesFolderId, setUploadDestinations]);
 
   // Keep active tab valid when kinds filter changes the tab list.
