@@ -535,7 +535,7 @@ describe('useUppyUploader queued batch locking', () => {
   });
 
   it('settles and saves a successful Transloadit per-file retry', async () => {
-    const { uppy, onFileUploadSuccess } = renderUploader({
+    const { uppy, onUploadSuccess, onFileUploadSuccess } = renderUploader({
       preserveFilesOnError: true,
     });
     await act(async () => {});
@@ -581,6 +581,50 @@ describe('useUppyUploader queued batch locking', () => {
       expect.objectContaining({ id: 'media-retried.png' }),
       expect.objectContaining({ id })
     );
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-retried.png' }),
+    ]);
+    expect(uppy.getState().files[id]).toBeUndefined();
+    expect(lastLock()).toBe(false);
+  });
+
+  it('runs the combined completion callback for a saved Transloadit per-file retry', async () => {
+    const onUploadFinished = vi.fn();
+    const { uppy, onUploadSuccess } = renderUploader({
+      preserveFilesOnError: true,
+      onUploadFinished,
+    });
+    await act(async () => {});
+
+    const id = addFile(uppy, 'retried.png');
+    await act(async () => {
+      await uppy.emit('complete', failedComplete(id));
+    });
+    expect(lastLock()).toBe(false);
+
+    const stored = uppy.getState().files[id];
+    await act(async () => {
+      await uppy.emit('upload-retry', stored);
+    });
+    h.assembly = transloaditComplete([{ id, name: 'retried.png' }]).transloadit[0];
+
+    let completion: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      completion = uppy.emit('postprocess-complete', stored);
+      await Promise.resolve();
+    });
+    expect(h.saveRequests).toHaveLength(1);
+
+    await act(async () => {
+      h.saveRequests[0].resolve(okResponse(savedMedia('retried.png')));
+      await completion;
+    });
+
+    expect(onUploadFinished).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: 'media-retried.png' })],
+      []
+    );
+    expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(uppy.getState().files[id]).toBeUndefined();
     expect(lastLock()).toBe(false);
   });

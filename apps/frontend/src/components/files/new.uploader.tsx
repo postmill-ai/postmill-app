@@ -1326,6 +1326,34 @@ export function useUppyUploader(props: {
       }
     };
 
+    // Failures a combined completion host receives instead of a standalone
+    // save warning. Kept in one place so the batch and retry paths report the
+    // same names and copy.
+    const saveFailuresForHost = (
+      refused: Array<{ name: string }>,
+      unconfirmedNames: string[]
+    ): UploadFailure[] => [
+      ...refused.map((outcome) => ({
+        name: outcome.name,
+        message: tRef.current(
+          'upload_save_failed',
+          'Could not save the uploaded media "{{file}}".',
+          {
+            file: outcome.name,
+            interpolation: { escapeValue: false },
+          }
+        ),
+      })),
+      ...unconfirmedNames.map((name) => ({
+        name,
+        message: tRef.current(
+          'upload_save_unconfirmed',
+          'Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.',
+          { file: name }
+        ),
+      })),
+    ];
+
     // Warn before invoking host callbacks so a throwing callback cannot
     // suppress the only signal that part of the batch was not saved.
     const warnSaveOutcomes = async (
@@ -2128,27 +2156,7 @@ export function useUppyUploader(props: {
 
           const canCombineNotice = Boolean(callbacksRef.current.onUploadFinished);
           const failures: UploadFailure[] = canCombineNotice
-            ? [
-                ...refused.map((outcome) => ({
-                  name: outcome.name,
-                  message: tRef.current(
-                    'upload_save_failed',
-                    'Could not save the uploaded media "{{file}}".',
-                    {
-                      file: outcome.name,
-                      interpolation: { escapeValue: false },
-                    }
-                  ),
-                })),
-                ...unconfirmedNames.map((name) => ({
-                  name,
-                  message: tRef.current(
-                    'upload_save_unconfirmed',
-                    'Could not confirm that {{file}} was saved. It may already be in your Files library; check there before uploading it again.',
-                    { file: name }
-                  ),
-                })),
-              ]
+            ? saveFailuresForHost(refused, unconfirmedNames)
             : [];
 
           // Show the save failure last in the finally block: the toaster keeps
@@ -2369,22 +2377,51 @@ export function useUppyUploader(props: {
           total,
           lostWorkspace,
         } = await saveTransloaditMedia(assembly.results ?? {});
-        retryWarning = () =>
-          warnSaveOutcomes(
-            savedRows.length,
-            total,
-            refused,
-            unconfirmedNames
-          );
+        const canCombineNotice = Boolean(callbacksRef.current.onUploadFinished);
+        const failures = canCombineNotice
+          ? saveFailuresForHost(refused, unconfirmedNames)
+          : [];
+        retryWarning = canCombineNotice
+          ? null
+          : () =>
+              warnSaveOutcomes(
+                savedRows.length,
+                total,
+                refused,
+                unconfirmedNames
+              );
+        const failedFiles = [
+          ...refused.map((outcome) => ({ name: outcome.name }) as UploadFile),
+          ...unconfirmedNames.map((name) => ({ name }) as UploadFile),
+        ];
         if (hostVisible()) {
           for (const savedFile of savedRows) {
             deliverFileToHost(savedFile, file);
           }
+          if (canCombineNotice) {
+            // A retry is a completed Transloadit batch, so the host gets the
+            // same combined completion contract as the `complete` path: saved
+            // rows plus any save failures in one callback.
+            try {
+              await callbacksRef.current.onUploadFinished?.(
+                savedRows,
+                failures
+              );
+            } catch {
+              if (savedRows.length > 0) {
+                notifyHostDeliveryFailed(savedRows);
+              } else if (!disposedRef.current) {
+                toastRef.current.show(
+                  tRef.current('upload_failed', 'Upload failed'),
+                  'warning'
+                );
+              }
+            }
+          } else if (savedRows.length > 0) {
+            deliverBatchToHost(savedRows);
+          }
         } else if (savedRows.length > 0) {
-          notifySavedMediaWithoutHost(savedRows, [file], [
-            ...refused.map((outcome) => ({ name: outcome.name }) as UploadFile),
-            ...unconfirmedNames.map((name) => ({ name }) as UploadFile),
-          ]);
+          notifySavedMediaWithoutHost(savedRows, [file], failedFiles);
         }
         showRootFallbackNotice(unfiled);
         if (lostWorkspace) {
