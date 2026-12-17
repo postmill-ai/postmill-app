@@ -367,10 +367,13 @@ super-admin branch to the billing path.
   and the result is returned. It must not fall through to the next provider — that would
   discard the result and charge the org again for the same request.
 - **Media async jobs are charged only after the provider accepts the submission.**
-  `AiMediaService._startAsyncJob` creates the pending job, submits to the provider, and
-  only then charges the cost ledger/budget and writes `AIMediaJob.costUsd`. A rejected
-  candidate is failed without charging, so each fallback attempt cannot debit the org for
-  work the provider did not accept — and an all-failed run has zero net spend.
+  `AiMediaService._startAsyncJob` creates the pending job, submits to the provider,
+  attaches the provider job reference, and only then charges the cost ledger/budget and
+  writes `AIMediaJob.costUsd`. The cost-row mirror is best-effort: a failure is logged with
+  a sanitized warning and the accepted tracked job is still returned, so it stays pollable
+  and never needs a second paid submission. A rejected candidate is failed without
+  charging, so each fallback attempt cannot debit the org for work the provider did not
+  accept — and an all-failed run has zero net spend.
 - **Reverse async media spend when the accepted job fails or times out.**
   `MediaJobLifecycleService.failJob` posts a compensating negative `AISpendLog` row
   (`BudgetService.creditSpend`) for an accepted job that never produced an artifact.
@@ -384,9 +387,10 @@ super-admin branch to the billing path.
   the work.
 - **Video edit jobs follow the same submit-then-charge order.**
   `AiMediaService.upscaleVideo` / `removeVideoBackground` create the pending `AIMediaJob`
-  before calling the provider and charge only after the provider accepts. A failure writing
-  the job row or attaching the provider reference is terminal for that request — it never
-  falls through and submits (and charges) a second provider.
+  before calling the provider, attach the provider reference immediately after acceptance,
+  and then charge and best-effort write `AIMediaJob.costUsd`. A failure creating the job
+  or attaching the provider reference is terminal for that request — it never falls
+  through and submits (and charges) a second provider.
 - **Every descriptor studio is budget-gated and charged like the other media paths.**
   `ReplicateRunnerService` admits every sync/async run through
   `BudgetService.checkBudget('media', org, 'replicate')` before touching the provider, so an
