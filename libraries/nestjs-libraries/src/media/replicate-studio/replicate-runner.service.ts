@@ -19,6 +19,7 @@ import { isWarm, MODEL_ALLOWLIST } from './replicate-catalog.allowlist';
 import { VideoRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/video-render.service';
 import { renderWorkDir } from '@postmill-ai/nestjs-libraries/media/design-render/render-job-spec';
 import * as fs from 'fs';
+import { randomUUID } from 'crypto';
 import { presentMediaMetadata } from '@postmill-ai/nestjs-libraries/media/video-artifact';
 import { redactErrorForTelemetry } from '@postmill-ai/helpers/utils/url-redaction';
 
@@ -450,10 +451,16 @@ export class ReplicateRunnerService {
     reservationId?: string,
     chargeId?: string,
   ): Promise<boolean> {
+    // Every retry of one spend write must reuse the same charge id: a
+    // post-commit failure (e.g. accumulator/alert update) retries the write,
+    // and the duplicate-key path reconciles it as the same charge instead of
+    // inserting a second row. Sync runs have no job row, so derive a stable
+    // per-call id when the caller did not supply a job-keyed one (KAN-2360).
+    const stableChargeId = chargeId ?? `media-charge-replicate-${randomUUID()}`;
     for (let attempt = 1; attempt <= SPEND_RECORD_ATTEMPTS; attempt++) {
       try {
         await this._budget.recordSpend({
-          id: chargeId,
+          id: stableChargeId,
           scope: 'media',
           organizationId: orgId,
           userId: userId || undefined,

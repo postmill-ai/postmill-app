@@ -179,7 +179,7 @@ describe('ReplicateRunnerService', () => {
       );
       expect(mockBudget.recordSpend).toHaveBeenCalledTimes(1);
       expect(mockBudget.recordSpend).toHaveBeenCalledWith({
-        id: undefined,
+        id: expect.stringMatching(/^media-charge-replicate-/),
         scope: 'media',
         organizationId: 'org1',
         userId: 'user-1',
@@ -190,6 +190,84 @@ describe('ReplicateRunnerService', () => {
         costUsd: 0.025,
         reservationId: 'res-1',
       });
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('reconciles a post-commit sync image spend failure under one charge id', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({
+          id: 'pred-1',
+          status: 'succeeded',
+          output: 'https://rep/out.png',
+        }),
+      );
+      const committedIds = new Set<string>();
+      mockBudget.recordSpend.mockImplementation(async (data: { id?: string }) => {
+        // Model AISpendLog: a missing id gets a fresh cuid on every create,
+        // while a repeated explicit id hits the primary key (P2002).
+        const key = data.id ?? `auto-${committedIds.size}`;
+        if (!committedIds.has(key)) {
+          committedIds.add(key);
+          throw new Error('ledger post-commit failure');
+        }
+        throw Object.assign(new Error('duplicate charge id'), { code: 'P2002' });
+      });
+
+      await expect(
+        runner.runSync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).resolves.toMatchObject({
+        status: 'succeeded',
+        kind: 'image',
+        urls: ['https://rep/out.png'],
+      });
+
+      expect(committedIds.size).toBe(1);
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(2);
+      const ids = mockBudget.recordSpend.mock.calls.map(([arg]) => arg.id);
+      expect(ids[0]).toEqual(expect.stringMatching(/^media-charge-replicate-/));
+      expect(ids[1]).toBe(ids[0]);
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('reconciles a post-commit sync STT spend failure under one charge id', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({
+          id: 'pred-stt',
+          status: 'succeeded',
+          output: 'hello world',
+        }),
+      );
+      const committedIds = new Set<string>();
+      mockBudget.recordSpend.mockImplementation(async (data: { id?: string }) => {
+        const key = data.id ?? `auto-${committedIds.size}`;
+        if (!committedIds.has(key)) {
+          committedIds.add(key);
+          throw new Error('ledger post-commit failure');
+        }
+        throw Object.assign(new Error('duplicate charge id'), { code: 'P2002' });
+      });
+
+      await expect(
+        runner.runSync('org1', 'user-1', {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
+          operation: 'stt',
+        }),
+      ).resolves.toEqual({
+        status: 'succeeded',
+        kind: 'text',
+        text: 'hello world',
+      });
+
+      expect(committedIds.size).toBe(1);
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(2);
+      const ids = mockBudget.recordSpend.mock.calls.map(([arg]) => arg.id);
+      expect(ids[0]).toEqual(expect.stringMatching(/^media-charge-replicate-/));
+      expect(ids[1]).toBe(ids[0]);
       expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
     });
 
@@ -358,6 +436,9 @@ describe('ReplicateRunnerService', () => {
       });
 
       expect(mockBudget.recordSpend).toHaveBeenCalledTimes(3);
+      const ids = mockBudget.recordSpend.mock.calls.map(([arg]) => arg.id);
+      expect(ids[0]).toEqual(expect.stringMatching(/^media-charge-replicate-/));
+      expect(new Set(ids).size).toBe(1);
       expect(mockBudget.releaseReservation).not.toHaveBeenCalled();
     });
 
