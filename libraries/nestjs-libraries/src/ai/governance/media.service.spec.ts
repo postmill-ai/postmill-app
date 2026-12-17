@@ -997,6 +997,27 @@ describe('AiMediaService', () => {
       });
     });
 
+    it('keeps the tracked job and provider reference when the cost-row update fails', async () => {
+      const adapter = makeAdapter('luma', { video: true });
+      const { service, lifecycle } = setup([adapter]);
+      const warn = vi.spyOn((service as any)._logger, 'warn').mockImplementation(() => undefined);
+      mockUpdateMediaJob.mockRejectedValueOnce(
+        new Error('db down at https://db.example.com/cost?token=secret'),
+      );
+
+      const result = await service.generateVideo('a sunset', { orgId: 'org-1', userId: 'u-1' });
+
+      expect(result).toBe('tracked-job-1');
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('tracked-job-1', 'luma-job-1', 'org-1');
+      expect(lifecycle.attachProviderJob.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRecordSpend.mock.invocationCallOrder[0],
+      );
+      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'tracked-job-1', { costUsd: 0.5 });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Media job cost write failed'));
+      expect(warn.mock.calls[0][0]).not.toContain('token=secret');
+      warn.mockRestore();
+    });
+
     it('does not charge when every candidate rejects the submission', async () => {
       const first = makeAdapter('heygen', { video: true }, {
         generateVideo: vi.fn().mockRejectedValue(new Error('heygen down')),
@@ -1951,8 +1972,31 @@ describe('AiMediaService', () => {
       expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
       expect(firstSubmit).toHaveBeenCalledTimes(1);
       expect(secondSubmit).not.toHaveBeenCalled();
-      expect(mockCharge).toHaveBeenCalledTimes(1);
-      expect(mockRecordSpend).toHaveBeenCalledTimes(1);
+      expect(mockCharge).not.toHaveBeenCalled();
+      expect(mockRecordSpend).not.toHaveBeenCalled();
+    });
+
+    it('keeps the upscale job tracked when the cost-row update fails', async () => {
+      const adapter = makeAdapter(
+        'fal',
+        { videoUpscale: true },
+        { upscaleVideo: vi.fn().mockResolvedValue({ jobId: 'fal-job-1' }) },
+      );
+      const { service, lifecycle } = setup([adapter]);
+      mockUpdateMediaJob.mockRejectedValueOnce(new Error('db down'));
+
+      const result = await service.upscaleVideo('https://x/clip.mp4', { orgId: 'org-1' });
+
+      expect(result).toBe('tracked-job-1');
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith(
+        'tracked-job-1',
+        'fal-job-1',
+        'org-1',
+      );
+      expect(lifecycle.attachProviderJob.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRecordSpend.mock.invocationCallOrder[0],
+      );
+      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'tracked-job-1', { costUsd: 0.5 });
     });
 
     it('creates the background-removal job before submitting and never charges a second provider when attach fails', async () => {
@@ -1974,12 +2018,31 @@ describe('AiMediaService', () => {
       expect(lifecycle.createPendingJob).toHaveBeenCalledTimes(1);
       expect(firstSubmit).toHaveBeenCalledTimes(1);
       expect(secondSubmit).not.toHaveBeenCalled();
-      expect(mockCharge).toHaveBeenCalledTimes(1);
-      expect(mockCharge.mock.calls[0][0]).toMatchObject({
-        operation: 'video-bg',
-        provider: 'fal',
-      });
-      expect(mockRecordSpend).toHaveBeenCalledTimes(1);
+      expect(mockCharge).not.toHaveBeenCalled();
+      expect(mockRecordSpend).not.toHaveBeenCalled();
+    });
+
+    it('keeps the background-removal job tracked when the cost-row update fails', async () => {
+      const adapter = makeAdapter(
+        'fal',
+        { videoBg: true },
+        { removeVideoBackground: vi.fn().mockResolvedValue({ jobId: 'fal-bg-1' }) },
+      );
+      const { service, lifecycle } = setup([adapter]);
+      mockUpdateMediaJob.mockRejectedValueOnce(new Error('db down'));
+
+      const result = await service.removeVideoBackground('https://x/clip.mp4', { orgId: 'org-1' });
+
+      expect(result).toBe('tracked-job-1');
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith(
+        'tracked-job-1',
+        'fal-bg-1',
+        'org-1',
+      );
+      expect(lifecycle.attachProviderJob.mock.invocationCallOrder[0]).toBeLessThan(
+        mockRecordSpend.mock.invocationCallOrder[0],
+      );
+      expect(mockUpdateMediaJob).toHaveBeenCalledWith('org-1', 'tracked-job-1', { costUsd: 0.5 });
     });
 
     it('still falls back to the next upscale provider when submission fails before any charge', async () => {

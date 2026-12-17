@@ -28,6 +28,7 @@ import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.servi
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import { redactErrorForTelemetry } from '@postmill-ai/helpers/utils/url-redaction';
 import { parseDataUrl } from '@postmill-ai/nestjs-libraries/upload/data.url';
 import { readValidatedImageSource } from '@postmill-ai/nestjs-libraries/media/image-source';
 import { compositeMagicGrabBackground } from '@postmill-ai/nestjs-libraries/media/magic-grab-composite';
@@ -1282,6 +1283,26 @@ export class AiMediaService {
     return usd;
   }
 
+  // Record the job's cost for display/accounting after the provider has already
+  // accepted (and often billed) the submission. A failed cost-row write must not
+  // escape and strand the accepted job: the spend ledger charge is already
+  // best-effort above, so this mirror is too. Keep the warning URL/credential-safe.
+  private async _recordMediaJobCost(
+    orgId: string,
+    jobId: string,
+    costUsd: number,
+    operation: string,
+    provider: string,
+  ): Promise<void> {
+    try {
+      await this._aiSettings.updateMediaJob(orgId, jobId, { costUsd });
+    } catch (err) {
+      this._logger.warn(
+        `Media job cost write failed (non-fatal) job=${jobId} provider=${provider} operation=${operation}: ${redactErrorForTelemetry(err, 500)}`,
+      );
+    }
+  }
+
   // Single funnel for persisting a finished (synchronous) media job with the §2.4/§6.4
   // metadata: real $ cost (-cost), legacy creditType mapping and optional C2PA
   // provenance (-provenance). Async jobs go through MediaJobLifecycleService instead.
@@ -1683,27 +1704,39 @@ export class AiMediaService {
             continue;
           }
 
-          // The provider has accepted the submission — only now charge. Charging before
-          // the call debited every failed fallback candidate, and all-failed runs left the
-          // org paying for a job that produced nothing.
-          const costUsd = await this._chargeCost(
-            operation,
-            candidate.adapter.identifier,
-            candidate.adapter.identifier,
-            options.orgId,
-            reservationId,
-            `media-charge-${job.id}`,
-          );
-          await this._aiSettings.updateMediaJob(options.orgId, job.id, { costUsd });
+          const chargeAcceptedJob = async () => {
+            // The provider has accepted the submission — only now charge. Charging before
+            // the call debited every failed fallback candidate, and all-failed runs left the
+            // org paying for a job that produced nothing.
+            const costUsd = await this._chargeCost(
+              operation,
+              candidate.adapter.identifier,
+              candidate.adapter.identifier,
+              options.orgId,
+              reservationId,
+              `media-charge-${job.id}`,
+            );
+            await this._recordMediaJobCost(
+              options.orgId!,
+              job.id,
+              costUsd,
+              operation,
+              candidate.adapter.identifier,
+            );
+          };
 
           if (submission.artifactUrl) {
             // Synchronous provider — complete immediately (download + store + notify).
+            await chargeAcceptedJob();
             await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
             const finished = await this._lifecycle.getJob(job.id, options.orgId!);
             return { artifact: finished?.artifactUrl || job.id, orientationApplied };
           }
 
+          // Persist the provider reference BEFORE the charge/cost writes: a cost-write
+          // failure afterwards is non-fatal, and the accepted job must remain pollable.
           await this._lifecycle.attachProviderJob(job.id, submission.jobId, options.orgId!);
+          await chargeAcceptedJob();
           return { artifact: job.id, orientationApplied };
         }
 
@@ -2607,21 +2640,33 @@ export class AiMediaService {
         // outside the fallback catch: a failed cost/job write must never submit (and
         // charge) a second provider for the same request.
         if (job && orgId && lifecycle) {
-          const costUsd = await this._chargeCost(
-            'video-upscale',
-            candidate.adapter.identifier,
-            candidate.adapter.identifier,
-            orgId,
-            reservationId,
-            `media-charge-${job.id}`,
-          );
-          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
+          const chargeAcceptedJob = async () => {
+            const costUsd = await this._chargeCost(
+              'video-upscale',
+              candidate.adapter.identifier,
+              candidate.adapter.identifier,
+              orgId,
+              reservationId,
+              `media-charge-${job.id}`,
+            );
+            await this._recordMediaJobCost(
+              orgId,
+              job.id,
+              costUsd,
+              'video-upscale',
+              candidate.adapter.identifier,
+            );
+          };
           if (submission.artifactUrl) {
+            await chargeAcceptedJob();
             await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
             const finished = await lifecycle.getJob(job.id, orgId);
             return finished?.artifactUrl || job.id;
           }
+          // Attach the provider reference before charging/cost metadata so a cost-write
+          // failure cannot strand the accepted async job.
           await lifecycle.attachProviderJob(job.id, submission.jobId, orgId);
+          await chargeAcceptedJob();
           return job.id;
         }
         return submission.artifactUrl || submission.jobId;
@@ -2705,21 +2750,33 @@ export class AiMediaService {
         // outside the fallback catch: a failed cost/job write must never submit (and
         // charge) a second provider for the same request.
         if (job && orgId && lifecycle) {
-          const costUsd = await this._chargeCost(
-            'video-bg',
-            candidate.adapter.identifier,
-            candidate.adapter.identifier,
-            orgId,
-            reservationId,
-            `media-charge-${job.id}`,
-          );
-          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
+          const chargeAcceptedJob = async () => {
+            const costUsd = await this._chargeCost(
+              'video-bg',
+              candidate.adapter.identifier,
+              candidate.adapter.identifier,
+              orgId,
+              reservationId,
+              `media-charge-${job.id}`,
+            );
+            await this._recordMediaJobCost(
+              orgId,
+              job.id,
+              costUsd,
+              'video-bg',
+              candidate.adapter.identifier,
+            );
+          };
           if (submission.artifactUrl) {
+            await chargeAcceptedJob();
             await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
             const finished = await lifecycle.getJob(job.id, orgId);
             return finished?.artifactUrl || job.id;
           }
+          // Attach the provider reference before charging/cost metadata so a cost-write
+          // failure cannot strand the accepted async job.
           await lifecycle.attachProviderJob(job.id, submission.jobId, orgId);
+          await chargeAcceptedJob();
           return job.id;
         }
         return submission.artifactUrl || submission.jobId;
