@@ -30,7 +30,7 @@ export class ValidUrlExtension implements ValidatorConstraintInterface {
 @ValidatorConstraint({ name: 'checkValidUrlImportExtension', async: false })
 export class ValidUrlImportExtension implements ValidatorConstraintInterface {
   validate(text: string, args: ValidationArguments) {
-    // Legacy URL imports keep accepting AVIF/BMP even though posts cannot
+    // Legacy URL imports keep accepting AVIF/BMP/TIFF even though posts cannot
     // attach them; every other format follows the URL-import allowlist.
     return hasUrlImportMediaExtension(text);
   }

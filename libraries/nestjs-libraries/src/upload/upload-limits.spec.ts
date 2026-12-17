@@ -172,9 +172,10 @@ describe('shared upload/post media allowlist', () => {
     expect(validatePostMediaPath('https://example.com/file.pdf')).toBe(false);
   });
 
-  it('preserves AVIF and BMP for legacy URL imports while staying upload-allowed', () => {
+  it('preserves AVIF, BMP, and TIFF for legacy URL imports while staying upload-allowed', () => {
     expect(URL_IMPORT_MEDIA_MIME_TYPES.has('image/avif')).toBe(true);
     expect(URL_IMPORT_MEDIA_MIME_TYPES.has('image/bmp')).toBe(true);
+    expect(URL_IMPORT_MEDIA_MIME_TYPES.has('image/tiff')).toBe(true);
     for (const mimetype of URL_IMPORT_MEDIA_MIME_TYPES) {
       expect(UPLOAD_ALLOWED_MIME_TYPES.has(mimetype), mimetype).toBe(true);
     }
@@ -186,6 +187,7 @@ describe('shared upload/post media allowlist', () => {
         ...POSTABLE_MEDIA_EXTENSIONS,
         ...UPLOAD_MIME_EXTENSIONS['image/avif'],
         ...UPLOAD_MIME_EXTENSIONS['image/bmp'],
+        ...UPLOAD_MIME_EXTENSIONS['image/tiff'],
       ]),
     );
     for (const extension of URL_IMPORT_MEDIA_EXTENSIONS) {
@@ -198,7 +200,13 @@ describe('shared upload/post media allowlist', () => {
         extension,
       ).toBe(true);
     }
-    for (const extension of ['tif', 'tiff', 'webm', 'mov', 'pdf', 'exe']) {
+    for (const extension of ['tif', 'tiff']) {
+      expect(
+        validatePostMediaPath(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(false);
+    }
+    for (const extension of ['webm', 'mov', 'pdf', 'exe']) {
       expect(
         hasUrlImportMediaExtension(`https://example.com/file.${extension}`),
         extension,
