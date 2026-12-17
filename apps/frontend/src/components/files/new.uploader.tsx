@@ -361,6 +361,15 @@ export function useUppyUploader(props: {
    * host unmounted. Hosts that do not provide one get host-neutral wording.
    */
   lateSaveNotice?: { key: string; fallback: string };
+  /**
+   * Whether the host's completion callbacks (onUploadSuccess or
+   * onLateSavedMedia) persist the durable /notifications/upload-complete
+   * notice for the saved rows. Hosts that pass onUploadFinished are already
+   * treated as owning completion reporting. In both cases a partial
+   * Transloadit batch skips its own /notifications/media-saved notice so the
+   * same rows do not produce two durable notifications.
+   */
+  hostReportsUploadComplete?: boolean;
 }) {
   const {
     onUploadSuccess,
@@ -381,6 +390,7 @@ export function useUppyUploader(props: {
     notifySavedFilesOnPartialFailure = false,
     removeFailedFilesOnComplete = false,
     lateSaveNotice,
+    hostReportsUploadComplete = false,
   } = props;
   useUppyDashboardA11y();
   const acquireLock = useLaunchStore((state) => state.acquireLock);
@@ -435,6 +445,7 @@ export function useUppyUploader(props: {
     notifySavedFilesOnPartialFailure
   );
   const removeFailedFilesOnCompleteRef = useRef(removeFailedFilesOnComplete);
+  const hostReportsUploadCompleteRef = useRef(hostReportsUploadComplete);
   const backendUrlRef = useRef(backendUrl);
   const disableImageCompressionRef = useRef(disableImageCompression);
   const transloaditRef = useRef(transloadit);
@@ -488,6 +499,7 @@ export function useUppyUploader(props: {
   notifySavedFilesOnPartialFailureRef.current =
     notifySavedFilesOnPartialFailure;
   removeFailedFilesOnCompleteRef.current = removeFailedFilesOnComplete;
+  hostReportsUploadCompleteRef.current = hostReportsUploadComplete;
   backendUrlRef.current = backendUrl;
   disableImageCompressionRef.current = disableImageCompression;
   transloaditRef.current = transloadit;
@@ -1303,10 +1315,17 @@ export function useUppyUploader(props: {
           failedForReport,
           toSave.length
         );
-        if (savedRows.length > 0) {
-          // The saved rows are billed storage. Leave a durable notice naming
-          // them too, because the warning toast above is transient and the
-          // composer may already have closed.
+        if (
+          savedRows.length > 0 &&
+          !hostReportsUploadCompleteRef.current &&
+          !callbacksRef.current.onUploadFinished
+        ) {
+          // The saved rows are billed storage. Hosts that do not persist their
+          // own durable completion notice (such as the composer) still need
+          // this receipt, because the warning toast above is transient and
+          // the host may already have closed. Hosts that record
+          // /notifications/upload-complete skip it so the same saved rows do
+          // not produce two durable notifications.
           void reportPartialSavedMedia(
             fetchRef.current,
             savedNames,

@@ -852,6 +852,7 @@ describe('MediaSelectorModal requireFile', () => {
 describe('MediaSelectorModal upload completion', () => {
   it('persists a notification naming the destination folder when an upload batch finishes', async () => {
     render(<MediaSelectorModal open onClose={noop} />);
+    expect(mockUploaderProps.current.hostReportsUploadComplete).toBe(true);
 
     await act(async () => {
       await mockUploaderProps.current.onUploadSuccess([
