@@ -289,7 +289,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `false`) and creates `NotificationDelivery` for staged per-recipient in-app delivery while
     legacy `NotificationRead` rows stay readable across mixed-version deploys. Boot reconciliation
     materializes delivery rows for legacy notifications.
-  - `20261217140000_add_digest_delivery_claim_lease` adds nullable
+  - `20261217140100_add_digest_delivery_claim_lease` adds nullable
     `NotificationDigestQueue.deliveryClaimToken` and `deliveryLeaseUntil` for the single-owner
     digest delivery claim lease.
   - Twelve index-only migrations use `CREATE INDEX CONCURRENTLY`:
