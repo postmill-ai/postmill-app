@@ -261,6 +261,20 @@ describe('proxy dual-use login callbacks', () => {
   });
 });
 
+describe('proxy native invite-outcome page', () => {
+  it('lets a signed-in user see the native invite-outcome page instead of redirecting', async () => {
+    const request = new NextRequest(
+      'https://app.example.com/auth/native/invite-outcome?inviteError=invitation_already_used&returnUrl=%2Fsettings'
+    );
+    request.cookies.set('auth', 'session');
+
+    const response = await proxy(request);
+
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+  });
+});
+
 describe('proxy template-store callback', () => {
   it.each([undefined, 'true'])(
     'preserves the callback through login without a login provider when generic OAuth is %s',

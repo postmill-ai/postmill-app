@@ -4,12 +4,21 @@ import Link from 'next/link';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
 import { navigateAfterAuth } from '@postmill-ai/frontend/components/auth/sso-popup';
+import { sameOriginPath } from '@postmill-ai/frontend/lib/return-url';
 
 // Shown after a successful sign-in that could not join the inviting workspace.
 // The backend suppresses its `reload` header in that case, so this notice also
 // owns the navigation: the link lands the same way the reload would, honouring
-// a stored returnUrl (e.g. /oauth/authorize) before /dashboard.
-export function InviteNotice({ inviteError }: { inviteError?: string | null }) {
+// a stored returnUrl (e.g. /oauth/authorize) before /dashboard. Native (no-JS)
+// flows pass an explicit safe continue destination so the server-rendered link
+// works before hydration as well.
+export function InviteNotice({
+  inviteError,
+  continueHref,
+}: {
+  inviteError?: string | null;
+  continueHref?: string;
+}) {
   const t = useT();
   const { getAndClear: getAndClearReturnUrl } = useReturnUrl();
 
@@ -39,9 +48,15 @@ export function InviteNotice({ inviteError }: { inviteError?: string | null }) {
     >
       <p className="text-amber-400 text-sm mb-2">{message}</p>
       <Link
-        href="/dashboard"
+        href={continueHref ?? '/dashboard'}
         onClick={(e) => {
           e.preventDefault();
+          if (continueHref) {
+            const stored = getAndClearReturnUrl();
+            window.location.href =
+              sameOriginPath(stored, window.location.origin) ?? continueHref;
+            return;
+          }
           navigateAfterAuth('reload', getAndClearReturnUrl);
         }}
         className="text-amber-400 underline hover:font-bold text-sm"
