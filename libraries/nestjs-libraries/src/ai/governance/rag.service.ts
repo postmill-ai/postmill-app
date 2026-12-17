@@ -95,6 +95,24 @@ const RAG_MAX_JOB_ATTEMPTS = 5;
 const RAG_RETRY_BASE_DELAY_MS = 5_000;
 const RAG_RETRY_MAX_DELAY_MS = 5 * 60_000;
 const RAG_PROMOTE_BATCH_SIZE = 100;
+// Move one delayed job to the runnable queue only if it is still parked in the
+// delayed set and its backoff has elapsed. Checking the score and moving the
+// member in one script gives concurrent replicas a single owner: whichever
+// script runs first pushes the job and removes it from the delayed set, and the
+// next replica sees no member and promotes nothing. Pushing before ZREM means a
+// dropped connection can at worst leave a duplicate, never lose the job.
+const RAG_PROMOTE_DUE_JOB_SCRIPT = `
+local score = redis.call('ZSCORE', KEYS[1], ARGV[1])
+if not score then
+  return 0
+end
+if tonumber(score) > tonumber(ARGV[2]) then
+  return 0
+end
+redis.call('LPUSH', KEYS[2], ARGV[1])
+redis.call('ZREM', KEYS[1], ARGV[1])
+return 1
+`;
 const RAG_EMBEDDING_CACHE_TTL_SEC = 60 * 60;
 // Embeddings are large; only cache a retry copy when it stays within this bound.
 // The local pgvector write still persists them for the normal local-store path.
@@ -1644,20 +1662,28 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   }
 
   // Move jobs whose backoff has elapsed from the delayed sorted set back to the
-  // runnable queue. Push before removing from the delayed set: a crash in between
-  // can only duplicate an idempotent job, never lose it.
+  // runnable queue. ZRANGEBYSCORE is only a candidate list: each member is
+  // claimed atomically with the Lua script so two replicas reading the same due
+  // member cannot both enqueue it.
   private async _promoteDueJobs(): Promise<void> {
+    const now = Date.now();
     const due = (await this._workerRedis.zrangebyscore(
       this._DELAYED_KEY,
       '-inf',
-      Date.now(),
+      now,
       'LIMIT',
       0,
       RAG_PROMOTE_BATCH_SIZE,
     )) as string[];
     for (const item of due) {
-      await this._workerRedis.lpush(this._QUEUE_KEY, item);
-      await this._workerRedis.zrem(this._DELAYED_KEY, item);
+      await this._workerRedis.eval(
+        RAG_PROMOTE_DUE_JOB_SCRIPT,
+        2,
+        this._DELAYED_KEY,
+        this._QUEUE_KEY,
+        item,
+        String(now),
+      );
     }
   }
 
