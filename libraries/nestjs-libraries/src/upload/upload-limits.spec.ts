@@ -5,6 +5,7 @@ import {
   POSTABLE_MEDIA_EXTENSIONS,
   POSTABLE_MEDIA_MIME_TYPES,
   UPLOAD_MIME_EXTENSIONS,
+  URL_IMPORT_MEDIA_MIME_TYPES,
   hasPostableMediaExtension,
   uploadMaxBytesFor,
 } from '@postmill-ai/helpers/upload-limits.client';
@@ -162,5 +163,16 @@ describe('shared upload/post media allowlist', () => {
 
     expect(validatePostMediaPath('https://example.com/file.exe')).toBe(false);
     expect(validatePostMediaPath('https://example.com/file.pdf')).toBe(false);
+  });
+
+  it('preserves AVIF and BMP for legacy URL imports while staying upload-allowed', () => {
+    expect(URL_IMPORT_MEDIA_MIME_TYPES.has('image/avif')).toBe(true);
+    expect(URL_IMPORT_MEDIA_MIME_TYPES.has('image/bmp')).toBe(true);
+    for (const mimetype of URL_IMPORT_MEDIA_MIME_TYPES) {
+      expect(UPLOAD_ALLOWED_MIME_TYPES.has(mimetype), mimetype).toBe(true);
+    }
+    for (const mimetype of POSTABLE_MEDIA_MIME_TYPES) {
+      expect(URL_IMPORT_MEDIA_MIME_TYPES.has(mimetype), mimetype).toBe(true);
+    }
   });
 });

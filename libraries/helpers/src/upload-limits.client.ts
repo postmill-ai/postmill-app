@@ -89,6 +89,18 @@ export const POSTABLE_MEDIA_MIME_TYPES = new Set([
 ]);
 
 /**
+ * MIME types accepted by the legacy URL-import entry points (the public
+ * `/upload-from-url` route and the agent `upload_from_url` tool). AVIF and BMP
+ * remain accepted here for existing API/agent clients even though they are
+ * upload-only for post attachments (`POSTABLE_MEDIA_MIME_TYPES`).
+ */
+export const URL_IMPORT_MEDIA_MIME_TYPES = new Set([
+  ...POSTABLE_MEDIA_MIME_TYPES,
+  'image/avif',
+  'image/bmp',
+]);
+
+/**
  * Filename extensions accepted for post media, derived from the same table as
  * the upload allowlist. Case-insensitive; the path may carry a query string.
  */
