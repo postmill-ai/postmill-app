@@ -669,7 +669,7 @@ export function buildPostPercentDayLevels(
   metric: string,
   day: Date
 ): PostPercentDayLevel[] {
-  const dayKey = dayjs(day).format('YYYY-MM-DD');
+  const dayKey = dayjs.utc(day).format('YYYY-MM-DD');
   const posts = new Map<
     string,
     { integrationId: string; lastLevel?: number }
@@ -680,7 +680,10 @@ export function buildPostPercentDayLevels(
     const post = posts.get(row.postId);
     const entry = post ?? { integrationId: row.integrationId };
     // Rows arrive ascending, so the last row at or before the day wins.
-    if (dayjs(row.date).format('YYYY-MM-DD') <= dayKey && row.value !== undefined) {
+    if (
+      dayjs.utc(row.date).format('YYYY-MM-DD') <= dayKey &&
+      row.value !== undefined
+    ) {
       entry.lastLevel = row.value;
     }
     if (!post) posts.set(row.postId, entry);

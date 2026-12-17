@@ -432,8 +432,12 @@ export class AnalyticsDetailService {
     take = 10
   ) {
     if (integrationIds.length === 0) return [];
-    const fromDate = dayjs(from).startOf('day').toDate();
-    const toDate = dayjs(to).endOf('day').toDate();
+    // Snapshot rows are UTC days (`@db.Date`), and the weekly digest passes
+    // UTC window boundaries. Bound the read on UTC days too so a non-UTC
+    // server cannot pull the partial current day into the ranking or shift
+    // the pre-window baseline.
+    const fromDate = dayjs.utc(from).startOf('day').toDate();
+    const toDate = dayjs.utc(to).endOf('day').toDate();
     const [rows, baselineRows] = await Promise.all([
       this.analyticsRepository.getDayPostSnapshots(
         orgId,
@@ -490,10 +494,15 @@ export class AnalyticsDetailService {
     // from/to; without them we keep the old day-only behaviour for API
     // back-compat. Count metrics ignore the window (their day delta needs only
     // the clicked day and its baseline).
+    // Percent chart series rows are read as UTC snapshot days, so the drill
+    // window and its UTC day keys must use the same UTC boundaries on a
+    // non-UTC host.
     const seriesFrom = opts.from
-      ? dayjs(opts.from).startOf('day').toDate()
-      : dateStart;
-    const seriesTo = opts.to ? dayjs(opts.to).endOf('day').toDate() : dateEnd;
+      ? dayjs.utc(opts.from).startOf('day').toDate()
+      : snapshotDateStart;
+    const seriesTo = opts.to
+      ? dayjs.utc(opts.to).endOf('day').toDate()
+      : snapshotDateEnd;
     const percentSeriesWindow =
       scoped && def.format === 'percent' && !!opts.from && !!opts.to;
 
@@ -547,9 +556,11 @@ export class AnalyticsDetailService {
       // Secondary post list keeps content via the day post read, scoped to the
       // selected campaigns as well as their derived channels — a channel-only
       // read would leak sibling campaigns that share the channel.
+      const dayPostStart = percentSeriesWindow ? snapshotDateStart : dateStart;
+      const dayPostEnd = percentSeriesWindow ? snapshotDateEnd : dateEnd;
       postSnapshots = ids.length
         ? await this.analyticsRepository.getDayPostSnapshots(
-            org.id, ids, metric, dateStart, dateEnd, campaignIds
+            org.id, ids, metric, dayPostStart, dayPostEnd, campaignIds
           )
         : [];
     } else {
@@ -589,7 +600,7 @@ export class AnalyticsDetailService {
               windowRows,
               windowBaselines,
               metric,
-              dateEnd
+              snapshotDateEnd
             )
           : valueRows.map((row) => ({
               postId: row.postId!,

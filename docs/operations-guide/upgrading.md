@@ -237,9 +237,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261212120008_subscription_provider_subscription_ref` adds nullable
     `Subscription.providerSubscriptionRef` and backfills PayPal, Apple and Google rows from
     `Organization.paymentId`; Stripe rows learn it from their next vendor event.
-  - `20261212120001_notification_recipients` makes `NotificationRead.readAt` nullable, adds
-    `deletedAt`, and materializes `NotificationRead` rows for every current organization member for
-    existing notifications.
+  - `20261212120001_notification_recipients` only adds a nullable `NotificationRead.deletedAt`
+    column (a legacy/imported tombstone); `readAt` stays `NOT NULL` with its default. Per-recipient
+    delivery is staged in `NotificationDelivery` by `20261217130000_notification_deliveries`, and
+    the `BackfillService` boot reconciliation materializes delivery rows for legacy notifications.
   - `20261212120002_add_ai_budget_reservations` creates `AIBudgetReservation` for in-flight AI budget
     leases.
   - `20261212120003_template_store_submission_destination` adds nullable
@@ -495,9 +496,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   resume; publishing continues meanwhile. A missing scope marks the channel `commentsRefreshNeeded`
   and surfaces a reconnect prompt.
 - **In-app notifications are recipient-scoped.** New notifications are visible only to their actual
-  recipients (personal job notices go to the initiating member); the migration backfills
-  `NotificationRead` rows for every current organization member so existing notifications keep their
-  previous visibility. Broadcasts override both category and master channel toggles.
+  recipients (personal job notices go to the initiating member). Existing notifications keep their
+  previous visibility: the repeatable `BackfillService` boot reconciliation materializes
+  `NotificationDelivery` rows for legacy notifications (one per current organization member, or just
+  the target addressee) and carries over any existing `NotificationRead` read/delete markers.
+  Broadcasts override both category and master channel toggles.
 - **Storage requirements and quotas.** Storj now requires a Public URL like R2 and MediaLocker.
   Per-organization `LOCAL` storage can no longer be mounted (the platform base remains available via
   `STORAGE_PROVIDER=local`). Hosted-storage quota is enforced before generated artifacts and

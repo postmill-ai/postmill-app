@@ -81,6 +81,19 @@ export class ApiKeysRepository {
   }
 
   /**
+   * Check whether a key exists within the caller's scope, regardless of its
+   * revocation state. Revocation uses this after a conditional update matches
+   * no active row: an owned but already-revoked key is an idempotent success,
+   * while a missing or foreign key is a 404.
+   */
+  async findOwned(id: string, userId: string, orgId: string) {
+    return this.prisma.apiKey.findFirst({
+      where: { id, userId, organizationId: orgId },
+      select: { id: true },
+    });
+  }
+
+  /**
    * Read the expiry of an active key owned by the caller, scoped exactly like
    * {@link revoke}. Rotation uses it to preserve the boundary before any write.
    * A revoked key has no row here, so rotation of one cannot mint a replacement.

@@ -13,6 +13,8 @@ import { createMockStep, captureFunctionHandler } from '../test/step.mock';
 
 describe('createMissingPostFinder', () => {
   let postActivity: {
+    recoverStalePublishing: ReturnType<typeof vi.fn>;
+    notifyStalePublishing: ReturnType<typeof vi.fn>;
     searchForMissingThreeHoursPosts: ReturnType<typeof vi.fn>;
   };
   let runRepo: any;
@@ -22,6 +24,8 @@ describe('createMissingPostFinder', () => {
     vi.clearAllMocks();
 
     postActivity = {
+      recoverStalePublishing: vi.fn().mockResolvedValue([]),
+      notifyStalePublishing: vi.fn().mockResolvedValue(undefined),
       searchForMissingThreeHoursPosts: vi.fn().mockResolvedValue(undefined),
     };
     runRepo = {
@@ -51,9 +55,60 @@ describe('createMissingPostFinder', () => {
 
     await getHandler()({ step });
 
+    expect(step.run).toHaveBeenCalledWith('recover-stale-publishing', expect.any(Function));
     expect(step.run).toHaveBeenCalledWith('find-missing', expect.any(Function));
+    expect(postActivity.recoverStalePublishing).toHaveBeenCalled();
+    expect(postActivity.notifyStalePublishing).not.toHaveBeenCalled();
     expect(postActivity.searchForMissingThreeHoursPosts).toHaveBeenCalled();
     expect(runRepo.recordStart).toHaveBeenCalledWith('missing-post-finder');
     expect(runRepo.recordComplete).toHaveBeenCalled();
+  });
+
+  it('retries the flagged-row cancel/notice step from memoized IDs after a send failure (KAN-2371)', async () => {
+    const row = {
+      id: 'post-a',
+      organizationId: 'org-1',
+      integrationName: 'X',
+    };
+    // Simulate the DB already having left PUBLISHING: only the first recovery
+    // pass sees the row. The durable recovery step must be memoized so a retry
+    // does not lose it.
+    postActivity.recoverStalePublishing
+      .mockResolvedValueOnce([row])
+      .mockResolvedValue([]);
+    let attempts = 0;
+    postActivity.notifyStalePublishing.mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('cancel send failed');
+    });
+
+    const memo = new Map<string, any>();
+    const step = {
+      run: vi.fn(async (name: string, fn: () => any) => {
+        if (memo.has(name)) return memo.get(name);
+        const result = await fn();
+        memo.set(name, result);
+        return result;
+      }),
+      sleep: vi.fn().mockResolvedValue(undefined),
+      sendEvent: vi.fn().mockResolvedValue(undefined),
+      waitForEvent: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await expect(getHandler()({ step })).rejects.toThrow('cancel send failed');
+    expect(postActivity.notifyStalePublishing).toHaveBeenCalledTimes(1);
+    expect(postActivity.notifyStalePublishing).toHaveBeenCalledWith([row]);
+    expect(postActivity.searchForMissingThreeHoursPosts).not.toHaveBeenCalled();
+
+    // Inngest replays the function: memoized recovery returns the same flagged
+    // row even though a fresh recovery query now finds nothing.
+    await getHandler()({ step });
+
+    expect(postActivity.recoverStalePublishing).toHaveBeenCalledTimes(1);
+    expect(postActivity.notifyStalePublishing).toHaveBeenCalledTimes(2);
+    expect(postActivity.notifyStalePublishing).toHaveBeenLastCalledWith([row]);
+    expect(postActivity.searchForMissingThreeHoursPosts).toHaveBeenCalledTimes(1);
+    expect(runRepo.recordFailed).toHaveBeenCalledTimes(1);
+    expect(runRepo.recordComplete).toHaveBeenCalledTimes(1);
   });
 });
