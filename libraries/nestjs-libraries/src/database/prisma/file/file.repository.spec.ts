@@ -19,6 +19,7 @@ function makeModel() {
       update: vi.fn(),
       updateMany: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn(),
       count: vi.fn(),
       aggregate: vi.fn(),
     },
@@ -219,6 +220,113 @@ describe('FileRepository — findExpiredTrashedFiles', () => {
   });
 });
 
+describe('FileRepository — retention purge claim and restore', () => {
+  const cutoff = new Date('2026-09-01T00:00:00Z');
+
+  it('claims an expired unclaimed row conditionally before any storage work', async () => {
+    const { repo, model } = makeRepo();
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(repo.claimExpiredTrashedFile('org-1', 'file-1', cutoff)).resolves.toBe(true);
+
+    expect(model.file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'file-1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: expect.any(Date) },
+    });
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('treats an existing claim as retryable and a restored row as skipped', async () => {
+    const first = makeRepo();
+    first.model.file.updateMany.mockResolvedValue({ count: 0 });
+    first.model.file.findFirst.mockResolvedValue({ id: 'file-1' });
+    await expect(first.repo.claimExpiredTrashedFile('org-1', 'file-1', cutoff)).resolves.toBe(true);
+    expect(first.model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'file-1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
+      },
+      select: { id: true },
+    });
+
+    const second = makeRepo();
+    second.model.file.updateMany.mockResolvedValue({ count: 0 });
+    second.model.file.findFirst.mockResolvedValue(null);
+    await expect(second.repo.claimExpiredTrashedFile('org-1', 'file-1', cutoff)).resolves.toBe(false);
+  });
+
+  it('restore only updates an unclaimed row and returns null when a claim won', async () => {
+    const { repo, model } = makeRepo();
+    model.file.update.mockResolvedValue({ id: 'file-1', deletedAt: null, purgeClaimedAt: null });
+
+    await expect(repo.restoreFile('org-1', 'file-1')).resolves.toEqual({
+      id: 'file-1',
+      deletedAt: null,
+      purgeClaimedAt: null,
+    });
+    expect(model.file.update).toHaveBeenCalledWith({
+      where: { id: 'file-1', organizationId: 'org-1', purgeClaimedAt: null },
+      data: { deletedAt: null },
+    });
+
+    model.file.update.mockRejectedValue(
+      Object.assign(new Error('Record to update not found'), { code: 'P2025' })
+    );
+    await expect(repo.restoreFile('org-1', 'file-1')).resolves.toBeNull();
+  });
+
+  it('claims a manual delete row conditionally before any storage work', async () => {
+    const { repo, model } = makeRepo();
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(repo.claimFileForDeletion('org-1', 'file-1')).resolves.toBe(true);
+
+    expect(model.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'file-1', organizationId: 'org-1', purgeClaimedAt: null },
+      data: { purgeClaimedAt: expect.any(Date) },
+    });
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('treats an existing manual-delete claim as retryable and a missing row as gone', async () => {
+    const claimed = makeRepo();
+    claimed.model.file.updateMany.mockResolvedValue({ count: 0 });
+    claimed.model.file.findFirst.mockResolvedValue({ id: 'file-1' });
+    await expect(claimed.repo.claimFileForDeletion('org-1', 'file-1')).resolves.toBe(true);
+    expect(claimed.model.file.findFirst).toHaveBeenCalledWith({
+      where: { id: 'file-1', organizationId: 'org-1', purgeClaimedAt: { not: null } },
+      select: { id: true },
+    });
+
+    const gone = makeRepo();
+    gone.model.file.updateMany.mockResolvedValue({ count: 0 });
+    gone.model.file.findFirst.mockResolvedValue(null);
+    await expect(gone.repo.claimFileForDeletion('org-1', 'file-1')).resolves.toBe(false);
+  });
+
+  it('only hard-deletes an expired row that still holds a purge claim', async () => {
+    const { repo, model } = makeRepo();
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(repo.deleteExpiredTrashedFile('org-1', 'file-1', cutoff)).resolves.toBe(1);
+    expect(model.file.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'file-1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
+      },
+    });
+  });
+});
+
 describe('FileRepository — findAnyByPath', () => {
   it('scopes by org and includes trashed rows when checking path ownership', async () => {
     const { repo, model } = makeRepo();
@@ -310,9 +418,9 @@ describe('FileRepository — storage reference tracking', () => {
           '',
         ],
       }),
-    ).resolves.toEqual({ id: 'trashed-file' });
+    ).resolves.toEqual({ id: 'trashed-file', matched: true });
 
-    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(queryRaw).not.toHaveBeenCalled();
     expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
         OR: [
@@ -321,7 +429,6 @@ describe('FileRepository — storage reference tracking', () => {
               hasSome: [
                 'path:https://cdn.example.com/uploads/x.png',
                 'flat:x.png',
-                'unresolved',
               ],
             },
           },
@@ -362,6 +469,7 @@ describe('FileRepository — storage reference tracking', () => {
 
   it('fails closed while any File row lacks the current identity schema marker (including nonempty legacy arrays)', async () => {
     const { model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
     const queryRaw = vi.fn().mockResolvedValue([{ id: 'legacy-row' }]);
     const repo = new FileRepository(
       { model, $queryRaw: queryRaw } as any,
@@ -373,13 +481,47 @@ describe('FileRepository — storage reference tracking', () => {
         identityKeys: ['path:https://cdn.example.com/uploads/x.png'],
         rawPaths: ['https://cdn.example.com/uploads/x.png'],
       }),
-    ).resolves.toEqual({ id: 'legacy-row' });
+    ).resolves.toEqual({
+      id: 'legacy-row',
+      matched: false,
+      guard: 'stale-identity',
+    });
 
-    expect(model.file.findFirst).not.toHaveBeenCalled();
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed while any File row carries the global unresolved identity key', async () => {
+    const { model } = makeRepo();
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const repo = new FileRepository(
+      { model, $queryRaw: queryRaw } as any,
+      { model } as any
+    );
+    model.file.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'unresolved-row' });
+
+    await expect(
+      repo.findStorageReference({
+        identityKeys: ['path:https://cdn.example.com/uploads/x.png', 'unresolved'],
+        rawPaths: ['https://cdn.example.com/uploads/x.png'],
+      }),
+    ).resolves.toEqual({
+      id: 'unresolved-row',
+      matched: false,
+      guard: 'unresolved-identity',
+    });
+
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(2, {
+      where: { storageIdentityKeys: { has: 'unresolved' } },
+      select: { id: true },
+    });
   });
 
   it('returns null without a reference query when there are no candidates', async () => {
     const { model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
     const queryRaw = vi.fn().mockResolvedValue([]);
     const repo = new FileRepository(
       { model, $queryRaw: queryRaw } as any,
@@ -391,7 +533,10 @@ describe('FileRepository — storage reference tracking', () => {
     ).resolves.toBeNull();
 
     expect(queryRaw).toHaveBeenCalledTimes(1);
-    expect(model.file.findFirst).not.toHaveBeenCalled();
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: { storageIdentityKeys: { has: 'unresolved' } },
+      select: { id: true },
+    });
   });
 
   it('persists generated poster identities so refusal cleanup matches alias variants', async () => {
@@ -425,9 +570,7 @@ describe('FileRepository — storage reference tracking', () => {
 
   it('checks persisted identity keys plus raw path, thumbnail, and generated poster candidates', async () => {
     const { repo, model } = makeRepo();
-    model.file.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: 'file-1' });
+    model.file.findFirst.mockResolvedValueOnce({ id: 'file-1' });
 
     await expect(
       repo.findStorageReference({
@@ -438,22 +581,15 @@ describe('FileRepository — storage reference tracking', () => {
           '',
         ],
       })
-    ).resolves.toEqual({ id: 'file-1' });
+    ).resolves.toEqual({ id: 'file-1', matched: true });
 
+    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
     expect(model.file.findFirst).toHaveBeenNthCalledWith(1, {
-      where: {
-        NOT: {
-          storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
-        },
-      },
-      select: { id: true },
-    });
-    expect(model.file.findFirst).toHaveBeenNthCalledWith(2, {
       where: {
         OR: [
           {
             storageIdentityKeys: {
-              hasSome: ['path:https://app.example.com/result.png', 'unresolved'],
+              hasSome: ['path:https://app.example.com/result.png'],
             },
           },
           { path: { in: ['https://app.example.com/result.png'] } },
@@ -472,16 +608,29 @@ describe('FileRepository — storage reference tracking', () => {
 
   it('fails closed while any File row still has unfilled identity keys', async () => {
     const { repo, model } = makeRepo();
-    model.file.findFirst.mockResolvedValueOnce({ id: 'legacy-row' });
+    model.file.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'legacy-row' });
 
     await expect(
       repo.findStorageReference({
         identityKeys: ['path:https://app.example.com/result.png'],
         rawPaths: ['https://app.example.com/result.png'],
       })
-    ).resolves.toEqual({ id: 'legacy-row' });
+    ).resolves.toEqual({
+      id: 'legacy-row',
+      matched: false,
+      guard: 'stale-identity',
+    });
 
-    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(2, {
+      where: {
+        NOT: {
+          storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
+        },
+      },
+      select: { id: true },
+    });
   });
 });
 

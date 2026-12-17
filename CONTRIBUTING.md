@@ -120,8 +120,9 @@ validator works on the production Node runtime.
    ```
 
    If you tagged the release and set `SENTRY_RELEASE` to the tag, pass `--expect-sha <tag>` instead
-   of the SHA. The last output line starts with `Deploy prerequisites verified.` Each failed check
-   prints the command or setting it needs.
+   of the SHA. Tags must match exactly; a SHA may match by abbreviation only when the shorter value
+   has at least 7 hex characters. The last output line starts with `Deploy prerequisites verified.`
+   Each failed check prints the command or setting it needs.
 
 4. **Finish with the two end-to-end checks.** Trigger one Designer video export and confirm the job
    completes without a render-image error. Then use a throwaway account to run **Setup → Import**

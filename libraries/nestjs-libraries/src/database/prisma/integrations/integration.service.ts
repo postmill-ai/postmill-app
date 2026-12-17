@@ -10,6 +10,7 @@ import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/pr
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import {
   AnalyticsData,
+  AnalyticsWindowOptions,
   SocialProvider,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { Integration, Organization } from '@prisma/client';
@@ -657,7 +658,8 @@ export class IntegrationService {
     integration: string,
     date: string,
     forceRefresh = false,
-    skipFailureBackoff = false
+    skipFailureBackoff = false,
+    options?: AnalyticsWindowOptions
   ): Promise<AnalyticsData[]> {
     const getIntegration = await this.getIntegrationById(org.id, integration);
 
@@ -682,7 +684,13 @@ export class IntegrationService {
       return [];
     }
 
-    const failureKey = `integration-failed:${org.id}:${integration}:${date}`;
+    const offsetDays = Math.max(
+      0,
+      Math.floor(options?.offsetDays ?? 0)
+    );
+    const cacheSuffix = offsetDays > 0 ? `:${offsetDays}` : '';
+    const cacheKey = `integration:${org.id}:${integration}:${date}${cacheSuffix}`;
+    const failureKey = `integration-failed:${org.id}:${integration}:${date}${cacheSuffix}`;
     const fail = async (err: unknown): Promise<never> => {
       await ioRedis
         .set(
@@ -727,9 +735,7 @@ export class IntegrationService {
       }
     }
 
-    const getIntegrationData = await ioRedis.get(
-      `integration:${org.id}:${integration}:${date}`
-    );
+    const getIntegrationData = await ioRedis.get(cacheKey);
     if (getIntegrationData) {
       // A manual recovery (skipFailureBackoff) or a successful RefreshToken
       // retry can be served from the warm success entry. The marker may still
@@ -755,15 +761,23 @@ export class IntegrationService {
         const loadAnalytics = await this._runWithChannelEgress(
           getIntegration,
           () =>
-            integrationProvider.analytics(
-              getIntegration.internalId,
-              getIntegration.token,
-              +date,
-              clientInformation
-            )
+            offsetDays > 0
+              ? integrationProvider.analytics!(
+                  getIntegration.internalId,
+                  getIntegration.token,
+                  +date,
+                  clientInformation,
+                  { offsetDays }
+                )
+              : integrationProvider.analytics!(
+                  getIntegration.internalId,
+                  getIntegration.token,
+                  +date,
+                  clientInformation
+                )
         );
         await ioRedis.set(
-          `integration:${org.id}:${integration}:${date}`,
+          cacheKey,
           JSON.stringify(loadAnalytics),
           'EX',
           !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
@@ -774,7 +788,14 @@ export class IntegrationService {
         return loadAnalytics;
       } catch (e) {
         if (e instanceof RefreshToken) {
-          return this.checkAnalytics(org, integration, date, true, true);
+          return this.checkAnalytics(
+            org,
+            integration,
+            date,
+            true,
+            true,
+            options
+          );
         }
         this._logger.warn(
           `checkAnalytics failed for integration ${integration}: ${

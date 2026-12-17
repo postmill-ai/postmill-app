@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   FileRepository,
   mediaCategoryFromMime,
@@ -21,6 +21,7 @@ import { detectTextDocument, STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/p
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import {
   canonicalizeStorageObjectPath,
   storageObjectIdentityKeys,
@@ -157,6 +158,19 @@ export function canonicalStoragePath(filePath: string): string {
     // Malformed percent-encoding: adapters reject it; keep the stripped path.
   }
   return encodeStoragePathSegments(pathPosix.normalize(decoded));
+}
+
+/**
+ * Safe storage path for server logs: the canonical query/fragment-stripped
+ * spelling, or a placeholder when the input cannot be canonicalized. Never
+ * echoes the original signed URL, its query credentials, or fragment.
+ */
+export function storagePathForLog(filePath: string): string {
+  try {
+    return canonicalStoragePath(filePath) || '[REDACTED_PATH]';
+  } catch {
+    return '[REDACTED_PATH]';
+  }
 }
 
 /**
@@ -556,7 +570,9 @@ export class FileService {
    * The row is only dropped once every owned object is confirmed gone (deleted
    * now or already absent). A provider outage, auth denial, or unknown failure
    * must leave the row in place so the user can retry — deleting it would
-   * strand the object with no path left to reach it.
+   * strand the object with no path left to reach it. The row is durably claimed
+   * before the first object is removed, so a partial removal cannot be restored
+   * into a live row that points at missing bytes.
    */
   async deleteFile(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
@@ -599,6 +615,7 @@ export class FileService {
         ? await this._storageService.isOrgStoragePath(org, storagePath)
         : true);
 
+    const pathsToRemove: string[] = [];
     for (const storagePath of storagePaths) {
       if (referencedPaths.has(storagePath)) continue;
       if (!(await ownsStoragePath(storagePath))) {
@@ -607,6 +624,18 @@ export class FileService {
         );
         continue;
       }
+      pathsToRemove.push(storagePath);
+    }
+
+    // Persist the claim before touching any object. A failure below leaves the
+    // row claimed and non-restorable (its bytes may be partially gone); the
+    // user can retry DELETE to finish removing the remaining objects and row.
+    const claimed = await this._fileRepository.claimFileForDeletion(org, id);
+    if (!claimed) {
+      throw new HttpException('File not found', 404);
+    }
+
+    for (const storagePath of pathsToRemove) {
       try {
         await adapter.removeFile(storagePath);
       } catch (err) {
@@ -715,6 +744,7 @@ export class FileService {
           // falls outside this org's namespace must not unlink someone else's
           // bytes. A BYO adapter only reaches the org's own bucket.
           const sharedBase = configId === null || adapter.type === 'LOCAL';
+          const pathsToRemove: string[] = [];
           for (const storagePath of storagePaths) {
             if (referencedPaths.has(storagePath)) continue;
             if (
@@ -730,6 +760,20 @@ export class FileService {
               );
               continue;
             }
+            pathsToRemove.push(storagePath);
+          }
+
+          // Persist the claim before touching any object. A failure below leaves
+          // the row claimed and non-restorable (its bytes may be partially
+          // gone); the next sweep retries and finishes the purge.
+          const claimed = await this._fileRepository.claimExpiredTrashedFile(
+            file.organizationId,
+            file.id,
+            cutoff
+          );
+          if (!claimed) continue;
+
+          for (const storagePath of pathsToRemove) {
             try {
               await adapter.removeFile(storagePath);
             } catch (err) {
@@ -1693,7 +1737,25 @@ export class FileService {
     if (!file) {
       throw new HttpException('File not found', 404);
     }
-    return this._fileRepository.restoreFile(org, fileId);
+    if (file.purgeClaimedAt) {
+      throw new ConflictException(
+        'This file is being permanently deleted and can no longer be restored'
+      );
+    }
+    const restored = await this._fileRepository.restoreFile(org, fileId);
+    if (!restored) {
+      // The conditional write lost to a purge claim or hard delete that landed
+      // between the lookup above and the update. Distinguish the two for the
+      // caller instead of reporting success for a row that is going away.
+      const current = await this._fileRepository.getFileById(org, fileId);
+      if (current?.purgeClaimedAt) {
+        throw new ConflictException(
+          'This file is being permanently deleted and can no longer be restored'
+        );
+      }
+      throw new HttpException('File not found', 404);
+    }
+    return restored;
   }
 
   async getTrashed(org: string) {
@@ -1751,7 +1813,7 @@ export class FileService {
       ).readFile(canonicalPath);
     } catch (err) {
       this._logger.warn(
-        `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
+        `save-media path probe failed for org=${orgId}: ${redactErrorForTelemetry(err)}`
       );
       throw new HttpException('Storage object not found', 404);
     }
@@ -1815,7 +1877,7 @@ export class FileService {
         );
       if (source.configId && !rootFolderId) {
         this._logger.warn(
-          `save-media cross-provider copy failed for org=${orgId} and owning provider ${source.configId} has no mount root: ${(err as Error).message}`
+          `save-media cross-provider copy failed for org=${orgId} and owning provider ${source.configId} has no mount root: ${redactErrorForTelemetry(err)}`
         );
         throw new HttpException(
           'Could not copy the file to the destination storage',
@@ -1824,7 +1886,7 @@ export class FileService {
       }
 
       this._logger.warn(
-        `save-media cross-provider copy failed for org=${orgId}; saving at the owning provider root: ${(err as Error).message}`
+        `save-media cross-provider copy failed for org=${orgId}; saving at the owning provider root: ${redactErrorForTelemetry(err)}`
       );
       return {
         buffer,
@@ -1847,7 +1909,7 @@ export class FileService {
           await destination.adapter.removeFile(copiedPath);
         } catch (err) {
           this._logger.warn(
-            `save-media could not remove copied object ${copiedPath} for org=${orgId}: ${(err as Error).message}`
+            `save-media could not remove copied object ${storagePathForLog(copiedPath)} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
         }
       },
@@ -2015,7 +2077,7 @@ export class FileService {
         } catch (err) {
           // Fail safe: if we cannot prove the source is unreferenced, keep it.
           this._logger.warn(
-            `save-media skipped source cleanup ${canonicalPath} for org=${orgId}: reference check failed: ${(err as Error).message}`
+            `save-media skipped source cleanup ${canonicalPath} for org=${orgId}: reference check failed: ${redactErrorForTelemetry(err)}`
           );
           return;
         }
@@ -2026,7 +2088,7 @@ export class FileService {
           await source.adapter.removeFile(canonicalPath);
         } catch (err) {
           this._logger.warn(
-            `save-media could not remove source object ${canonicalPath} for org=${orgId}: ${(err as Error).message}`
+            `save-media could not remove source object ${canonicalPath} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
         }
       },
@@ -2088,11 +2150,13 @@ export class FileService {
     filePath: string,
     folderId?: string | null,
   ): Promise<boolean> {
+    let safePath = '[REDACTED_PATH]';
     try {
       const canonicalPath = canonicalStoragePath(filePath);
       if (!canonicalPath) {
         return false;
       }
+      safePath = canonicalPath;
       const prefixes =
         await this._storageService.getOrgStoragePublicPrefixes(orgId);
       // Ownership and tenant confinement are judged on the adapter-resolved
@@ -2171,7 +2235,7 @@ export class FileService {
         // Fail closed when the indexed guard is unavailable: an exact-only or
         // prefix scan cannot prove an alias row does not own these bytes.
         this._logger.warn(
-          `Could not verify untracked storage object ${filePath} for org=${orgId}: indexed reference lookup unavailable`
+          `Could not verify untracked storage object ${safePath} for org=${orgId}: indexed reference lookup unavailable`
         );
         return false;
       }
@@ -2190,7 +2254,7 @@ export class FileService {
       return true;
     } catch (err) {
       this._logger.warn(
-        `Could not remove untracked storage object ${filePath} for org=${orgId}: ${(err as Error).message}`
+        `Could not remove untracked storage object ${safePath} for org=${orgId}: ${redactErrorForTelemetry(err)}`
       );
       return false;
     }

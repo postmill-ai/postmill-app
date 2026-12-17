@@ -14,10 +14,6 @@ import {
 } from './storage-object-path';
 import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
-import {
-  generatedPosterUrlFromMetadata,
-  storedFileStorageIdentityKeys,
-} from './storage-object-path';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
@@ -31,7 +27,7 @@ function makeModel() {
       findFirst: vi.fn(),
       findMany: vi.fn(),
       update: vi.fn(),
-      updateMany: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       delete: vi.fn(),
       deleteMany: vi.fn(),
       count: vi.fn(),
@@ -122,8 +118,47 @@ describe('FileService — trashed file lifecycle', () => {
       deletedAt: null,
     });
     expect(model.file.update).toHaveBeenCalledWith({
-      where: { id: 'file-1', organizationId: 'org-1' },
+      where: { id: 'file-1', organizationId: 'org-1', purgeClaimedAt: null },
       data: { deletedAt: null },
+    });
+  });
+
+  it('refuses to restore a file claimed by an interrupted retention purge', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      deletedAt: new Date('2026-01-01'),
+      purgeClaimedAt: new Date('2026-09-02'),
+    });
+    const service = makeService(fileRepo);
+
+    await expect(service.restore('file-1', 'org-1')).rejects.toMatchObject({
+      status: 409,
+      message: 'This file is being permanently deleted and can no longer be restored',
+    });
+    expect(model.file.update).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 when a purge claim wins the race against restore', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique
+      .mockResolvedValueOnce({
+        id: 'file-1',
+        deletedAt: new Date('2026-01-01'),
+        purgeClaimedAt: null,
+      })
+      .mockResolvedValueOnce({
+        id: 'file-1',
+        deletedAt: new Date('2026-01-01'),
+        purgeClaimedAt: new Date('2026-09-02'),
+      });
+    model.file.update.mockRejectedValue(
+      Object.assign(new Error('Record to update not found'), { code: 'P2025' })
+    );
+    const service = makeService(fileRepo);
+
+    await expect(service.restore('file-1', 'org-1')).rejects.toMatchObject({
+      status: 409,
     });
   });
 
@@ -295,6 +330,124 @@ describe('FileService — trashed file lifecycle', () => {
     expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
     expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
     expect(model.file.delete).not.toHaveBeenCalled();
+  });
+
+  it('claims the row before removing objects and refuses restore after a partial delete', async () => {
+    const { fileRepo, model } = makeRepo();
+    const events: string[] = [];
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.findMany.mockResolvedValue([]);
+    model.file.updateMany.mockImplementation(async () => {
+      events.push('claim');
+      return { count: 1 };
+    });
+    const adapter = {
+      removeFile: vi.fn().mockImplementation(async (storagePath: string) => {
+        events.push(`remove:${storagePath}`);
+        if (storagePath === '/uploads/org/video-thumb.jpg') {
+          throw new Error('provider down');
+        }
+      }),
+    };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).rejects.toMatchObject({
+      status: 502,
+    });
+
+    expect(events).toEqual([
+      'claim',
+      'remove:/uploads/org/video.mp4',
+      'remove:/uploads/org/video-thumb.jpg',
+    ]);
+    expect(model.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'file-video-1', organizationId: 'org-1', purgeClaimedAt: null },
+      data: { purgeClaimedAt: expect.any(Date) },
+    });
+    expect(model.file.delete).not.toHaveBeenCalled();
+
+    // The failed delete left the claim persisted, so restore must refuse it.
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      deletedAt: new Date('2026-01-01'),
+      purgeClaimedAt: new Date(),
+    });
+    await expect(service.restore('file-video-1', 'org-1')).rejects.toMatchObject({
+      status: 409,
+      message: 'This file is being permanently deleted and can no longer be restored',
+    });
+  });
+
+  it('returns 404 without removing objects when the row vanishes before the delete claim', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: '/uploads/org/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.findMany.mockResolvedValue([]);
+    model.file.updateMany.mockResolvedValue({ count: 0 });
+    model.file.findFirst.mockResolvedValue(null);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-1')).rejects.toMatchObject({
+      status: 404,
+      message: 'File not found',
+    });
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.delete).not.toHaveBeenCalled();
+  });
+
+  it('retries a manual delete on a row already claimed by an interrupted delete', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.findMany.mockResolvedValue([]);
+    model.file.updateMany.mockResolvedValue({ count: 0 });
+    model.file.findFirst.mockResolvedValue({ id: 'file-video-1' });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-video-1', organizationId: 'org-1' },
+    });
   });
 
   it('still drops the row when thumbnail removal reports ENOENT', async () => {
@@ -538,6 +691,7 @@ describe('FileService — retention hard-purge', () => {
         id: 'f1',
         organizationId: 'org-1',
         deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
       },
     });
     expect(model.file.deleteMany).toHaveBeenNthCalledWith(2, {
@@ -545,6 +699,7 @@ describe('FileService — retention hard-purge', () => {
         id: 'f2',
         organizationId: 'org-2',
         deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
       },
     });
   });
@@ -588,6 +743,7 @@ describe('FileService — retention hard-purge', () => {
         id: 'f1',
         organizationId: 'org-1',
         deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
       },
     });
   });
@@ -691,6 +847,7 @@ describe('FileService — retention hard-purge', () => {
         id: 'f2',
         organizationId: 'org-1',
         deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
       },
     });
   });
@@ -875,6 +1032,98 @@ describe('FileService — retention hard-purge', () => {
 
     await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
     expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('claims the row before deleting objects and leaves it non-restorable after partial deletion', async () => {
+    const events: string[] = [];
+    const removeFile = vi.fn().mockImplementation(async (storagePath: string) => {
+      events.push(`remove:${storagePath}`);
+      if (storagePath === '/uploads/org/video-thumb.jpg') {
+        throw new Error('storage down');
+      }
+    });
+    const { service, model } = makePurgeService(removeFile);
+    model.file.updateMany.mockImplementation(async () => {
+      events.push('claim');
+      return { count: 1 };
+    });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/video-thumb.jpg',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+
+    expect(events).toEqual([
+      'claim',
+      'remove:/uploads/org/video.mp4',
+      'remove:/uploads/org/video-thumb.jpg',
+    ]);
+    expect(model.file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'f1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: expect.any(Date) },
+    });
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
+
+    // The failed purge left the claim persisted, so restore must refuse it.
+    model.file.findUnique.mockResolvedValue({
+      id: 'f1',
+      deletedAt: new Date('2026-08-01'),
+      purgeClaimedAt: new Date(),
+    });
+    await expect(service.restore('f1', 'org-1')).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+
+  it('retries a row already claimed by an interrupted sweep without re-claiming it', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.updateMany.mockResolvedValue({ count: 0 });
+    model.file.findFirst
+      .mockResolvedValueOnce({ id: 'still-trashed' })
+      .mockResolvedValueOnce({ id: 'f1' });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+    expect(removeFile).toHaveBeenCalledWith('a.png');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips deleting objects when the claim loses to a concurrent restore', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.updateMany.mockResolvedValue({ count: 0 });
+    model.file.findFirst
+      .mockResolvedValueOnce({ id: 'still-trashed' })
+      .mockResolvedValueOnce(null);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
   });
 
   it('advances the id cursor past a full page that failed to purge', async () => {
@@ -3297,6 +3546,64 @@ describe('FileService — discarding a refused import', () => {
     );
     expect(owner.removeFile).toHaveBeenCalledWith(filePath);
     expect(folder.removeFile).not.toHaveBeenCalled();
+  });
+
+
+  it('logs the canonical path and redacts signed URL credentials on cleanup failure', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const signedUrl =
+      'https://app.example.com/uploads/org-1/export.png?X-Amz-Signature=sekret&token=t0k#frag';
+    const { service } = makeImportService({
+      removeFile: async () => {
+        throw new Error(
+          'delete failed for https://cdn.example.com/object.png?X-Amz-Signature=errsecret'
+        );
+      },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', signedUrl)
+    ).resolves.toBe(false);
+
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('https://app.example.com/uploads/org-1/export.png');
+    expect(logged).toContain('org-1');
+    expect(logged).toContain('https://cdn.example.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('t0k');
+    expect(logged).not.toContain('errsecret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    warn.mockRestore();
+  });
+
+  it('logs the canonical path when the indexed reference lookup is unavailable', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const signedUrl =
+      'https://app.example.com/uploads/org-1/export.png?X-Amz-Signature=sekret#frag';
+    const adapter = { removeFile: vi.fn() };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', signedUrl)
+    ).resolves.toBe(false);
+
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('https://app.example.com/uploads/org-1/export.png');
+    expect(logged).toContain('org-1');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('does not fall back to the folder adapter when path ownership cannot be resolved', async () => {

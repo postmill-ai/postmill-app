@@ -242,6 +242,10 @@ model File {
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   deletedAt          DateTime?
+  // Set durably before a retention purge or manual permanent delete touches any
+  // storage object. Once set the row can no longer be restored (some bytes may
+  // already be gone); a failed delete/purge leaves it for retry.
+  purgeClaimedAt     DateTime?
   fileSize           Int                 @default(0)
   type               String              @default("image")
   thumbnail          String?
@@ -2200,8 +2204,9 @@ model Campaign {
   // (e.g. the response was lost after commit) replay instead of duplicating.
   copyIdempotencyKey String?
   // Set only after the copied campaign's tags, drafts and audit row commit. A
-  // same-key retry replays the campaign only once it is complete; until then it
-  // is reported as in progress so a partial copy is never presented as finished.
+  // same-key retry replays the campaign only once it is complete; live
+  // unfinished copies report in progress, while failed claims are released and
+  // stale ones reclaimed so a partial copy never blocks retries forever.
   copyCompletedAt    DateTime?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt

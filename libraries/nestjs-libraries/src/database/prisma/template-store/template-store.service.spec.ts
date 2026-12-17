@@ -16,6 +16,11 @@ const mocks = vi.hoisted(() => ({
     }),
     get: vi.fn(async (key: string) => mocks.redis.data.get(key) || null),
     del: vi.fn(async (key: string) => { mocks.redis.data.delete(key); return 1; }),
+    eval: vi.fn(async (_script: string, _numKeys: number, key: string, token: string) => {
+      if (mocks.redis.data.get(key) !== token) return 0;
+      mocks.redis.data.delete(key);
+      return 1;
+    }),
   },
 }));
 

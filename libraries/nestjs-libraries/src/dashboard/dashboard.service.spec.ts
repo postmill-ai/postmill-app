@@ -535,6 +535,52 @@ describe('DashboardService.buildUsage', () => {
     expect(result.usage.webhooks).toBe(7);
     expect(result.usage.brandKits).toBe(4);
   });
+
+  it('counts all bytes when the current plan has no BYO-storage entitlement', async () => {
+    const { service, fileRepository } = buildService();
+    await service.buildUsage(
+      org,
+      { subscriptionTier: 'STARTER', createdAt: new Date('2024-01-01') },
+      {
+        posts_per_month: 1000,
+        channel: 12,
+        team_members: 5,
+        storage_gb: 1,
+        video_exports: 60,
+        competitors: 5,
+        webhooks: 5,
+        brand_kits: 2,
+      },
+      false
+    );
+
+    expect(fileRepository.getStorageBytes).toHaveBeenLastCalledWith('org-1', {
+      byoEntitled: false,
+    });
+  });
+
+  it('counts only hosted bytes when the current plan carries BYO storage (TEAM)', async () => {
+    const { service, fileRepository } = buildService();
+    await service.buildUsage(
+      org,
+      { subscriptionTier: 'TEAM', createdAt: new Date('2024-01-01') },
+      {
+        posts_per_month: 1000,
+        channel: 12,
+        team_members: 5,
+        storage_gb: 20,
+        video_exports: 60,
+        competitors: 5,
+        webhooks: 5,
+        brand_kits: 2,
+      },
+      false
+    );
+
+    expect(fileRepository.getStorageBytes).toHaveBeenLastCalledWith('org-1', {
+      byoEntitled: true,
+    });
+  });
 });
 
 describe('DashboardService.buildPlanUsage', () => {

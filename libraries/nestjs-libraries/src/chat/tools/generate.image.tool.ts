@@ -156,6 +156,7 @@ export class GenerateImageTool implements AgentToolInterface {
         },
         channels: { email: false, push: false, inApp: true, comms: false },
         targetUserIds: [userId],
+        inAppTargetUserId: userId,
       });
     } catch (notifyErr) {
       this._logger.warn(
