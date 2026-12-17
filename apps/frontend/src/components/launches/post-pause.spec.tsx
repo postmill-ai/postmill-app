@@ -324,4 +324,46 @@ describe('held posts action', () => {
 
     expect(container.innerHTML).toBe('');
   });
+
+  it('shows the held list to members with posts:update but not posts:manage', () => {
+    permissionState.hasPermission.mockImplementation(
+      (resource: string, action: string) =>
+        resource === 'posts' && action === 'update'
+    );
+    calendarState.pauseStatus = { paused: false, missedPosts: [heldSeries] };
+
+    render(<HeldPostsHeaderAction />);
+
+    expect(screen.getByRole('button', { name: 'Held posts (1)' })).toBeTruthy();
+  });
+
+  it('opens the ?held=1 deep link for members with posts:update but not posts:manage', async () => {
+    permissionState.hasPermission.mockImplementation(
+      (resource: string, action: string) =>
+        resource === 'posts' && action === 'update'
+    );
+    searchParams = { held: '1' };
+    calendarState.pauseStatus = { paused: false, missedPosts: [heldSeries] };
+
+    render(<HeldPostsHeaderAction />);
+
+    await waitFor(() =>
+      expect(openModal).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Held posts' })
+      )
+    );
+    expect(routerReplace).toHaveBeenCalledWith('/posts', { scroll: false });
+  });
+
+  it('hides the held action and blocks the deep link without posts:update', () => {
+    permissionState.hasPermission.mockReturnValue(false);
+    searchParams = { held: '1' };
+    calendarState.pauseStatus = { paused: false, missedPosts: [heldSeries] };
+
+    const { container } = render(<HeldPostsHeaderAction />);
+
+    expect(container.innerHTML).toBe('');
+    expect(openModal).not.toHaveBeenCalled();
+    expect(routerReplace).not.toHaveBeenCalled();
+  });
 });
