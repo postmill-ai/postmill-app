@@ -60,4 +60,19 @@ describe('isStoragePathWithinPrefixes', () => {
       ),
     ).toBe(true);
   });
+
+  it('matches pchar path characters in configured prefixes', () => {
+    expect(
+      isStoragePathWithinPrefixes(
+        'https://CDN.Example.com/Photos@2024/export.png',
+        ['https://cdn.example.com/Photos@2024'],
+      ),
+    ).toBe(true);
+    expect(
+      isStoragePathWithinPrefixes(
+        'https://cdn.example.com/Photos&2025/export.png',
+        ['https://cdn.example.com/Photos&2025/'],
+      ),
+    ).toBe(true);
+  });
 });

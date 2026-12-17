@@ -2614,6 +2614,51 @@ describe('StorageService — operator-selected S3 base', () => {
     ).resolves.toMatchObject({ configId: 'r2-upper' });
   });
 
+  it('keeps pchar path characters in configured publicUrl prefixes', async () => {
+    const atConfig = {
+      ...localConfig,
+      id: 'r2-at',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-at',
+      publicUrl: 'https://CDN.Example.com/Photos@2024',
+    };
+    const ampConfig = {
+      ...localConfig,
+      id: 'r2-amp',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-amp',
+      publicUrl: 'https://cdn.example.com/Photos&2025',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([atConfig, ampConfig]),
+    });
+    const service = makeStorageService(repo);
+
+    const prefixes = await service.getOrgStoragePublicPrefixes('org-1');
+
+    expect(prefixes).toContain('https://cdn.example.com/Photos@2024/');
+    expect(prefixes).toContain('https://cdn.example.com/Photos&2025/');
+    expect(prefixes).not.toContain('https://cdn.example.com/Photos%402024/');
+    await expect(
+      service.isOrgStoragePath(
+        'org-1',
+        'https://cdn.example.com/Photos@2024/export.png',
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      service.isOrgStoragePath(
+        'org-1',
+        'https://cdn.example.com/Photos&2025/export.png',
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      service.resolveAdapterForPathWithConfigId(
+        'https://cdn.example.com/Photos@2024/export.png',
+        'org-1',
+      ),
+    ).resolves.toMatchObject({ configId: 'r2-at' });
+  });
+
   it('accepts the endpoint-derived prefix persisted for a config without a Public URL', async () => {
     const spacesConfig = {
       ...localConfig,

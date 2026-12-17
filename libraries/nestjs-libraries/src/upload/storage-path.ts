@@ -1,4 +1,7 @@
-import { canonicalizeStorageObjectPath } from '../database/prisma/file/storage-object-path';
+import {
+  canonicalizeStorageObjectPath,
+  canonicalizeStoragePrefix,
+} from '../database/prisma/file/storage-object-path';
 
 const stripQueryAndFragment = (value: string) => value.split(/[?#]/, 1)[0];
 
@@ -52,12 +55,13 @@ export const isStoragePathWithinPrefixes = (
   const targets = new Set<string>([target, trimmedTarget]);
   if (canonicalTarget) targets.add(canonicalTarget);
 
-  for (const prefix of prefixes) {
+  for (const rawPrefix of prefixes) {
+    if (!rawPrefix) continue;
+    const prefix = canonicalizeStoragePrefix(rawPrefix);
     if (!prefix) continue;
-    const boundary = prefix.endsWith('/') ? prefix : `${prefix}/`;
     for (const candidate of targets) {
-      if (!candidate.startsWith(boundary)) continue;
-      if (isSafeStorageKey(candidate.slice(boundary.length))) {
+      if (!candidate.startsWith(prefix)) continue;
+      if (isSafeStorageKey(candidate.slice(prefix.length))) {
         return true;
       }
     }

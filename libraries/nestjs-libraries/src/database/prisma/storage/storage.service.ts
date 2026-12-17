@@ -19,7 +19,7 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
-import { canonicalizeStorageObjectPath } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
+import { canonicalizeStoragePrefix } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
 
 // Synthetic id presented for the implicit platform LOCAL provider when the org has no
@@ -1561,13 +1561,7 @@ export class StorageService {
    * match them.
    */
   #storagePrefix(rawUrl: string | null | undefined): string | null {
-    const trimmed = rawUrl?.trim();
-    if (!trimmed) return null;
-    const canonical = canonicalizeStorageObjectPath(trimmed, {
-      allowTrailingSlash: true,
-    });
-    if (!canonical) return null;
-    return canonical.endsWith('/') ? canonical : `${canonical}/`;
+    return canonicalizeStoragePrefix(rawUrl);
   }
 
   /**
