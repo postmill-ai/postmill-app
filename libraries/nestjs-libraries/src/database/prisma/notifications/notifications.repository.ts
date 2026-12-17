@@ -26,11 +26,11 @@ export class NotificationsRepository {
     private _notificationDelivery?: PrismaRepository<'notificationDelivery'>
   ) {}
 
-  private get _deliveryModel() {
+  private get _deliveryModel(): PrismaRepository<'notificationDelivery'>['model']['notificationDelivery'] {
     return (
       this._notificationDelivery?.model ??
       (this._notifications.model as unknown as {
-        notificationDelivery: PrismaRepository<'notificationDelivery'>['model'];
+        notificationDelivery: PrismaRepository<'notificationDelivery'>['model']['notificationDelivery'];
       })
     ).notificationDelivery;
   }
