@@ -463,7 +463,7 @@ super-admin branch to the billing path.
 - **Manual grants address the org by id, never by a shared customer ref.** An operator can
   grant several orgs, so `addSubscription` binds `manual:<orgId>` and
   `createOrUpdateSubscription` hands the known `org` id to `modifySubscription`; pruning
-  then targets that id. The `20261212120000_manual_org_customer_ids` migration rewrites
+  then targets that id. The `20261212120007_manual_org_customer_ids` migration rewrites
   pre-existing manual `paymentId` values (which held the granting user's id) to the same
   org-unique form.
 - **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity.
