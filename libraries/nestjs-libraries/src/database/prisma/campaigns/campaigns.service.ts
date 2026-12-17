@@ -36,6 +36,11 @@ dayjs.extend(utc);
 // its X-Idempotency-Key. Keep the accepted value bounded and store only a hash.
 const COPY_IDEMPOTENCY_KEY_MAX_LENGTH = 200;
 
+// An unfinished copy claim younger than this belongs to a request that may
+// still be running, so a same-key retry gets 409. Once a claim is older than
+// this (a crashed process that never ran its cleanup), a retry reclaims it.
+export const COPY_CLAIM_STALE_MS = 30 * 60 * 1000;
+
 export const CampaignGoalSchema = z.object({
   metric: z.enum(CAMPAIGN_GOAL_METRICS),
   target: z.number().finite().gte(0),
@@ -158,6 +163,67 @@ export class CampaignsService {
       draftsFailedToCopy: count(details.draftsFailedToCopy),
       draftIdsFailedToCopy: ids(details.draftIdsFailedToCopy),
     };
+  }
+
+  private static _copyClaimIsStale(
+    campaign: { createdAt?: Date | string | null },
+    now = Date.now(),
+  ) {
+    if (!campaign.createdAt) return false;
+    const claimedAt = new Date(campaign.createdAt).getTime();
+    return Number.isFinite(claimedAt) && now - claimedAt >= COPY_CLAIM_STALE_MS;
+  }
+
+  // Resolve an existing same-key copy row: replay a completed copy, reject a
+  // live concurrent copy with 409, or release a stale crashed claim so the
+  // caller can create a fresh copy.
+  private async _resolveExistingCopy(
+    organizationId: string,
+    fingerprint: string,
+    existing: any,
+  ): Promise<any | null> {
+    if (existing.copyCompletedAt) {
+      return this._replayCompletedCopy(existing, organizationId);
+    }
+    if (!CampaignsService._copyClaimIsStale(existing)) {
+      throw CampaignsService._copyInProgress();
+    }
+
+    const released = await this._campaignsRepository.releaseIncompleteCopy(
+      existing.id,
+      organizationId,
+      new Date(Date.now() - COPY_CLAIM_STALE_MS),
+    );
+    if (released) return null;
+
+    // Another request may have completed, reclaimed, or removed the key
+    // between our read and the conditional release.
+    const current = await this._campaignsRepository.findByCopyIdempotencyKey(
+      organizationId,
+      fingerprint,
+    );
+    if (!current) return null;
+    if (current.copyCompletedAt) {
+      return this._replayCompletedCopy(current, organizationId);
+    }
+    throw CampaignsService._copyInProgress();
+  }
+
+  // Fence in-flight copy writes against stale-claim reclaim: once a retry
+  // releases this claim, the original request no longer owns the destination
+  // campaign and must abort instead of writing drafts/audit or reporting
+  // success. Throws the same 409 code a concurrent copy would return.
+  private async _assertCopyClaimActive(
+    campaignId: string,
+    organizationId: string,
+    fingerprint: string,
+  ) {
+    const claim = await this._campaignsRepository.findActiveCopyClaim(
+      campaignId,
+      organizationId,
+      fingerprint,
+    );
+    if (!claim) throw CampaignsService._copyInProgress();
   }
 
   private mapCampaign(row: any) {
@@ -725,10 +791,14 @@ export class CampaignsService {
       );
       if (existing) {
         // A claim exists from the insert onward; only a fully copied campaign
-        // may be replayed as success. An interrupted first attempt leaves the
-        // claim without a completion timestamp.
-        if (!existing.copyCompletedAt) throw CampaignsService._copyInProgress();
-        return this._replayCompletedCopy(existing, organizationId);
+        // may be replayed as success. A live concurrent attempt gets 409, while
+        // a stale claim left by a crashed process is reclaimed below.
+        const resolved = await this._resolveExistingCopy(
+          organizationId,
+          fingerprint,
+          existing,
+        );
+        if (resolved) return resolved;
       }
     }
 
@@ -737,128 +807,199 @@ export class CampaignsService {
     const shiftDate = (d?: Date | null) =>
       d ? new Date(d.getFullYear(), d.getMonth() + shiftMonths, d.getDate()) : d;
 
-    let copy: Awaited<ReturnType<CampaignsRepository['create']>>;
-    try {
-      copy = await this._campaignsRepository.create({
-        organizationId,
-        name,
-        color: source.color,
-        description: source.description,
-        startDate: shiftDate(source.startDate),
-        endDate: shiftDate(source.endDate),
-        goals: source.goals,
-        createdById: userId,
-        brandId: source.brandId,
-        utmEnabled: source.utmEnabled,
-        client: source.client,
-        project: source.project,
-        tags: source.tags,
-        copyIdempotencyKey: fingerprint,
-      });
-    } catch (err) {
-      // Two concurrent retries with the same key: the loser of the unique-index
-      // race replays the campaign the winner committed.
-      if (
-        fingerprint &&
-        (err as { code?: string })?.code === 'P2002'
-      ) {
-        const existing = await this._campaignsRepository.findByCopyIdempotencyKey(
+    let copy: Awaited<ReturnType<CampaignsRepository['create']>> | undefined;
+    let lastCreateError: unknown;
+    for (let attempt = 0; attempt < 2 && !copy; attempt++) {
+      try {
+        copy = await this._campaignsRepository.create({
           organizationId,
-          fingerprint
+          name,
+          color: source.color,
+          description: source.description,
+          startDate: shiftDate(source.startDate),
+          endDate: shiftDate(source.endDate),
+          goals: source.goals,
+          createdById: userId,
+          brandId: source.brandId,
+          utmEnabled: source.utmEnabled,
+          client: source.client,
+          project: source.project,
+          tags: source.tags,
+          copyIdempotencyKey: fingerprint,
+        });
+      } catch (err) {
+        lastCreateError = err;
+        // Two concurrent retries with the same key: the loser of the
+        // unique-index race replays the winner or rejects an active attempt.
+        if (fingerprint && (err as { code?: string })?.code === 'P2002') {
+          const existing = await this._campaignsRepository.findByCopyIdempotencyKey(
+            organizationId,
+            fingerprint
+          );
+          if (!existing) continue;
+          const resolved = await this._resolveExistingCopy(
+            organizationId,
+            fingerprint,
+            existing,
+          );
+          if (resolved) return resolved;
+          // A stale incomplete winner was released; retry the insert once.
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!copy) throw lastCreateError;
+    const claimedCopy = copy;
+
+    try {
+      await this._campaignTagService.copyTags(organizationId, id, claimedCopy.id, userId);
+      if (fingerprint) {
+        await this._assertCopyClaimActive(
+          claimedCopy.id,
+          organizationId,
+          fingerprint,
         );
-        if (existing) {
-          // The winner may still be copying tags/drafts; never hand back a
-          // partial campaign as if the copy were finished.
-          if (!existing.copyCompletedAt) throw CampaignsService._copyInProgress();
-          return this._replayCompletedCopy(existing, organizationId);
+      }
+
+      const sourceDrafts = await this._postsService.getCampaignDrafts(organizationId, id);
+      const draftIdsCopiedWithoutMedia = new Set<string>();
+      const draftIdsFailedToCopy = new Set<string>();
+      for (const group of Object.values(sourceDrafts)) {
+        for (const draft of group) {
+          // Re-check before every draft insert: a stale reclaim can happen
+          // while a large copy is still working through its drafts.
+          if (fingerprint) {
+            await this._assertCopyClaimActive(
+              claimedCopy.id,
+              organizationId,
+              fingerprint,
+            );
+          }
+          const dto = this._postsService.buildCreateDtoFromPost(draft);
+          dto.campaignId = claimedCopy.id;
+          dto.date =
+            options.resetSchedule || !draft.publishDate
+              ? new Date().toISOString()
+              : new Date(
+                  new Date(draft.publishDate).getFullYear(),
+                  new Date(draft.publishDate).getMonth() +
+                    (options.shiftDates ? 1 : 0),
+                  new Date(draft.publishDate).getDate()
+                ).toISOString();
+          let draftHadUnresolvedMedia = false;
+          try {
+            const created = await this._postsService.createPost(
+              organizationId,
+              dto,
+              'WEB',
+              undefined,
+              {
+                onUnresolvedMedia: () => {
+                  draftHadUnresolvedMedia = true;
+                },
+              }
+            );
+            if (draftHadUnresolvedMedia && created.length) {
+              draftIdsCopiedWithoutMedia.add(draft.id);
+            }
+            for (const c of created) {
+              await this._postsService.setDraftPending(organizationId, c.postId);
+            }
+          } catch (err) {
+            draftIdsFailedToCopy.add(draft.id);
+            this.logger.warn(
+              `Failed to copy draft ${draft.id} (${draft.title || 'untitled'}) from campaign ${id}: ${
+                err instanceof Error ? err.message : String(err)
+              }`
+            );
+          }
         }
       }
-      throw err;
-    }
 
-    await this._campaignTagService.copyTags(organizationId, id, copy.id, userId);
+      const copiedWithoutMediaIds = [...draftIdsCopiedWithoutMedia];
+      const failedIds = [...draftIdsFailedToCopy];
+      const draftsCopiedWithoutMedia = copiedWithoutMediaIds.length;
+      const draftsFailedToCopy = failedIds.length;
+      if (fingerprint) {
+        // Do not leave an audit row for a campaign another retry reclaimed.
+        await this._assertCopyClaimActive(
+          claimedCopy.id,
+          organizationId,
+          fingerprint,
+        );
+      }
+      await this._audit.create({
+        organizationId,
+        userId,
+        action: 'campaign.copy',
+        entity: 'campaign',
+        entityId: claimedCopy.id,
+        entityName: claimedCopy.name,
+        details: JSON.stringify({
+          sourceId: id,
+          sourceName: source.name,
+          draftsCopiedWithoutMedia,
+          draftsFailedToCopy,
+          draftIdsCopiedWithoutMedia: copiedWithoutMediaIds,
+          draftIdsFailedToCopy: failedIds,
+        }),
+      });
 
-    const sourceDrafts = await this._postsService.getCampaignDrafts(organizationId, id);
-    const draftIdsCopiedWithoutMedia = new Set<string>();
-    const draftIdsFailedToCopy = new Set<string>();
-    for (const group of Object.values(sourceDrafts)) {
-      for (const draft of group) {
-        const dto = this._postsService.buildCreateDtoFromPost(draft);
-        dto.campaignId = copy.id;
-        dto.date =
-          options.resetSchedule || !draft.publishDate
-            ? new Date().toISOString()
-            : new Date(
-                new Date(draft.publishDate).getFullYear(),
-                new Date(draft.publishDate).getMonth() +
-                  (options.shiftDates ? 1 : 0),
-                new Date(draft.publishDate).getDate()
-              ).toISOString();
-        let draftHadUnresolvedMedia = false;
+      // The copy is only replayable once every step has committed. If this
+      // update is lost the retry reports in-progress rather than a partial
+      // success. Only idempotent copies carry a claim, so only they need a
+      // completion marker.
+      if (fingerprint) {
+        const completed = await this._campaignsRepository.markCopyCompleted(
+          claimedCopy.id,
+          organizationId,
+          fingerprint,
+        );
+        if (!completed) {
+          // Ownership was lost between the pre-audit check and this
+          // conditional write. Never report the released row as success.
+          throw CampaignsService._copyInProgress();
+        }
+      }
+
+      return {
+        ...claimedCopy,
+        draftsCopiedWithoutMedia,
+        draftIdsCopiedWithoutMedia: copiedWithoutMediaIds,
+        draftsFailedToCopy,
+        draftIdsFailedToCopy: failedIds,
+      };
+    } catch (err) {
+      // KAN-2368: a failed idempotent copy must not strand its claim. Release
+      // the partial campaign and its drafts/tags so the same-key retry can run
+      // a clean copy instead of receiving 409 forever. If this cleanup itself
+      // fails, the stale-claim recovery path on a later retry releases it.
+      if (fingerprint) {
         try {
-          const created = await this._postsService.createPost(
+          const released = await this._campaignsRepository.releaseIncompleteCopy(
+            claimedCopy.id,
             organizationId,
-            dto,
-            'WEB',
-            undefined,
-            {
-              onUnresolvedMedia: () => {
-                draftHadUnresolvedMedia = true;
-              },
-            }
           );
-          if (draftHadUnresolvedMedia && created.length) {
-            draftIdsCopiedWithoutMedia.add(draft.id);
+          if (!released) {
+            // The claim was already released/reclaimed by another attempt:
+            // sweep any draft/tag rows this request wrote into the released
+            // campaign after that release.
+            await this._campaignsRepository.discardAbandonedCopyArtifacts(
+              claimedCopy.id,
+              organizationId,
+            );
           }
-          for (const c of created) {
-            await this._postsService.setDraftPending(organizationId, c.postId);
-          }
-        } catch (err) {
-          draftIdsFailedToCopy.add(draft.id);
-          this.logger.warn(
-            `Failed to copy draft ${draft.id} (${draft.title || 'untitled'}) from campaign ${id}: ${
-              err instanceof Error ? err.message : String(err)
+        } catch (cleanupErr) {
+          this.logger.error(
+            `Failed to release incomplete campaign copy ${claimedCopy.id}: ${
+              cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)
             }`
           );
         }
       }
+      throw err;
     }
-
-    const copiedWithoutMediaIds = [...draftIdsCopiedWithoutMedia];
-    const failedIds = [...draftIdsFailedToCopy];
-    const draftsCopiedWithoutMedia = copiedWithoutMediaIds.length;
-    const draftsFailedToCopy = failedIds.length;
-    await this._audit.create({
-      organizationId,
-      userId,
-      action: 'campaign.copy',
-      entity: 'campaign',
-      entityId: copy.id,
-      entityName: copy.name,
-      details: JSON.stringify({
-        sourceId: id,
-        sourceName: source.name,
-        draftsCopiedWithoutMedia,
-        draftsFailedToCopy,
-        draftIdsCopiedWithoutMedia: copiedWithoutMediaIds,
-        draftIdsFailedToCopy: failedIds,
-      }),
-    });
-
-    // The copy is only replayable once every step has committed. If this update
-    // is lost the retry reports in-progress rather than a partial success. Only
-    // idempotent copies carry a claim, so only they need a completion marker.
-    if (fingerprint) {
-      await this._campaignsRepository.markCopyCompleted(copy.id, organizationId);
-    }
-
-    return {
-      ...copy,
-      draftsCopiedWithoutMedia,
-      draftIdsCopiedWithoutMedia: copiedWithoutMediaIds,
-      draftsFailedToCopy,
-      draftIdsFailedToCopy: failedIds,
-    };
   }
 
   async mintShareToken(id: string, organizationId: string) {

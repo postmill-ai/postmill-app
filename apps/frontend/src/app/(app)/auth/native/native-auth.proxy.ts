@@ -251,7 +251,9 @@ export async function proxyAuthForm(
   }
 
   const successUrl = new URL(
-    upstream.headers.get('activate') === 'true' ? '/auth/activate' : '/',
+    upstream.headers.get('activate') === 'true'
+      ? '/auth/activate'
+      : (safeReturnUrl ?? '/'),
     request.url
   );
   return redirect(successUrl, cookies);

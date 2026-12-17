@@ -72,12 +72,29 @@ export class StorageCleanupRepository {
     return this._prisma.storageCleanupTask.count();
   }
 
-  deleteTask(id: string) {
-    return this._prisma.storageCleanupTask.delete({ where: { id } });
+  /**
+   * Delete only if the row still exists. Concurrent workers (an immediate
+   * organization-deletion cleanup and the retention sweep, or two sweeps) can
+   * select the same task; deleteMany returns count 0 instead of P2025 so an
+   * already-completed task cannot abort the rest of the batch.
+   */
+  async deleteTask(id: string): Promise<number> {
+    const result = await this._prisma.storageCleanupTask.deleteMany({
+      where: { id },
+    });
+    return result.count;
   }
 
-  markFailed(id: string, lastError: string, nextAttemptAt: Date) {
-    return this._prisma.storageCleanupTask.update({
+  /**
+   * Update only if another worker has not already deleted the row. A count of
+   * 0 means the task is already processed and no retry should be scheduled.
+   */
+  async markFailed(
+    id: string,
+    lastError: string,
+    nextAttemptAt: Date,
+  ): Promise<number> {
+    const result = await this._prisma.storageCleanupTask.updateMany({
       where: { id },
       data: {
         attempts: { increment: 1 },
@@ -85,5 +102,6 @@ export class StorageCleanupRepository {
         nextAttemptAt,
       },
     });
+    return result.count;
   }
 }

@@ -163,6 +163,105 @@ describe('ApiKeysRepository (integration)', () => {
     }
   });
 
+  it('revokes an owned key idempotently across retries', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new ApiKeysRepository(prisma as unknown as PrismaService);
+    const service = new ApiKeysService(repository);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `apikey-org-${suffix}`;
+    const userId = `apikey-user-${suffix}`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'API key revoke test org' },
+      });
+      await prisma.user.create({
+        data: {
+          id: userId,
+          email: `${suffix}@example.test`,
+          providerName: 'LOCAL',
+        },
+      });
+
+      const key = await repository.create({
+        organizationId,
+        userId,
+        name: 'key',
+        hashedKey: `hash-${suffix}`,
+        prefix: 'pm_live_test',
+        expiresAt: null,
+      });
+
+      await service.revokeKey(key.id, userId, organizationId);
+      const afterFirst = await prisma.apiKey.findUnique({ where: { id: key.id } });
+      expect(afterFirst?.revokedAt).not.toBeNull();
+
+      await expect(
+        service.revokeKey(key.id, userId, organizationId),
+      ).resolves.toBeDefined();
+
+      const afterRetry = await prisma.apiKey.findUnique({ where: { id: key.id } });
+      expect(afterRetry?.revokedAt).toEqual(afterFirst?.revokedAt);
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('answers 404 for a missing or foreign key without changing it', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new ApiKeysRepository(prisma as unknown as PrismaService);
+    const service = new ApiKeysService(repository);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `apikey-org-${suffix}`;
+    const ownerId = `apikey-owner-${suffix}`;
+    const otherUserId = `apikey-other-${suffix}`;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'API key revoke scope test org' },
+      });
+      await prisma.user.createMany({
+        data: [
+          {
+            id: ownerId,
+            email: `owner-${suffix}@example.test`,
+            providerName: 'LOCAL',
+          },
+          {
+            id: otherUserId,
+            email: `other-${suffix}@example.test`,
+            providerName: 'LOCAL',
+          },
+        ],
+      });
+
+      const key = await repository.create({
+        organizationId,
+        userId: ownerId,
+        name: 'key',
+        hashedKey: `hash-${suffix}`,
+        prefix: 'pm_live_test',
+        expiresAt: null,
+      });
+
+      await expect(
+        service.revokeKey(key.id, otherUserId, organizationId),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(
+        service.revokeKey(`missing-${suffix}`, ownerId, organizationId),
+      ).rejects.toBeInstanceOf(NotFoundException);
+
+      const reread = await prisma.apiKey.findUnique({ where: { id: key.id } });
+      expect(reread?.revokedAt).toBeNull();
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: organizationId } });
+      await prisma.user.deleteMany({ where: { id: { in: [ownerId, otherUserId] } } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('allows exactly one of two concurrent rotations to succeed', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = new ApiKeysRepository(prisma as unknown as PrismaService);

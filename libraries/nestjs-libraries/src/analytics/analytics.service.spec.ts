@@ -1267,6 +1267,101 @@ describe('AnalyticsService', () => {
     );
 
     it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'uses UTC snapshot bounds and day keys for the campaign percent day drill on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getIntegrations as any).mockResolvedValue([
+          mockIntegration,
+          mockIntegration2,
+        ]);
+        const rows = [
+          {
+            postId: 'p1',
+            integrationId: 'i1',
+            metric: 'upvote_ratio',
+            value: 0.9,
+            date: du(2026, 6, 1),
+          },
+          {
+            postId: 'p2',
+            integrationId: 'i2',
+            metric: 'upvote_ratio',
+            value: 0.5,
+            date: du(2026, 6, 2),
+          },
+          {
+            postId: 'p3',
+            integrationId: 'i1',
+            metric: 'upvote_ratio',
+            value: 0.1,
+            date: du(2026, 6, 3),
+          },
+        ];
+        (analyticsRepository.getPostSnapshotsByCampaigns as any).mockImplementation(
+          async (_orgId: string, _ids: string[], from: Date, to: Date) =>
+            rows.filter((row) => row.date >= from && row.date <= to)
+        );
+        (
+          analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any
+        ).mockResolvedValue([]);
+        (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+
+        const r = await service.getDayDetail(
+          mockOrg as any,
+          '2026-06-02',
+          'upvote_ratio',
+          ['i1', 'i2'],
+          { campaignIds: ['A'], from: '2026-06-01', to: '2026-06-03' }
+        );
+
+        // The clicked day carries p1 at 0.9 and p2 at 0.5; p3's row is the day
+        // after and must not leak into the UTC day key comparison.
+        expect(r.value).toBeCloseTo(0.7, 10);
+        const seriesCall = (
+          analyticsRepository.getPostSnapshotsByCampaigns as any
+        ).mock.calls[0];
+        expect(seriesCall[2].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+        expect(seriesCall[3].toISOString()).toBe('2026-06-03T23:59:59.999Z');
+        const baselineCall = (
+          analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any
+        ).mock.calls[0];
+        expect(baselineCall[2].toISOString()).toBe('2026-06-01T00:00:00.000Z');
+        const postsCall = (analyticsRepository.getDayPostSnapshots as any).mock
+          .calls[0];
+        expect(postsCall[3].toISOString()).toBe('2026-06-02T00:00:00.000Z');
+        expect(postsCall[4].toISOString()).toBe('2026-06-02T23:59:59.999Z');
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
+      'bounds weekly top-post reads on UTC snapshot days on a %s host',
+      async (timeZone) => {
+        stubHostZone(timeZone);
+        (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([]);
+        (
+          analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations as any
+        ).mockResolvedValue([]);
+
+        await service.getTopPostContributions(
+          'org1',
+          ['i1'],
+          'impressions',
+          new Date('2026-06-08T00:00:00.000Z'),
+          new Date('2026-06-14T23:59:59.999Z')
+        );
+
+        const rowsCall = (analyticsRepository.getDayPostSnapshots as any).mock
+          .calls[0];
+        expect(rowsCall[3].toISOString()).toBe('2026-06-08T00:00:00.000Z');
+        expect(rowsCall[4].toISOString()).toBe('2026-06-14T23:59:59.999Z');
+        const baselineCall = (
+          analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations as any
+        ).mock.calls[0];
+        expect(baselineCall[3].toISOString()).toBe('2026-06-08T00:00:00.000Z');
+      }
+    );
+
+    it.each(['America/Los_Angeles', 'Asia/Tokyo'])(
       'reads channel metric-detail current and previous snapshot windows as UTC days on a %s host',
       async (timeZone) => {
         stubHostZone(timeZone);

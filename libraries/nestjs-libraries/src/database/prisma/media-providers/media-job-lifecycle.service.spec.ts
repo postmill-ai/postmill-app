@@ -324,8 +324,17 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         provider: 'chromium-ffmpeg',
         operation: 'video',
         creditType: 'video_export',
+        idempotencyKey: 'render-attempt-1',
       });
-      expect(aiSettings.createMediaJobWithinVideoExportLimit).toHaveBeenCalled();
+      expect(aiSettings.createMediaJobWithinVideoExportLimit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'pending',
+          provider: 'chromium-ffmpeg',
+          operation: 'video',
+          creditType: 'video_export',
+          idempotencyKey: 'render-attempt-1',
+        }),
+      );
       expect(aiSettings.createMediaJob).not.toHaveBeenCalled();
     });
 
