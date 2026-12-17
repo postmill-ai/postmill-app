@@ -55,6 +55,14 @@ export const SAVE_MEDIA_LOOKUP_TIMEOUT_MS = 5000;
 
 const LOOKUP_TIMED_OUT = Symbol('save-media-lookup-timeout');
 
+// One durable identity per save attempt. The server persists it with the File
+// row (unique per organization), returns the existing row on retries, and
+// exposes it for reconciliation when the response was lost or unreadable.
+const createSaveAttemptKey = (): string =>
+  typeof globalThis.crypto?.randomUUID === 'function'
+    ? globalThis.crypto.randomUUID()
+    : `save-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
 const raceLookupTimeout = <T,>(
   promise: Promise<T>,
   timeoutMs: number
@@ -959,7 +967,10 @@ export function useUppyUploader(props: {
         results,
         batchFolderIdRef.current || undefined,
         addOrderFolderRef.current
-      );
+      ).map((item) => ({
+        ...item,
+        saveAttemptKey: createSaveAttemptKey(),
+      }));
 
       // Each result is saved on its own. A handled refusal (a 402 whose
       // "Move to billing" dialog the user chose, a 406 trial dialog, a 403
@@ -972,14 +983,16 @@ export function useUppyUploader(props: {
       //
       // A 2xx response whose body cannot be read (or a dropped connection)
       // does not prove the row was not persisted: the server commits the
-      // File row before writing the response. Reconcile those results
-      // against the Files library before reporting them as failed so a
-      // retry does not duplicate a file that is already there.
-      const findSavedMedia = async (name: string, path: string) => {
+      // File row before writing the response. Reconcile those results by
+      // their durable save-attempt identity before reporting them as failed
+      // so a retry does not duplicate a file that is already there. The
+      // identity match also recovers a row whose committed path changed
+      // during a cross-provider copy or path canonicalization.
+      const findSavedMedia = async (saveAttemptKey: string) => {
         const lookup = (async () => {
           try {
             const response = await fetchRef.current(
-              `/files/search?q=${encodeURIComponent(name)}`,
+              `/files/save-attempt/${encodeURIComponent(saveAttemptKey)}`,
               // A background reconciliation must not trigger a billing dialog
               // or a second rate-limit toast while the batch is settling.
               { suppressPaymentDialog: true, suppressRateLimitToast: true }
@@ -987,11 +1000,9 @@ export function useUppyUploader(props: {
             if (response.ok === false) {
               return null;
             }
-            const rows = await response.json();
-            if (!Array.isArray(rows)) {
-              return null;
-            }
-            return rows.find((row: any) => row?.path === path) ?? null;
+            const body = await response.json();
+            const file = body?.file ?? null;
+            return file?.id && file?.path ? file : null;
           } catch {
             return null;
           }
@@ -1048,7 +1059,7 @@ export function useUppyUploader(props: {
       );
       try {
       const settled = await Promise.allSettled(
-        toSave.map(async ({ name, path, originalName, order, folderId }) => {
+        toSave.map(async ({ name, path, originalName, order, folderId, saveAttemptKey }) => {
           // The route refuses an empty basename by answering `false` with a
           // 2xx status, so a falsy body is a failed save just like a missing
           // row. Fall back to the original name or URL so the warning still
@@ -1062,6 +1073,7 @@ export function useUppyUploader(props: {
                 name,
                 originalName,
                 path,
+                saveAttemptKey,
                 // Without the folder the server files the row at the
                 // library root, so refreshing the open folder never shows
                 // the completed upload. A root upload omits the field so
@@ -1096,6 +1108,7 @@ export function useUppyUploader(props: {
                 status: 'refused' as const,
                 name: label,
                 path,
+                saveAttemptKey,
                 order,
                 response,
                 httpStatus: response.status,
@@ -1112,6 +1125,7 @@ export function useUppyUploader(props: {
                 status: 'unconfirmed' as const,
                 name: label,
                 path,
+                saveAttemptKey,
                 order,
                 httpStatus: response.status,
                 requestedFolderId: folderId,
@@ -1120,7 +1134,7 @@ export function useUppyUploader(props: {
             // A saved row always carries an id and a path. Anything else is
             // not safe for the composer to render or post.
             if (!file?.id || !file?.path) {
-              return { status: 'refused' as const, name: label, order, httpStatus: response.status, requestedFolderId: folderId };
+              return { status: 'refused' as const, name: label, path, saveAttemptKey, order, httpStatus: response.status, requestedFolderId: folderId };
             }
             // The server falls back to the owning provider's root when it
             // cannot copy an export into the selected folder; surface its
@@ -1141,6 +1155,7 @@ export function useUppyUploader(props: {
               status: 'uncertain' as const,
               name: label,
               path,
+              saveAttemptKey,
               order,
               requestedFolderId: folderId,
             };
@@ -1160,6 +1175,7 @@ export function useUppyUploader(props: {
                 toSave[index].originalName ||
                 toSave[index].path,
               path: toSave[index].path,
+              saveAttemptKey: toSave[index].saveAttemptKey,
               order: toSave[index].order,
               requestedFolderId: toSave[index].folderId,
             }
@@ -1181,8 +1197,8 @@ export function useUppyUploader(props: {
       const confirmed = await Promise.all(
         outcomes.map(async (outcome) => {
           if (outcome.status === 'refused') {
-            if (!hasUnconfirmed && outcome.path) {
-              const file = await findSavedMedia(outcome.name, outcome.path);
+            if (!hasUnconfirmed && outcome.saveAttemptKey) {
+              const file = await findSavedMedia(outcome.saveAttemptKey);
               if (file) {
                 return {
                   status: 'saved' as const,
@@ -1200,7 +1216,7 @@ export function useUppyUploader(props: {
           ) {
             return outcome;
           }
-          const file = await findSavedMedia(outcome.name, outcome.path);
+          const file = await findSavedMedia(outcome.saveAttemptKey);
           if (file) {
             return {
               status: 'saved' as const,

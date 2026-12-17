@@ -309,16 +309,19 @@ describe('useUppyUploader save-media false bodies', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
       },
       {
         name: 'b.png',
         originalName: 'b.png',
         path: 'https://cdn.test/b.png',
+        saveAttemptKey: expect.any(String),
       },
       {
         name: 'c.png',
         originalName: 'c.png',
         path: 'https://cdn.test/c.png',
+        saveAttemptKey: expect.any(String),
       },
     ]);
     expect(onFileUploadSuccess).toHaveBeenCalledTimes(2);

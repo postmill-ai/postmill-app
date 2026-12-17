@@ -951,6 +951,8 @@ export class FileService {
        * platform writes, which always stay metered against the hosted cap.
        */
       storageConfigId?: string | null;
+      /** Durable identity of the client save attempt; unique per organization. */
+      saveAttemptKey?: string;
     }
   ) {
     const { storageConfigId, ...metadata } = options ?? {};
@@ -1022,6 +1024,10 @@ export class FileService {
       .filter((id) => !keep.has(id));
     if (!ids.length) return 0;
     return this._fileRepository.softDeleteMany(orgId, ids);
+  }
+
+  findBySaveAttemptKey(org: string, saveAttemptKey: string) {
+    return this._fileRepository.findBySaveAttemptKey(org, saveAttemptKey);
   }
 
   saveMediaInformation(org: string, data: SaveMediaInformationDto) {

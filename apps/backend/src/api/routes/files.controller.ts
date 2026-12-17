@@ -345,6 +345,19 @@ export class FilesController {
       await this._discardUntrackedObjects(org.id, [body]);
       return false;
     }
+    // Retries of the same save attempt return the committed row without
+    // re-reading or re-copying storage. The lookup is keyed by the client's
+    // durable attempt id, so a path-changing copy/canonicalization cannot
+    // hide the row.
+    if (body.saveAttemptKey) {
+      const existing = await this._fileService.findBySaveAttemptKey(
+        org.id,
+        body.saveAttemptKey
+      );
+      if (existing) {
+        return existing;
+      }
+    }
     let imported;
     try {
       imported = await this._fileService.importFromPath(
@@ -374,8 +387,17 @@ export class FilesController {
         body.originalName || undefined,
         folderId ?? undefined,
         imported.fileSize,
-        ...(imported.configId !== undefined
-          ? [{ storageConfigId: imported.configId }]
+        ...(imported.configId !== undefined || body.saveAttemptKey
+          ? [
+              {
+                ...(imported.configId !== undefined
+                  ? { storageConfigId: imported.configId }
+                  : {}),
+                ...(body.saveAttemptKey
+                  ? { saveAttemptKey: body.saveAttemptKey }
+                  : {}),
+              },
+            ]
           : [])
       );
       await imported.removeSource?.();
@@ -390,6 +412,22 @@ export class FilesController {
       }
       return saved;
     } catch (err) {
+      // A concurrent retry with the same attempt key can win the unique
+      // constraint race. Return that committed row and drop only this
+      // request's duplicate copy.
+      if (
+        body.saveAttemptKey &&
+        (err as { code?: string })?.code === 'P2002'
+      ) {
+        const existing = await this._fileService.findBySaveAttemptKey(
+          org.id,
+          body.saveAttemptKey
+        );
+        if (existing) {
+          await imported.cleanup?.();
+          return existing;
+        }
+      }
       // A cross-provider import copied the bytes into the folder's provider;
       // if the row cannot be written, do not leave the copy behind.
       await imported.cleanup?.();
@@ -397,6 +435,25 @@ export class FilesController {
       await this._recordSaveMediaFailure(org.id, user?.id, body, err, removed);
       throw err;
     }
+  }
+
+  /**
+   * Authenticated org-scoped reconciliation lookup for a save attempt. Returns
+   * the exact committed row (or null) regardless of whether a cross-provider
+   * copy or canonicalization changed the stored path.
+   */
+  @Get('/save-attempt/:saveAttemptKey')
+  @CheckPolicies([AuthorizationActions.Read, Sections.MEDIA])
+  @RequirePermission('media', 'read')
+  async findSavedByAttemptKey(
+    @GetOrgFromRequest() org: Organization,
+    @Param('saveAttemptKey') saveAttemptKey: string
+  ) {
+    const file = await this._fileService.findBySaveAttemptKey(
+      org.id,
+      saveAttemptKey
+    );
+    return { file: file ?? null };
   }
 
   /**

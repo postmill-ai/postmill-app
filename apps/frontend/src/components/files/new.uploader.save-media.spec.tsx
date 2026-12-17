@@ -552,8 +552,10 @@ describe('useUppyUploader save-media refusals (KAN-1843 / KAN-1896)', () => {
 // ---------------------------------------------------------------------------
 // Persisted saves with unreadable responses / dropped connections
 // ---------------------------------------------------------------------------
-const searchQuery = (url: string) =>
-  new URL(url, 'http://backend.test').searchParams.get('q') || '';
+const attemptKeyFromUrl = (url: string) =>
+  decodeURIComponent(
+    url.slice('/files/save-attempt/'.length).split(/[?#]/)[0]
+  );
 
 const okResponse = (body: unknown) => ({
   ok: true,
@@ -584,7 +586,7 @@ const persistedMedia = (name: string) => ({
 
 const lookupCalls = () =>
   (h.fetch as any).mock.calls.filter(([url]: [string]) =>
-    String(url).startsWith('/files/search?'),
+    String(url).startsWith('/files/save-attempt/'),
   );
 
 const saveMediaBodies = () =>
@@ -593,11 +595,14 @@ const saveMediaBodies = () =>
     .map(([, init]: [string, RequestInit]) => JSON.parse(String(init?.body)));
 
 // Every save returns a 2xx whose body cannot be parsed; the reconciliation
-// lookup decides whether the row is surfaced or reported as unconfirmed.
-const saveWithLookup = (lookup: (name: string) => unknown) =>
+// lookup by durable attempt identity decides whether the row is surfaced or
+// reported as unconfirmed.
+const saveWithLookup = (lookup: (saveAttemptKey: string) => unknown) =>
   vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/files/limits') return okResponse(uploadLimits);
-    if (url.startsWith('/files/search?')) return lookup(searchQuery(url));
+    if (url.startsWith('/files/save-attempt/')) {
+      return lookup(attemptKeyFromUrl(url));
+    }
     return unreadableResponse();
   });
 
@@ -611,19 +616,27 @@ const completeTransloadit = async (names: string[]) => {
 
 describe('useUppyUploader persisted saves with unreadable responses', () => {
   it('surfaces the persisted row when a 2xx body cannot be read', async () => {
-    h.fetch = saveWithLookup((name) => okResponse([persistedMedia(name)]));
+    h.fetch = saveWithLookup(() =>
+      okResponse({ file: persistedMedia('a.png') }),
+    );
 
     const { onUploadSuccess, onFileUploadSuccess, onEnd } =
       await completeTransloadit(['a.png']);
 
-    expect(saveMediaBodies()).toEqual([
+    const bodies = saveMediaBodies();
+    expect(bodies).toEqual([
       {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
       },
     ]);
+    expect(bodies[0].saveAttemptKey.length).toBeGreaterThan(0);
     expect(lookupCalls()).toHaveLength(1);
+    expect(attemptKeyFromUrl(String(lookupCalls()[0][0]))).toBe(
+      bodies[0].saveAttemptKey,
+    );
     // The server committed the row, so the host receives it instead of a
     // failure notice that invites a duplicate retry.
     expect(onFileUploadSuccess).toHaveBeenCalledWith(
@@ -640,8 +653,70 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
     expect(h.locked).toBe(false);
   });
 
+  it('surfaces a cross-provider copied row when the 2xx body is unreadable', async () => {
+    const committed = {
+      ...persistedMedia('a.png'),
+      path: 'https://byo.example.com/copies/a.png',
+    };
+    h.fetch = saveWithLookup(() => okResponse({ file: committed }));
+
+    const { onUploadSuccess, onFileUploadSuccess } =
+      await completeTransloadit(['a.png']);
+
+    // The save was requested at the export URL, but the committed row lives
+    // at the destination provider's copied path.
+    expect(saveMediaBodies()[0].path).toBe('https://cdn.test/a.png');
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'media-a.png',
+        path: 'https://byo.example.com/copies/a.png',
+      }),
+    );
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({
+        id: 'media-a.png',
+        path: 'https://byo.example.com/copies/a.png',
+      }),
+    ]);
+    expect(h.toast).not.toHaveBeenCalled();
+    expect(h.locked).toBe(false);
+  });
+
+  it('surfaces a cross-provider copied row after a dropped connection', async () => {
+    const committed = {
+      ...persistedMedia('a.png'),
+      path: 'https://byo.example.com/copies/a.png',
+    };
+    h.fetch = vi.fn(async (url: string) => {
+      if (url === '/files/limits') return okResponse(uploadLimits);
+      if (url.startsWith('/files/save-attempt/')) {
+        return okResponse({ file: committed });
+      }
+      throw new TypeError('Failed to fetch');
+    });
+
+    const { onUploadSuccess, onFileUploadSuccess } =
+      await completeTransloadit(['a.png']);
+
+    expect(saveMediaBodies()[0].path).toBe('https://cdn.test/a.png');
+    expect(onFileUploadSuccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'media-a.png',
+        path: 'https://byo.example.com/copies/a.png',
+      }),
+    );
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({
+        id: 'media-a.png',
+        path: 'https://byo.example.com/copies/a.png',
+      }),
+    ]);
+    expect(h.toast).not.toHaveBeenCalled();
+    expect(h.locked).toBe(false);
+  });
+
   it('tells the user the file may already be in the library when it cannot be found', async () => {
-    h.fetch = saveWithLookup(() => okResponse([]));
+    h.fetch = saveWithLookup(() => okResponse({ file: null }));
 
     const { onUploadSuccess, onFileUploadSuccess, onEnd } =
       await completeTransloadit(['a.png']);
@@ -663,12 +738,8 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
     expect(h.locked).toBe(false);
   });
 
-  it('does not confirm a same-named row stored at a different path', async () => {
-    h.fetch = saveWithLookup((name) =>
-      okResponse([
-        { ...persistedMedia(name), path: 'https://cdn.test/other.png' },
-      ]),
-    );
+  it('does not confirm an unrelated same-named row when the attempt lookup is empty', async () => {
+    h.fetch = saveWithLookup(() => okResponse({ file: null }));
 
     const { onUploadSuccess } = await completeTransloadit(['a.png']);
 
@@ -717,8 +788,8 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
   it('surfaces a persisted row after a dropped connection', async () => {
     h.fetch = vi.fn(async (url: string) => {
       if (url === '/files/limits') return okResponse(uploadLimits);
-      if (url.startsWith('/files/search?')) {
-        return okResponse([persistedMedia(searchQuery(url))]);
+      if (url.startsWith('/files/save-attempt/')) {
+        return okResponse({ file: persistedMedia('a.png') });
       }
       throw new TypeError('Failed to fetch');
     });
@@ -734,8 +805,8 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
   it('keeps every saved row in order when one body is unreadable', async () => {
     h.fetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/files/limits') return okResponse(uploadLimits);
-      if (url.startsWith('/files/search?')) {
-        return okResponse([persistedMedia(searchQuery(url))]);
+      if (url.startsWith('/files/save-attempt/')) {
+        return okResponse({ file: persistedMedia('b.png') });
       }
       const body = JSON.parse(String(init?.body ?? '{}'));
       if (body.name === 'b.png') return unreadableResponse();
@@ -754,7 +825,7 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
   });
 
   it('names every unconfirmed file in a multi-file batch', async () => {
-    h.fetch = saveWithLookup(() => okResponse([]));
+    h.fetch = saveWithLookup(() => okResponse({ file: null }));
 
     const { onUploadSuccess } = await completeTransloadit(['a.png', 'b.png']);
 
@@ -772,7 +843,7 @@ describe('useUppyUploader persisted saves with unreadable responses', () => {
     try {
       h.fetch = vi.fn(async (url: string) => {
         if (url === '/files/limits') return okResponse(uploadLimits);
-        if (url.startsWith('/files/search?')) {
+        if (url.startsWith('/files/save-attempt/')) {
           // A stalled lookup: neither resolves nor rejects.
           return new Promise(() => {});
         }
@@ -825,7 +896,9 @@ describe('useUppyUploader mixed refused and unreadable save batches', () => {
   const savesMixed = () =>
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/files/limits') return okResponse(uploadLimits);
-      if (url.startsWith('/files/search?')) return okResponse([]);
+      if (url.startsWith('/files/save-attempt/')) {
+        return okResponse({ file: null });
+      }
       const body = JSON.parse(String(init?.body ?? '{}'));
       if (body.name === 'a.png') return unreadableResponse();
       return refusedResponse(402, { message: 'Storage quota exceeded' });
@@ -862,7 +935,9 @@ describe('useUppyUploader mixed refused and unreadable save batches', () => {
   it('keeps a saved row when the same batch has a refusal and an unreadable save', async () => {
     h.fetch = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/files/limits') return okResponse(uploadLimits);
-      if (url.startsWith('/files/search?')) return okResponse([]);
+      if (url.startsWith('/files/save-attempt/')) {
+        return okResponse({ file: null });
+      }
       const body = JSON.parse(String(init?.body ?? '{}'));
       if (body.name === 'b.png') return unreadableResponse();
       if (body.name === 'c.png') {

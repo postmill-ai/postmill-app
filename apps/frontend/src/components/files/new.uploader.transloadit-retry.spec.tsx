@@ -273,6 +273,7 @@ describe('useUppyUploader Transloadit per-file retry', () => {
       name: 'retried.png',
       originalName: 'retried.png',
       path: 'https://cdn.test/retried.png',
+      saveAttemptKey: expect.any(String),
     });
 
     await act(async () => {

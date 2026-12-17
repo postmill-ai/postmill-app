@@ -224,6 +224,8 @@ export class FileRepository {
       // over the extension map so a normalized storage filename cannot
       // downgrade a known type to application/octet-stream.
       mimeType?: string;
+      // Durable identity of the client save attempt; unique per organization.
+      saveAttemptKey?: string;
     },
     storageProviderId?: string | null,
     /**
@@ -301,6 +303,9 @@ export class FileRepository {
       ...(ownedFolderId ? { folder: { connect: { id: ownedFolderId } } } : {}),
       ...(storageProviderId
         ? { storageProvider: { connect: { id: storageProviderId } } }
+        : {}),
+      ...(options?.saveAttemptKey
+        ? { saveAttemptKey: options.saveAttemptKey }
         : {}),
     };
 
@@ -548,6 +553,30 @@ export class FileRepository {
    * share a custom storage provider publicUrl, so the lookup must be path-global.
    * Trashed rows count because restoring one must still find its object.
    */
+  /**
+   * Exact org-scoped lookup of the File row committed for one client save
+   * attempt. Independent of the committed path, which can change during a
+   * cross-provider copy or path canonicalization.
+   */
+  findBySaveAttemptKey(org: string, saveAttemptKey: string) {
+    return this._file.model.file.findFirst({
+      where: {
+        organizationId: org,
+        saveAttemptKey,
+      },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        originalName: true,
+        path: true,
+        thumbnail: true,
+        alt: true,
+        folderId: true,
+      },
+    });
+  }
+
   findAnyByPath(org: string, filePath: string) {
     return this._file.model.file.findFirst({
       where: {

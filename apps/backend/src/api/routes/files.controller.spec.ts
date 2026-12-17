@@ -12,6 +12,7 @@ import { FilesController } from './files.controller';
 const mockImportFromPath = vi.fn();
 const mockDiscardUntrackedStorageObject = vi.fn();
 const mockSaveFile = vi.fn();
+const mockFindBySaveAttemptKey = vi.fn();
 const mockBulkSave = vi.fn();
 const mockGetByIds = vi.fn();
 const mockGetFolder = vi.fn();
@@ -43,6 +44,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
     importFromPath = mockImportFromPath;
     discardUntrackedStorageObject = mockDiscardUntrackedStorageObject;
     saveFile = mockSaveFile;
+    findBySaveAttemptKey = mockFindBySaveAttemptKey;
     bulkSave = mockBulkSave;
     getByIds = mockGetByIds;
     getFolder = mockGetFolder;
@@ -205,6 +207,7 @@ describe('FilesController', () => {
       'restore',
       'getTrash',
       'importFromUrl',
+      'findSavedByAttemptKey',
     ] as const;
 
     it('exposes the expected route handlers', () => {
@@ -441,6 +444,86 @@ describe('FilesController', () => {
         { storageConfigId: 's3-1' },
       );
       expect(result).toEqual({ id: 'file-1' });
+      expect(mockNotifyMediaSaveFailed).not.toHaveBeenCalled();
+    });
+
+    it('persists the save-attempt key on the row created for the attempt', async () => {
+      const controller = makeController();
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        configId: 's3-1',
+      });
+      mockSaveFile.mockResolvedValue({ id: 'file-1' });
+
+      await controller.saveMedia(org, user, {
+        name: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        folderId: 'folder-1',
+        saveAttemptKey: 'attempt-1',
+      } as any);
+
+      expect(mockSaveFile).toHaveBeenCalledWith(
+        'org-1',
+        'asset.png',
+        'https://cdn.example.com/uploads/asset.png',
+        undefined,
+        'folder-1',
+        4,
+        { storageConfigId: 's3-1', saveAttemptKey: 'attempt-1' },
+      );
+    });
+
+    it('returns the committed row for a retried attempt without touching storage', async () => {
+      const controller = makeController();
+      const committed = {
+        id: 'file-1',
+        name: 'asset.png',
+        path: 'https://byo.example.com/copies/asset.png',
+      };
+      mockFindBySaveAttemptKey.mockResolvedValue(committed);
+
+      const result = await controller.saveMedia(org, user, {
+        name: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        saveAttemptKey: 'attempt-1',
+      } as any);
+
+      expect(mockFindBySaveAttemptKey).toHaveBeenCalledWith('org-1', 'attempt-1');
+      expect(mockImportFromPath).not.toHaveBeenCalled();
+      expect(mockSaveFile).not.toHaveBeenCalled();
+      expect(result).toEqual(committed);
+    });
+
+    it('returns the winning row when a concurrent retry hits the unique constraint', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(undefined);
+      mockFindBySaveAttemptKey
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'file-win',
+          path: 'https://byo.example.com/copies/asset.png',
+        });
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://byo.example.com/copies/asset.png',
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue({ code: 'P2002' });
+
+      const result = await controller.saveMedia(org, user, {
+        name: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        saveAttemptKey: 'attempt-1',
+      } as any);
+
+      expect(result).toEqual({
+        id: 'file-win',
+        path: 'https://byo.example.com/copies/asset.png',
+      });
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(mockDiscardUntrackedStorageObject).not.toHaveBeenCalled();
       expect(mockNotifyMediaSaveFailed).not.toHaveBeenCalled();
     });
 
@@ -686,6 +769,34 @@ describe('FilesController', () => {
         4,
       );
       expect(cleanup).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // GET /save-attempt/:saveAttemptKey
+  // ---------------------------------------------------------------------------
+  describe('GET /save-attempt/:saveAttemptKey', () => {
+    it('returns the exact committed row scoped to the caller organization', async () => {
+      const controller = makeController();
+      const committed = {
+        id: 'file-1',
+        path: 'https://byo.example.com/copies/asset.png',
+      };
+      mockFindBySaveAttemptKey.mockResolvedValue(committed);
+
+      await expect(
+        controller.findSavedByAttemptKey(org, 'attempt-1')
+      ).resolves.toEqual({ file: committed });
+      expect(mockFindBySaveAttemptKey).toHaveBeenCalledWith('org-1', 'attempt-1');
+    });
+
+    it('returns a null file when no row was committed for the attempt', async () => {
+      const controller = makeController();
+      mockFindBySaveAttemptKey.mockResolvedValue(null);
+
+      await expect(
+        controller.findSavedByAttemptKey(org, 'attempt-missing')
+      ).resolves.toEqual({ file: null });
     });
   });
 
