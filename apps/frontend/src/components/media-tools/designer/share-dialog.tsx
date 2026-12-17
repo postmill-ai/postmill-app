@@ -15,29 +15,24 @@ import {
   formatDesignShareDate,
   useDesignShare,
 } from './design-sharing';
-import type { CollaborationUnavailableReason } from './collaboration';
+import type { CollaborationStatusStore } from './collaboration-status';
+import { useCollaborationStatus } from './collaboration-status';
 
 export { designShareUrl } from './design-sharing';
 
 export const ShareDialog: FC<{
   designId: string;
-  initialCollabEnabled: boolean;
-  collaborationUnavailable?: CollaborationUnavailableReason | null;
-  connectedCount: number;
+  collaborationStatus: CollaborationStatusStore;
   onToggleCollaboration: (enabled: boolean) => void;
-}> = ({
-  designId,
-  initialCollabEnabled,
-  collaborationUnavailable = null,
-  connectedCount,
-  onToggleCollaboration,
-}) => {
+}> = ({ designId, collaborationStatus, onToggleCollaboration }) => {
   const t = useT();
   const i18next = useTranslationSettings();
   const fetch = useFetch();
-  const [collabEnabled, setCollabEnabled] = useState(initialCollabEnabled);
-  const [unavailable, setUnavailable] =
-    useState<CollaborationUnavailableReason | null>(collaborationUnavailable);
+  const {
+    collabEnabled,
+    collaborationUnavailable: unavailable,
+    connectedCount,
+  } = useCollaborationStatus(collaborationStatus);
   const [teamAccess, setTeamAccess] = useState<'edit' | 'view'>('edit');
   const [copied, setCopied] = useState<'team' | 'client' | null>(null);
   const [defaultExpiry] = useState(() => dayjs().add(7, 'day').format('YYYY-MM-DD'));
@@ -64,12 +59,7 @@ export const ShareDialog: FC<{
   };
 
   const toggle = () => {
-    const next = !collabEnabled;
-    setCollabEnabled(next);
-    // Re-enabling retries the socket; the hook clears its unavailable flag
-    // when the effect restarts, so drop the dialog's copy immediately.
-    if (next) setUnavailable(null);
-    onToggleCollaboration(next);
+    onToggleCollaboration(!collabEnabled);
   };
 
   const saveClient = async (enabled: boolean) => {
