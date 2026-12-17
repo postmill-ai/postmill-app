@@ -931,6 +931,37 @@ describe('MediaSelectorModal upload destination receipt', () => {
     expect(screen.getByRole('button', { name: 'Open folder' })).toBeTruthy();
   });
 
+  it('records the durable notice and receipt when a late batch settles after the picker closes', async () => {
+    const { rerender } = render(
+      <MediaSelectorModal open={false} onClose={noop} />
+    );
+    act(() => {
+      mockUploaderProps.current.onLateSavedMedia([
+        savedRow('saved-1', 'first.png', 'd1'),
+      ]);
+    });
+
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.some(
+          ([url]) => url === '/notifications/upload-complete'
+        )
+      ).toBe(true)
+    );
+    const call = mockFetch.mock.calls.find(
+      ([url]) => url === '/notifications/upload-complete'
+    );
+    expect(call?.[1]).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(call?.[1].body)).toEqual({
+      destinations: [{ folderId: 'd1', fileCount: 1 }],
+    });
+
+    rerender(<MediaSelectorModal open onClose={noop} />);
+    expect(
+      await screen.findByText('Files uploaded to "Brand assets"')
+    ).toBeTruthy();
+  });
+
   it('opens the destination in the embedded file manager', async () => {
     renderPicker();
     act(() => {

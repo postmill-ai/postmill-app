@@ -312,6 +312,26 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
 
   const notifyUploadComplete = useUploadCompletionNotice();
 
+  const recordUploadDestinations = useCallback(
+    (savedFiles: UploadedFile[]) => {
+      const destinations = savedFiles
+        .map((savedFile) => {
+          if (!savedFile?.id) return undefined;
+          return savedFile.folderId ?? null;
+        })
+        .filter((destination): destination is string | null => destination !== undefined);
+      if (destinations.length === 0) return;
+      setUploadDestinations((previous) => {
+        const next = [...previous];
+        for (const destination of destinations) {
+          if (!next.includes(destination)) next.push(destination);
+        }
+        return next.length === previous.length ? previous : next;
+      });
+    },
+    []
+  );
+
   const uppy = useUppyUploader({
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     folderId: myFilesFolderId,
@@ -326,6 +346,13 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
       // landed in the notification bell as well, so closing the picker (or
       // switching folders) cannot hide the destination.
       notifyUploadComplete(files as unknown as UploadedFile[]);
+    },
+    onLateSavedMedia: (files) => {
+      // The picker is closed or showing another folder/folder tab, so neither
+      // host callback will run. Keep both the durable notification and the
+      // in-picker destination receipt for the rows that landed off-screen.
+      notifyUploadComplete(files as unknown as UploadedFile[]);
+      recordUploadDestinations(files as UploadedFile[]);
     },
     onStart: () => {},
     onEnd: () => {},

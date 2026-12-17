@@ -2,11 +2,11 @@
 
 import React, { FC, useCallback, useRef, useState } from 'react';
 import clsx from 'clsx';
-import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import {
   useUppyUploader,
   type UploadFailure,
 } from '@postmill-ai/frontend/components/files/new.uploader';
+import { useUploadCompletionNotice } from '@postmill-ai/frontend/components/files/use-upload-completion-notice';
 import { Dashboard } from '@uppy/react';
 import { PlusIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
@@ -35,6 +35,7 @@ export const FileUploader: FC<{
   const uploaderRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const t = useT();
+  const notifyUploadComplete = useUploadCompletionNotice();
 
   const uppy = useUppyUploader({
     folderId,
@@ -47,6 +48,12 @@ export const FileUploader: FC<{
     },
     onUploadFinished: async (files, failures) => {
       onUploadComplete((files ?? []) as UploadedFile[], failures);
+    },
+    // The Files host can be unmounted or looking at another folder by the
+    // time a batch settles. Its onUploadComplete callback is no longer a valid
+    // delivery target, so record the durable notification here instead.
+    onLateSavedMedia: (files) => {
+      void notifyUploadComplete(files as UploadedFile[]);
     },
     onStart: () => setLoading(true),
     onEnd: () => setLoading(false),
