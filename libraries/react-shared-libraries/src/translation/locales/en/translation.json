@@ -9089,5 +9089,8 @@
   "designer_blend_subtract": "Subtract",
   "designer_blend_divide": "Divide",
   "designer_blend_darker_color": "Darker Color",
-  "designer_blend_lighter_color": "Lighter Color"
+  "designer_blend_lighter_color": "Lighter Color",
+  "generator_media_load_failed_title": "Couldn't load generated media",
+  "generator_media_load_failed_description": "The images attached to this post couldn't be loaded. Retry, or continue without them.",
+  "continue_without_media": "Continue without media"
 }

@@ -9089,5 +9089,8 @@
   "designer_blend_subtract": "減算",
   "designer_blend_divide": "除算",
   "designer_blend_darker_color": "より暗い色",
-  "designer_blend_lighter_color": "より明るい色"
+  "designer_blend_lighter_color": "より明るい色",
+  "generator_media_load_failed_title": "生成されたメディアを読み込めませんでした",
+  "generator_media_load_failed_description": "この投稿に添付された画像を読み込めませんでした。再試行するか、画像なしで続行してください。",
+  "continue_without_media": "メディアなしで続行"
 }

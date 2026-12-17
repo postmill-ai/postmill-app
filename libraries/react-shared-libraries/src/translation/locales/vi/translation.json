@@ -9089,5 +9089,8 @@
   "designer_blend_subtract": "Trừ",
   "designer_blend_divide": "Chia",
   "designer_blend_darker_color": "Màu tối hơn",
-  "designer_blend_lighter_color": "Màu sáng hơn"
+  "designer_blend_lighter_color": "Màu sáng hơn",
+  "generator_media_load_failed_title": "Không thể tải nội dung đa phương tiện đã tạo",
+  "generator_media_load_failed_description": "Không thể tải ảnh đính kèm trong bài đăng này. Hãy thử lại hoặc tiếp tục mà không có chúng.",
+  "continue_without_media": "Tiếp tục không có phương tiện"
 }
