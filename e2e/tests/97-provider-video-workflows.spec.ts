@@ -64,6 +64,14 @@ const FILES = [
   fileItem('file-reference-4', 'reference-four.png'),
 ];
 
+const UPLOAD_LIMITS = {
+  maxBytes: 1024 * 1024 * 1024,
+  image: { maxBytes: 50 * 1024 * 1024 },
+  video: { maxBytes: 1024 * 1024 * 1024 },
+  audio: { maxBytes: 50 * 1024 * 1024 },
+  document: { maxBytes: 50 * 1024 * 1024 },
+};
+
 class ProviderWorkflowMocks {
   private readonly posts = new Map<string, Record<string, unknown>[]>();
   private readonly generationErrors = new Map<string, Record<string, unknown>>();
@@ -175,7 +183,11 @@ class ProviderWorkflowMocks {
         await json(route, []);
         return;
       }
-      if (method === 'GET' && ['/settings/media/config', '/settings/ai/config', '/media/fonts', '/files/limits'].includes(pathname)) {
+      if (method === 'GET' && pathname === '/files/limits') {
+        await json(route, UPLOAD_LIMITS);
+        return;
+      }
+      if (method === 'GET' && ['/settings/media/config', '/settings/ai/config', '/media/fonts'].includes(pathname)) {
         await json(route, pathname === '/media/fonts' ? [] : {});
         return;
       }
