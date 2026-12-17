@@ -55,7 +55,7 @@ async function installMocks(page: Page, options: {
     const pathname = url.pathname.startsWith('/api/') ? url.pathname.slice(4) : url.pathname;
     if (url.hostname.endsWith('.ingest.us.sentry.io')) return json(route, {});
     if (url.hostname === 'www.gravatar.com') return route.fulfill({ status: 204 });
-    if (method === 'GET' && pathname === '/user/self') return json(route, { id: 'e2e-user', email: 'qa@example.test', orgId: 'e2e-org', role: 'owner', isSuperAdmin: true, activated: true, setupCompleted: true, profile: {} });
+    if (method === 'GET' && pathname === '/user/self') return json(route, { id: 'e2e-user', email: 'qa@example.test', orgId: 'e2e-org', role: 'owner', tier: 'TEAM', isSuperAdmin: true, activated: true, setupCompleted: true, profile: {} });
     if (method === 'GET' && pathname === '/settings/roles/me') return json(route, { role: 'owner', permissions: [], isSuperAdmin: true });
     if (method === 'GET' && pathname === '/user/organizations') return json(route, [{ id: 'e2e-org', name: 'E2E Org', users: [{ disabled: false }] }]);
     if (method === 'GET' && ['/announcements', '/notifications', '/integrations/list', '/brands', '/media/fonts', '/files/folders'].includes(pathname)) return json(route, []);

@@ -269,7 +269,7 @@ paths:
           schema:
             type: string
         - name: state
-          required: true
+          required: false
           in: query
           schema:
             type: string
@@ -919,13 +919,13 @@ paths:
           in: query
           schema:
             type: string
-        - name: state
+        - name: error
           required: true
           in: query
           schema:
             type: string
-        - name: error
-          required: true
+        - name: state
+          required: false
           in: query
           schema:
             type: string
