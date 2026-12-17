@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useEffect, useRef, useState } from 'react';
+import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
 import i18next from 'i18next';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -66,11 +66,13 @@ export const LineChart: FC<LineChartProps> = ({
   const t = useT();
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
-  const [resolvedLanguage, setResolvedLanguage] = useState(
-    i18next.resolvedLanguage
-  );
   useEffect(() => {
-    const handler = (lng: string) => setResolvedLanguage(lng);
+    // Format callback(s) read i18next.resolvedLanguage when invoked, so a
+    // language change only needs to redraw the preserved chart instance —
+    // never destroy/recreate it just to refresh tick/tooltip labels.
+    const handler = () => {
+      chartRef.current?.update();
+    };
     i18next.on('languageChanged', handler);
     return () => i18next.off('languageChanged', handler);
   }, []);
@@ -358,7 +360,7 @@ export const LineChart: FC<LineChartProps> = ({
       chartRef.current?.destroy();
       chartRef.current = null;
     };
-  }, [series, comparisonSeries, seriesLabel, comparisonLabel, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor, resolvedLanguage]);
+  }, [series, comparisonSeries, seriesLabel, comparisonLabel, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
 
   return (
     <ChartDataTable

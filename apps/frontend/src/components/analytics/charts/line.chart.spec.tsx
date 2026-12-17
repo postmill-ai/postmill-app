@@ -239,19 +239,21 @@ describe('LineChart', () => {
     );
   });
 
-  it('refreshes default tick labels when the UI language changes', () => {
+  it('updates the preserved chart and default tick labels when the UI language changes', () => {
     const series = [{ date: '2026-06-01', value: 1 }];
     render(<LineChart series={series} />);
+    const chart = instances[0];
 
-    expect(lastConfig().options.scales.x.ticks.callback(0)).toBe('Jun 1, 2026');
+    expect(chart.config.options.scales.x.ticks.callback(0)).toBe('Jun 1, 2026');
 
     act(() => {
       i18next.resolvedLanguage = 'ru';
       i18next.emit('languageChanged', 'ru');
     });
 
-    expect(instances).toHaveLength(2);
-    expect(lastConfig().options.scales.x.ticks.callback(0)).toBe('1 июн. 2026 г.');
+    expect(instances).toHaveLength(1);
+    expect(chart.update).toHaveBeenCalledTimes(1);
+    expect(chart.config.options.scales.x.ticks.callback(0)).toBe('1 июн. 2026 г.');
   });
 
   it('forces integer ticks for count metrics', () => {
