@@ -114,6 +114,18 @@ describe('readErrorMessage', () => {
     ).resolves.toBe('Image provider is rate limited');
   });
 
+  it('falls back for generic framework reason phrases regardless of case', async () => {
+    await expect(
+      readErrorMessage(
+        res({ statusCode: 500, message: 'Internal server error' }, 500),
+        'fallback'
+      )
+    ).resolves.toBe('fallback');
+    await expect(
+      readErrorMessage(res({ statusCode: 400, error: 'Bad Request' }, 400), 'fallback')
+    ).resolves.toBe('fallback');
+  });
+
   it('falls back when the body has nothing usable', async () => {
     await expect(readErrorMessage(res({}), 'fallback')).resolves.toBe('fallback');
     await expect(readErrorMessage(res('nope'), 'fallback')).resolves.toBe('fallback');
