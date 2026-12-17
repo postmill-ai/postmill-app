@@ -101,7 +101,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   causes no outbound request. Connect-time: `makeS3StorageModule` and the R2 adapter pass the
   injected `ssrfSafeLookup` (the same lookup `ssrfSafeDispatcher` uses) to the SDK's
   `NodeHttpHandler` agents, pinning DNS and rejecting blocked literal IPs before any SDK request.
-  The platform S3 base (`tenantId` extras) is operator-configured and does not use the tenant gate.
+  The platform S3 base (`tenantId` extras) is operator-configured and does not use the tenant gate,
+  but its SDK transport still enforces finite connection (10 s), overall request (30 min) and
+  socket-inactivity (60 s) timeouts so a stalled operator endpoint cannot hang forever.
 
 ## Media paths — owned rows or safeFetch, never raw user paths
 
