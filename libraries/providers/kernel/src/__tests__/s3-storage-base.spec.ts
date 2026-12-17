@@ -378,10 +378,20 @@ describe('S3StorageBase', () => {
       expect(s3ClientConfigs).toHaveLength(0);
     });
 
-    it('leaves the SDK transport untouched without an injected lookup (platform/tests)', () => {
+    it('bounds the SDK transport with finite timeouts without an injected lookup (platform/tests)', async () => {
       s3ClientConfigs.length = 0;
       make('us-east-1', 'bucket', 'https://minio.example.com');
-      expect(s3ClientConfigs[0].requestHandler).toBeUndefined();
+
+      const handler = s3ClientConfigs[0].requestHandler;
+      expect(handler).toBeDefined();
+      const config = await (handler as any).configProvider;
+      expect(config.connectionTimeout).toBe(10_000);
+      expect(config.requestTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.requestTimeout)).toBe(true);
+      expect(config.socketTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.socketTimeout)).toBe(true);
+      expect(config.throwOnRequestTimeout).toBe(true);
+      expect((await config.httpAgentProvider()).options.lookup).toBeUndefined();
     });
   });
 
@@ -782,6 +792,21 @@ describe('S3StorageBase', () => {
         'org-1',
         'https://app.postmill.ai/uploads',
       );
+
+    it('uses a bounded HTTP transport with finite timeouts', async () => {
+      s3ClientConfigs.length = 0;
+      makeTenant();
+
+      const handler = s3ClientConfigs[0].requestHandler;
+      expect(handler).toBeDefined();
+      const config = await (handler as any).configProvider;
+      expect(config.connectionTimeout).toBe(10_000);
+      expect(config.requestTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.requestTimeout)).toBe(true);
+      expect(config.socketTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.socketTimeout)).toBe(true);
+      expect(config.throwOnRequestTimeout).toBe(true);
+    });
 
     it('writes date-partitioned objects beneath the organization prefix', async () => {
       s3ClientMock.send.mockResolvedValue({});
