@@ -536,7 +536,7 @@ describe('AuthController — F1 behavioural tests', () => {
         { hasProvider: vi.fn().mockReturnValue(opts.emailConfigured) } as any,
         { getProviders: vi.fn() } as any
       );
-      return { controller, usersService, organizationService, notificationService };
+      return { controller, service, usersService, organizationService, notificationService };
     }
 
     async function submitRegister(
@@ -753,6 +753,154 @@ describe('AuthController — F1 behavioural tests', () => {
         }
       }
     );
+
+    describe('provider-aware registration validation (KAN-2311)', () => {
+      const registerPipe = () =>
+        new ValidationPipe({
+          whitelist: true,
+          forbidNonWhitelisted: true,
+          transform: true,
+        });
+      const registerMetadata = { type: 'body' as const, metatype: CreateOrgUserDto };
+
+      async function submitValidatedRegister(
+        controller: AuthController,
+        body: Record<string, unknown>,
+        res: ReturnType<typeof mockResponse>
+      ) {
+        const dto = await registerPipe().transform(body, registerMetadata);
+        await controller.register(
+          { cookies: {}, headers: { origin: process.env.FRONTEND_URL } } as any,
+          dto,
+          res,
+          '1.2.3.4',
+          'agent'
+        );
+      }
+
+      it.each([[false], [true]])(
+        'rejects a LOCAL providerToken body before routeAuth or account lookup (existing: %s)',
+        async (existing) => {
+          process.env.FRONTEND_URL = 'https://app.example.com';
+          process.env.JWT_SECRET = 'registration-controller-test-secret';
+          const { controller, service, usersService, organizationService, notificationService } =
+            makeRegisterController({
+              existing,
+              invited: false,
+              emailConfigured: true,
+            });
+          const res = mockResponse();
+          const routeAuth = vi.spyOn(service, 'routeAuth');
+
+          await expect(
+            submitValidatedRegister(
+              controller,
+              {
+                provider: 'LOCAL',
+                providerToken: 'server-issued-ticket',
+                email: 'a@b.com',
+                company: 'Acme',
+              },
+              res
+            )
+          ).rejects.toMatchObject({ status: 400 });
+
+          expect(routeAuth).not.toHaveBeenCalled();
+          expect(usersService.getUserByEmail).not.toHaveBeenCalled();
+          expect(organizationService.createOrgAndUser).not.toHaveBeenCalled();
+          expect(notificationService.sendEmail).not.toHaveBeenCalled();
+          expect(res.status).not.toHaveBeenCalled();
+        }
+      );
+
+      it('produces the same rejection for unknown and existing LOCAL emails with providerToken', async () => {
+        process.env.FRONTEND_URL = 'https://app.example.com';
+        const outcomes: unknown[] = [];
+        for (const existing of [false, true]) {
+          const { controller } = makeRegisterController({
+            existing,
+            invited: false,
+            emailConfigured: true,
+          });
+          const res = mockResponse();
+          try {
+            await submitValidatedRegister(
+              controller,
+              {
+                provider: 'LOCAL',
+                providerToken: 'server-issued-ticket',
+                email: 'a@b.com',
+                company: 'Acme',
+              },
+              res
+            );
+          } catch (error: any) {
+            outcomes.push({
+              status: error.getStatus(),
+              body: error.getResponse(),
+            });
+          }
+        }
+
+        expect(outcomes).toHaveLength(2);
+        expect(outcomes[0]).toEqual(outcomes[1]);
+        expect(outcomes[0]).toMatchObject({ status: 400 });
+      });
+
+      it('still accepts a normal LOCAL registration and a non-LOCAL ticket registration', async () => {
+        process.env.FRONTEND_URL = 'https://app.example.com';
+        const routeAuth = vi.fn().mockResolvedValue({
+          jwt: 'jwt-token',
+          refreshToken: 'refresh-token',
+          addedOrg: false,
+        });
+        const { controller } = makeController({
+          authService: { routeAuth } as any,
+        });
+        const localRes = mockResponse();
+        await submitValidatedRegister(
+          controller,
+          {
+            provider: 'LOCAL',
+            providerToken: '',
+            email: 'a@b.com',
+            password: 'password123',
+            name: 'New User',
+            company: 'Acme',
+          },
+          localRes
+        );
+        expect(routeAuth).toHaveBeenCalledWith(
+          'LOCAL',
+          expect.any(CreateOrgUserDto),
+          '1.2.3.4',
+          'agent',
+          false,
+          undefined
+        );
+
+        const providerRes = mockResponse();
+        await submitValidatedRegister(
+          controller,
+          {
+            provider: 'GITHUB',
+            providerToken: 'server-issued-ticket',
+            company: 'Acme',
+          },
+          providerRes
+        );
+        expect(routeAuth).toHaveBeenCalledWith(
+          'GITHUB',
+          expect.any(CreateOrgUserDto),
+          '1.2.3.4',
+          'agent',
+          false,
+          undefined
+        );
+        expect(providerRes.status).toHaveBeenCalledWith(200);
+        expect(providerRes.json).toHaveBeenCalledWith({ register: true });
+      });
+    });
   });
 
   describe('activate', () => {
