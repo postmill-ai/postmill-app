@@ -7,7 +7,7 @@ import * as path from 'path';
 // v1.7.0 renamed and reorganised the rail: Replies became Inbox (KAN-119), Plugs
 // was removed, and Agent/Analytics/Brand Studio/Campaigns/Files/Inbox/Posts/Media/
 // Settings are the current top-level entries. The standard self-host setup sets
-// IS_GENERAL=true, where the 5th entry is labelled Posts (Launches in non-general mode).
+// IS_GENERAL=true, where the rail entry is labelled Posts (Launches in non-general mode).
 const NAV = ['Home', 'Agent', 'Analytics', 'Brand Studio', 'Campaigns', 'Files', 'Inbox', 'Posts', 'Media', 'Settings'];
 
 test('navigate the app via sidebar clicks', async ({ page }) => {
