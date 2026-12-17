@@ -825,7 +825,9 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       expect(err).toBeInstanceOf(HttpException);
       expect(err.getStatus()).toBe(402);
       expect(fileRepository.lockOrgQuota).toHaveBeenCalledWith(tx, 'org-1');
-      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', tx);
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', tx, {
+        byoEntitled: false,
+      });
     });
 
     it('passes when usage plus incoming bytes fits under the cap', async () => {
@@ -838,7 +840,9 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         service.assertHostedStorageQuotaInTransaction(tx, 'org-1', 10)
       ).resolves.toBeUndefined();
       expect(fileRepository.lockOrgQuota).toHaveBeenCalledWith(tx, 'org-1');
-      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', tx);
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', tx, {
+        byoEntitled: false,
+      });
     });
 
     it('skips the lock and usage read when billing is disabled', async () => {
