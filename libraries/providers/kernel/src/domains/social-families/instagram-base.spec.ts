@@ -1,11 +1,13 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import dayjs from 'dayjs';
 
 vi.mock('@postmill-ai/helpers/utils/timer', () => ({
   timer: vi.fn(async () => {}),
 }));
 import {
   InstagramProvider,
+  INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS,
   INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS,
   INSTAGRAM_MAX_CAROUSEL_CONTAINER_POLL_ATTEMPTS,
   INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH,
@@ -377,6 +379,91 @@ describe('InstagramProvider', () => {
       // per day in the 30-day window (today inclusive).
       expect(insightCalls.length).toBe(32);
       expect(insightCalls.every(([url]) => (url as string).startsWith('https://'))).toBe(true);
+    });
+
+    it('bounds large analytics windows and shifts offset windows backward', async () => {
+      const urls: string[] = [];
+      const undiciFetch = vi.fn(async (url: string) => {
+        urls.push(url);
+        return jsonResponse({ data: [] });
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.analytics('igId', 'access___user', 400);
+      // Series + one request per day in the bounded max window, not 400 days.
+      expect(urls).toHaveLength(INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS + 2);
+      const series = urls.find((url) =>
+        url.includes('metric=follower_count,reach')
+      )!;
+      const since = Number(new URL(series).searchParams.get('since'));
+      const until = Number(new URL(series).searchParams.get('until'));
+      expect(dayjs.unix(until).diff(dayjs.unix(since), 'day')).toBe(
+        INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS
+      );
+
+      urls.length = 0;
+      await provider.analytics('igId', 'access___user', 30, undefined, {
+        offsetDays: 30,
+      });
+      const offsetSeries = urls.find((url) =>
+        url.includes('metric=follower_count,reach')
+      )!;
+      const offsetSince = Number(new URL(offsetSeries).searchParams.get('since'));
+      const offsetUntil = Number(new URL(offsetSeries).searchParams.get('until'));
+      expect(dayjs.unix(until).diff(dayjs.unix(offsetUntil), 'day')).toBe(30);
+      expect(dayjs.unix(offsetUntil).diff(dayjs.unix(offsetSince), 'day')).toBe(
+        INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS
+      );
+    });
+
+    it('returns partial analytics results when a day request fails non-auth', async () => {
+      const firstDay = dayjs().subtract(3, 'day').startOf('day');
+      let dayRequests = 0;
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('metric=follower_count,reach')) {
+          return jsonResponse({
+            data: [
+              {
+                name: 'follower_count',
+                values: [{ value: 10, end_time: '2026-01-02T00:00:00+0000' }],
+              },
+            ],
+          });
+        }
+        dayRequests += 1;
+        if (dayRequests === 1) {
+          return jsonResponse({
+            data: [{ name: 'likes', total_value: { value: 5 } }],
+          });
+        }
+        throw new Error('temporary upstream failure');
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const result = await provider.analytics('igId', 'access___user', 3);
+
+      expect(result.find((entry) => entry.label === 'Follower Count')).toBeDefined();
+      expect(result.find((entry) => entry.label === 'Likes')?.data).toEqual([
+        { total: '5', date: firstDay.format('YYYY-MM-DD') },
+      ]);
+      // Stopped after the failed day instead of hammering the rest of the window.
+      expect(dayRequests).toBe(2);
+    });
+
+    it('propagates refresh-token errors instead of returning partial results', async () => {
+      const ports = setupPorts(
+        vi.fn(async (url: string) => {
+          if (url.includes('metric=follower_count,reach')) {
+            return jsonResponse({ data: [] });
+          }
+          throw new (ports.RefreshTokenError as any)();
+        })
+      );
+      setSocialFetchPorts(ports);
+
+      await expect(
+        provider.analytics('igId', 'access___user', 1)
+      ).rejects.toBeInstanceOf(ports.RefreshTokenError);
     });
 
     it('routes pages() calls through this.fetch()', async () => {

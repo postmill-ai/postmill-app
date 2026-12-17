@@ -52,4 +52,31 @@ describe('createAnalyticsBackfill', () => {
       organizationId: 'org-1',
     });
   });
+
+  it('runs each bounded window as its own durable step', async () => {
+    analyticsActivity.backfillIntegration
+      .mockResolvedValueOnce({ nextOffsetDays: 30 })
+      .mockResolvedValueOnce({ nextOffsetDays: 60 })
+      .mockResolvedValueOnce(undefined);
+    const step = createMockStep();
+    const event = { data: { integrationId: 'int-1', organizationId: 'org-1' } };
+
+    await getHandler()({ step, event });
+
+    expect(step.run.mock.calls.map(([name]) => name)).toEqual([
+      'backfill',
+      'backfill-30',
+      'backfill-60',
+    ]);
+    expect(analyticsActivity.backfillIntegration).toHaveBeenNthCalledWith(2, {
+      integrationId: 'int-1',
+      organizationId: 'org-1',
+      offsetDays: 30,
+    });
+    expect(analyticsActivity.backfillIntegration).toHaveBeenNthCalledWith(3, {
+      integrationId: 'int-1',
+      organizationId: 'org-1',
+      offsetDays: 60,
+    });
+  });
 });
