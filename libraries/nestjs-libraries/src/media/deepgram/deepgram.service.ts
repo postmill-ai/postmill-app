@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
@@ -145,9 +146,16 @@ export class DeepgramService {
     costUsd: number,
     reservationId?: string,
   ): Promise<boolean> {
+    // Every retry of one transcription's spend write must reuse the same charge
+    // id: a post-commit failure retries the write, and the duplicate-key path
+    // reconciles it as the same charge instead of inserting a second row. A
+    // transcription has no job row yet, so derive one stable per-run id
+    // (KAN-2396).
+    const stableChargeId = `media-charge-${randomUUID()}`;
     for (let attempt = 1; attempt <= SPEND_RECORD_ATTEMPTS; attempt++) {
       try {
         await this._budget.recordSpend({
+          id: stableChargeId,
           scope: 'media',
           organizationId: orgId,
           provider: 'deepgram',
@@ -159,9 +167,9 @@ export class DeepgramService {
         });
         return true;
       } catch (err) {
-        // A duplicate deterministic charge row means an earlier attempt already
-        // committed the spend.
-        if ((err as { code?: string })?.code === 'P2002') return true;
+        // The explicit charge id already exists (e.g. an earlier attempt
+        // committed before returning an error): the spend is recorded.
+        if (stableChargeId && (err as { code?: string })?.code === 'P2002') return true;
         this._logger.warn(
           `Deepgram spend recording failed for org ${orgId} (attempt ${attempt}/${SPEND_RECORD_ATTEMPTS}): ${(err as Error)?.message}`,
         );

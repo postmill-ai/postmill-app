@@ -7,7 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import sharp from 'sharp';
 import type { AIMediaJob } from '@prisma/client';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
@@ -1269,12 +1269,18 @@ export class AiMediaService {
     let spendRecorded = true;
     if (this._budget) {
       spendRecorded = false;
+      // Every retry of one spend write must reuse the same charge id: a
+      // post-commit failure (e.g. accumulator/alert update) retries the write,
+      // and the duplicate-key path reconciles it as the same charge instead of
+      // inserting a second row. A tracked async job gets its deterministic
+      // `media-charge-<jobId>` (so the lifecycle can reverse exactly this
+      // charge), while classic synchronous runs have no job row yet and get a
+      // stable per-run id (KAN-2396).
+      const stableChargeId = chargeId ?? `media-charge-${randomUUID()}`;
       for (let attempt = 1; attempt <= SPEND_RECORD_ATTEMPTS; attempt++) {
         try {
           await this._budget.recordSpend({
-            // A tracked async job gets a deterministic charge id so the lifecycle
-            // can reverse exactly this charge (and only if the row exists).
-            ...(chargeId ? { id: chargeId } : {}),
+            id: stableChargeId,
             scope: 'media',
             organizationId: orgId,
             provider,
@@ -1287,9 +1293,10 @@ export class AiMediaService {
           spendRecorded = true;
           break;
         } catch (err) {
-          // The deterministic charge row already exists (e.g. an earlier
-          // attempt committed before returning an error): the spend is recorded.
-          if ((err as { code?: string })?.code === 'P2002') {
+          // The explicit charge id already exists (e.g. an earlier attempt
+          // committed before returning an error): the spend is recorded. A
+          // missing id could never produce a duplicate-key reconciliation.
+          if (stableChargeId && (err as { code?: string })?.code === 'P2002') {
             spendRecorded = true;
             break;
           }

@@ -133,6 +133,7 @@ describe('DeepgramService budget admission and spend (KAN-1634)', () => {
       reservationUsd: 0.01,
     });
     expect(budget.recordSpend).toHaveBeenCalledWith({
+      id: expect.stringMatching(/^media-charge-/),
       scope: 'media',
       organizationId: 'org-1',
       provider: 'deepgram',
@@ -186,7 +187,35 @@ describe('DeepgramService budget admission and spend (KAN-1634)', () => {
 
     expect(result.text).toBe('hello world');
     expect(budget.recordSpend).toHaveBeenCalledTimes(2);
+    const ids = budget.recordSpend.mock.calls.map(([arg]) => arg.id);
+    expect(ids[0]).toEqual(expect.stringMatching(/^media-charge-/));
+    expect(new Set(ids).size).toBe(1);
     expect(budget.releaseReservation).toHaveBeenCalledWith('res-dg-4');
+  });
+
+  it('reuses one charge id across retries after a post-commit spend failure', async () => {
+    const { service, fileService, budget } = makeService();
+    readyFile(fileService);
+    budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-dg-post-commit' });
+    const committedIds = new Set<string>();
+    budget.recordSpend.mockImplementation(async (data: { id?: string }) => {
+      const key = data.id ?? `auto-${committedIds.size}`;
+      if (!committedIds.has(key)) {
+        committedIds.add(key);
+        throw new Error('ledger post-commit failure');
+      }
+      throw Object.assign(new Error('duplicate charge id'), { code: 'P2002' });
+    });
+
+    const result = await service.transcribe('org-1', { fileId: 'f1' });
+
+    expect(result.text).toBe('hello world');
+    expect(committedIds.size).toBe(1);
+    expect(budget.recordSpend).toHaveBeenCalledTimes(2);
+    const ids = budget.recordSpend.mock.calls.map(([arg]) => arg.id);
+    expect(ids[0]).toEqual(expect.stringMatching(/^media-charge-/));
+    expect(ids[1]).toBe(ids[0]);
+    expect(budget.releaseReservation).toHaveBeenCalledWith('res-dg-post-commit');
   });
 
   it('keeps the admission lease as a backstop when spend recording keeps failing', async () => {
@@ -199,6 +228,9 @@ describe('DeepgramService budget admission and spend (KAN-1634)', () => {
 
     expect(result.text).toBe('hello world');
     expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+    const ids = budget.recordSpend.mock.calls.map(([arg]) => arg.id);
+    expect(ids[0]).toEqual(expect.stringMatching(/^media-charge-/));
+    expect(new Set(ids).size).toBe(1);
     expect(budget.releaseReservation).not.toHaveBeenCalled();
   });
 });

@@ -3761,7 +3761,37 @@ describe('AiMediaService', () => {
 
       expect(result).toBe('https://provider.example.com/openai.png');
       expect(mockRecordSpend).toHaveBeenCalledTimes(2);
+      const ids = mockRecordSpend.mock.calls.map(([arg]) => arg.id);
+      expect(ids[0]).toEqual(expect.stringMatching(/^media-charge-/));
+      expect(new Set(ids).size).toBe(1);
       expect(mockReleaseReservation).toHaveBeenCalledWith('lease-img');
+    });
+
+    it('reuses one charge id across retries after a post-commit spend failure', async () => {
+      const adapter = makeAdapter('openai', { image: true });
+      const { service } = setup([adapter]);
+      mockCheckBudget.mockResolvedValue({ allowed: true, reservationId: 'lease-post-commit' });
+      const committedIds = new Set<string>();
+      mockRecordSpend.mockImplementation(async (data: { id?: string }) => {
+        // Model AISpendLog: a missing id would get a fresh cuid per insert,
+        // while a repeated explicit id hits the primary key (P2002).
+        const key = data.id ?? `auto-${committedIds.size}`;
+        if (!committedIds.has(key)) {
+          committedIds.add(key);
+          throw new Error('ledger post-commit failure');
+        }
+        throw Object.assign(new Error('duplicate charge id'), { code: 'P2002' });
+      });
+
+      const result = await service.generateImage('a cat', { orgId: 'org-1' });
+
+      expect(result).toBe('https://provider.example.com/openai.png');
+      expect(committedIds.size).toBe(1);
+      expect(mockRecordSpend).toHaveBeenCalledTimes(2);
+      const ids = mockRecordSpend.mock.calls.map(([arg]) => arg.id);
+      expect(ids[0]).toEqual(expect.stringMatching(/^media-charge-/));
+      expect(ids[1]).toBe(ids[0]);
+      expect(mockReleaseReservation).toHaveBeenCalledWith('lease-post-commit');
     });
 
     it('keeps the reservation lease when an accepted image run cannot record spend', async () => {
@@ -3777,6 +3807,9 @@ describe('AiMediaService', () => {
 
       expect(result).toBe('https://provider.example.com/openai.png');
       expect(mockRecordSpend).toHaveBeenCalledTimes(3);
+      const ids = mockRecordSpend.mock.calls.map(([arg]) => arg.id);
+      expect(ids[0]).toEqual(expect.stringMatching(/^media-charge-/));
+      expect(new Set(ids).size).toBe(1);
       expect(mockReleaseReservation).not.toHaveBeenCalled();
       expect(mockCreateMediaJob.mock.calls[0][0].costUsd).toBeUndefined();
     });
