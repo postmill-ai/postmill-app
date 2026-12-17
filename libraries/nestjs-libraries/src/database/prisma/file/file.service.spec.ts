@@ -492,7 +492,10 @@ describe('FileService — trashed file lifecycle', () => {
     });
     model.file.findMany.mockResolvedValue([]);
     model.file.updateMany.mockResolvedValue({ count: 0 });
-    model.file.findFirst.mockResolvedValue({ id: 'file-video-1' });
+    mockStorageReferenceRows(model, [], async (args: any) => {
+      if (args?.where?.purgeClaimedAt) return { id: 'file-video-1' };
+      return null;
+    });
     model.file.delete.mockResolvedValue({ id: 'file-video-1' });
     const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
     const service = new FileService(fileRepo, {
@@ -1299,9 +1302,11 @@ describe('FileService — retention hard-purge', () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
     const { service, model } = makePurgeService(removeFile);
     model.file.updateMany.mockResolvedValue({ count: 0 });
-    model.file.findFirst
-      .mockResolvedValueOnce({ id: 'still-trashed' })
-      .mockResolvedValueOnce({ id: 'f1' });
+    mockStorageReferenceRows(model, [], async (args: any) => {
+      if (args?.where?.purgeClaimedAt) return { id: 'f1' };
+      if (args?.where?.deletedAt) return { id: 'still-trashed' };
+      return null;
+    });
     model.file.findMany
       .mockResolvedValueOnce([
         { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
@@ -1318,9 +1323,11 @@ describe('FileService — retention hard-purge', () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
     const { service, model } = makePurgeService(removeFile);
     model.file.updateMany.mockResolvedValue({ count: 0 });
-    model.file.findFirst
-      .mockResolvedValueOnce({ id: 'still-trashed' })
-      .mockResolvedValueOnce(null);
+    mockStorageReferenceRows(model, [], async (args: any) => {
+      if (args?.where?.purgeClaimedAt) return null;
+      if (args?.where?.deletedAt) return { id: 'still-trashed' };
+      return null;
+    });
     model.file.findMany
       .mockResolvedValueOnce([
         { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },

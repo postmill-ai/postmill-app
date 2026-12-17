@@ -253,6 +253,19 @@ export function canonicalStoragePath(filePath: string): string {
 }
 
 /**
+ * Safe storage path for server logs: the canonical query/fragment-stripped
+ * spelling, or a placeholder when the input cannot be canonicalized. Never
+ * echoes the original signed URL, its query credentials, or fragment.
+ */
+export function storagePathForLog(filePath: string): string {
+  try {
+    return canonicalStoragePath(filePath) || '[REDACTED_PATH]';
+  } catch {
+    return '[REDACTED_PATH]';
+  }
+}
+
+/**
  * The candidate spellings a storage path may resolve to the same object key.
  * Local and platform-S3 adapters ignore query/fragment, trim surrounding
  * whitespace (platform S3), decode percent escapes, and collapse dot/repeated

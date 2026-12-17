@@ -1696,6 +1696,7 @@ describe('FileRepository — referenced storage paths', () => {
     const poster = 'https://cdn.example.com/shared/poster.jpg';
     model.file.findFirst
       .mockResolvedValueOnce({ id: 'file-other-org' })
+      .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(null);
 
     const referenced = await repo.findReferencedStoragePaths(
@@ -1706,7 +1707,7 @@ describe('FileRepository — referenced storage paths', () => {
 
     expect(referenced).toEqual(new Set([aliased]));
     expect(model.file.findMany).not.toHaveBeenCalled();
-    expect(model.file.findFirst).toHaveBeenCalledTimes(2);
+    expect(model.file.findFirst).toHaveBeenCalledTimes(3);
     const firstWhere = model.file.findFirst.mock.calls[0][0].where;
     expect(firstWhere).not.toHaveProperty('organizationId');
     expect(firstWhere).not.toHaveProperty('deletedAt');
@@ -1719,7 +1720,6 @@ describe('FileRepository — referenced storage paths', () => {
               `path:${canonical}`,
               'flat:image.png',
               'key:2026/01/15/image.png',
-              'unresolved',
             ]),
           },
         },
@@ -1750,6 +1750,7 @@ describe('FileRepository — referenced storage paths', () => {
 
   it('fails closed and protects every candidate while legacy identity rows remain unbackfilled', async () => {
     const { model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
     const queryRaw = vi.fn().mockResolvedValue([{ id: 'legacy-row' }]);
     const repo = new FileRepository(
       { model, $queryRaw: queryRaw } as any,
@@ -1766,7 +1767,7 @@ describe('FileRepository — referenced storage paths', () => {
       new Set(['/uploads/org/a.png', '/uploads/org/b.png'])
     );
     expect(queryRaw).toHaveBeenCalledTimes(2);
-    expect(model.file.findFirst).not.toHaveBeenCalled();
+    expect(model.file.findFirst).toHaveBeenCalledTimes(2);
   });
 
   it('excludes the row being deleted from both the legacy check and reference lookup', async () => {
@@ -1784,6 +1785,13 @@ describe('FileRepository — referenced storage paths', () => {
     expect(referenced).toEqual(new Set());
     expect(model.file.findFirst).toHaveBeenNthCalledWith(1, {
       where: {
+        id: { not: 'file-1' },
+        OR: expect.any(Array),
+      },
+      select: { id: true },
+    });
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(2, {
+      where: {
         NOT: {
           storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
         },
@@ -1791,12 +1799,13 @@ describe('FileRepository — referenced storage paths', () => {
       },
       select: { id: true },
     });
-    expect(model.file.findFirst.mock.calls[1][0].where).toEqual(
-      expect.objectContaining({
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(3, {
+      where: {
         id: { not: 'file-1' },
-        OR: expect.any(Array),
-      })
-    );
+        storageIdentityKeys: { has: 'unresolved' },
+      },
+      select: { id: true },
+    });
   });
 
   it('returns an empty set without querying when there are no candidate paths', async () => {
