@@ -1273,19 +1273,20 @@ export class PaymentsService {
         if (state.status === 'incomplete') {
           return { ok: false };
         }
-        const dbSub =
-          event.type === 'subscription.updated' || state.cancelAt
-            ? await this._subscriptionService.getSubscription(org.id)
-            : null;
-        // Vendor events are unordered snapshots. An update for an old
-        // subscription that lands after the org resubscribed must not overwrite
-        // the live row (that would also resurrect its stale pending downgrade).
-        // Only a row this provider bills can be replaced: an update over a
-        // manual (admin-granted) or lifetime row is the checkout that supersedes
-        // it, and may arrive before its `created` event.
+        const dbSub = await this._subscriptionService.getSubscription(org.id);
+        // Vendor events are unordered snapshots. An activation or update for
+        // an old subscription that lands after the org resubscribed must not
+        // overwrite the live row (that would also resurrect its stale pending
+        // downgrade). Only a live row this provider bills blocks replacement:
+        // a lapsed row re-binds freely (the reconciliation live-vendor check
+        // still protects it), an event over a manual (admin-granted) or
+        // lifetime row is the checkout that supersedes it and may arrive before
+        // its `created` event, and a vendor-asserted rotation explicitly names
+        // the ref it supersedes.
         if (
-          event.type === 'subscription.updated' &&
           dbSub?.provider === providerId &&
+          isSubscriptionLive(dbSub) &&
+          !this._eventSupersedesSubscription(dbSub, event.previousCustomerRef) &&
           this._isStaleSubscriptionEvent(dbSub, state.providerSubscriptionRef, state.identifier)
         ) {
           this._warnStaleSubscriptionEvent(
@@ -1342,7 +1343,7 @@ export class PaymentsService {
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
         }
-        const previous = dbSub ?? (await this._subscriptionService.getSubscription(org.id));
+        const previous = dbSub;
         const previousCancelAt = state.cancelAt ? previous?.cancelAt ?? null : null;
         // A snapshot that raises the tier means the customer upgraded. That
         // abandons a scheduled downgrade — even when a stale provider snapshot
@@ -1768,6 +1769,23 @@ export class PaymentsService {
       return identifier !== subscription.identifier;
     }
     return false;
+  }
+
+  /**
+   * True when the vendor explicitly links an activation to the stored row it
+   * replaces (e.g. Google's `linkedPurchaseToken` on a plan-change token
+   * rotation), so the differing ref is a legitimate rotation rather than a
+   * delayed snapshot for a replaced subscription.
+   */
+  private _eventSupersedesSubscription(
+    subscription: { providerSubscriptionRef?: string | null; identifier?: string | null } | null,
+    previousCustomerRef?: string
+  ): boolean {
+    if (!subscription || !previousCustomerRef) {
+      return false;
+    }
+    const storedRef = subscription.providerSubscriptionRef ?? subscription.identifier;
+    return !!storedRef && previousCustomerRef === storedRef;
   }
 
   private _warnStaleSubscriptionEvent(

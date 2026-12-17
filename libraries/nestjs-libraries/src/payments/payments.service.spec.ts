@@ -747,6 +747,204 @@ describe('applyEvent — stale subscription refs (KAN-1376)', () => {
     warn.mockRestore();
   });
 
+  it('keeps the live subscription when a delayed activation for the old one arrives (KAN-2327)', async () => {
+    const { service, subscriptionService, paymentEventRepository, audit, notificationService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+      subscriptionTier: 'TEAM',
+      cancelAt: null,
+      pendingTier: 'PRO',
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const stale = activated(
+      {},
+      { providerSubscriptionRef: 'sub_A', identifier: 'A', tier: 'PRO', pendingTier: 'AGENCY' }
+    );
+    expect(await service.applyEvent('stripe', stale)).toEqual({ ok: false });
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(notificationService.notifySubscriptionCancellation).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
+  });
+
+  it('applies a fresh activation over a lapsed row that still stores its old ref', async () => {
+    const DAY = 24 * 3600 * 1000;
+    const g = build(fakeCapability({ name: 'google' }), { paymentId: 'tok_old', paymentProvider: 'google' });
+    g.subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'google',
+      providerSubscriptionRef: 'tok_old',
+      identifier: 'order_old',
+      gracePeriodEnd: new Date(Date.now() - DAY),
+      pendingTier: 'TEAM',
+    });
+    g.paymentEventRepository.getGracePeriod.mockResolvedValue(new Date(Date.now() - DAY));
+    g.capability.fetchSubscriptionState.mockResolvedValue(null);
+
+    await expect(
+      g.service.applyEvent(
+        'google',
+        activated(
+          { customerRef: 'tok_new', orgIdHint: 'org-1' },
+          { providerSubscriptionRef: 'tok_new', identifier: 'order_new' }
+        )
+      )
+    ).resolves.toEqual({ ok: true });
+    expect(g.subscriptionService.updateCustomerId).toHaveBeenCalledWith('org-1', 'tok_new', 'google');
+    expect(g.paymentEventRepository.setGracePeriod).toHaveBeenCalledWith('tok_new', 'google', null);
+    expect(g.subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+    expect(g.subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+      false,
+      'order_new',
+      'tok_new',
+      pricing.TEAM.channel,
+      'TEAM',
+      'MONTHLY',
+      null,
+      undefined,
+      'org-1',
+      'google',
+      expect.objectContaining({ providerSubscriptionRef: 'tok_new' })
+    );
+  });
+
+  it('applies a fresh activation for a new ref over a lapsed row on the same customer', async () => {
+    const DAY = 24 * 3600 * 1000;
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_old',
+      identifier: 'old',
+      gracePeriodEnd: new Date(Date.now() - DAY),
+      cancelAt: null,
+    });
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ providerSubscriptionRef: 'sub_new', identifier: 'new', tier: 'PRO' })
+    );
+
+    await expect(
+      service.applyEvent(
+        'stripe',
+        activated({}, { providerSubscriptionRef: 'sub_new', identifier: 'new', tier: 'PRO' })
+      )
+    ).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+      false,
+      'new',
+      'cus_1',
+      pricing.PRO.channel,
+      'PRO',
+      'MONTHLY',
+      null,
+      undefined,
+      'org-1',
+      'stripe',
+      expect.objectContaining({ providerSubscriptionRef: 'sub_new' })
+    );
+  });
+
+  it('applies a vendor-asserted Google token rotation over the live row it supersedes', async () => {
+    const { service, subscriptionService } = build(fakeCapability({ name: 'google' }), {
+      paymentId: 'token_old',
+      paymentProvider: 'google',
+    });
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'google',
+      providerSubscriptionRef: 'token_old',
+      identifier: 'order_old',
+      cancelAt: null,
+    });
+
+    await expect(
+      service.applyEvent(
+        'google',
+        activated(
+          {
+            customerRef: 'token_new',
+            orgIdHint: 'org-1',
+            previousCustomerRef: 'token_old',
+          },
+          { providerSubscriptionRef: 'token_new', identifier: 'order_new', tier: 'PRO' }
+        )
+      )
+    ).resolves.toEqual({ ok: true });
+    expect(subscriptionService.updateCustomerId).toHaveBeenCalledWith('org-1', 'token_new', 'google');
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+      false,
+      'order_new',
+      'token_new',
+      pricing.PRO.channel,
+      'PRO',
+      'MONTHLY',
+      null,
+      undefined,
+      'org-1',
+      'google',
+      expect.objectContaining({ providerSubscriptionRef: 'token_new' })
+    );
+  });
+
+  it('treats a legacy row identifier as the stored ref for a vendor-asserted rotation', async () => {
+    const { service, subscriptionService } = build(fakeCapability({ name: 'google' }), {
+      paymentId: 'token_old',
+      paymentProvider: 'google',
+    });
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'google',
+      providerSubscriptionRef: null,
+      identifier: 'token_old',
+      cancelAt: null,
+    });
+
+    await expect(
+      service.applyEvent(
+        'google',
+        activated(
+          {
+            customerRef: 'token_new',
+            orgIdHint: 'org-1',
+            previousCustomerRef: 'token_old',
+          },
+          { providerSubscriptionRef: 'token_new', identifier: 'token_new' }
+        )
+      )
+    ).resolves.toEqual({ ok: true });
+    expect(subscriptionService.updateCustomerId).toHaveBeenCalledWith('org-1', 'token_new', 'google');
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+      expect.anything(),
+      'token_new',
+      'token_new',
+      expect.anything(),
+      'TEAM',
+      'MONTHLY',
+      null,
+      undefined,
+      'org-1',
+      'google',
+      expect.objectContaining({ providerSubscriptionRef: 'token_new' })
+    );
+  });
+
+  it('still applies an activation that matches the live subscription ref', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_1',
+      identifier: 'u1',
+      cancelAt: null,
+    });
+
+    await service.applyEvent('stripe', activated());
+
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
+  });
+
   it('still applies an update that matches the live subscription ref', async () => {
     const { service, subscriptionService } = build();
     subscriptionService.getSubscription.mockResolvedValue({
