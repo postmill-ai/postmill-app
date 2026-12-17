@@ -333,14 +333,33 @@ async function checkRenderImage(options, deps) {
     '{{.Id}}|{{.Created}}|{{.Size}}',
     image,
   ]);
+  if (inspect.error) {
+    return {
+      status: 'fail',
+      detail: `podman image inspect ${image} failed: ${inspect.error.message}`,
+    };
+  }
+  if (inspect.status !== 0) {
+    return {
+      status: 'fail',
+      detail:
+        `podman image inspect ${image} failed (exit ${inspect.status}): ` +
+        `${(inspect.stderr || inspect.stdout).trim().slice(-1200)}`,
+    };
+  }
+
   const [id, created, size] = (inspect.stdout || '').trim().split('|');
+  if (!id) {
+    return { status: 'fail', detail: `podman image inspect ${image} returned no image ID.` };
+  }
+
   return {
     status: 'pass',
     image,
     imageId: id,
     created,
     size,
-    detail: `${image}${id ? ` (${id.slice(0, 12)}, created ${created})` : ''}`,
+    detail: `${image} (${id.slice(0, 12)}, created ${created})`,
   };
 }
 
