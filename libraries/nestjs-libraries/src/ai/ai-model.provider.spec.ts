@@ -2589,6 +2589,210 @@ describe('AIModelProvider', () => {
       expect(health.recordSuccess).toHaveBeenCalledWith('cohere');
     });
 
+    it('resolves a fallback embedding model from its catalog when defaultModel is unset', async () => {
+      const primaryDoEmbed = vi.fn().mockRejectedValue(embeddingCallError(503, 'upstream overloaded'));
+      const fallbackDoEmbed = vi.fn().mockResolvedValue({ embeddings: [[0.3, 0.4]] });
+      const createFallbackEmbeddingModel = vi.fn().mockReturnValue({ doEmbed: fallbackDoEmbed });
+      const embeddingModelInfo = (id: string, dimension: number) => ({
+        id,
+        label: id,
+        kind: 'embedding',
+        dimension,
+        capabilities: {
+          text: false,
+          image: false,
+          vision: false,
+          embeddings: true,
+          speech: false,
+          tools: false,
+        },
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            listModels: vi
+              .fn()
+              .mockResolvedValue([embeddingModelInfo('text-embedding-3-small', 1024)]),
+            createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed: primaryDoEmbed }),
+          };
+        }
+        if (id === 'cohere') {
+          return {
+            identifier: 'cohere',
+            name: 'Cohere',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            listModels: vi.fn().mockResolvedValue([
+              {
+                id: 'command-r',
+                label: 'Command R',
+                kind: 'text',
+                capabilities: {
+                  text: true,
+                  image: false,
+                  vision: false,
+                  embeddings: false,
+                  speech: false,
+                  tools: true,
+                },
+              },
+              embeddingModelInfo('embed-english-v3.0', 1024),
+            ]),
+            createEmbeddingModel: createFallbackEmbeddingModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'cohere',
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'cohere' ? { credentials: { apiKey: 'cohere-own' } } : null,
+      );
+
+      const model = await provider.embeddingModel('utility', 'org-123', { dimension: 1024 });
+      const result = await model.doEmbed({ values: ['hello'] });
+
+      expect(result.embeddings).toEqual([[0.3, 0.4]]);
+      expect(createFallbackEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'cohere-own' },
+        'embed-english-v3.0',
+      );
+      expect(createFallbackEmbeddingModel).not.toHaveBeenCalledWith(expect.anything(), 'gpt-4.1');
+    });
+
+    it('forwards an explicit embedding model override to the fallback provider', async () => {
+      const primaryDoEmbed = vi.fn().mockRejectedValue(embeddingCallError(503, 'upstream overloaded'));
+      const fallbackDoEmbed = vi.fn().mockResolvedValue({ embeddings: [[0.3, 0.4]] });
+      const createFallbackEmbeddingModel = vi.fn().mockReturnValue({ doEmbed: fallbackDoEmbed });
+      const embeddingModelInfo = (id: string, dimension: number) => ({
+        id,
+        label: id,
+        kind: 'embedding',
+        dimension,
+        capabilities: {
+          text: false,
+          image: false,
+          vision: false,
+          embeddings: true,
+          speech: false,
+          tools: false,
+        },
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            listModels: vi.fn().mockResolvedValue([
+              embeddingModelInfo('text-embedding-3-small', 1024),
+              embeddingModelInfo('embed-english-v3.0', 1024),
+            ]),
+            createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed: primaryDoEmbed }),
+          };
+        }
+        if (id === 'cohere') {
+          return {
+            identifier: 'cohere',
+            name: 'Cohere',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            listModels: vi.fn().mockResolvedValue([
+              embeddingModelInfo('embed-multilingual-v3.0', 1024),
+              embeddingModelInfo('embed-english-v3.0', 1024),
+            ]),
+            createEmbeddingModel: createFallbackEmbeddingModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'cohere',
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'cohere' ? { credentials: { apiKey: 'cohere-own' } } : null,
+      );
+
+      const model = await provider.embeddingModel('utility', 'org-123', {
+        modelId: 'embed-english-v3.0',
+        dimension: 1024,
+      });
+      const result = await model.doEmbed({ values: ['hello'] });
+
+      expect(result.embeddings).toEqual([[0.3, 0.4]]);
+      expect(createFallbackEmbeddingModel).toHaveBeenCalledWith(
+        { apiKey: 'cohere-own' },
+        'embed-english-v3.0',
+      );
+      expect(createFallbackEmbeddingModel).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'embed-multilingual-v3.0',
+      );
+    });
+
+    it('skips a fallback embedding model whose dimension does not fit the vector store', async () => {
+      const primaryDoEmbed = vi.fn().mockRejectedValue(embeddingCallError(503, 'upstream overloaded'));
+      const fallbackDoEmbed = vi.fn().mockResolvedValue({ embeddings: [[0.3, 0.4]] });
+      const createFallbackEmbeddingModel = vi.fn().mockReturnValue({ doEmbed: fallbackDoEmbed });
+      const embeddingModelInfo = (id: string, dimension: number) => ({
+        id,
+        label: id,
+        kind: 'embedding',
+        dimension,
+        capabilities: {
+          text: false,
+          image: false,
+          vision: false,
+          embeddings: true,
+          speech: false,
+          tools: false,
+        },
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            listModels: vi
+              .fn()
+              .mockResolvedValue([embeddingModelInfo('text-embedding-3-small', 1536)]),
+            createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed: primaryDoEmbed }),
+          };
+        }
+        if (id === 'cohere') {
+          return {
+            identifier: 'cohere',
+            name: 'Cohere',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            listModels: vi.fn().mockResolvedValue([embeddingModelInfo('embed-english-v3.0', 768)]),
+            createEmbeddingModel: createFallbackEmbeddingModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'cohere',
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'cohere' ? { credentials: { apiKey: 'cohere-own' } } : null,
+      );
+
+      const model = await provider.embeddingModel('utility', 'org-123', { dimension: 1536 });
+      const caught = await model.doEmbed({ values: ['hello'] }).catch((error: unknown) => error);
+
+      expect(caught).toBeInstanceOf(ProviderUpstreamError);
+      expect(createFallbackEmbeddingModel).not.toHaveBeenCalled();
+      expect(fallbackDoEmbed).not.toHaveBeenCalled();
+      expect(health.recordError).toHaveBeenCalledWith('openai');
+      expect(health.recordError).not.toHaveBeenCalledWith('cohere');
+    });
+
     it('records a failure when doEmbed fails and there is no fallback', async () => {
       const doEmbed = vi.fn().mockRejectedValue(embeddingCallError(503, 'upstream overloaded'));
       (resolution.resolveAI as any).mockReturnValue({
