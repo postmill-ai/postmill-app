@@ -191,6 +191,61 @@ test('verifyDeploy rebuilds an existing render image when asked', async () => {
   assert.ok(deps.calls.some((call) => call.startsWith('podman build ')));
 });
 
+test('verifyDeploy fails when podman image inspect exits nonzero', async () => {
+  const deps = fakeDeps();
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
+  deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
+    status: 125,
+    stderr: 'Error: storage is corrupted\n',
+  }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.render.status, 'fail');
+  assert.match(summary.checks.render.detail, /inspect.*failed \(exit 125\)/);
+  assert.match(summary.checks.render.detail, /storage is corrupted/);
+});
+
+test('verifyDeploy fails when podman image inspect returns an error', async () => {
+  const deps = fakeDeps();
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
+  deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
+    status: null,
+    error: new Error('spawnSync podman EACCES'),
+  }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.render.status, 'fail');
+  assert.match(summary.checks.render.detail, /inspect.*spawnSync podman EACCES/);
+});
+
+test('verifyDeploy fails when podman image inspect returns no image ID', async () => {
+  const deps = fakeDeps();
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
+  deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
+    status: 0,
+    stdout: '\n',
+  }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.render.status, 'fail');
+  assert.match(summary.checks.render.detail, /no image ID/);
+});
+
 test('verifyDeploy lets the process environment override repo .env values', async () => {
   const deps = fakeDeps();
   deps.files.set(
