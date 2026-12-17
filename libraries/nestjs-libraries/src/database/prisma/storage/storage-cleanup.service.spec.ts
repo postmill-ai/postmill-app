@@ -58,8 +58,8 @@ function makeRepository(overrides: Record<string, any> = {}) {
     findPending: vi.fn().mockResolvedValue([]),
     findOrganizationTasks: vi.fn().mockResolvedValue([]),
     countAll: vi.fn().mockResolvedValue(0),
-    deleteTask: vi.fn().mockResolvedValue({}),
-    markFailed: vi.fn().mockResolvedValue({}),
+    deleteTask: vi.fn().mockResolvedValue(1),
+    markFailed: vi.fn().mockResolvedValue(1),
     ...overrides,
   } as unknown as StorageCleanupRepository;
 }
@@ -404,6 +404,59 @@ describe('StorageCleanupService', () => {
     );
     expect(repository.deleteTask).toHaveBeenCalledWith('fresh');
     expect(result).toEqual({ removed: 1, remaining: 50 });
+  });
+
+  it('keeps processing the batch when a task row is already deleted by another worker', async () => {
+    const repository = makeRepository({
+      findOrganizationTasks: vi
+        .fn()
+        .mockResolvedValue([
+          task('t1', 'contended.png'),
+          task('t2', 'next.png'),
+        ]),
+      deleteTask: vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1),
+    });
+    const storage = makeStorage();
+    const service = new StorageCleanupService(repository, storage);
+
+    const result = await service.processOrganizationTasks('org-1');
+
+    expect(result).toEqual({ removed: 2, pending: 0 });
+    expect(storage.removeObjectForSnapshot).toHaveBeenCalledTimes(2);
+    expect(repository.deleteTask).toHaveBeenCalledWith('t1');
+    expect(repository.deleteTask).toHaveBeenCalledWith('t2');
+    expect(repository.markFailed).not.toHaveBeenCalled();
+  });
+
+  it('treats a failure update that finds no row as already processed and continues the batch', async () => {
+    const repository = makeRepository({
+      findOrganizationTasks: vi
+        .fn()
+        .mockResolvedValue([
+          task('t1', 'contended.png'),
+          task('t2', 'next.png'),
+        ]),
+      markFailed: vi.fn().mockResolvedValueOnce(0),
+    });
+    const storage = makeStorage({
+      removeObjectForSnapshot: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('bucket unavailable'))
+        .mockResolvedValueOnce(undefined),
+    });
+    const service = new StorageCleanupService(repository, storage);
+
+    const result = await service.processOrganizationTasks('org-1');
+
+    expect(result).toEqual({ removed: 2, pending: 0 });
+    expect(repository.markFailed).toHaveBeenCalledTimes(1);
+    expect(repository.markFailed).toHaveBeenCalledWith(
+      't1',
+      'bucket unavailable',
+      expect.any(Date),
+    );
+    expect(repository.deleteTask).toHaveBeenCalledWith('t2');
+    expect(repository.deleteTask).not.toHaveBeenCalledWith('t1');
   });
 
   it('caps retry backoff past the daily sweep interval', async () => {

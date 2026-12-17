@@ -300,11 +300,16 @@ export class StorageCleanupService {
         MAX_BACKOFF_SECONDS,
         BASE_BACKOFF_SECONDS * 2 ** Math.min(task.attempts, 20),
       );
-      await this._repository.markFailed(
+      const updated = await this._repository.markFailed(
         task.id,
         safeError(error),
         new Date(Date.now() + delay * 1000),
       );
+      if (updated === 0) {
+        // Another worker already completed and deleted this task while this
+        // attempt was failing; treat it as processed instead of aborting.
+        return true;
+      }
       this._logger.warn(
         `Storage cleanup ${task.id} (${task.path}) failed; retrying in ${delay}s: ${safeError(error)}`,
       );
