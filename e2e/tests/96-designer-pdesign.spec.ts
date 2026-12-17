@@ -68,7 +68,7 @@ async function installMocks(page: Page) {
     if (method === 'GET' && pathname === '/user/self') {
       return json(route, {
         id: 'e2e-user', email: 'qa@example.test', orgId: 'e2e-org', role: 'owner',
-        isSuperAdmin: true, activated: true, setupCompleted: true, profile: {},
+        tier: 'TEAM', isSuperAdmin: true, activated: true, setupCompleted: true, profile: {},
       });
     }
     if (method === 'GET' && pathname === '/settings/roles/me') {

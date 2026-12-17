@@ -2,11 +2,12 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
-const { mockSwr, mockFetch, mockToast, mockDeleteDialog } = vi.hoisted(() => ({
+const { mockSwr, mockFetch, mockToast, mockDeleteDialog, mockUser } = vi.hoisted(() => ({
   mockSwr: vi.fn(),
   mockFetch: vi.fn(),
   mockToast: vi.fn(),
   mockDeleteDialog: vi.fn(),
+  mockUser: { current: {} as Record<string, unknown> },
 }));
 
 vi.mock('swr', () => ({ default: mockSwr }));
@@ -14,7 +15,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
-  useUser: () => ({ tier: { current: 'PRO' } }),
+  useUser: () => mockUser.current,
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback?: string) => fallback ?? _key,
@@ -48,6 +49,7 @@ afterEach(cleanup);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockUser.current = { tier: { current: 'PRO' } };
   mockSwr.mockReturnValue({ isLoading: false, data: organizations });
 });
 
@@ -71,6 +73,15 @@ describe('OrganizationSelector', () => {
       'Leave organization',
     ]);
     expect(items[0].classList.contains('cursor-pointer')).toBe(true);
+  });
+
+  it('renders the trigger when the user payload has no tier', () => {
+    mockUser.current = {};
+    render(<OrganizationSelector />);
+
+    expect(
+      screen.getByRole('button', { name: 'Select organization' })
+    ).toBeTruthy();
   });
 
   it('references the menu only while it is mounted', () => {
