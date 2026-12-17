@@ -188,6 +188,51 @@ export class FileRepository {
   }
 
   /**
+   * Serialize retention purge with restore for one File row.
+   *
+   * Both paths take a row-level FOR UPDATE lock before acting and hold it until
+   * their transaction commits, so a restore either lands before the purge's
+   * re-check (and the purge skips the live row) or waits until the purge has
+   * committed and then observes that the row is gone. Without the shared lock
+   * the purge could remove the object after a restore commits, leaving a live
+   * File row pointing at deleted storage.
+   */
+  private _withFileLock<T>(
+    org: string,
+    fileId: string,
+    fn: (tx: Prisma.TransactionClient, found: boolean) => Promise<T>
+  ): Promise<T> {
+    return this._transaction.model.$transaction(
+      async (tx) => {
+        const rows = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT "id" FROM "File"
+          WHERE "id" = ${fileId} AND "organizationId" = ${org}
+          FOR UPDATE
+        `;
+        return fn(tx, rows.length > 0);
+      },
+      // Storage deletion can be a slow remote call; keep the row lock until the
+      // object delete and row delete commit, but fail rather than hang forever.
+      { maxWait: 15_000, timeout: 60_000 }
+    );
+  }
+
+  /**
+   * Run the destructive part of an expired-file purge under the same row lock
+   * restore takes. Returns null when the row no longer exists (for example a
+   * concurrent purge won or it was hard-deleted), otherwise the callback result.
+   */
+  withFilePurgeLock<T>(
+    org: string,
+    fileId: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>
+  ): Promise<T | null> {
+    return this._withFileLock(org, fileId, (tx, found) =>
+      found ? fn(tx) : Promise.resolve(null)
+    );
+  }
+
+  /**
    * Verify a client-supplied folder id belongs to `org` before attaching a file
    * to it. Returns the id when owned, otherwise undefined so the file lands
    * unfoldered rather than in another org's folder.
@@ -772,11 +817,13 @@ export class FileRepository {
   async findReferencedStoragePaths(
     org: string,
     excludeFileId: string,
-    storagePaths: string[]
+    storagePaths: string[],
+    tx?: Prisma.TransactionClient
   ): Promise<Set<string>> {
     if (!storagePaths.length) return new Set();
+    const fileModel = tx ? tx.file : this._file.model.file;
     const rows =
-      (await this._file.model.file.findMany({
+      (await fileModel.findMany({
         where: {
           organizationId: org,
           id: { not: excludeFileId },
@@ -844,8 +891,14 @@ export class FileRepository {
    * trashed file past the cutoff. A file restored during the sweep must survive
    * with its bytes intact, so it is skipped before the adapter is touched.
    */
-  isExpiredTrashedFile(org: string, id: string, cutoff: Date) {
-    return this._file.model.file.findFirst({
+  isExpiredTrashedFile(
+    org: string,
+    id: string,
+    cutoff: Date,
+    tx?: Prisma.TransactionClient
+  ) {
+    const fileModel = tx ? tx.file : this._file.model.file;
+    return fileModel.findFirst({
       where: {
         id,
         organizationId: org,
@@ -861,8 +914,14 @@ export class FileRepository {
    * and this write is not destroyed; returns the number of rows actually
    * deleted (0 when it was restored or already purged).
    */
-  async deleteExpiredTrashedFile(org: string, id: string, cutoff: Date) {
-    const r = await this._file.model.file.deleteMany({
+  async deleteExpiredTrashedFile(
+    org: string,
+    id: string,
+    cutoff: Date,
+    tx?: Prisma.TransactionClient
+  ) {
+    const fileModel = tx ? tx.file : this._file.model.file;
+    const r = await fileModel.deleteMany({
       where: {
         id,
         organizationId: org,
@@ -1537,10 +1596,19 @@ export class FileRepository {
     return r.count;
   }
 
+  /**
+   * Restore a trashed file while holding the same row lock the retention purge
+   * uses. A purge that already claimed the row must finish before the restore
+   * can observe it; if the purge deleted the row the restore returns null so
+   * the caller returns 404 instead of resurrecting a broken row.
+   */
   restoreFile(org: string, fileId: string) {
-    return this._file.model.file.update({
-      where: { id: fileId, organizationId: org },
-      data: { deletedAt: null },
+    return this._withFileLock(org, fileId, (tx, found) => {
+      if (!found) return Promise.resolve(null);
+      return tx.file.update({
+        where: { id: fileId, organizationId: org },
+        data: { deletedAt: null },
+      });
     });
   }
 

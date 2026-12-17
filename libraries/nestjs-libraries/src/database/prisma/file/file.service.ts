@@ -679,71 +679,83 @@ export class FileService {
 
       for (const file of rows) {
         try {
-          // Re-check right before touching the object: a file restored during
-          // the sweep must keep its bytes, not just its row.
-          if (
-            !(await this._fileRepository.isExpiredTrashedFile(
-              file.organizationId,
-              file.id,
-              cutoff
-            ))
-          ) {
-            continue;
-          }
-          const storagePaths = new Set<string>([file.path]);
-          if (file.thumbnail) {
-            storagePaths.add(file.thumbnail);
-          }
-          const metadata =
-            file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
-              ? file.metadata as Record<string, unknown>
-              : null;
-          const generatedPosterUrl = metadata?.generatedPosterUrl;
-          if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
-            storagePaths.add(generatedPosterUrl);
-          }
-
-          const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+          const purged = await this._fileRepository.withFilePurgeLock(
             file.organizationId,
             file.id,
-            [...storagePaths]
-          );
+            async (tx) => {
+              // Re-check under the row lock shared with restore: a file
+              // restored before this lock is acquired must keep its bytes, and
+              // a restore arriving later waits until this purge commits and
+              // then sees the row is gone instead of resurrecting it.
+              if (
+                !(await this._fileRepository.isExpiredTrashedFile(
+                  file.organizationId,
+                  file.id,
+                  cutoff,
+                  tx
+                ))
+              ) {
+                return 0;
+              }
+              const storagePaths = new Set<string>([file.path]);
+              if (file.thumbnail) {
+                storagePaths.add(file.thumbnail);
+              }
+              const metadata =
+                file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+                  ? file.metadata as Record<string, unknown>
+                  : null;
+              const generatedPosterUrl = metadata?.generatedPosterUrl;
+              if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
+                storagePaths.add(generatedPosterUrl);
+              }
 
-          const { adapter, configId } = await adapterFor(file);
-          // Match deleteFile's defence in depth: a shared base adapter can reach
-          // every organization's objects, so a legacy/tampered row whose path
-          // falls outside this org's namespace must not unlink someone else's
-          // bytes. A BYO adapter only reaches the org's own bucket.
-          const sharedBase = configId === null || adapter.type === 'LOCAL';
-          for (const storagePath of storagePaths) {
-            if (referencedPaths.has(storagePath)) continue;
-            if (
-              sharedBase &&
-              typeof this._storageService.isOrgStoragePath === 'function' &&
-              !(await this._storageService.isOrgStoragePath(
+              const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
                 file.organizationId,
-                storagePath
-              ))
-            ) {
-              this._logger.warn(
-                `Retention: skipping storage removal for file ${file.id}: path is outside the org's storage namespace`
+                file.id,
+                [...storagePaths],
+                tx
               );
-              continue;
-            }
-            try {
-              await adapter.removeFile(storagePath);
-            } catch (err) {
-              if (!isStorageObjectAlreadyAbsent(err)) throw err;
-              this._logger.warn(
-                `Retention: storage object ${storagePath} for file ${file.id} is already gone; removing the row.`
+
+              const { adapter, configId } = await adapterFor(file);
+              // Match deleteFile's defence in depth: a shared base adapter can reach
+              // every organization's objects, so a legacy/tampered row whose path
+              // falls outside this org's namespace must not unlink someone else's
+              // bytes. A BYO adapter only reaches the org's own bucket.
+              const sharedBase = configId === null || adapter.type === 'LOCAL';
+              for (const storagePath of storagePaths) {
+                if (referencedPaths.has(storagePath)) continue;
+                if (
+                  sharedBase &&
+                  typeof this._storageService.isOrgStoragePath === 'function' &&
+                  !(await this._storageService.isOrgStoragePath(
+                    file.organizationId,
+                    storagePath
+                  ))
+                ) {
+                  this._logger.warn(
+                    `Retention: skipping storage removal for file ${file.id}: path is outside the org's storage namespace`
+                  );
+                  continue;
+                }
+                try {
+                  await adapter.removeFile(storagePath);
+                } catch (err) {
+                  if (!isStorageObjectAlreadyAbsent(err)) throw err;
+                  this._logger.warn(
+                    `Retention: storage object ${storagePath} for file ${file.id} is already gone; removing the row.`
+                  );
+                }
+              }
+              return this._fileRepository.deleteExpiredTrashedFile(
+                file.organizationId,
+                file.id,
+                cutoff,
+                tx
               );
             }
-          }
-          total += await this._fileRepository.deleteExpiredTrashedFile(
-            file.organizationId,
-            file.id,
-            cutoff
           );
+          total += purged ?? 0;
         } catch (err) {
           this._logger.warn(
             `Retention: could not purge file ${file.id}; keeping its row for the next sweep: ${(err as Error)?.message}`
@@ -1689,11 +1701,14 @@ export class FileService {
   }
 
   async restore(fileId: string, org: string) {
-    const file = await this._fileRepository.getFileById(org, fileId);
-    if (!file) {
+    // Serialized with the retention purge on the same row lock; null means the
+    // row is gone (including a purge that just completed) so return 404 rather
+    // than resurrecting a row whose storage object was deleted.
+    const restored = await this._fileRepository.restoreFile(org, fileId);
+    if (!restored) {
       throw new HttpException('File not found', 404);
     }
-    return this._fileRepository.restoreFile(org, fileId);
+    return restored;
   }
 
   async getTrashed(org: string) {

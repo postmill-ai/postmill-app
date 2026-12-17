@@ -54,11 +54,21 @@ function makeModel() {
 }
 
 function makeRepo(model = makeModel()) {
+  const queryRaw = vi.fn().mockResolvedValue([{ id: 'file-1' }]);
+  const tx = { file: model.file, $queryRaw: queryRaw };
+  const transaction = {
+    model: {
+      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) =>
+        fn(tx)
+      ),
+    },
+  };
   const fileRepo = new FileRepository(
     { model } as any,
     { model } as any,
+    transaction as any,
   );
-  return { fileRepo, model };
+  return { fileRepo, model, transaction, tx, queryRaw };
 }
 
 function makeServiceMocks(
@@ -108,12 +118,8 @@ beforeEach(() => {
 });
 
 describe('FileService — trashed file lifecycle', () => {
-  it('restores a trashed file through the real repository lookup', async () => {
-    const { fileRepo, model } = makeRepo();
-    model.file.findUnique.mockResolvedValue({
-      id: 'file-1',
-      deletedAt: new Date('2026-01-01'),
-    });
+  it('restores a trashed file under the shared row lock', async () => {
+    const { fileRepo, model, queryRaw } = makeRepo();
     model.file.update.mockResolvedValue({ id: 'file-1', deletedAt: null });
     const service = makeService(fileRepo);
 
@@ -121,10 +127,23 @@ describe('FileService — trashed file lifecycle', () => {
       id: 'file-1',
       deletedAt: null,
     });
+    expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(model.file.update).toHaveBeenCalledWith({
       where: { id: 'file-1', organizationId: 'org-1' },
       data: { deletedAt: null },
     });
+  });
+
+  it('returns 404 instead of resurrecting a row deleted while the restore waited for the lock', async () => {
+    const { fileRepo, model, queryRaw } = makeRepo();
+    queryRaw.mockResolvedValue([]);
+    const service = makeService(fileRepo);
+
+    await expect(service.restore('file-1', 'org-1')).rejects.toMatchObject({
+      status: 404,
+      message: 'File not found',
+    });
+    expect(model.file.update).not.toHaveBeenCalled();
   });
 
   it('permanently deletes a trashed file through the real repository lookup', async () => {
@@ -489,11 +508,11 @@ describe('FileService — retention hard-purge', () => {
       .fn()
       .mockResolvedValue({ adapter: { removeFile }, configId: null })
   ) {
-    const { fileRepo, model } = makeRepo();
+    const { fileRepo, model, transaction, tx, queryRaw } = makeRepo();
     model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
     const storageService = { resolveAdapterForFile };
     const service = new FileService(fileRepo, storageService as any);
-    return { service, model, resolveAdapterForFile };
+    return { service, model, transaction, tx, queryRaw, resolveAdapterForFile };
   }
 
   it('removes each storage object before hard-deleting the expired row', async () => {
@@ -737,6 +756,36 @@ describe('FileService — retention hard-purge', () => {
     expect(resolveAdapterForFile).not.toHaveBeenCalled();
     expect(removeFile).not.toHaveBeenCalled();
     expect(model.file.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('runs the purge under a row lock and hands the same tx to the guard, reference scan and delete', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model, tx } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'f1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+      },
+      select: { id: true },
+    });
+    expect(model.file.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'f1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
   });
 
   it('treats an already-missing storage object as a successful purge', async () => {
