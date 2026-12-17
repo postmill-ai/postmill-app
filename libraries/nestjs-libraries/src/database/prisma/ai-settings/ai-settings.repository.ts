@@ -13,6 +13,7 @@ import {
   getBillingMonthStart,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.limits';
 import { acquireQuotaLock } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.lock';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 
 dayjs.extend(utc);
 
@@ -330,19 +331,17 @@ export class AiSettingsRepository {
         select: { createdAt: true, subscription: true },
       });
       const subscription = organization?.subscription ?? null;
-      const limit = effectiveQuotaLimit(subscription, 'video_exports');
-      // Match the entitlement gate's billing window: a soft-deleted row or a
-      // lapsed dunning grace window falls back to the org's own createdAt, so
-      // both gates count the same credits rows (PermissionsService:70, :106).
-      const graceLapsed =
-        !!subscription?.gracePeriodEnd &&
-        dayjs(subscription.gracePeriodEnd).isBefore(dayjs());
-      const anchor =
-        subscription && !subscription.deletedAt && !graceLapsed
-          ? subscription
-          : null;
+      const now = new Date();
+      const limit = effectiveQuotaLimit(subscription, 'video_exports', now);
+      // Match the entitlement gate's billing window: any subscription that is
+      // not live (soft-deleted, lapsed dunning grace, or cancelAt past its 24h
+      // slack) falls back to the org's own createdAt, so both gates count the
+      // same credits rows (PermissionsService.calculateVideoExportAllowance).
+      const anchor = isSubscriptionLive(subscription, now)
+        ? subscription
+        : null;
       const from = getBillingMonthStart(
-        anchor?.createdAt ?? organization?.createdAt ?? new Date()
+        anchor?.createdAt ?? organization?.createdAt ?? now
       ).toDate();
 
       const [recorded, inFlight] = await Promise.all([
