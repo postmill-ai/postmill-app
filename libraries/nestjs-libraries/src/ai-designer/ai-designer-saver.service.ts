@@ -79,7 +79,11 @@ export class AiDesignerSaverService {
     // Render (and quota-gate the whole page set) before creating the Design
     // row or writing the first buffer: a set that cannot fit must fail with
     // the storage 402 and leave no row and no orphaned objects.
-    const rendered = await this._renderWithinQuota(orgId, doc);
+    const rendered = await this._renderWithinQuota(
+      orgId,
+      doc,
+      options.saveFolderId ?? null
+    );
 
     if (options.registerPreviews === false) {
       // The row needs nothing from the render, so create it AFTER the render
@@ -137,7 +141,11 @@ export class AiDesignerSaverService {
     doc: DesignerDoc,
     options: SaveOptions = {}
   ): Promise<AiDesignerRenderResult> {
-    const rendered = await this._renderWithinQuota(orgId, doc);
+    const rendered = await this._renderWithinQuota(
+      orgId,
+      doc,
+      options.saveFolderId ?? null
+    );
     const persisted = await this._persistRenderedFiles(
       orgId,
       doc,
@@ -186,10 +194,20 @@ export class AiDesignerSaverService {
         this._deliveredPreviewSize(orgId, designId, preview.url)
       )
     );
+    // The buffers were written by _renderAndPersistFiles through the adapter the
+    // save folder resolves to; record that same backend as the row's provenance
+    // and pass it as the quota destination (an entitled BYO folder waives the
+    // hosted cap; platform/root writes stay metered).
+    const storageProviderId =
+      await this._storageService.resolveStorageConfigIdForFolder(
+        options.saveFolderId ?? null,
+        orgId
+      );
     if (result.outputPreviews.length > 0) {
       await this._storageService.assertWithinQuota(
         orgId,
-        previewSizes.reduce((total, size) => total + size, 0)
+        previewSizes.reduce((total, size) => total + size, 0),
+        storageProviderId
       );
     }
     // The set this registration supersedes: every live page row the previous
@@ -223,13 +241,6 @@ export class AiDesignerSaverService {
         ? await this._designService.getDesign(orgId, options.supersedesDesignId)
         : null;
     const retainedPreviewFileId = replacedDesign?.previewFileId ?? null;
-    // The buffers were written by _renderAndPersistFiles through the adapter the
-    // save folder resolves to; record that same backend as the row's provenance.
-    const storageProviderId =
-      await this._storageService.resolveStorageConfigIdForFolder(
-        options.saveFolderId ?? null,
-        orgId
-      );
     const outputPreviews: AiDesignerRenderResult['outputPreviews'] = [];
     const registeredIds: string[] = [];
     let pageIndex = 0;
@@ -241,6 +252,7 @@ export class AiDesignerSaverService {
           type: 'image/png',
           folderId: options.saveFolderId ?? null,
           storageProviderId,
+          storageConfigId: storageProviderId,
           // The delivered rows are what the org's Files usage (and hosted
           // quota) count — a size-less row stores 0 and is invisible to the
           // meter (KAN-1678). `saveGeneratedMedia` quota-checks this count too.
@@ -353,7 +365,8 @@ export class AiDesignerSaverService {
    */
   private async _renderWithinQuota(
     orgId: string,
-    doc: DesignerDoc
+    doc: DesignerDoc,
+    saveFolderId?: string | null
   ): Promise<{
     pages: Buffer[];
     contactSheetUrl: string;
@@ -440,9 +453,19 @@ export class AiDesignerSaverService {
     const contrastViolations = violations.length > 0 ? violations : undefined;
 
     if (pages.length > 0) {
+      // Resolve the destination before the aggregate gate: an entitled BYO
+      // folder holds its bytes in the org's own bucket, so the hosted cap does
+      // not apply; platform/root writes keep a null config and stay metered.
+      const storageConfigId =
+        await this._storageService.resolveStorageConfigIdForFolder(
+          saveFolderId ?? null,
+          orgId,
+          { forWrite: true }
+        );
       await this._storageService.assertWithinQuota(
         orgId,
-        pages.reduce((total, page) => total + page.length, 0)
+        pages.reduce((total, page) => total + page.length, 0),
+        storageConfigId
       );
     }
 
@@ -497,8 +520,13 @@ export class AiDesignerSaverService {
         const output = doc.outputs[pageIndex];
         // Per-page backstop after the aggregate gate above: a concurrent
         // upload between the aggregate check and this write still cannot
-        // push the org over quota.
-        await this._storageService.assertWithinQuota(orgId, page.length);
+        // push the org over quota. Pass the resolved destination config so a
+        // BYO folder waives the hosted meter on both sides of the write.
+        await this._storageService.assertWithinQuota(
+          orgId,
+          page.length,
+          configId
+        );
         const path = await adapter.writeBuffer(page, 'image/png');
         written.push({ path, size: page.length });
         if (register) {
@@ -508,6 +536,7 @@ export class AiDesignerSaverService {
             type: 'image/png',
             folderId: options.saveFolderId ?? null,
             storageProviderId: configId,
+            storageConfigId: configId,
             fileSize: page.length,
           });
           mintedIds.push(file.id);
