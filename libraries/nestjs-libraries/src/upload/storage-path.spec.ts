@@ -51,4 +51,13 @@ describe('isStoragePathWithinPrefixes', () => {
       isStoragePathWithinPrefixes('https://byo.example.com/key.png', ['https://byo.example.com/']),
     ).toBe(true);
   });
+
+  it('accepts raw spellings that canonicalize to an owned prefix', () => {
+    expect(
+      isStoragePathWithinPrefixes(
+        '  https://CDN.Example.com/org-1/a.png  ',
+        ['https://cdn.example.com/org-1/'],
+      ),
+    ).toBe(true);
+  });
 });
