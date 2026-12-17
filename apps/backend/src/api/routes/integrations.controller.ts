@@ -61,6 +61,9 @@ import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/requi
 import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
+const singleQueryString = (value: unknown): string | undefined =>
+  typeof value === 'string' ? value : undefined;
+
 @ApiTags('Integrations')
 @Controller('/integrations')
 export class IntegrationsController {
@@ -279,14 +282,20 @@ export class IntegrationsController {
   })
   async getIntegrationUrl(
     @Param('integration') integration: string,
-    @Query('refresh') refresh: string | undefined,
-    @Query('externalUrl') externalUrl: string | undefined,
-    @Query('redirectUrl') redirectUrl: string | undefined,
-    @Query('onboarding') onboarding: string | undefined,
-    @Query('config') config: string | undefined,
-    @Query('campaign') campaign: string | undefined,
+    @Query('refresh') refreshParam: unknown,
+    @Query('externalUrl') externalUrlParam: unknown,
+    @Query('redirectUrl') redirectUrlParam: unknown,
+    @Query('onboarding') onboardingParam: unknown,
+    @Query('config') configParam: unknown,
+    @Query('campaign') campaignParam: unknown,
     @GetOrgFromRequest() org: Organization
   ) {
+    const refresh = singleQueryString(refreshParam);
+    const externalUrl = singleQueryString(externalUrlParam);
+    const redirectUrl = singleQueryString(redirectUrlParam);
+    const onboarding = singleQueryString(onboardingParam);
+    const config = singleQueryString(configParam);
+    const campaign = singleQueryString(campaignParam);
     if (
       !this._integrationManager
         .getAllowedSocialsIntegrations()
