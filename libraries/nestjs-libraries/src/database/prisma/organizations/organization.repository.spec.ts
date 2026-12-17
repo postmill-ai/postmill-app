@@ -79,6 +79,7 @@ const appRoleModel = mockAppRole.appRole;
 const digestQueueModel = mockDigestQueue.notificationDigestQueue;
 const oauthAuthorizationModel = mockMemberCredentials.oAuthAuthorization;
 const federationGrantModel = mockMemberCredentials.federationGrant;
+const apiKeyModel = mockApiKey.apiKey;
 
 describe('OrganizationRepository', () => {
   let repository: OrganizationRepository;
@@ -238,7 +239,31 @@ describe('OrganizationRepository', () => {
       });
     });
 
-    it('refuses the last enabled owner before deleting digest rows or membership', async () => {
+    it('retires OAuth authorizations, federation grants, and active API keys for this org in the same transaction', async () => {
+      userOrgModel.findFirst.mockResolvedValue({
+        roleId: 'role-member',
+        disabled: false,
+      });
+      userOrgModel.delete.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        repository.leaveOrganization('org-1', 'u-1')
+      ).resolves.toEqual({ id: 'uo-1' });
+
+      expect(orgModel.$transaction).toHaveBeenCalledTimes(1);
+      expect(oauthAuthorizationModel.deleteMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', userId: 'u-1' },
+      });
+      expect(federationGrantModel.deleteMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', userId: 'u-1' },
+      });
+      expect(apiKeyModel.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'u-1', organizationId: 'org-1', revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+    });
+
+    it('refuses the last enabled owner before deleting digest rows, credentials, or membership', async () => {
       userOrgModel.findFirst.mockResolvedValue({
         roleId: 'role-owner',
         disabled: false,
@@ -249,6 +274,9 @@ describe('OrganizationRepository', () => {
         repository.leaveOrganization('org-1', 'u-1')
       ).rejects.toThrow('Cannot remove the last owner');
       expect(digestQueueModel.deleteMany).not.toHaveBeenCalled();
+      expect(oauthAuthorizationModel.deleteMany).not.toHaveBeenCalled();
+      expect(federationGrantModel.deleteMany).not.toHaveBeenCalled();
+      expect(apiKeyModel.updateMany).not.toHaveBeenCalled();
       expect(userOrgModel.delete).not.toHaveBeenCalled();
     });
 
