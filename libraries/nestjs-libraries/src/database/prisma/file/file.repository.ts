@@ -12,6 +12,8 @@ import {
   generatedPosterUrlFromMetadata,
   STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   storedFileStorageIdentityKeys,
+  storedStorageIdentityKeys,
+  storagePathVariants,
   unresolvedStorageIdentityKey,
 } from './storage-object-path';
 
@@ -77,6 +79,21 @@ export type StorageReferenceLookupResult =
       matched: false;
       guard: 'stale-identity' | 'unresolved-identity';
     };
+
+export type StorageReferenceGuardReason =
+  | 'stale-identity'
+  | 'unresolved-identity';
+
+export interface ReferencedStoragePathsResult {
+  /** Candidate paths confirmed to be referenced by another File row. */
+  referencedPaths: Set<string>;
+  /**
+   * Set when any candidate lookup hit a conservative identity guard instead of
+   * a confirmed match. The lookup is inconclusive: callers must retain the
+   * File row (unclaimed and undeleted) and retry once the guard is healed.
+   */
+  guard: { fileId: string; reason: StorageReferenceGuardReason } | null;
+}
 
 const IMAGE_EXTS = new Set(['.jpg','.jpeg','.png','.gif','.webp','.avif','.bmp','.tif','.tiff']);
 const VIDEO_EXTS = new Set(['.mp4','.webm','.mov','.avi','.mkv']);
@@ -677,17 +694,20 @@ export class FileRepository {
   }
 
   /**
-   * Bounded, indexed reference lookup for save-media source/refusal cleanup.
-   * Matches persisted storage-object identity keys (GIN-indexed; normalized at
-   * write time so query/fragment/dot-segment/percent-encoded/alias/flat-key
-   * variants share identities for path, thumbnail and generated poster) plus
-   * raw path/thumbnail equality (B-tree indexed). The exact
+   * Bounded, indexed reference lookup for save-media source/refusal cleanup,
+   * permanent file deletion, and retention purge. Matches persisted
+   * storage-object identity keys (GIN-indexed; normalized at write time so
+   * query/fragment/dot-segment/percent-encoded/alias/flat-key variants share
+   * identities for path, thumbnail and generated poster) plus raw
+   * path/thumbnail equality (B-tree indexed). The exact
    * metadata.generatedPosterUrl predicate keeps poster protection for legacy
    * rows whose identity keys predate poster-identity persistence. Every arm of
    * the main OR is indexed, so PostgreSQL can satisfy it with a BitmapOr
    * instead of scanning the File table. No organization or deletedAt filter:
    * custom storage can be shared across organizations and a trashed row still
-   * owns its restore bytes.
+   * owns its restore bytes. Callers removing a specific row pass
+   * `excludeFileId` so that row neither blocks itself nor trips the legacy
+   * check while it is still present.
    *
    * Confirmed matches (`matched: true`) are returned before the conservative
    * guards so a real reference still completes cleanup without deleting bytes
@@ -701,6 +721,7 @@ export class FileRepository {
   async findStorageReference(candidate: {
     identityKeys: string[];
     rawPaths: string[];
+    excludeFileId?: string;
   }): Promise<StorageReferenceLookupResult | null> {
     const unresolvedKey = unresolvedStorageIdentityKey();
     const identityKeys = [
@@ -709,6 +730,8 @@ export class FileRepository {
       ),
     ];
     const rawPaths = [...new Set(candidate.rawPaths.filter((path) => !!path))];
+    const excludeFileId = candidate.excludeFileId;
+    const exclude = excludeFileId ? { id: { not: excludeFileId } } : {};
     const or: Prisma.FileWhereInput[] = [];
     if (identityKeys.length) {
       or.push({
@@ -726,7 +749,7 @@ export class FileRepository {
     }
     if (or.length) {
       const match = await this._file.model.file.findFirst({
-        where: { OR: or },
+        where: { ...exclude, OR: or },
         select: { id: true },
       });
       if (match) {
@@ -739,16 +762,24 @@ export class FileRepository {
     );
     const stale =
       typeof this._file.$queryRaw === 'function'
-        ? await this._file.$queryRaw<Array<{ id: string }>>`
-            SELECT "id" FROM "File"
-            WHERE NOT ("storageIdentityKeys" @> ${marker})
-            LIMIT 1
-          `
+        ? excludeFileId
+          ? await this._file.$queryRaw<Array<{ id: string }>>`
+              SELECT "id" FROM "File"
+              WHERE NOT ("storageIdentityKeys" @> ${marker})
+                AND "id" <> ${excludeFileId}
+              LIMIT 1
+            `
+          : await this._file.$queryRaw<Array<{ id: string }>>`
+              SELECT "id" FROM "File"
+              WHERE NOT ("storageIdentityKeys" @> ${marker})
+              LIMIT 1
+            `
         : await this._file.model.file.findFirst({
             where: {
               NOT: {
                 storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
               },
+              ...exclude,
             },
             select: { id: true },
           });
@@ -758,7 +789,7 @@ export class FileRepository {
     }
 
     const unresolvedRow = await this._file.model.file.findFirst({
-      where: { storageIdentityKeys: { has: unresolvedKey } },
+      where: { ...exclude, storageIdentityKeys: { has: unresolvedKey } },
       select: { id: true },
     });
     if (unresolvedRow) {
@@ -811,37 +842,61 @@ export class FileRepository {
   }
 
   /**
-   * Of `storagePaths`, return the ones still referenced as the primary path or
-   * thumbnail of another File row in the organization. Trashed rows are
-   * included because they can still be restored; only `excludeFileId` is
-   * excluded.
+   * Of `storagePaths`, return the ones confirmed to still be referenced by
+   * another File row as its primary path, thumbnail, or
+   * `metadata.generatedPosterUrl` — live or trashed, in any organization,
+   * through any path spelling or persisted storage-object identity alias. Only
+   * `excludeFileId` (the row being removed) is excluded.
+   *
+   * Uses the same global canonical storage-reference guard as refused-save
+   * cleanup. A conservative guard (`matched: false`) is NOT a confirmed
+   * reference: it is returned separately in `guard` so callers retain the row
+   * unclaimed/undeleted until the identity backfill/reconciliation heals the
+   * guard, rather than treating the guard as a reference and then dropping the
+   * row while its bytes remain.
    */
   async findReferencedStoragePaths(
     org: string,
     excludeFileId: string,
     storagePaths: string[]
-  ): Promise<Set<string>> {
-    if (!storagePaths.length) return new Set();
-    const rows =
-      (await this._file.model.file.findMany({
-        where: {
-          organizationId: org,
-          id: { not: excludeFileId },
-          OR: [
-            { path: { in: storagePaths } },
-            { thumbnail: { in: storagePaths } },
-          ],
-        },
-        select: { path: true, thumbnail: true },
-      })) ?? [];
-    const candidates = new Set(storagePaths);
-    const referenced = new Set<string>();
-    for (const row of rows) {
-      if ((row as { id?: string }).id === excludeFileId) continue;
-      if (candidates.has(row.path)) referenced.add(row.path);
-      if (row.thumbnail && candidates.has(row.thumbnail)) referenced.add(row.thumbnail);
+  ): Promise<ReferencedStoragePathsResult> {
+    const candidates = [
+      ...new Set(storagePaths.filter((path): path is string => !!path)),
+    ];
+    if (!candidates.length) {
+      return { referencedPaths: new Set(), guard: null };
     }
-    return referenced;
+
+    const referencedPaths = new Set<string>();
+    let guard: ReferencedStoragePathsResult['guard'] = null;
+    for (const storagePath of candidates) {
+      const variants = storagePathVariants(storagePath);
+      const identityKeys = new Set<string>([unresolvedStorageIdentityKey()]);
+      for (const variant of [...variants, storagePath]) {
+        for (const key of storedStorageIdentityKeys(org, variant)) {
+          if (key !== unresolvedStorageIdentityKey()) {
+            identityKeys.add(key);
+          }
+        }
+      }
+      const match = await this.findStorageReference({
+        identityKeys: [...identityKeys],
+        rawPaths: [...new Set([...variants, storagePath])],
+        excludeFileId,
+      });
+      if (!match) continue;
+      if (match.matched) {
+        referencedPaths.add(storagePath);
+        continue;
+      }
+      if (!guard) {
+        guard = {
+          fileId: match.id,
+          reason: 'guard' in match ? match.guard : 'stale-identity',
+        };
+      }
+    }
+    return { referencedPaths, guard };
   }
 
   /**
