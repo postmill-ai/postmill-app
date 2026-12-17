@@ -8,8 +8,16 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 }));
 
 import { FileService, storagePathVariants } from './file.service';
+import {
+  generatedPosterUrlFromMetadata,
+  storedFileStorageIdentityKeys,
+} from './storage-object-path';
 import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
+import {
+  generatedPosterUrlFromMetadata,
+  storedFileStorageIdentityKeys,
+} from './storage-object-path';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
@@ -2684,23 +2692,70 @@ describe('FileService — importFromPath error mapping', () => {
 describe('FileService — discarding a refused import', () => {
   const filePath = 'https://app.example.com/uploads/org-1/export.png';
 
+  type ReferenceRow = {
+    id: string;
+    path: string;
+    thumbnail: string | null;
+    metadata: Record<string, unknown> | null;
+    organizationId?: string;
+  };
+
   function makeImportService(overrides: {
     prefixes?: string[];
     trackedRow?: { id: string } | null;
-    prefixRows?: Array<{ id: string; path: string; thumbnail: string | null; metadata: Record<string, unknown> | null }>;
+    referenceRows?: ReferenceRow[];
     removeFile?: (path: string) => Promise<void>;
   } = {}) {
     const adapter = {
-      removeFile: vi.fn().mockImplementation(overrides.removeFile ?? (async () => undefined)),
+      removeFile: vi
+        .fn()
+        .mockImplementation(overrides.removeFile ?? (async () => undefined)),
     };
+    const referenceRows = overrides.referenceRows ?? [];
+    const findStorageReference = vi
+      .fn()
+      .mockImplementation(
+        async (candidate: {
+          identityKeys: string[];
+          rawPaths: string[];
+        }) => {
+          if (overrides.trackedRow) {
+            return overrides.trackedRow;
+          }
+          const ids = new Set(candidate.identityKeys);
+          const raw = new Set(candidate.rawPaths);
+          const match = referenceRows.find((row) => {
+            const poster = generatedPosterUrlFromMetadata(row.metadata);
+            const references = [
+              row.path,
+              row.thumbnail,
+              poster,
+            ].filter((value): value is string => typeof value === 'string' && !!value);
+            if (references.some((reference) => raw.has(reference))) {
+              return true;
+            }
+            const keys = storedFileStorageIdentityKeys(
+              row.organizationId ?? 'org-1',
+              row.path,
+              row.thumbnail,
+              poster
+            );
+            return keys.some((key) => ids.has(key));
+          });
+          return match ? { id: match.id } : null;
+        }
+      );
     const repository = {
-      findAnyByStorageReference: vi.fn().mockResolvedValue(overrides.trackedRow ?? null),
-      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue(overrides.prefixRows ?? []),
+      findStorageReference,
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn(),
     };
     const storage = {
-      getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(
-        overrides.prefixes ?? ['https://app.example.com/uploads/org-1/'],
-      ),
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(
+          overrides.prefixes ?? ['https://app.example.com/uploads/org-1/']
+        ),
       resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     };
     const service = new FileService(repository as any, storage as any);
@@ -2714,25 +2769,65 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
     ).resolves.toBe(true);
 
-    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([filePath]);
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(repository.findStorageReference.mock.calls[0][0].rawPaths).toEqual(
+      expect.arrayContaining([filePath])
+    );
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
+    expect(repository.findAnyByStorageReference).not.toHaveBeenCalled();
     expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
-  it('skips a path outside the org storage prefixes without touching storage', async () => {
-    const { service, adapter, storage } = makeImportService();
+  it('uses the bounded indexed lookup without prefix-scanning when no exact row matches', async () => {
+    const canonical =
+      'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+    const aliased =
+      'https://app.example.com/uploads/org-1/./2026/01/15/export.png?cache=1';
+    const { service, adapter, repository } = makeImportService();
 
     await expect(
-      service.discardUntrackedStorageObject('org-1', 'https://evil.example.com/uploads/x.png'),
+      service.discardUntrackedStorageObject('org-1', aliased),
+    ).resolves.toBe(true);
+
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    const candidate = repository.findStorageReference.mock.calls[0][0];
+    expect(candidate.rawPaths).toEqual(
+      expect.arrayContaining([aliased, canonical])
+    );
+    expect(candidate.identityKeys).toEqual(
+      expect.arrayContaining([
+        `path:${canonical}`,
+        'flat:export.png',
+        'key:2026/01/15/export.png',
+        'unresolved',
+      ])
+    );
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
+    expect(repository.findAnyByStorageReference).not.toHaveBeenCalled();
+    expect(adapter.removeFile).toHaveBeenCalledWith(canonical);
+  });
+
+  it('skips a path outside the org storage prefixes without touching storage', async () => {
+    const { service, adapter, storage, repository } = makeImportService();
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://evil.example.com/uploads/x.png'
+      ),
     ).resolves.toBe(false);
 
     expect(storage.resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(repository.findStorageReference).not.toHaveBeenCalled();
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
   it('keeps the object when any row still references it (trashed included)', async () => {
     // A save that failed after the row committed — or a re-save of a trashed
     // path — must never delete bytes another row still points at.
-    const { service, adapter } = makeImportService({ trackedRow: { id: 'file-1' } });
+    const { service, adapter } = makeImportService({
+      trackedRow: { id: 'file-1' },
+    });
 
     await expect(
       service.discardUntrackedStorageObject('org-1', filePath),
@@ -2750,23 +2845,28 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', filePath),
     ).resolves.toBe(false);
 
-    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([filePath]);
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(repository.findStorageReference.mock.calls[0][0].rawPaths).toEqual(
+      expect.arrayContaining([filePath])
+    );
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
   it('keeps an object referenced by another org when two orgs share a custom-provider public URL', async () => {
     const sharedPrefix = 'https://shared-cdn.example.com/uploads/';
     const sharedPath = `${sharedPrefix}export.png`;
-    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
-    const repository = {
-      findAnyByStorageReference: vi.fn().mockResolvedValue({ id: 'file-org-2' }),
-      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
-    };
-    const storage = {
-      getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([sharedPrefix]),
-      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
-    };
-    const service = new FileService(repository as any, storage as any);
+    const { service, adapter, repository } = makeImportService({
+      prefixes: [sharedPrefix],
+      referenceRows: [
+        {
+          id: 'file-org-2',
+          organizationId: 'org-2',
+          path: sharedPath,
+          thumbnail: null,
+          metadata: null,
+        },
+      ],
+    });
 
     await expect(
       service.discardUntrackedStorageObject('org-1', sharedPath),
@@ -2774,7 +2874,10 @@ describe('FileService — discarding a refused import', () => {
 
     // The reference lookup is path-global, not scoped to org-1, so org-2's row
     // protects the bytes both organizations address through the same URL.
-    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([sharedPath]);
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(
+      repository.findStorageReference.mock.calls[0][0].identityKeys
+    ).toEqual(expect.arrayContaining([`path:${sharedPath}`]));
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
@@ -2789,7 +2892,7 @@ describe('FileService — discarding a refused import', () => {
       await expect(
         service.discardUntrackedStorageObject(
           'org-1',
-          'https://app.example.com/uploads/org-2/export.png',
+          'https://app.example.com/uploads/org-2/export.png'
         ),
       ).resolves.toBe(false);
 
@@ -2807,16 +2910,21 @@ describe('FileService — discarding a refused import', () => {
       const { service, adapter, repository } = makeImportService({
         trackedRow: { id: 'file-1' },
       });
-      const trackedUrl = 'https://app.example.com/uploads/org-1/export.png?cache=1#frag';
+      const trackedUrl =
+        'https://app.example.com/uploads/org-1/export.png?cache=1#frag';
 
       await expect(
         service.discardUntrackedStorageObject('org-1', trackedUrl),
       ).resolves.toBe(false);
 
-      expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([
-        'https://app.example.com/uploads/org-1/export.png?cache=1#frag',
-        'https://app.example.com/uploads/org-1/export.png',
-      ]);
+      expect(
+        repository.findStorageReference.mock.calls[0][0].rawPaths
+      ).toEqual(
+        expect.arrayContaining([
+          trackedUrl,
+          'https://app.example.com/uploads/org-1/export.png',
+        ])
+      );
       expect(adapter.removeFile).not.toHaveBeenCalled();
     } finally {
       if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
@@ -2832,109 +2940,90 @@ describe('FileService — discarding a refused import', () => {
     await expect(
       service.discardUntrackedStorageObject(
         'org-1',
-        'https://app.example.com/uploads/org-1/%65xport.png',
+        'https://app.example.com/uploads/org-1/%65xport.png'
       ),
     ).resolves.toBe(false);
 
-    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([
-      'https://app.example.com/uploads/org-1/%65xport.png',
-      'https://app.example.com/uploads/org-1/export.png',
-    ]);
+    expect(
+      repository.findStorageReference.mock.calls[0][0].rawPaths
+    ).toEqual(
+      expect.arrayContaining([
+        'https://app.example.com/uploads/org-1/%65xport.png',
+        'https://app.example.com/uploads/org-1/export.png',
+      ])
+    );
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
   it('removes an untracked object passed with a query string', async () => {
     const { service, adapter, repository } = makeImportService();
-    const trackedUrl = 'https://app.example.com/uploads/org-1/export.png?cache=1';
+    const trackedUrl =
+      'https://app.example.com/uploads/org-1/export.png?cache=1';
 
     await expect(
       service.discardUntrackedStorageObject('org-1', trackedUrl),
     ).resolves.toBe(true);
 
-    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith([
-      trackedUrl,
-      'https://app.example.com/uploads/org-1/export.png',
-    ]);
+    const candidate = repository.findStorageReference.mock.calls[0][0];
+    expect(candidate.rawPaths).toEqual(
+      expect.arrayContaining([
+        trackedUrl,
+        'https://app.example.com/uploads/org-1/export.png',
+      ])
+    );
     expect(adapter.removeFile).toHaveBeenCalledWith(
-      'https://app.example.com/uploads/org-1/export.png',
+      'https://app.example.com/uploads/org-1/export.png'
     );
   });
 
   it('keeps an org-mounted S3 object tracked through a same-basename directory alias', async () => {
-    const adapter = {
-      removeFile: vi.fn().mockResolvedValue(undefined),
-      resolveStorageObjectKey: vi.fn((pathOrKey: string) => {
-        const pathname = new URL(pathOrKey).pathname;
-        return pathname.split('/').pop();
-      }),
-    };
-    const repository = {
-      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
-      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([
+    const { service, adapter, repository } = makeImportService({
+      prefixes: ['https://cdn.example.com/'],
+      referenceRows: [
         {
           id: 'file-flat-key',
           path: 'https://cdn.example.com/dir1/victim.png',
           thumbnail: null,
           metadata: null,
         },
-      ]),
-    };
-    const storage = {
-      getOrgStoragePublicPrefixes: vi
-        .fn()
-        .mockResolvedValue(['https://cdn.example.com/']),
-      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
-    };
-    const service = new FileService(repository as any, storage as any);
+      ],
+    });
 
     await expect(
       service.discardUntrackedStorageObject(
         'org-1',
-        'https://cdn.example.com/dir2/victim.png',
+        'https://cdn.example.com/dir2/victim.png'
       ),
     ).resolves.toBe(false);
 
-    expect(adapter.resolveStorageObjectKey).toHaveBeenCalledWith(
-      'https://cdn.example.com/dir1/victim.png',
-    );
+    expect(
+      repository.findStorageReference.mock.calls[0][0].identityKeys
+    ).toEqual(expect.arrayContaining(['flat:victim.png', 'unresolved']));
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
   it('removes the canonical local object when cleanup receives a C0 or backslash alias', async () => {
-    const adapter = {
-      removeFile: vi.fn().mockResolvedValue(undefined),
-      resolveStorageObjectKey: vi.fn(),
-    };
-    const repository = {
-      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
-      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
-    };
-    const storage = {
-      getOrgStoragePublicPrefixes: vi
-        .fn()
-        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
-      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
-    };
-    const service = new FileService(repository as any, storage as any);
+    const { service, adapter } = makeImportService();
 
     await expect(
       service.discardUntrackedStorageObject(
         'org-1',
-        'https://app.example.com/uploads/org-1/2026/01/15/export.png\u0001',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png\u0001'
       ),
     ).resolves.toBe(true);
     expect(adapter.removeFile).toHaveBeenLastCalledWith(
-      'https://app.example.com/uploads/org-1/2026/01/15/export.png',
+      'https://app.example.com/uploads/org-1/2026/01/15/export.png'
     );
 
     await expect(
       service.discardUntrackedStorageObject(
         'org-1',
-        'https://app.example.com/uploads/org-1/foo/..\\2026/01/15/other.png',
+        'https://app.example.com/uploads/org-1/foo/..\\2026/01/15/other.png'
       ),
     ).resolves.toBe(true);
     expect(adapter.removeFile).toHaveBeenLastCalledWith(
-      'https://app.example.com/uploads/org-1/2026/01/15/other.png',
+      'https://app.example.com/uploads/org-1/2026/01/15/other.png'
     );
   });
 
@@ -2953,9 +3042,12 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', aliasedUrl),
     ).resolves.toBe(false);
 
-    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
-      expect.arrayContaining([canonical]),
-    );
+    expect(
+      repository.findStorageReference.mock.calls[0][0].rawPaths
+    ).toEqual(expect.arrayContaining([canonical]));
+    expect(
+      repository.findStorageReference.mock.calls[0][0].identityKeys
+    ).toEqual(expect.arrayContaining([`path:${canonical}`]));
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
@@ -2984,13 +3076,13 @@ describe('FileService — discarding a refused import', () => {
       await expect(
         service.discardUntrackedStorageObject(
           'org-1',
-          '  https://cdn.example.com/org-1/./2026//01/15/export.png  ',
+          '  https://cdn.example.com/org-1/./2026//01/15/export.png  '
         ),
       ).resolves.toBe(false);
 
-      expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
-        expect.arrayContaining([canonical]),
-      );
+      expect(
+        repository.findStorageReference.mock.calls[0][0].rawPaths
+      ).toEqual(expect.arrayContaining([canonical]));
       expect(adapter.removeFile).not.toHaveBeenCalled();
     } finally {
       for (const [key, value] of Object.entries(originalEnv)) {
@@ -3029,9 +3121,9 @@ describe('FileService — discarding a refused import', () => {
         service.discardUntrackedStorageObject('org-1', aliasedUrl),
       ).resolves.toBe(false);
 
-      expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
-        expect.arrayContaining([canonical]),
-      );
+      expect(
+        repository.findStorageReference.mock.calls[0][0].rawPaths
+      ).toEqual(expect.arrayContaining([canonical]));
       expect(adapter.removeFile).not.toHaveBeenCalled();
     } finally {
       for (const [key, value] of Object.entries(originalEnv)) {
@@ -3054,12 +3146,14 @@ describe('FileService — discarding a refused import', () => {
     await expect(
       service.discardUntrackedStorageObject(
         'org-1',
-        'https://app.example.com/uploads/org-1/2026/01/15/export.png',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png'
       ),
     ).resolves.toBe(false);
 
-    expect(repository.findAnyByStorageReference).toHaveBeenCalledWith(
-      expect.arrayContaining([canonical]),
+    const candidate = repository.findStorageReference.mock.calls[0][0];
+    expect(candidate.rawPaths).toEqual(expect.arrayContaining([canonical]));
+    expect(candidate.identityKeys).toEqual(
+      expect.arrayContaining(['key:2026/01/15/export.png'])
     );
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
@@ -3075,12 +3169,12 @@ describe('FileService — discarding a refused import', () => {
       await expect(
         service.discardUntrackedStorageObject(
           'org-1',
-          'https://app.example.com/uploads/org-1/../org-2/export.png',
+          'https://app.example.com/uploads/org-1/../org-2/export.png'
         ),
       ).resolves.toBe(false);
 
       expect(adapter.removeFile).not.toHaveBeenCalled();
-      expect(repository.findAnyByStorageReference).not.toHaveBeenCalled();
+      expect(repository.findStorageReference).not.toHaveBeenCalled();
     } finally {
       if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
       else process.env.FRONTEND_URL = originalFrontendUrl;
@@ -3102,7 +3196,7 @@ describe('FileService — discarding a refused import', () => {
   it('keeps an object when an existing row persists a non-canonical alias path', async () => {
     const canonical = 'https://app.example.com/uploads/org-1/2026/01/15/export.png';
     const { service, adapter, repository } = makeImportService({
-      prefixRows: [
+      referenceRows: [
         {
           id: 'file-alias',
           path: 'https://app.example.com/uploads/org-1/./2026/01/15/export.png',
@@ -3116,9 +3210,8 @@ describe('FileService — discarding a refused import', () => {
       service.discardUntrackedStorageObject('org-1', canonical),
     ).resolves.toBe(false);
 
-    expect(repository.findStorageReferencesByPrefixes).toHaveBeenCalledWith([
-      'https://app.example.com/uploads/org-1/',
-    ]);
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
@@ -3129,12 +3222,50 @@ describe('FileService — discarding a refused import', () => {
     const canonical = _label === 'thumbnail'
       ? 'https://app.example.com/uploads/org-1/2026/01/15/thumb.jpg'
       : 'https://app.example.com/uploads/org-1/2026/01/15/poster.jpg';
-    const { service, adapter } = makeImportService({ prefixRows: [row] });
+    const { service, adapter, repository } = makeImportService({
+      referenceRows: [row as ReferenceRow],
+    });
 
     await expect(
       service.discardUntrackedStorageObject('org-1', canonical),
     ).resolves.toBe(false);
 
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps an object when the indexed lookup reports an unfilled legacy row', async () => {
+    const { service, adapter, repository } = makeImportService({
+      trackedRow: { id: 'legacy-unfilled' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the indexed reference lookup is unavailable', async () => {
+    const adapter = { removeFile: vi.fn() };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
     expect(adapter.removeFile).not.toHaveBeenCalled();
   });
 
@@ -3142,8 +3273,8 @@ describe('FileService — discarding a refused import', () => {
     const owner = { removeFile: vi.fn().mockResolvedValue(undefined) };
     const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
     const repository = {
-      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
-      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+      findStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn(),
     };
     const storage = {
       getOrgStoragePublicPrefixes: vi
@@ -3162,7 +3293,7 @@ describe('FileService — discarding a refused import', () => {
 
     expect(storage.resolveAdapterForPathWithConfigId).toHaveBeenCalledWith(
       filePath,
-      'org-1',
+      'org-1'
     );
     expect(owner.removeFile).toHaveBeenCalledWith(filePath);
     expect(folder.removeFile).not.toHaveBeenCalled();
@@ -3171,8 +3302,8 @@ describe('FileService — discarding a refused import', () => {
   it('does not fall back to the folder adapter when path ownership cannot be resolved', async () => {
     const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
     const repository = {
-      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
-      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+      findStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn(),
     };
     const storage = {
       getOrgStoragePublicPrefixes: vi
@@ -3652,11 +3783,46 @@ describe('FileService — cross-provider source cleanup and content type', () =>
         adapter: destination,
         configId: 'byo-1',
       }),
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/']),
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     };
     return new FileService(repo as any, storage as any);
   };
+
+  const makeIndexedRepo = (
+    rows: Array<{
+      id: string;
+      path: string;
+      thumbnail?: string | null;
+      metadata?: Record<string, unknown> | null;
+    }>
+  ) => ({
+    findStorageReference: vi.fn(
+      async (candidate: { identityKeys: string[]; rawPaths: string[] }) => {
+        const keys = new Set(candidate.identityKeys);
+        const rawPaths = new Set(candidate.rawPaths);
+        const match = rows.find((row) => {
+          const poster = generatedPosterUrlFromMetadata(row.metadata);
+          const references = [row.path, row.thumbnail, poster].filter(
+            (value): value is string => typeof value === 'string' && !!value
+          );
+          if (references.some((reference) => rawPaths.has(reference))) {
+            return true;
+          }
+          return storedFileStorageIdentityKeys(
+            'org-1',
+            row.path,
+            row.thumbnail,
+            poster
+          ).some((key) => keys.has(key));
+        });
+        return match ? { id: match.id } : null;
+      }
+    ),
+  });
 
   it('removes the source object only when no File row references it', async () => {
     const source = {
@@ -3676,6 +3842,156 @@ describe('FileService — cross-provider source cleanup and content type', () =>
     expect(repo.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
     expect(source.removeFile).toHaveBeenCalledWith(filePath);
   });
+
+  it('uses the indexed reference lookup and removes an unreferenced source', async () => {
+    const source = {
+      readFile: vi.fn().mockResolvedValue(bytes),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const destination = {
+      writeBuffer: vi
+        .fn()
+        .mockResolvedValue('https://byo.example.com/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const repo = makeIndexedRepo([]);
+    const service = makeStorage(source, destination, repo);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+    await result.removeSource?.();
+
+    expect(repo.findStorageReference).toHaveBeenCalledTimes(1);
+    const candidate = repo.findStorageReference.mock.calls[0][0];
+    expect(candidate.identityKeys).toEqual(
+      expect.arrayContaining([
+        `path:${filePath}`,
+        'flat:result.png',
+        'key:org-1/result.png',
+        'unresolved',
+      ])
+    );
+    expect(candidate.rawPaths).toEqual(expect.arrayContaining([filePath]));
+    expect(source.removeFile).toHaveBeenCalledWith(filePath);
+  });
+
+  it.each([
+    [
+      'noncanonical path alias',
+      {
+        id: 'file-path-alias',
+        path: 'https://app.example.com/uploads/org-1/./result.png?cache=1',
+      },
+    ],
+    [
+      'noncanonical thumbnail alias',
+      {
+        id: 'file-thumb-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        thumbnail:
+          'https://app.example.com/uploads/org-1/%2e/result.png?cache=1',
+      },
+    ],
+    [
+      'noncanonical generated-poster alias',
+      {
+        id: 'file-poster-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        metadata: {
+          generatedPosterUrl:
+            'https://app.example.com/uploads/org-1//result.png',
+        },
+      },
+    ],
+    [
+      'flat-key directory alias',
+      {
+        id: 'file-flat-key-alias',
+        path: 'https://app.example.com/other-dir/result.png',
+      },
+    ],
+  ])(
+    'keeps the source object when a File row references it through a %s',
+    async (_label, row) => {
+      const source = {
+        readFile: vi.fn().mockResolvedValue(bytes),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const destination = {
+        writeBuffer: vi
+          .fn()
+          .mockResolvedValue('https://byo.example.com/copied.png'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const service = makeStorage(source, destination, makeIndexedRepo([row]));
+
+      const result = await service.importFromPath('org-1', filePath, 'folder-1');
+      await result.removeSource?.();
+
+      expect(source.removeFile).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    [
+      'path alias',
+      {
+        id: 'file-path-alias',
+        path: 'https://app.example.com/uploads/org-1/./result.png?cache=1',
+        thumbnail: null,
+        metadata: null,
+      },
+    ],
+    [
+      'thumbnail alias',
+      {
+        id: 'file-thumb-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        thumbnail:
+          'https://app.example.com/uploads/org-1/%2e/result.png?cache=1',
+        metadata: null,
+      },
+    ],
+    [
+      'generated-poster alias',
+      {
+        id: 'file-poster-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        thumbnail: null,
+        metadata: {
+          generatedPosterUrl:
+            'https://app.example.com/uploads/org-1//result.png',
+        },
+      },
+    ],
+  ])(
+    'keeps an aliased source object through the legacy prefix fallback (%s)',
+    async (_label, row) => {
+      const source = {
+        readFile: vi.fn().mockResolvedValue(bytes),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const destination = {
+        writeBuffer: vi
+          .fn()
+          .mockResolvedValue('https://byo.example.com/copied.png'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const repo = {
+        findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+        findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([row]),
+      };
+      const service = makeStorage(source, destination, repo);
+
+      const result = await service.importFromPath('org-1', filePath, 'folder-1');
+      await result.removeSource?.();
+
+      expect(repo.findAnyByStorageReference).toHaveBeenCalledTimes(1);
+      expect(repo.findStorageReferencesByPrefixes).toHaveBeenCalledWith([
+        'https://app.example.com/uploads/',
+      ]);
+      expect(source.removeFile).not.toHaveBeenCalled();
+    }
+  );
 
   it('keeps a referenced source object and rejects active HTML copies', async () => {
     const source = {

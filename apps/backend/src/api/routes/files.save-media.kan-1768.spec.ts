@@ -80,8 +80,8 @@ function setup(repositoryOverrides: Record<string, unknown> = {}) {
       ),
   };
   const repository = {
-    findAnyByStorageReference: vi.fn().mockResolvedValue(null),
-    findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    findStorageReference: vi.fn().mockResolvedValue(null),
+    findStorageReferencesByPrefixes: vi.fn(),
     saveFile: vi.fn().mockResolvedValue({ id: 'file-1' }),
     ...repositoryOverrides,
   };
@@ -167,7 +167,7 @@ describe('POST /files/save-media — refused save discards the export (KAN-1768)
 
   it('keeps the object when a live or trashed File row still references it', async () => {
     const { controller, storageService, repository, notificationService, root } = setup({
-      findAnyByStorageReference: vi.fn().mockResolvedValue({ id: 'file-row' }),
+      findStorageReference: vi.fn().mockResolvedValue({ id: 'file-row' }),
     });
     const exported = writeExport(root, org.id, 're-saved-export.png', Buffer.alloc(17, 4));
     storageService.assertWithinQuota.mockRejectedValueOnce(
@@ -182,7 +182,7 @@ describe('POST /files/save-media — refused save discards the export (KAN-1768)
     ).rejects.toMatchObject({ status: 402 });
 
     expect(existsSync(exported.diskPath)).toBe(true);
-    expect(repository.findAnyByStorageReference).toHaveBeenCalled();
+    expect(repository.findStorageReference).toHaveBeenCalled();
     expect(notificationService.notifyMediaSaveFailed).toHaveBeenCalledWith(
       expect.objectContaining({ path: exported.url }),
     );

@@ -42,6 +42,8 @@ describe('SubscriptionService', () => {
       setCustomerId: vi.fn(),
       setPendingTier: vi.fn().mockResolvedValue({ count: 1 }),
       clearPendingTier: vi.fn().mockResolvedValue({ count: 1 }),
+      setPendingApproval: vi.fn().mockResolvedValue({ count: 1 }),
+      clearPendingApproval: vi.fn().mockResolvedValue({ count: 1 }),
       clearTrial: vi.fn().mockResolvedValue({ count: 1 }),
       applyTier: vi.fn().mockResolvedValue({ count: 1 }),
       recordCredit: vi.fn().mockResolvedValue({}),
@@ -181,6 +183,19 @@ describe('SubscriptionService', () => {
     it('returns false when organizationId is empty', async () => {
       const { service } = buildService();
       expect(await service.modifySubscriptionByOrg('', 10, 'PRO')).toBe(false);
+    });
+
+    it('persists an approved billing-period change alongside the tier', async () => {
+      const { service, subscriptionRepository } = buildService();
+
+      await service.modifySubscriptionByOrg(orgId, 10, 'TEAM', 'YEARLY');
+
+      expect(subscriptionRepository.applyTier).toHaveBeenCalledWith(
+        orgId,
+        'TEAM',
+        10,
+        'YEARLY'
+      );
     });
   });
 
@@ -479,14 +494,22 @@ describe('SubscriptionService', () => {
   });
 
   describe('pending tier helpers', () => {
-    it('setPendingTier delegates to the repository', async () => {
+    it('setPendingTier delegates the target and period to the repository', async () => {
       const { service, subscriptionRepository } = buildService();
 
       await service.setPendingTier(orgId, 'PRO');
+      await service.setPendingTier(orgId, 'TEAM', 'YEARLY');
 
-      expect(subscriptionRepository.setPendingTier).toHaveBeenCalledWith(
+      expect(subscriptionRepository.setPendingTier).toHaveBeenNthCalledWith(
+        1,
         orgId,
         'PRO'
+      );
+      expect(subscriptionRepository.setPendingTier).toHaveBeenNthCalledWith(
+        2,
+        orgId,
+        'TEAM',
+        'YEARLY'
       );
     });
 
@@ -496,6 +519,20 @@ describe('SubscriptionService', () => {
       await service.clearPendingTier(orgId);
 
       expect(subscriptionRepository.clearPendingTier).toHaveBeenCalledWith(orgId);
+    });
+
+    it('setPendingApproval and clearPendingApproval delegate to the repository', async () => {
+      const { service, subscriptionRepository } = buildService();
+
+      await service.setPendingApproval(orgId, 'TEAM', 'YEARLY');
+      await service.clearPendingApproval(orgId);
+
+      expect(subscriptionRepository.setPendingApproval).toHaveBeenCalledWith(
+        orgId,
+        'TEAM',
+        'YEARLY'
+      );
+      expect(subscriptionRepository.clearPendingApproval).toHaveBeenCalledWith(orgId);
     });
 
     it('endTrial clears the trial marker through the repository', async () => {

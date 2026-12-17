@@ -175,6 +175,7 @@ model User {
   designVersions        DesignVersion[]
   designerRecentOpens   DesignerRecentOpen[]
   notificationReads     NotificationRead[]
+  notificationDeliveries NotificationDelivery[]
   notificationPreference NotificationPreference?
   notificationDigestQueues NotificationDigestQueue[]
   pushTokens            PushToken[]
@@ -232,6 +233,10 @@ model File {
   name               String
   originalName       String?
   path               String
+  // Canonical path/thumbnail/generated-poster identities plus the current schema
+  // marker (see storage-object-path.ts). Rows missing the marker fail refused
+  // save cleanup closed until BackfillService reconciles them; the partial
+  // stale-keys index lives in migration 20261217121000_file_storage_identity_keys_current_idx.
   storageIdentityKeys String[]           @default([])
   organizationId     String
   createdAt          DateTime            @default(now())
@@ -342,6 +347,14 @@ model Subscription {
   extraCompetitors  Int              @default(0)
   limitOverrides    Json?
   pendingTier       SubscriptionTier?
+  // Approved billing period to apply together with pendingTier (PayPal revisions
+  // can change tier and period together; null keeps the current period).
+  pendingPeriod     String?
+  // Requested revision still awaiting vendor approval (PayPal revise redirect).
+  // Kept separate from pendingTier so an abandoned approval is never committed
+  // at renewal; promoted only by the verified approval snapshot.
+  pendingApprovalTier   SubscriptionTier?
+  pendingApprovalPeriod String?
   staleStripeCheckedAt DateTime? // last stale-Stripe sample touch; see findStaleStripeCancellations
   expiryCheckedAt   DateTime?
   provider          String           @default("stripe") // payments/<id> that bills this subscription; 'manual' for lifetime/admin-granted rows
@@ -792,8 +805,17 @@ model Notifications {
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
   deletedAt      DateTime?
+  // True once the row was written by a recipient-aware writer (or reconciled
+  // from a legacy row). Base replicas predate this column and always write
+  // false (the default); head readers keep their legacy visibility/unread
+  // semantics until reconciliation materializes their NotificationDelivery rows.
+  recipientScoped Boolean     @default(false)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  // Legacy read markers (readAt is always set). Retained during the staged
+  // rollout so base replicas keep their mark-read contract; head writes a
+  // legacy marker on read as well so base replicas see the read state.
   reads          NotificationRead[]
+  deliveries     NotificationDelivery[]
 
   @@index([organizationId, createdAt])
   @@index([organizationId, targetUserId, createdAt])
@@ -801,16 +823,38 @@ model Notifications {
   @@index([deletedAt])
 }
 
-// Per-user delivery + read state for the shared in-app Notification row. A row
-// is created for every user the notification was delivered to (after target and
-// preference gating); readAt is null until that recipient reads it, and
-// deletedAt is the recipient's own soft delete so one member cannot dismiss the
-// notification for anyone else.
-model NotificationRead {
+// Staged per-recipient delivery + read state for the shared in-app Notification
+// row. Kept separate from NotificationRead so base replicas (which treat any
+// NotificationRead row as "read") never see a new writer's unread delivery row
+// as already read during a rolling deploy. A row is created for every user the
+// notification was delivered to (after target and preference gating); readAt
+// is null until that recipient reads it and deletedAt is that recipient's own
+// soft delete. Head readers also honor legacy NotificationRead markers created
+// by base replicas.
+model NotificationDelivery {
   id             String        @id @default(uuid())
   notificationId String
   userId         String
   readAt         DateTime?
+  deletedAt      DateTime?
+  notification   Notifications @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([notificationId, userId])
+  @@index([userId, readAt])
+  @@index([notificationId])
+}
+
+// Legacy read-marker table. Kept backward-compatible for base replicas during
+// the staged rollout: readAt remains required/defaulted so an older Prisma
+// client can read its rows, and deletedAt is an additive legacy tombstone kept
+// for imported archives/earlier rows while new per-user deletes stage in
+// NotificationDelivery.
+model NotificationRead {
+  id             String        @id @default(uuid())
+  notificationId String
+  userId         String
+  readAt         DateTime      @default(now())
   deletedAt      DateTime?
   notification   Notifications @relation(fields: [notificationId], references: [id], onDelete: Cascade)
   user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)

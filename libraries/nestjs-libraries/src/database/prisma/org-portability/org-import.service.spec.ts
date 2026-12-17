@@ -25,6 +25,7 @@ const makeMaps = () => ({
   defaultLocalProviderId: null,
   ids: {
     Post: new Map<string, string | null>([['post-source', 'post-destination']]),
+    Notifications: new Map<string, string | null>([['notification-source', 'notification-destination']]),
     File: new Map<string, string | null>(),
     StorageProviderConfig: new Map<string, string | null>(),
   },
@@ -225,5 +226,35 @@ describe('OrgImportService._mapRow File provenance', () => {
 
     expect(row).toMatchObject({ id: 'file-destination' });
     expect(row.storageProviderId).toBeNull();
+  });
+});
+
+describe('OrgImportService._mapRow notification targeting', () => {
+  const mapNotification = (targetUserId?: string | null) => {
+    const maps = makeMaps();
+    maps.users.set('member-source', 'owner-destination');
+    return (makeService() as any)._mapRow(
+      'Notifications',
+      {
+        id: 'notification-source',
+        organizationId: 'org-source',
+        content: 'Targeted notice',
+        ...(targetUserId !== undefined ? { targetUserId } : {}),
+      },
+      maps,
+      new Map(),
+    );
+  };
+
+  it('remaps a targeted imported notification to the destination owner', () => {
+    expect(mapNotification('member-source').targetUserId).toBe('owner-destination');
+  });
+
+  it('falls back to the destination owner when the archived target user is not a member', () => {
+    expect(mapNotification('removed-source-user').targetUserId).toBe('owner-destination');
+  });
+
+  it('keeps org-wide imported notifications untargeted', () => {
+    expect(mapNotification(null).targetUserId).toBeNull();
   });
 });

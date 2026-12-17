@@ -12,7 +12,11 @@ import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-
 import { stat } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
-import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
+import {
+  generatedPosterUrlFromMetadata,
+  STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
+  storedFileStorageIdentityKeys,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import {
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_PREFIX,
@@ -348,6 +352,16 @@ export class BackfillService {
     await this._runReconciliationStepOutsideTransaction(
       'file storage identity keys',
       () => this.backfillFileStorageIdentityKeys(),
+    );
+    // Recipient-scoped in-app delivery is staged in NotificationDelivery so
+    // base replicas do not treat unread delivery rows as read. Rows written by
+    // base replicas during a rolling deploy (recipientScoped false / no
+    // delivery rows) stay readable through legacy compatibility; this
+    // reconciliation materializes their delivery rows and preserves legacy read
+    // state. Repeatable every boot so transition rows cannot stay permanent.
+    await this._runReconciliationStepOutsideTransaction(
+      'notification deliveries',
+      () => this.backfillNotificationDeliveries(),
     );
     await this._runStep(
       'org AI budget caps',
@@ -1411,6 +1425,7 @@ export class BackfillService {
             row.organizationId,
             pngPath,
             row.thumbnail ?? null,
+            generatedPosterUrlFromMetadata(row.metadata),
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
@@ -1730,6 +1745,7 @@ export class BackfillService {
             row.organizationId,
             pngPath,
             row.thumbnail ?? null,
+            generatedPosterUrlFromMetadata(row.metadata),
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
@@ -2102,46 +2118,235 @@ export class BackfillService {
   }
 
   /**
-   * Persist canonical storage-object identity keys for every existing File row
-   * (path + thumbnail) so refused save-media cleanup can use the bounded,
-   * indexed reference lookup. New rows are populated by FileRepository.
-   * Processes empty arrays only; a canonicalization failure writes a global
-   * unresolved marker so cleanup fails closed across shared storage.
+   * Reconcile canonical storage-object identity keys for every File row (path,
+   * thumbnail and metadata.generatedPosterUrl) so refused save-media cleanup
+   * can use the bounded, indexed reference lookup. New rows are populated by
+   * FileRepository. Rows missing the current schema marker include legacy rows
+   * whose nonempty path/thumbnail-only keys predate poster identities, plus
+   * rows written by an older replica during a rolling deploy; a
+   * canonicalization failure writes a global unresolved marker so cleanup fails
+   * closed across shared storage.
    *
-   * Runs outside an interactive transaction: each page read and per-row
-   * compare-and-set updateMany is its own short statement, so partial progress
-   * commits and the next boot resumes from the rows still empty.
+   * Runs outside an interactive transaction on every boot: pages are read with
+   * the partial stale-keys index, and each per-row compare-and-set updateMany
+   * is its own short statement, so partial progress commits and the next boot
+   * resumes from the rows still missing the marker.
    */
   private async backfillFileStorageIdentityKeys(
-    db: Pick<PrismaService, 'file'> = this.prisma,
+    db: Pick<PrismaService, 'file'> &
+      Partial<Pick<PrismaService, '$queryRaw'>> = this.prisma,
   ) {
     const BATCH_SIZE = 500;
+    const marker = Prisma.raw(
+      `ARRAY['${STORAGE_IDENTITY_KEYS_SCHEMA_KEY.replace(/'/g, "''")}']::text[]`,
+    );
     let cursor: string | undefined;
     for (;;) {
-      const rows = await db.file.findMany({
-        where: {
-          storageIdentityKeys: { isEmpty: true },
-          ...(cursor ? { id: { gt: cursor } } : {}),
-        },
-        orderBy: { id: 'asc' },
-        take: BATCH_SIZE,
-        select: { id: true, organizationId: true, path: true, thumbnail: true },
-      });
+      const rows =
+        typeof db.$queryRaw === 'function'
+          ? await db.$queryRaw<
+              Array<{
+                id: string;
+                organizationId: string;
+                path: string;
+                thumbnail: string | null;
+                metadata: Prisma.JsonValue | null;
+              }>
+            >`
+              SELECT "id", "organizationId", "path", "thumbnail", "metadata"
+              FROM "File"
+              WHERE NOT ("storageIdentityKeys" @> ${marker})
+              ${cursor ? Prisma.sql`AND "id" > ${cursor}` : Prisma.empty}
+              ORDER BY "id" ASC
+              LIMIT ${BATCH_SIZE}
+            `
+          : await db.file.findMany({
+              where: {
+                NOT: {
+                  storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
+                },
+                ...(cursor ? { id: { gt: cursor } } : {}),
+              },
+              orderBy: { id: 'asc' },
+              take: BATCH_SIZE,
+              select: {
+                id: true,
+                organizationId: true,
+                path: true,
+                thumbnail: true,
+                metadata: true,
+              },
+            });
       if (!rows.length) break;
       for (const row of rows) {
         // updateMany: a row deleted between the read and the write must not
-        // throw P2025 and roll the whole step back on every boot.
+        // throw P2025 and roll the whole step back on every boot. The marker
+        // predicate keeps the write a compare-and-set if another pass or a
+        // concurrent replica already refreshed the row.
         await db.file.updateMany({
-          where: { id: row.id, storageIdentityKeys: { isEmpty: true } },
+          where: {
+            id: row.id,
+            NOT: {
+              storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
+            },
+          },
           data: {
             storageIdentityKeys: storedFileStorageIdentityKeys(
               row.organizationId,
               row.path,
               row.thumbnail,
+              generatedPosterUrlFromMetadata(row.metadata),
             ),
           },
         });
       }
+      if (rows.length < BATCH_SIZE) break;
+      cursor = rows[rows.length - 1].id;
+    }
+  }
+
+  /**
+   * Materialize staged per-recipient NotificationDelivery rows for legacy /
+   * transition Notifications rows (base writers leave recipientScoped false,
+   * and pre-upgrade rows have no delivery table rows). Keeps the pre-fix
+   * visibility: org-wide rows go to every current organization member, targeted
+   * rows only to their addressee. Existing legacy NotificationRead markers
+   * (readAt and per-user deletedAt) are copied into the delivery row so read and
+   * delete state survives. Only legacy rows are selected: a recipientScoped row
+   * is never expanded again (one whose deliveries were all cascade-deleted
+   * stays hidden), and a stale targetUserId whose User row no longer exists is
+   * skipped while the row is still flipped so it stops matching on later boots.
+   * This makes every boot a cheap no-op after convergence. Runs outside an
+   * interactive transaction: each page is independent and
+   * createMany(skipDuplicates) + updateMany make partial progress safe to
+   * resume.
+   */
+  private async backfillNotificationDeliveries(
+    db: Pick<
+      PrismaService,
+      | 'notifications'
+      | 'userOrganization'
+      | 'notificationRead'
+      | 'notificationDelivery'
+      | 'user'
+    > = this.prisma,
+  ) {
+    const BATCH_SIZE = 200;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await db.notifications.findMany({
+        where: {
+          recipientScoped: false,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        orderBy: { id: 'asc' },
+        take: BATCH_SIZE,
+        select: {
+          id: true,
+          organizationId: true,
+          targetUserId: true,
+        },
+      });
+      if (!rows.length) break;
+
+      const ids = rows.map((row) => row.id);
+      const orgIds = [...new Set(rows.map((row) => row.organizationId))];
+      const [memberships, legacyReads] = await Promise.all([
+        db.userOrganization.findMany({
+          where: { organizationId: { in: orgIds } },
+          select: { organizationId: true, userId: true },
+        }),
+        db.notificationRead.findMany({
+          where: { notificationId: { in: ids } },
+          select: {
+            notificationId: true,
+            userId: true,
+            readAt: true,
+            deletedAt: true,
+          },
+        }),
+      ]);
+
+      const membersByOrg = new Map<string, string[]>();
+      for (const membership of memberships) {
+        const list = membersByOrg.get(membership.organizationId) ?? [];
+        list.push(membership.userId);
+        membersByOrg.set(membership.organizationId, list);
+      }
+      const readByKey = new Map<
+        string,
+        { readAt: Date | null; deletedAt: Date | null }
+      >();
+      for (const read of legacyReads) {
+        readByKey.set(`${read.notificationId}:${read.userId}`, {
+          readAt: read.readAt ?? null,
+          deletedAt: read.deletedAt ?? null,
+        });
+      }
+
+      const candidateUserIdsByRow = new Map<string, string[]>();
+      const candidateUserIds = new Set<string>();
+      for (const row of rows) {
+        const userIds = [
+          ...new Set(
+            row.targetUserId
+              ? [row.targetUserId]
+              : membersByOrg.get(row.organizationId) ?? []
+          ),
+        ];
+        candidateUserIdsByRow.set(row.id, userIds);
+        for (const userId of userIds) candidateUserIds.add(userId);
+      }
+      // targetUserId is a plain scalar (no foreign key), so a deleted member can
+      // still be referenced by a legacy row. Skip missing users: inserting a
+      // delivery for one would violate NotificationDelivery_userId_fkey and
+      // abort the whole batch on every boot.
+      const existingUserIds = new Set(
+        memberships.map((membership) => membership.userId)
+      );
+      if (candidateUserIds.size > 0) {
+        const userDelegate = (db as Partial<Pick<PrismaService, 'user'>>).user;
+        if (userDelegate?.findMany) {
+          const existingUsers = await userDelegate.findMany({
+            where: { id: { in: [...candidateUserIds] } },
+            select: { id: true },
+          });
+          for (const user of existingUsers) existingUserIds.add(user.id);
+        }
+      }
+
+      const deliveries: {
+        notificationId: string;
+        userId: string;
+        readAt: Date | null;
+        deletedAt: Date | null;
+      }[] = [];
+      for (const row of rows) {
+        for (const userId of candidateUserIdsByRow.get(row.id) ?? []) {
+          if (!existingUserIds.has(userId)) continue;
+          const legacy = readByKey.get(`${row.id}:${userId}`);
+          deliveries.push({
+            notificationId: row.id,
+            userId,
+            readAt: legacy?.readAt ?? null,
+            deletedAt: legacy?.deletedAt ?? null,
+          });
+        }
+      }
+
+      if (deliveries.length > 0) {
+        await db.notificationDelivery.createMany({
+          data: deliveries,
+          skipDuplicates: true,
+        });
+      }
+      // Flip the flag only after the delivery rows are in place so a crash
+      // between the two writes leaves the row matched by the next boot.
+      await db.notifications.updateMany({
+        where: { id: { in: ids } },
+        data: { recipientScoped: true },
+      });
+
       if (rows.length < BATCH_SIZE) break;
       cursor = rows[rows.length - 1].id;
     }

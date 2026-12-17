@@ -57,7 +57,7 @@ Every optional feature is a **flag with a method behind it**:
 | Flag | Method(s) | When `false` |
 |---|---|---|
 | `portal` | `manageUrl` | "Manage billing" is hidden |
-| `proration` | `previewProration` | plan change quotes 0 |
+| `proration` | `previewProration` | plan change quotes 0 and no charge-today copy |
 | `addons` | `upsertAddon`, `cancelAddon`, `cancelAddons`, `listAddonQuantities` | add-on packs hidden |
 | `refunds` | `refund` | refunds return 400 |
 | `chargesHistory` | `listCharges` | invoice list empty |

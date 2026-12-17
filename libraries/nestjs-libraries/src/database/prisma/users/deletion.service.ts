@@ -485,6 +485,9 @@ export class DeletionService {
     await tx.watchedAccount.deleteMany({ where: org });
 
     // --- Notifications
+    await tx.notificationDelivery.deleteMany({
+      where: { notification: { organizationId: orgId } },
+    });
     await tx.notificationRead.deleteMany({
       where: { notification: { organizationId: orgId } },
     });

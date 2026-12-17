@@ -29,7 +29,8 @@ export class RetentionRepository {
   }
 
   async deleteNotificationsOlderThan(cutoff: Date): Promise<number> {
-    // NotificationRead cascades from Notifications (onDelete: Cascade).
+    // NotificationRead and NotificationDelivery cascade from Notifications
+    // (onDelete: Cascade).
     const r = await this._prisma.notifications.deleteMany({
       where: { createdAt: { lt: cutoff } },
     });
