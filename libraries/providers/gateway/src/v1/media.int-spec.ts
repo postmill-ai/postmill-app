@@ -106,6 +106,19 @@ describe('gateway media adapter (AI-SDK delegation)', () => {
     expect(sub.artifactUrl).toBe(`data:video/mp4;base64,${Buffer.from('SMALLVIDEO').toString('base64')}`);
   });
 
+  it('generateImage rejects a generic image-to-image sourceUrl before the AI-SDK call', async () => {
+    const { recs, ctx } = makeCtx(() => res({}));
+    const adapter: any = gatewayMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'vck_test',
+        model: 'flux-kontext-pro',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('Vercel AI does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('generateImage rejects a missing model; audio/avatar are unsupported', async () => {
     const { ctx } = makeCtx(() => res({}));
     const adapter: any = gatewayMediaModule.create(ctx as any);
@@ -140,5 +153,28 @@ describe('gateway media adapter testConnection', () => {
     const a4: any = gatewayMediaModule.create(noKey.ctx as any);
     expect(await a4.testConnection({})).toEqual({ ok: false, message: 'Vercel AI API key is required' });
     expect(noKey.recs).toHaveLength(0);
+  });
+});
+
+describe('gateway video orientation', () => {
+  it('maps the requested orientation to the AI-SDK aspectRatio and beats a stored default', async () => {
+    const generateVideo = vi.fn().mockResolvedValue({
+      videos: [{ uint8Array: new Uint8Array([1, 2, 3]), mediaType: 'video/mp4' }],
+    });
+    vi.resetModules();
+    vi.doMock('ai', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('ai')>();
+      return {
+        ...actual,
+        createGateway: () => ({ video: (m: string) => m }),
+        experimental_generateVideo: generateVideo,
+      };
+    });
+    const { gatewayMediaModule } = await import('./media.adapter');
+    const adapter: any = gatewayMediaModule.create({ fetch: vi.fn() } as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'vck_test', model: 'google/veo-3.1', aspectRatio: '9:16', input: { aspect_ratio: '16:9' },
+    });
+    expect(generateVideo.mock.calls[0][0].aspectRatio).toBe('9:16');
   });
 });

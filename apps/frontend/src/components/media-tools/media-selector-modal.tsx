@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { StockAudio } from './stock-audio';
 import { StockPhotos } from './stock-photos';
@@ -9,17 +9,35 @@ import { StockVectors } from './stock-vectors';
 import { StockStickers } from './stock-stickers';
 import { StockIcons } from './stock-icons';
 import { FileManager } from '@postmill-ai/frontend/components/files/file-manager';
-import type { FileItem } from '@postmill-ai/frontend/components/files/file-manager';
+import type { FileItem, FolderRequest } from '@postmill-ai/frontend/components/files/file-manager';
+import {
+  UploadDestinationNotice,
+  type UploadDestination,
+} from '@postmill-ai/frontend/components/files/upload-destination-notice';
+import { ancestorsOf, type FolderItem } from '@postmill-ai/frontend/components/files/folder.utils';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
-import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import {
+  useT,
+  useTranslationSettings,
+} from '@postmill-ai/react/translation/get.transation.service.client';
 import { useImportStockMedia } from '@postmill-ai/frontend/components/media-tools/media-import';
-import { downscaleImageForUpload } from '@postmill-ai/frontend/components/media-tools/downscale-image';
+import { getMediaPickerUppyLocale } from './media-picker-uppy-locale';
+import { useUppyUploader } from '@postmill-ai/frontend/components/files/new.uploader';
+import { useUploadCompletionNotice } from '@postmill-ai/frontend/components/files/use-upload-completion-notice';
+import type { UploadedFile } from '@postmill-ai/frontend/components/files/upload.types';
+import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
+import { Dashboard } from '@uppy/react';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import type { StockMediaSelection } from './stock.types';
 import { mediaItemFromFileSelection, mediaItemFromStockSelection } from './designer/stock-media-drag';
+import { recordFilesUsage } from '@postmill-ai/frontend/components/files/file-usage';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 export type MediaKind = 'image' | 'video' | 'audio';
+
+/** The stock browser an item came from. Content packs resolve downloads per capability. */
+export type StockSourceKind = 'photo' | 'vector' | 'video' | 'sticker' | 'icon' | 'audio';
 
 export interface MediaSelectorItem {
   source: 'stock' | 'file';
@@ -32,6 +50,10 @@ export interface MediaSelectorItem {
   thumbnail?: string;
   /** Stock-only metadata used when importing into /files. */
   stockSource?: string;
+  /** Provider asset id — content-pack imports mint a licensed download from it. */
+  id?: string;
+  /** Stock browser kind — selects the correct content-pack capability (photo/vector/icon/…). */
+  stockType?: StockSourceKind;
   attribution?: Record<string, unknown>;
   downloadLocation?: string | null;
 }
@@ -66,31 +88,23 @@ const TAB_TO_KIND: Record<MediaTab, MediaKind | null> = {
 // displayed label is translated, via this lookup.
 const TAB_LABEL_KEYS: Record<MediaTab, string> = {
   'My Files': 'my_files_tab',
-  'Stock Audio': 'audio',
-  'Stock Icons': 'icons',
-  'Stock Photos': 'photos',
-  'Stock Stickers': 'stickers',
+  'Stock Audio': 'stock_audio_tab',
+  'Stock Icons': 'stock_icons_tab',
+  'Stock Photos': 'stock_photos_tab',
+  'Stock Stickers': 'stock_stickers_tab',
   'Stock Vectors': 'stock_vectors_tab',
-  'Stock Videos': 'videos',
+  'Stock Videos': 'stock_videos_tab',
 };
 
-/**
- * Displayed labels drop the word "Stock" — the bar carries it once as a group
- * label instead of repeating it on every tab.
- */
 const TAB_LABELS: Record<MediaTab, string> = {
   'My Files': 'My Files',
-  'Stock Audio': 'Audio',
-  'Stock Icons': 'Icons',
-  'Stock Photos': 'Photos',
-  'Stock Stickers': 'Stickers',
-  'Stock Vectors': 'Vectors',
-  'Stock Videos': 'Videos',
+  'Stock Audio': 'Stock Audio',
+  'Stock Icons': 'Stock Icons',
+  'Stock Photos': 'Stock Photos',
+  'Stock Stickers': 'Stock Stickers',
+  'Stock Vectors': 'Stock Vectors',
+  'Stock Videos': 'Stock Videos',
 };
-
-/** Everything but My Files sits under one "Stock" heading. */
-const tabSection = (tab: MediaTab): string | undefined =>
-  tab === 'My Files' ? undefined : 'Stock';
 
 const useFocusTrap = (
   containerRef: React.RefObject<HTMLElement | null>,
@@ -137,6 +151,8 @@ const useFocusTrap = (
   }, [open, onClose, containerRef]);
 };
 
+export type MediaSelectionOutcome = void | boolean | string[];
+
 export interface MediaSelectorModalProps {
   open: boolean;
   onClose: () => void;
@@ -146,13 +162,17 @@ export interface MediaSelectorModalProps {
    */
   title?: React.ReactNode;
   /** Legacy single-select callback. Closes the modal. Default behavior. */
-  onSelect?: (item: MediaSelectorItem) => void | Promise<void>;
+  onSelect?: (item: MediaSelectorItem) => MediaSelectionOutcome | Promise<MediaSelectionOutcome>;
   /** Enables metadata-only outbound drags without changing click selection. */
   onMediaDragStart?: (item: MediaSelectorItem, event: React.DragEvent) => void;
   /** Multi-select mode: keeps the modal open and accumulates selections. */
   multiple?: boolean;
   /** Multi-select confirmation callback. Receives the accumulated batch. */
-  onConfirm?: (items: MediaSelectorItem[]) => void | Promise<void>;
+  onConfirm?: (items: MediaSelectorItem[]) => MediaSelectionOutcome | Promise<MediaSelectionOutcome>;
+  /** Context-aware action label for the current selection count. */
+  getConfirmLabel?: (count: number) => React.ReactNode;
+  /** Record successful file usage, or leave it to a specialized caller. */
+  usageAction?: 'insert' | 'replace' | 'none';
   /**
    * Exactly these tabs, in this order — an allow-list that beats `kinds` and
    * `excludeTabs` when given.
@@ -181,6 +201,15 @@ export interface MediaSelectorModalProps {
   requireFile?: boolean;
   /** File name used when `requireFile` imports a stock pick. */
   importName?: string;
+  /**
+   * Controlled destination receipts for the in-picker upload notice.
+   * `useMediaPicker` owns this state so a late save that settles after the
+   * modal unmounts is restored the next time the picker opens.
+   */
+  uploadDestinations?: (string | null)[];
+  onUploadDestinationsChange?: React.Dispatch<
+    React.SetStateAction<(string | null)[]>
+  >;
 }
 
 export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
@@ -191,15 +220,23 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   onMediaDragStart,
   multiple,
   onConfirm,
+  getConfirmLabel,
+  usageAction = 'insert',
   tabs: tabsProp,
   kinds,
   excludeTabs,
   requireFile,
   importName,
+  uploadDestinations: controlledUploadDestinations,
+  onUploadDestinationsChange,
 }) => {
   const t = useT();
+  const i18next = useTranslationSettings();
+  const uppyLocale = getMediaPickerUppyLocale(i18next.resolvedLanguage);
   const fetch = useFetch();
   const toaster = useToaster();
+  const permissions = usePermissions();
+  const canCreateMedia = !permissions.isResolved || permissions.hasPermission('media', 'create');
   const importStockMedia = useImportStockMedia();
   const titleId = useId();
   const tabs = useMemo(() => {
@@ -230,14 +267,39 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   const [activeTab, setActiveTab] = useState<string>(tabs[0]);
   const [selection, setSelection] = useState<MediaSelectorItem[]>([]);
   const [myFilesFolderId, setMyFilesFolderId] = useState<string | null>(null);
+  const [myFilesFolderName, setMyFilesFolderName] = useState<string | null>(null);
+  const [myFilesFolderHref, setMyFilesFolderHref] = useState('/files');
   const [myFilesRefreshKey, setMyFilesRefreshKey] = useState(0);
-  const [isUploading, setIsUploading] = useState(false);
+  const handleMyFilesFolderChange = useCallback(
+    (folderId: string | null, folderName: string | null, folderHref: string) => {
+      setMyFilesFolderId(folderId);
+      setMyFilesFolderName(folderName);
+      setMyFilesFolderHref(folderHref);
+    },
+    []
+  );
+  // Folders an upload landed in while another folder was on screen. Kept in
+  // state, not a toast, so the receipt outlives the folder change that hid the
+  // saved rows. `null` is All Files. `useMediaPicker` supplies this state so it
+  // also outlives the modal closing before a late save settles.
+  const [localUploadDestinations, setLocalUploadDestinations] = useState<
+    (string | null)[]
+  >([]);
+  const uploadDestinations =
+    controlledUploadDestinations ?? localUploadDestinations;
+  const setUploadDestinations =
+    onUploadDestinationsChange ?? setLocalUploadDestinations;
+  const [folderRequest, setFolderRequest] = useState<FolderRequest | null>(null);
+  const folderRequestNonce = useRef(0);
+  // The tree `FileManager` fetched, so a saved row's folder id can be named
+  // without a second `/files/folders` request. Names are resolved on render so
+  // a rename is reflected while the receipt is open.
+  const [myFilesFolders, setMyFilesFolders] = useState<FolderItem[]>([]);
+  const [processingVideos, setProcessingVideos] = useState<Record<string, FileItem>>({});
   const [isResolving, setIsResolving] = useState(false);
-  const [isDragOver, setIsDragOver] = useState(false);
   const [isMediaDragging, setIsMediaDragging] = useState(false);
   const mediaDragActiveRef = useRef(false);
   const mediaDragTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   useFocusTrap(containerRef, open, onClose);
 
@@ -245,6 +307,23 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   useEffect(() => {
     if (open) setSelection([]);
   }, [open]);
+
+  // Opening the folder a batch landed in makes its rows visible, so its
+  // receipt has done its job. Receipts for other destinations stay. Only a
+  // folder change counts as opening it: the initial mount while a picker
+  // reopens must not discard a late receipt for the root folder (which is
+  // also the picker's initial folder id).
+  const previousFolderIdRef = useRef<string | null>(myFilesFolderId);
+  useEffect(() => {
+    if (previousFolderIdRef.current === myFilesFolderId) return;
+    previousFolderIdRef.current = myFilesFolderId;
+    setUploadDestinations((previous) => {
+      const next = previous.filter(
+        (destination) => destination !== myFilesFolderId
+      );
+      return next.length === previous.length ? previous : next;
+    });
+  }, [myFilesFolderId, setUploadDestinations]);
 
   // Keep active tab valid when kinds filter changes the tab list.
   useEffect(() => {
@@ -257,6 +336,160 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     mediaDragActiveRef.current = false;
     if (mediaDragTimerRef.current !== null) clearTimeout(mediaDragTimerRef.current);
   }, []);
+
+  const notifyUploadComplete = useUploadCompletionNotice();
+
+  const recordUploadDestinations = useCallback(
+    (savedFiles: UploadedFile[]) => {
+      const destinations = savedFiles
+        .map((savedFile) => {
+          if (!savedFile?.id) return undefined;
+          return savedFile.folderId ?? null;
+        })
+        .filter((destination): destination is string | null => destination !== undefined);
+      if (destinations.length === 0) return;
+      setUploadDestinations((previous) => {
+        const next = [...previous];
+        for (const destination of destinations) {
+          if (!next.includes(destination)) next.push(destination);
+        }
+        return next.length === previous.length ? previous : next;
+      });
+    },
+    [setUploadDestinations]
+  );
+
+  const uppy = useUppyUploader({
+    allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
+    folderId: myFilesFolderId,
+    folderName: myFilesFolderName,
+    folderHref: myFilesFolderHref,
+    active: open,
+    cancelOnUnmount: false,
+    preserveFilesOnError: true,
+    validateBeforeAdd: true,
+    onUploadSuccess: (files) => {
+      // The per-file toast disappears with the dialog; persist where the batch
+      // landed in the notification bell as well, so closing the picker (or
+      // switching folders) cannot hide the destination.
+      notifyUploadComplete(files as unknown as UploadedFile[]);
+    },
+    onLateSavedMedia: (files) => {
+      // The picker is closed or showing another folder/folder tab, so neither
+      // host callback will run. Keep both the durable notification and the
+      // in-picker destination receipt for the rows that landed off-screen.
+      notifyUploadComplete(files as unknown as UploadedFile[]);
+      recordUploadDestinations(files as UploadedFile[]);
+    },
+    onStart: () => {},
+    onEnd: () => {},
+    onFileUploadSuccess: (savedFile: FileItem) => {
+      toaster.show(
+        t('uploaded_file_success', 'Uploaded {{fileName}}.', {
+          fileName: savedFile.originalName || savedFile.name,
+        }),
+        'success'
+      );
+      // The uploader files each result into the folder that was open when the
+      // file was added. If the picker has moved since, the saved row is out of
+      // view — the toast above names the file, not where it went, so keep a
+      // receipt until the user opens the folder or dismisses it. "Moved" also
+      // covers a stock tab: My Files is unmounted there, even when the saved
+      // row matches the folder it was last showing.
+      const destination = savedFile?.folderId ?? null;
+      if (
+        savedFile?.id &&
+        (destination !== myFilesFolderId || activeTab !== 'My Files')
+      ) {
+        setUploadDestinations((previous) =>
+          previous.includes(destination) ? previous : [...previous, destination]
+        );
+      }
+      if (savedFile.type === 'video' || savedFile.type?.startsWith('video/')) {
+        setProcessingVideos((current) => ({ ...current, [savedFile.id]: savedFile }));
+      }
+      setMyFilesRefreshKey((key) => key + 1);
+    },
+    onFileUploadError: (_file, message) => {
+      toaster.show(message, 'warning');
+    },
+  });
+
+  const pendingVideoIdsKey = Object.keys(processingVideos).sort().join(',');
+  useEffect(() => {
+    if (!open || !pendingVideoIdsKey) return;
+    const ids = pendingVideoIdsKey.split(',');
+    let cancelled = false;
+    let polling = false;
+    let attempts = 0;
+
+    const removePending = (fileIds: string[]) => {
+      const completed = new Set(fileIds);
+      setProcessingVideos((current) =>
+        Object.fromEntries(Object.entries(current).filter(([id]) => !completed.has(id)))
+      );
+    };
+
+    const poll = async () => {
+      if (cancelled || polling) return;
+      polling = true;
+      attempts += 1;
+      try {
+        const response = await fetch(
+          `/files/by-ids?ids=${encodeURIComponent(ids.join(','))}`
+        );
+        if (!response.ok) throw new Error('Thumbnail refresh failed');
+        const body = (await response.json()) as { results?: FileItem[] };
+        const completed = (body.results || []).filter((file) => file.thumbnail);
+        if (!cancelled && completed.length > 0) {
+          removePending(completed.map((file) => file.id));
+          setMyFilesRefreshKey((key) => key + 1);
+        }
+      } catch {
+        // The upload is already usable; polling is best-effort.
+      } finally {
+        polling = false;
+      }
+      if (!cancelled && attempts >= 15) removePending(ids);
+    };
+
+    void poll();
+    const interval = setInterval(() => void poll(), 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [fetch, open, pendingVideoIdsKey]);
+
+  const uploadDestinationItems: UploadDestination[] = uploadDestinations.map(
+    (folderId) => {
+      if (folderId === null) {
+        return { folderId, name: t('all_files', 'All Files') };
+      }
+      const trail = ancestorsOf(myFilesFolders, folderId);
+      return {
+        folderId,
+        name: trail.length ? trail.map((folder) => folder.name).join(' / ') : null,
+      };
+    }
+  );
+
+  const handleFolderRequestHandled = useCallback((nonce: number) => {
+    setFolderRequest((current) =>
+      current?.nonce === nonce ? null : current
+    );
+  }, []);
+
+  const openUploadDestination = (folderId: string | null) => {
+    setUploadDestinations((previous) =>
+      previous.filter((destination) => destination !== folderId)
+    );
+    // The embedded manager only exists on My Files; on a stock tab the click
+    // would otherwise discard the receipt and point a request at nothing.
+    setActiveTab('My Files');
+    folderRequestNonce.current += 1;
+    setFolderRequest({ folderId, nonce: folderRequestNonce.current });
+  };
 
   if (!open) return null;
 
@@ -281,6 +514,14 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     }
   };
 
+  const trackUsage = async (items: MediaSelectorItem[], outcome: MediaSelectionOutcome) => {
+    if (usageAction === 'none' || outcome === false) return;
+    const fileIds = Array.isArray(outcome)
+      ? outcome
+      : items.map((item) => item.fileId).filter((id): id is string => !!id);
+    await recordFilesUsage(fetch, fileIds, usageAction);
+  };
+
   const finalize = async (item: MediaSelectorItem) => {
     if (multiple) {
       setSelection((prev) => {
@@ -298,7 +539,10 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     // (folder-scoped imports, uploads) behind placeholder UI and expect the
     // dialog to be gone by then.
     onClose();
-    await onSelect?.(resolved[0]);
+    if (onSelect) {
+      const outcome = await onSelect(resolved[0]);
+      await trackUsage(resolved, outcome);
+    }
   };
 
   const startMediaDrag = (item: MediaSelectorItem, event: React.DragEvent) => {
@@ -312,7 +556,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
       if (mediaDragActiveRef.current) setIsMediaDragging(true);
     }, 0);
   };
-  const stockDragProps = onMediaDragStart ? {
+  const stockDragProps = onMediaDragStart && canCreateMedia ? {
     onDragStart: (item: StockMediaSelection, event: React.DragEvent<HTMLButtonElement>) =>
       startMediaDrag(mediaItemFromStockSelection(item), event),
   } : {};
@@ -325,9 +569,12 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     type: MediaKind;
     name?: string;
     source?: string;
+    id?: string;
+    stockType?: StockSourceKind;
     attribution?: Record<string, unknown>;
     downloadLocation?: string | null;
   }) => {
+    if (!canCreateMedia) return;
     finalize({
       source: 'stock',
       url: item.url,
@@ -337,6 +584,8 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
       type: item.type,
       name: item.name,
       stockSource: item.source,
+      id: item.id,
+      stockType: item.stockType,
       attribution: item.attribution,
       downloadLocation: item.downloadLocation,
     });
@@ -357,71 +606,10 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     const resolved = await resolveItems(selection);
     if (!resolved) return;
     onClose();
-    await onConfirm?.(resolved);
-  };
-
-  const uploadFiles = async (files: FileList | null) => {
-    const fileList = files ? Array.from(files) : [];
-    if (fileList.length === 0) return;
-    setIsUploading(true);
-    try {
-      for (const file of fileList) {
-        // Downscale oversized raster images before upload (same convention as
-        // the /files Uppy pipeline) — a raw 24 MP phone photo otherwise gets
-        // stored, probed, and decoded at full size on every insert.
-        const prepared = await downscaleImageForUpload(file);
-        const formData = new FormData();
-        formData.append('file', prepared);
-        if (myFilesFolderId) {
-          formData.append('folderId', myFilesFolderId);
-        }
-        const res = await fetch('/files/upload-simple', {
-          method: 'POST',
-          body: formData,
-        });
-        if (!res.ok) {
-          const text = await res.text().catch(() => t('upload_failed', 'Upload failed'));
-          throw new Error(text);
-        }
-      }
-      toaster.show(
-        t('uploaded_n_files', 'Uploaded {{count}} file', {
-          count: fileList.length,
-        }),
-        'success'
-      );
-      setMyFilesRefreshKey((k) => k + 1);
-    } catch (err) {
-      toaster.show((err as Error).message || t('upload_failed', 'Upload failed'), 'warning');
-    } finally {
-      setIsUploading(false);
-      setIsDragOver(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
+    if (onConfirm) {
+      const outcome = await onConfirm(resolved);
+      await trackUsage(resolved, outcome);
     }
-  };
-
-  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    uploadFiles(e.target.files);
-  };
-
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    uploadFiles(e.dataTransfer.files);
-  };
-
-  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragOver(true);
-  };
-
-  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragOver(false);
   };
 
   return (
@@ -489,21 +677,20 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
             items={tabs.map((tab) => ({
               key: tab,
               label: t(TAB_LABEL_KEYS[tab], TAB_LABELS[tab]),
-              section: tabSection(tab),
             }))}
             activeKey={activeTab}
             onSelect={setActiveTab}
-            showSectionLabels
             ariaLabel={t('more_media_sources', 'More media sources')}
             listAriaLabel={t('media_source_aria', 'Media source')}
             className="mt-3 pb-2"
-            renderItem={(item, { active, slotProps }) => (
+            renderItem={(item, { active, slotProps, tabProps }) => (
               <button
                 key={item.key}
                 type="button"
                 role="tab"
                 aria-selected={active}
                 data-overflow-slot={slotProps['data-overflow-slot']}
+                {...tabProps}
                 className={clsx(
                   'px-4 py-1.5 rounded-sm text-sm font-medium whitespace-nowrap transition-colors',
                   slotProps.className,
@@ -519,91 +706,103 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
           />
         </div>
         <div className="flex-1 overflow-y-auto p-4">
+          <UploadDestinationNotice
+            destinations={uploadDestinationItems}
+            onOpen={openUploadDestination}
+            onDismiss={() => setUploadDestinations([])}
+          />
           {activeTab === 'Stock Audio' && (
-            <StockAudio mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockAudio mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'Stock Photos' && (
-            <StockPhotos mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockPhotos mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'Stock Videos' && (
-            <StockVideos mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockVideos mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'Stock Vectors' && (
-            <StockVectors mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockVectors mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'Stock Stickers' && (
-            <StockStickers mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockStickers mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'Stock Icons' && (
-            <StockIcons mode="select" onSelectFull={handleStockSelect} {...stockDragProps} />
+            <StockIcons mode="select" onSelectFull={handleStockSelect} canImport={canCreateMedia} {...stockDragProps} />
           )}
           {activeTab === 'My Files' && (
             <div className="flex flex-col gap-3">
-              <div
-                onDrop={handleDrop}
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onClick={() => !isUploading && fileInputRef.current?.click()}
-                className={`relative flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-6 text-center cursor-pointer transition-colors ${
-                  isDragOver
-                    ? 'border-designerAccent bg-designerAccent/10'
-                    : 'border-newColColor bg-newBgColorInner hover:border-designerAccent/60'
-                } ${isUploading ? 'opacity-60 cursor-not-allowed' : ''}`}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={handleFileInputChange}
-                  disabled={isUploading}
-                />
-                {isUploading ? (
-                  <>
-                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span className="text-sm text-textColor">{t('uploading_ellipsis', 'Uploading…')}</span>
-                  </>
-                ) : (
-                  <>
-                    <svg
-                      width="24"
-                      height="24"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      className="text-newTextColor/60"
+              {canCreateMedia && (
+                <div className="media-picker-uploader rounded-lg border border-dashed border-newColColor bg-newBgColorInner overflow-hidden">
+                  <Dashboard
+                    uppy={uppy}
+                    id={`media-picker-uploader-${titleId}`}
+                    width="100%"
+                    height={260}
+                    showProgressDetails
+                    hideUploadButton
+                    hidePauseResumeButton
+                    proudlyDisplayPoweredByUppy={false}
+                    note={myFilesFolderId
+                      ? t('uploading_to_selected_folder', 'Uploading to the selected folder')
+                      : t('uploading_to_all_files', 'Uploading to All Files')}
+                    locale={{
+                      ...uppyLocale,
+                      strings: {
+                        ...uppyLocale.strings,
+                        dashboardTitle: t('upload_media', 'Upload media'),
+                        dropPasteFiles: t(
+                          'drop_files_browse',
+                          'Drop files here or %{browseFiles}'
+                        ),
+                        browseFiles: t('browse_files', 'browse files'),
+                        dropHint: t('drop_files_here', 'Drop your files here'),
+                        addMoreFiles: t('add_more_files', 'Add more files'),
+                        addMore: t('add_more', 'Add more'),
+                        removeFile: t('remove_file', 'Remove file'),
+                        retryUpload: t('retry_upload', 'Retry upload'),
+                        cancelUpload: t('cancel_upload', 'Cancel upload'),
+                        uploadComplete: t('upload_complete', 'Upload complete'),
+                        error: t('error', 'Error'),
+                      },
+                    }}
+                  />
+                </div>
+              )}
+              {Object.values(processingVideos).length > 0 && (
+                <div className="flex flex-col gap-2" aria-live="polite">
+                  {Object.values(processingVideos).map((file) => (
+                    <div
+                      key={file.id}
+                      role="status"
+                      className="flex items-center gap-3 rounded-lg border border-newTableBorder bg-newBgColorInner p-2"
                     >
-                      <path
-                        d="M12 16V4M12 4L7 9M12 4L17 9"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                      <path
-                        d="M20 16V18C20 19.1046 19.1046 20 18 20H6C4.89543 20 4 19.1046 4 18V16"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <span className="text-sm text-textColor">
-                      {t('drop_files_click_upload', 'Drop files here or click to upload')}
-                    </span>
-                    <span className="text-xs text-newTextColor/65">
-                      {myFilesFolderId
-                        ? t('uploading_to_selected_folder', 'Uploading to the selected folder')
-                        : t('uploading_to_all_files', 'Uploading to All Files')}
-                    </span>
-                  </>
-                )}
-              </div>
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-sm bg-newSettings text-newTextColor/60">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                          <path d="M8 5v14l11-7z" />
+                        </svg>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm text-textColor">
+                          {file.originalName || file.name}
+                        </div>
+                        <div className="text-xs text-newTableText">
+                          {t('processing_video', 'Processing video…')}
+                        </div>
+                      </div>
+                      <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin text-newTextColor/60" />
+                    </div>
+                  ))}
+                </div>
+              )}
               <FileManager
                 onSelect={handleFileSelect}
                 onFileDragStart={onMediaDragStart
                   ? (file, event) => startMediaDrag(mediaItemFromFileSelection(file), event)
                   : undefined}
-                onFolderChange={setMyFilesFolderId}
+                onFolderChange={handleMyFilesFolderChange}
+                folderRequest={folderRequest}
+                onFolderRequestHandled={handleFolderRequestHandled}
+                onFoldersLoaded={setMyFilesFolders}
                 refreshKey={myFilesRefreshKey}
                 sidebarMode="drawer"
                 lockedType={lockedKind}
@@ -657,9 +856,13 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
             >
               {isResolving
                 ? t('importing_media', 'Importing…')
-                : t('confirm_count', 'Confirm ({{count}})', {
-                    count: selection.length,
-                  })}
+                : getConfirmLabel?.(selection.length) ?? (
+                    selection.length === 0
+                      ? t('add_selected_media', 'Add selected media')
+                      : t('add_selected_media_count', 'Add {{count}} selected media', {
+                          count: selection.length,
+                        })
+                  )}
             </button>
           </div>
         )}

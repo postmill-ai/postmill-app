@@ -38,6 +38,8 @@ describe('addImageElementFromMedia', () => {
     expect(el.x).toBe((1080 - 864) / 2);
     expect(el.naturalWidth).toBe(3000);
     expect(el.naturalHeight).toBe(2000);
+    expect(el.fitMode).toBe('cover');
+    expect(el.focalPoint).toEqual({ x: 0.5, y: 0.5 });
     // Known dims never trigger a probe.
     expect(probeImageNaturalSize).not.toHaveBeenCalled();
   });
@@ -118,6 +120,37 @@ describe('addImageElementFromMedia', () => {
     expect(el.naturalWidth).toBeUndefined();
   });
 
+  it('uses the picker media name and falls back without exposing internal ids', () => {
+    const namedStore = createDesignerStore();
+    addImageElementFromMedia(namedStore, {
+      url: '/uploads/photo.png', name: 'Background photo.png', fileId: 'private-file-id', width: 100, height: 100,
+    });
+    expect(imagesOf(namedStore)[0].name).toBe('Background photo');
+
+    const fallbackStore = createDesignerStore();
+    addImageElementFromMedia(fallbackStore, {
+      url: '/uploads/photo.png', name: 'file_abcdef1234567890.png', fileId: 'private-file-id', width: 100, height: 100,
+    });
+    expect(imagesOf(fallbackStore)[0].name).toBe('Image 1');
+    expect(imagesOf(fallbackStore)[0].name).not.toContain('private-file-id');
+  });
+
+  it('corrects unknown dimensions on the active later page', async () => {
+    vi.mocked(probeImageNaturalSize).mockResolvedValue({ width: 2000, height: 1000 });
+    const store = createDesignerStore(1080, 1080);
+    store.getState().addPage();
+
+    addImageElementFromMedia(store, { url: '/uploads/page-2.jpg' });
+    await flush();
+
+    const output = store.getState().doc.outputs[0];
+    expect(output.children).toHaveLength(0);
+    expect(output.pages![0].children[0]).toMatchObject({
+      src: '/uploads/page-2.jpg', width: 864, height: 432,
+      naturalWidth: 2000, naturalHeight: 1000,
+    });
+  });
+
   it('does not resurrect an element that was removed before the probe resolved', async () => {
     vi.mocked(probeImageNaturalSize).mockResolvedValue({ width: 2000, height: 1000 });
     const store = createDesignerStore(1080, 1080);
@@ -129,5 +162,106 @@ describe('addImageElementFromMedia', () => {
     await flush();
 
     expect(imagesOf(store)).toHaveLength(0);
+  });
+
+  it('corrects the insertion output after switching to an unrelated format', async () => {
+    let resolveProbe!: (dims: { width: number; height: number }) => void;
+    vi.mocked(probeImageNaturalSize).mockReturnValue(
+      new Promise((resolve) => {
+        resolveProbe = resolve;
+      })
+    );
+    const store = createDesignerStore(1080, 1080);
+    store.getState().addOutput(
+      { formatId: 'ig-story', name: 'Independent', width: 1080, height: 1920 },
+      { linkContent: false }
+    );
+    store.getState().setCurrentOutput(0);
+
+    addImageElementFromMedia(store, { url: '/uploads/raw.jpg' });
+    expect(imagesOf(store)[0].width).toBe(864);
+
+    // Switch formats while the probe is in flight.
+    store.getState().setCurrentOutput(1);
+    resolveProbe({ width: 2000, height: 1000 });
+    await flush();
+
+    const source = store.getState().doc.outputs[0] as DesignerOutput;
+    const switched = store.getState().doc.outputs[1] as DesignerOutput;
+    expect(source.children[0]).toMatchObject({
+      width: 864,
+      height: 432,
+      naturalWidth: 2000,
+      naturalHeight: 1000,
+    });
+    // The format the user switched to is untouched.
+    expect(switched.children).toHaveLength(0);
+  });
+
+  it('corrects linked copies seeded at insert time after switching formats', async () => {
+    let resolveProbe!: (dims: { width: number; height: number }) => void;
+    vi.mocked(probeImageNaturalSize).mockReturnValue(
+      new Promise((resolve) => {
+        resolveProbe = resolve;
+      })
+    );
+    const store = createDesignerStore(1080, 1080);
+    store.getState().addOutput(
+      { formatId: 'x-post', name: 'Wide', width: 1200, height: 675 }
+    );
+    store.getState().setCurrentOutput(0);
+
+    addImageElementFromMedia(store, { url: '/uploads/raw.jpg' });
+    // The insert seeded a linked copy on the wide format, then the user moved
+    // to it before the probe resolved.
+    store.getState().setCurrentOutput(1);
+    resolveProbe({ width: 2000, height: 1000 });
+    await flush();
+
+    const source = store.getState().doc.outputs[0] as DesignerOutput;
+    const copy = store.getState().doc.outputs[1] as DesignerOutput;
+    expect(source.children[0]).toMatchObject({
+      width: 864,
+      height: 432,
+      naturalWidth: 2000,
+      naturalHeight: 1000,
+    });
+    expect(copy.children[0]).toMatchObject({
+      width: 960,
+      height: 480,
+      naturalWidth: 2000,
+      naturalHeight: 1000,
+    });
+  });
+
+  it('keeps a user-resized linked copy but still records natural dimensions', async () => {
+    let resolveProbe!: (dims: { width: number; height: number }) => void;
+    vi.mocked(probeImageNaturalSize).mockReturnValue(
+      new Promise((resolve) => {
+        resolveProbe = resolve;
+      })
+    );
+    const store = createDesignerStore(1080, 1080);
+    store.getState().addOutput(
+      { formatId: 'x-post', name: 'Wide', width: 1200, height: 675 }
+    );
+    store.getState().setCurrentOutput(0);
+
+    addImageElementFromMedia(store, { url: '/uploads/raw.jpg' });
+    store.getState().setCurrentOutput(1);
+    const copy = (store.getState().doc.outputs[1] as DesignerOutput).children[0];
+    store.getState().updateElementsSilent([copy.id], { width: 400, height: 300 });
+
+    store.getState().setCurrentOutput(0);
+    resolveProbe({ width: 2000, height: 1000 });
+    await flush();
+
+    const corrected = (store.getState().doc.outputs[1] as DesignerOutput).children[0];
+    expect(corrected).toMatchObject({
+      width: 400,
+      height: 300,
+      naturalWidth: 2000,
+      naturalHeight: 1000,
+    });
   });
 });

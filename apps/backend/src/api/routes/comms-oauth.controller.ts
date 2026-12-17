@@ -36,14 +36,14 @@ export class CommsOauthController {
   })
   async slackCallback(
     @Query('code') code: string | undefined,
-    @Query('state') state: string,
+    @Query('state') state: string | string[] | undefined,
     @Query('error') error: string | undefined,
     @Res() res: Response,
   ) {
     const settingsUrl = (params: string) =>
       `${(process.env.FRONTEND_URL || '').replace(/\/+$/, '')}/settings/comms${params}`;
 
-    if (error || !code || !state) {
+    if (error || !code || typeof state !== 'string' || !state) {
       return res.redirect(
         settingsUrl(`?error=${encodeURIComponent(error || 'missing_code')}`),
       );

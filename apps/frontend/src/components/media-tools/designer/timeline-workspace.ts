@@ -69,13 +69,13 @@ export const timelineTrackHeights = (
 };
 
 export const readTimelineWorkspacePreference = (
-  storage: Pick<Storage, 'getItem'>,
+  storage: Pick<Storage, 'getItem'> | undefined,
   orgId: string | null | undefined,
   mobile = false
 ): TimelineWorkspacePreference => {
   const defaults = defaultTimelineWorkspacePreference(mobile);
   try {
-    const saved = JSON.parse(storage.getItem(preferenceKey(orgId, mobile)) || 'null');
+    const saved = JSON.parse(storage?.getItem(preferenceKey(orgId, mobile)) || 'null');
     if (!saved || typeof saved !== 'object') return defaults;
     return {
       density: saved.density === 'compact' || saved.density === 'comfortable'
@@ -95,13 +95,13 @@ export const readTimelineWorkspacePreference = (
 };
 
 export const writeTimelineWorkspacePreference = (
-  storage: PreferenceStorage,
+  storage: PreferenceStorage | undefined,
   orgId: string | null | undefined,
   preference: TimelineWorkspacePreference,
   mobile = false
 ) => {
   try {
-    storage.setItem(preferenceKey(orgId, mobile), JSON.stringify(preference));
+    storage?.setItem(preferenceKey(orgId, mobile), JSON.stringify(preference));
   } catch {
     return;
   }

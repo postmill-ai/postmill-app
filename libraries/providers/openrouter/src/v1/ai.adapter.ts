@@ -3,6 +3,7 @@ import { ChatOpenAI } from '@langchain/openai';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { metadata as providerMetadata } from './metadata';
 import {
+  BoundedProviderCache,
   fetchOpenAIStyleModels,
   mergeLiveModels,
   type AiCapability as AIProviderAdapter,
@@ -34,13 +35,35 @@ const OPENROUTER_MODELS: ModelInfo[] = [
 ];
 
 export class OpenRouterAdapter implements AIProviderAdapter {
-  private _providerCache = new Map<string, ReturnType<typeof createOpenRouter>>();
+  // Bounded LRU keyed by credential material: rotated keys must not accumulate
+  // for the lifetime of the process (KAN-1234).
+  private _providerCache = new BoundedProviderCache<ReturnType<typeof createOpenRouter>>();
 
   // 0.4: SSRF-safe fetch, injected by the provider module's create/validate.
   private _safeFetch?: SafeFetchPort;
 
   setSafeFetch(fetch: SafeFetchPort): void {
     this._safeFetch = fetch;
+  }
+
+  private _sdkFetch(baseURL?: string): typeof globalThis.fetch | undefined {
+    if (!baseURL || baseURL.replace(/\/+$/, '') === OPENROUTER_BASE_URL) return undefined;
+    const safeFetch = this._safeFetch;
+    if (!safeFetch) throw new Error('OpenRouter custom base URL requires safe fetch');
+    return async (input, init) => {
+      if (input instanceof Request) {
+        const request = new Request(input, init);
+        return safeFetch(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: request.body ? await request.arrayBuffer() : undefined,
+          signal: request.signal,
+          redirect: request.redirect,
+          timeoutMs: 300_000,
+        });
+      }
+      return safeFetch(input, { ...init, timeoutMs: 300_000 });
+    };
   }
 
   private _getProvider(creds: Record<string, string>) {
@@ -50,10 +73,20 @@ export class OpenRouterAdapter implements AIProviderAdapter {
       provider = createOpenRouter({
         apiKey: creds.apiKey,
         baseURL: creds.baseURL || undefined,
+        fetch: this._sdkFetch(creds.baseURL),
       });
       this._providerCache.set(key, provider);
     }
     return provider;
+  }
+
+  /**
+   * Release every cached client. The module's `invalidate` hook calls this when
+   * provider configuration changes, so the previous API key is no longer
+   * strongly reachable after a credential rotation (KAN-1234).
+   */
+  invalidate(): void {
+    this._providerCache.clear();
   }
 
   readonly identifier = 'openrouter';
@@ -82,14 +115,21 @@ export class OpenRouterAdapter implements AIProviderAdapter {
 
   async validateCredentials(creds: Record<string, string>): Promise<{ ok: boolean; error?: string }> {
     if (!creds.apiKey) return { ok: false, error: 'API key is required' };
+    // 0.4/5.15: only over the SSRF-safe fetch — never the global fetch on a
+    // tenant baseURL. `GET /key` returns key metadata (limits, usage) without
+    // running inference, so validation consumes no generation credits and
+    // succeeds even when the key is restricted from any one hardcoded model.
+    if (!this._safeFetch) return { ok: false, error: 'cannot validate' };
+    const baseURL = (creds.baseURL || OPENROUTER_BASE_URL).replace(/\/+$/, '');
     try {
-      const provider = this._getProvider(creds);
-      const model = provider.languageModel('openai/gpt-4o-mini');
-      await (model as any).doGenerate({
-        prompt: [{ role: 'user', content: [{ type: 'text' as const, text: 'ping' }] }],
-        maxOutputTokens: 1,
+      const response = await this._safeFetch(`${baseURL}/key`, {
+        headers: { Authorization: `Bearer ${creds.apiKey}` },
       });
-      return { ok: true };
+      if (response.ok) return { ok: true };
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, error: 'Invalid API key' };
+      }
+      return { ok: false, error: `Unexpected response: ${response.status}` };
     } catch (err: any) {
       return { ok: false, error: err.message || 'Unknown error' };
     }
@@ -107,7 +147,10 @@ export class OpenRouterAdapter implements AIProviderAdapter {
   createLangchainModel(creds: Record<string, string>, modelId: string, opts?: AIModelOptions): BaseChatModel {
     return new ChatOpenAI({
       apiKey: creds.apiKey,
-      configuration: { baseURL: creds.baseURL || OPENROUTER_BASE_URL },
+      configuration: {
+        baseURL: creds.baseURL || OPENROUTER_BASE_URL,
+        fetch: this._sdkFetch(creds.baseURL),
+      },
       model: modelId,
       temperature: opts?.temperature,
       topP: opts?.topP,
@@ -139,6 +182,7 @@ export const openrouterAiModule: ProviderModule<any, any> = {
     docsUrl: 'https://openrouter.ai/docs',
     keysUrl: 'https://openrouter.ai/keys',
     freeTier: true,
+    costNote: 'Free tier covers light use; after that you pay OpenRouter directly.',
   },
   create: (ctx) => {
     adapter.setSafeFetch(ctx.fetch);
@@ -147,5 +191,8 @@ export const openrouterAiModule: ProviderModule<any, any> = {
   validateCredentials: async (ctx) => {
     adapter.setSafeFetch(ctx.fetch);
     return adapter.validateCredentials(ctx.credentials);
+  },
+  invalidate: () => {
+    adapter.invalidate();
   },
 };

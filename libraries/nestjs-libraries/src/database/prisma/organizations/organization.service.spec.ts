@@ -4,10 +4,12 @@ import { HttpException } from '@nestjs/common';
 const mockRepo = {
   markSetupCompleted: vi.fn(),
   getOrgsByUserId: vi.fn(),
-  getOwnerRoleId: vi.fn(),
+  getOwnerRoleIds: vi.fn(),
   deleteTeamMember: vi.fn(),
+  leaveOrganization: vi.fn(),
   changeTeamMemberRole: vi.fn(),
   createTeamUser: vi.fn(),
+  assertInviteUsable: vi.fn(),
 };
 
 const mockOrgAiSettingsService = {
@@ -16,6 +18,7 @@ const mockOrgAiSettingsService = {
 
 const mockRolesService = {
   assertCanAssignRole: vi.fn(),
+  assertCanAssignRoleKey: vi.fn(),
   countOwners: vi.fn(),
 };
 
@@ -39,6 +42,7 @@ import { OrganizationService } from './organization.service';
 
 const ownerActor = { id: 'u-owner', isSuperAdmin: false } as any;
 const adminActor = { id: 'u-admin', isSuperAdmin: false } as any;
+const superAdminActor = { id: 'u-sa', isSuperAdmin: true } as any;
 
 // The org attached to the request carries the caller's membership row.
 const orgAs = (roleId: string) =>
@@ -55,6 +59,21 @@ describe('OrganizationService', () => {
       mockOrgAiSettingsService as any,
       mockRolesService as any
     );
+  });
+
+  describe('assertInviteUsable', () => {
+    it('delegates the read-only invite check to the repository', async () => {
+      const invite = {
+        orgId: 'org-1',
+        role: 'USER' as const,
+        id: 'invite-1',
+        roleId: 'role-editor',
+      };
+      mockRepo.assertInviteUsable.mockResolvedValue(undefined);
+
+      await expect(service.assertInviteUsable(invite)).resolves.toBeUndefined();
+      expect(mockRepo.assertInviteUsable).toHaveBeenCalledWith(invite);
+    });
   });
 
   describe('completeSetup', () => {
@@ -119,18 +138,55 @@ describe('OrganizationService', () => {
       );
     });
 
-    it('skips the subset check on the pure legacy role-string path', async () => {
+    it('routes the legacy ADMIN role through the subset check', async () => {
+      mockRolesService.assertCanAssignRoleKey.mockRejectedValue(
+        new HttpException(
+          'Cannot assign a role with permissions beyond your own',
+          403
+        )
+      );
+
+      await expect(
+        service.createTeamUser('org-1', adminActor, 'new@example.com', 'secret123', 'ADMIN')
+      ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        adminActor,
+        'admin'
+      );
+      expect(mockRepo.createTeamUser).not.toHaveBeenCalled();
+    });
+
+    it('creates the user when the legacy ADMIN role is within the creator ceiling', async () => {
+      mockRolesService.assertCanAssignRoleKey.mockResolvedValue(undefined);
       mockRepo.createTeamUser.mockResolvedValue({ id: 'u-1' });
 
-      await service.createTeamUser('org-1', adminActor, 'new@example.com', 'secret123', 'ADMIN');
+      await service.createTeamUser('org-1', ownerActor, 'new@example.com', 'secret123', 'ADMIN');
 
-      expect(mockRolesService.assertCanAssignRole).not.toHaveBeenCalled();
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        ownerActor,
+        'admin'
+      );
       expect(mockRepo.createTeamUser).toHaveBeenCalledWith(
         'org-1',
         'new@example.com',
         'secret123',
         'admin',
         undefined
+      );
+    });
+
+    it('checks the member role on the default legacy USER path', async () => {
+      mockRolesService.assertCanAssignRoleKey.mockResolvedValue(undefined);
+      mockRepo.createTeamUser.mockResolvedValue({ id: 'u-1' });
+
+      await service.createTeamUser('org-1', adminActor, 'new@example.com', 'secret123', 'USER');
+
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        adminActor,
+        'member'
       );
     });
   });
@@ -151,6 +207,67 @@ describe('OrganizationService', () => {
           sendEmail: false,
         } as any)
       ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
+    });
+
+    it('rejects a legacy ADMIN invite beyond the inviter ceiling', async () => {
+      mockRolesService.assertCanAssignRoleKey.mockRejectedValue(
+        new HttpException(
+          'Cannot assign a role with permissions beyond your own',
+          403
+        )
+      );
+
+      await expect(
+        service.inviteTeamMember('org-1', adminActor, {
+          email: 'x@y.z',
+          role: 'ADMIN',
+          sendEmail: false,
+        } as any)
+      ).rejects.toThrow('Cannot assign a role with permissions beyond your own');
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        adminActor,
+        'admin'
+      );
+    });
+
+    it('signs a legacy ADMIN invite when the role is within the inviter ceiling', async () => {
+      vi.stubEnv('JWT_SECRET', 'test-secret');
+      vi.stubEnv('FRONTEND_URL', 'https://app.example.com');
+      mockRolesService.assertCanAssignRoleKey.mockResolvedValue(undefined);
+
+      const result = await service.inviteTeamMember('org-1', ownerActor, {
+        email: 'x@y.z',
+        role: 'ADMIN',
+        sendEmail: false,
+      } as any);
+
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        ownerActor,
+        'admin'
+      );
+      expect(result.url).toContain('https://app.example.com/?org=');
+      vi.unstubAllEnvs();
+    });
+
+    it('checks the member role on a legacy USER invite', async () => {
+      vi.stubEnv('JWT_SECRET', 'test-secret');
+      vi.stubEnv('FRONTEND_URL', 'https://app.example.com');
+      mockRolesService.assertCanAssignRoleKey.mockResolvedValue(undefined);
+
+      await service.inviteTeamMember('org-1', adminActor, {
+        email: 'x@y.z',
+        role: 'USER',
+        sendEmail: false,
+      } as any);
+
+      expect(mockRolesService.assertCanAssignRoleKey).toHaveBeenCalledWith(
+        'org-1',
+        adminActor,
+        'member'
+      );
+      vi.unstubAllEnvs();
     });
 
     it('signs the invite when the role is within the inviter ceiling', async () => {
@@ -176,12 +293,39 @@ describe('OrganizationService', () => {
 
   describe('deleteTeamMember', () => {
     beforeEach(() => {
-      mockRepo.getOwnerRoleId.mockResolvedValue('role-owner');
+      mockRepo.getOwnerRoleIds.mockResolvedValue(['role-owner']);
+    });
+
+    it('rejects removing your own membership even as the owner', async () => {
+      await expect(
+        service.deleteTeamMember(orgAs('role-owner'), 'u-owner', 'u-owner')
+      ).rejects.toMatchObject({
+        message: 'You cannot remove your own membership',
+        status: 403,
+      });
+      expect(mockRepo.getOrgsByUserId).not.toHaveBeenCalled();
+      expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
     });
 
     it('rejects deleting the sole owner', async () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([
         { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.countOwners.mockResolvedValue(1);
+
+      await expect(
+        service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor')
+      ).rejects.toThrow('Cannot remove the last owner');
+      expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
+    });
+
+    it('treats a duplicate system owner role as an owner when pruning', async () => {
+      mockRepo.getOwnerRoleIds.mockResolvedValue([
+        'role-owner',
+        'role-owner-legacy',
+      ]);
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner-legacy' }] },
       ]);
       mockRolesService.countOwners.mockResolvedValue(1);
 
@@ -195,7 +339,7 @@ describe('OrganizationService', () => {
       mockRepo.getOrgsByUserId.mockResolvedValue([]);
 
       await expect(
-        service.deleteTeamMember(orgAs('role-owner'), 'u-target')
+        service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor')
       ).rejects.toMatchObject({ status: 404 });
       expect(mockRepo.deleteTeamMember).not.toHaveBeenCalled();
     });
@@ -207,7 +351,7 @@ describe('OrganizationService', () => {
       mockRolesService.countOwners.mockResolvedValue(2);
       mockRepo.deleteTeamMember.mockResolvedValue({ id: 'uo-1' });
 
-      await service.deleteTeamMember(orgAs('role-owner'), 'u-target');
+      await service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor');
 
       expect(mockRepo.deleteTeamMember).toHaveBeenCalledWith('org-1', 'u-target');
     });
@@ -218,16 +362,85 @@ describe('OrganizationService', () => {
       ]);
       mockRepo.deleteTeamMember.mockResolvedValue({ id: 'uo-1' });
 
-      await service.deleteTeamMember(orgAs('role-owner'), 'u-target');
+      await service.deleteTeamMember(orgAs('role-owner'), 'u-target', 'u-actor');
 
       expect(mockRolesService.countOwners).not.toHaveBeenCalled();
       expect(mockRepo.deleteTeamMember).toHaveBeenCalledWith('org-1', 'u-target');
     });
   });
 
+  describe('leaveOrganization', () => {
+    beforeEach(() => {
+      mockRepo.getOwnerRoleIds.mockResolvedValue(['role-owner']);
+    });
+
+    it('lets a regular member leave and selects the next active org', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-member', disabled: false }] },
+        { id: 'org-2', users: [{ roleId: 'role-member', disabled: false }] },
+      ]);
+      mockRepo.leaveOrganization.mockResolvedValue({ id: 'uo-1' });
+
+      const result = await service.leaveOrganization(orgAs('role-member'), adminActor);
+
+      expect(mockRolesService.countOwners).not.toHaveBeenCalled();
+      expect(mockRepo.leaveOrganization).toHaveBeenCalledWith('org-1', 'u-admin');
+      expect(result).toEqual({ nextOrgId: 'org-2' });
+    });
+
+    it('returns no next org when the member has no other active organization', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-member', disabled: false }] },
+        { id: 'org-2', users: [{ roleId: 'role-member', disabled: true }] },
+      ]);
+      mockRepo.leaveOrganization.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        service.leaveOrganization(orgAs('role-member'), adminActor)
+      ).resolves.toEqual({ nextOrgId: null });
+    });
+
+    it('refuses the last enabled owner without touching the membership', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner', disabled: false }] },
+      ]);
+      mockRolesService.countOwners.mockResolvedValue(1);
+
+      await expect(
+        service.leaveOrganization(orgAs('role-owner'), ownerActor)
+      ).rejects.toMatchObject({
+        message: 'Cannot leave as the last owner',
+        status: 403,
+      });
+      expect(mockRepo.leaveOrganization).not.toHaveBeenCalled();
+    });
+
+    it('lets an owner leave when another enabled owner remains', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner', disabled: false }] },
+      ]);
+      mockRolesService.countOwners.mockResolvedValue(2);
+      mockRepo.leaveOrganization.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        service.leaveOrganization(orgAs('role-owner'), ownerActor)
+      ).resolves.toEqual({ nextOrgId: null });
+      expect(mockRepo.leaveOrganization).toHaveBeenCalledWith('org-1', 'u-owner');
+    });
+
+    it('404s when the caller is not a member of the selected org', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([]);
+
+      await expect(
+        service.leaveOrganization(orgAs('role-member'), adminActor)
+      ).rejects.toMatchObject({ status: 404 });
+      expect(mockRepo.leaveOrganization).not.toHaveBeenCalled();
+    });
+  });
+
   describe('changeTeamMemberRole', () => {
     beforeEach(() => {
-      mockRepo.getOwnerRoleId.mockResolvedValue('role-owner');
+      mockRepo.getOwnerRoleIds.mockResolvedValue(['role-owner']);
     });
 
     it('rejects changing a user outside the organization as a 404', async () => {
@@ -267,6 +480,50 @@ describe('OrganizationService', () => {
         service.changeTeamMemberRole(orgAs('role-owner'), ownerActor, 'u-target', 'USER', 'role-admin')
       ).rejects.toThrow('Cannot remove the last owner');
       expect(mockRepo.changeTeamMemberRole).not.toHaveBeenCalled();
+    });
+
+    it('403s when a non-owner admin demotes another owner through an explicit roleId', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+
+      await expect(
+        service.changeTeamMemberRole(orgAs('role-admin'), adminActor, 'u-target', 'USER', 'role-admin')
+      ).rejects.toThrow('Only an owner can change another owner');
+      expect(mockRepo.changeTeamMemberRole).not.toHaveBeenCalled();
+    });
+
+    it('lets an owner demote another owner through an explicit roleId when another owner remains', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+      mockRepo.changeTeamMemberRole.mockResolvedValue({ id: 'uo-1' });
+
+      await service.changeTeamMemberRole(orgAs('role-owner'), ownerActor, 'u-target', 'USER', 'role-admin');
+
+      expect(mockRepo.changeTeamMemberRole).toHaveBeenCalledWith(
+        'org-1',
+        'u-target',
+        'USER',
+        'role-admin'
+      );
+    });
+
+    it('lets a non-owner superadmin demote another owner through an explicit roleId when another owner remains', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+      mockRolesService.assertCanAssignRole.mockResolvedValue(undefined);
+      mockRolesService.countOwners.mockResolvedValue(2);
+      mockRepo.changeTeamMemberRole.mockResolvedValue({ id: 'uo-1' });
+
+      await service.changeTeamMemberRole(orgAs('role-admin'), superAdminActor, 'u-target', 'USER', 'role-admin');
+
+      expect(mockRepo.changeTeamMemberRole).toHaveBeenCalledWith('org-1', 'u-target', 'USER', 'role-admin');
     });
 
     it('keeps the level guard on the pure legacy role-string path', async () => {

@@ -1,81 +1,171 @@
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  '#39': "'",
-  '#x27': "'",
-  '#x2F': '/',
-  '#47': '/',
-};
+import { decodeHTMLStrict } from 'entities';
 
 /**
- * Decode the common HTML entities that social platforms emit in comment bodies
- * (Reddit returns markdown with `&gt;`/`&amp;` encoded; Mastodon emits entities
- * inside its HTML). Not a full entity table — just the ones that actually show up.
+ * Decode every named HTML entity plus decimal and hex numeric references that
+ * social platforms emit in comment bodies (Reddit returns markdown with
+ * `&gt;`/`&amp;` encoded; WordPress/Mastodon emit entities inside their HTML).
+ *
+ * Strict mode only decodes semicolon-terminated references, matching the
+ * previous regex. It is a single pass, so a typed `&amp;lt;script&amp;gt;`
+ * becomes the literal text `&lt;script&gt;` and is never re-decoded into markup.
  */
 export function decodeHtmlEntities(input: string | null | undefined): string {
   if (!input) return '';
-  return input.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, body: string) => {
-    if (body[0] === '#') {
-      const isHex = body[1] === 'x' || body[1] === 'X';
-      const code = parseInt(isHex ? body.slice(2) : body.slice(1), isHex ? 16 : 10);
-      if (Number.isFinite(code)) {
-        try {
-          return String.fromCodePoint(code);
-        } catch {
-          return match;
-        }
-      }
-      return match;
-    }
-    return NAMED_ENTITIES[body] ?? match;
-  });
+  return decodeHTMLStrict(input);
 }
 
+const MAX_SANITIZE_PASSES = 20;
+
 /**
- * Strip tags repeatedly until the string stops changing, so tag fragments that a
- * single pass would reassemble (e.g. `<scr<b>ipt>`) cannot survive sanitization.
+ * Strip one layer of complete tags. Both `<` and `>` are excluded from the
+ * class so malformed/unclosed tags cannot make the regex backtrack across the
+ * input (the same negated-bracket rule used elsewhere for CodeQL js/polynomial-redos).
  */
-function stripTags(input: string): string {
+function stripTagsOnce(input: string): string {
+  return input.replace(/<[^<>]*>/g, '');
+}
+
+const DANGEROUS_OPEN = /<(script|style)\b[^<>]*>/iy;
+const DANGEROUS_TOKEN: Record<'script' | 'style', RegExp> = {
+  script: /<(?:script\b[^<>]*>|\/script\s*>)/gi,
+  style: /<(?:style\b[^<>]*>|\/style\s*>)/gi,
+};
+
+/**
+ * Remove `<script>` / `<style>` elements in a single linear scan. The old
+ * single-pass regex could reassemble `<script` from split tags and rescanned
+ * the remainder for every unclosed opener; scanning once and searching for the
+ * matching closer from the current position avoids both.
+ */
+function removeDangerousBlocks(input: string): string {
+  const parts: string[] = [];
+  let copyFrom = 0;
+  let pos = 0;
+
+  while (pos < input.length) {
+    const lt = input.indexOf('<', pos);
+    if (lt === -1) break;
+
+    DANGEROUS_OPEN.lastIndex = lt;
+    const open = DANGEROUS_OPEN.exec(input);
+    if (!open) {
+      pos = lt + 1;
+      continue;
+    }
+
+    const tag = open[1].toLowerCase() as 'script' | 'style';
+    const openEnd = lt + open[0].length;
+    const tokens = DANGEROUS_TOKEN[tag];
+    tokens.lastIndex = openEnd;
+    let depth = 1;
+    let closeEnd = -1;
+    for (;;) {
+      const token = tokens.exec(input);
+      if (!token) break;
+      if (token[0].startsWith('</')) {
+        depth--;
+        if (depth === 0) {
+          closeEnd = token.index + token[0].length;
+          break;
+        }
+      } else {
+        depth++;
+      }
+    }
+
+    if (closeEnd === -1) {
+      // Unterminated: keep the remainder for the tag stripper and final `<`
+      // removal, which still guarantee no tag-like sequence survives.
+      break;
+    }
+
+    parts.push(input.slice(copyFrom, lt));
+    copyFrom = closeEnd;
+    pos = closeEnd;
+  }
+
+  if (copyFrom < input.length) {
+    parts.push(input.slice(copyFrom));
+  }
+  return parts.join('');
+}
+
+function stripDangerousBlocks(input: string): string {
   let out = input;
-  let prev: string;
-  do {
-    prev = out;
-    out = out.replace(/<[^>]*>/g, '');
-  } while (out !== prev);
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass++) {
+    const next = removeDangerousBlocks(out);
+    if (next === out) return out;
+    out = next;
+  }
   return out;
 }
 
 /**
- * Convert platform comment HTML (e.g. Mastodon `status.content`) into readable
- * plain text for storage/display:
- *  - `<br>` / closing block tags become newlines so paragraphs survive,
- *  - anchors keep their real target URL (so links aren't lost to truncated
- *    display text), except mention/hashtag anchors which keep their label,
- *  - remaining tags are stripped and entities decoded.
+ * Repeatedly drop dangerous blocks and the next layer of tags until the string
+ * stops changing (bounded loop), so fragment reassembly such as `<scr<b>ipt>`
+ * cannot leave a tag-like sequence or a script body behind.
  */
-export function htmlToText(html: string | null | undefined): string {
-  if (!html) return '';
+function stripDangerousAndTags(input: string): string {
+  let out = input;
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass++) {
+    const next = stripTagsOnce(removeDangerousBlocks(out));
+    if (next === out) return out;
+    out = next;
+  }
+  return out;
+}
 
-  let text = html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
+export interface HtmlToTextOptions {
+  /**
+   * Keep an anchor's visible text instead of preferring its `href`. The default
+   * preserves Mastodon's truncated-link behaviour (visible text is cut with an
+   * ellipsis); HTML comment providers with meaningful link labels set this so
+   * "read the post" isn't replaced by a bare URL.
+   */
+  preserveAnchorText?: boolean;
+}
 
-  text = text.replace(
-    /<a\b([^>]*)>([\s\S]*?)<\/a>/gi,
-    (_match, attrs: string, inner: string) => {
-      const innerText = stripTags(inner).trim();
-      const isMentionOrTag = /class="[^"]*(mention|hashtag|u-url)[^"]*"/i.test(attrs);
-      const hrefMatch = attrs.match(/href="([^"]*)"/i);
-      const href = hrefMatch ? hrefMatch[1] : '';
+const ANCHOR_OPEN = /<a\b([^<>]*)>/iy;
+const ANCHOR_CLOSE = /<\/a\s*>/gi;
 
-      if (isMentionOrTag || !href) {
-        return innerText;
-      }
+function replaceAnchors(input: string, options: HtmlToTextOptions): string {
+  const parts: string[] = [];
+  let copyFrom = 0;
+  let pos = 0;
 
+  while (pos < input.length) {
+    const lt = input.indexOf('<', pos);
+    if (lt === -1) break;
+
+    ANCHOR_OPEN.lastIndex = lt;
+    const open = ANCHOR_OPEN.exec(input);
+    if (!open) {
+      pos = lt + 1;
+      continue;
+    }
+
+    const openEnd = lt + open[0].length;
+    ANCHOR_CLOSE.lastIndex = openEnd;
+    const close = ANCHOR_CLOSE.exec(input);
+    if (!close) {
+      // No closing tag anywhere after this opener: leave the rest to the tag
+      // stripper instead of rescanning it for every subsequent `<a`.
+      break;
+    }
+
+    const attrs = open[1];
+    const inner = input.slice(openEnd, close.index);
+    const innerText = stripTagsOnce(inner).trim();
+    const isMentionOrTag = /class="[^"]*(mention|hashtag|u-url)[^"]*"/i.test(attrs);
+    const hrefMatch = attrs.match(/href="([^"]*)"/i);
+    const href = hrefMatch ? hrefMatch[1] : '';
+
+    let replacement: string;
+    if (options.preserveAnchorText) {
+      replacement = innerText || href;
+    } else if (isMentionOrTag || !href) {
+      replacement = innerText;
+    } else {
       // Mastodon truncates the visible URL ("example.com/very/lo…"); prefer the
       // real href so the link is preserved and clickable.
       const normalizedInner = innerText.replace(/^https?:\/\//, '').replace(/\/$/, '');
@@ -84,12 +174,51 @@ export function htmlToText(html: string | null | undefined): string {
         innerText.endsWith('...') ||
         !href.includes(normalizedInner);
 
-      return looksTruncated ? href : innerText;
+      replacement = looksTruncated ? href : innerText;
     }
-  );
 
-  text = stripTags(text);
-  text = decodeHtmlEntities(text);
+    parts.push(input.slice(copyFrom, lt));
+    parts.push(replacement);
+    copyFrom = close.index + close[0].length;
+    pos = copyFrom;
+  }
+
+  if (copyFrom < input.length) {
+    parts.push(input.slice(copyFrom));
+  }
+  return parts.join('');
+}
+
+/**
+ * Convert platform comment HTML (e.g. Mastodon `status.content`) into readable
+ * plain text for storage/display:
+ *  - `<script>` / `<style>` bodies (and their tags) are dropped entirely,
+ *  - emoji/smiley images keep their `alt` text; other images are dropped,
+ *  - `<br>` / closing block tags become newlines so paragraphs survive,
+ *  - anchors keep their real target URL (so links aren't lost to truncated
+ *    display text), except mention/hashtag anchors which keep their label,
+ *  - remaining tags are stripped, entities decoded, and any leftover `<`
+ *    tag opener removed so no tag-like sequence can survive.
+ */
+export function htmlToText(
+  html: string | null | undefined,
+  options: HtmlToTextOptions = {}
+): string {
+  if (!html) return '';
+
+  let text = stripDangerousBlocks(html)
+    .replace(/<img\b([^<>]*)>/gi, (_match, attrs: string) => {
+      if (!/class="[^"]*(wp-smiley|emoji)[^"]*"/i.test(attrs)) return '';
+      const alt = attrs.match(/alt="([^"]*)"/i);
+      return alt ? alt[1] : '';
+    })
+    .replace(/<br\s*\/?>\r?\n?/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
+
+  text = replaceAnchors(text, options);
+
+  text = stripDangerousAndTags(text);
+  text = decodeHtmlEntities(text).replace(/</g, '');
 
   return text
     .replace(/[ \t]+\n/g, '\n')

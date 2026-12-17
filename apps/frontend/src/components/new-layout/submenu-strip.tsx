@@ -5,6 +5,8 @@ import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs'
 
 export interface StripItem {
   label: string;
+  labelContent?: ReactNode;
+  ariaLabel?: string;
   href?: string;
   icon?: ReactNode;
   active?: boolean;
@@ -38,7 +40,8 @@ export const SubmenuStrip: FC<{ items: StripItem[]; ariaLabel?: string; overflow
       <OverflowTabs
         items={items.map((it) => ({
           key: keyOf(it),
-          label: it.label,
+          label: it.labelContent ?? it.label,
+          ariaLabel: it.ariaLabel,
           icon: it.icon,
           href: it.href,
           onClick: it.onClick,

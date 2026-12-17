@@ -126,7 +126,7 @@ export const AdjustmentInspector: FC<AdjustmentInspectorProps> = ({
 
       {gradient && (
         <div className="space-y-2">
-          <div className="text-[11px] text-textColor/50">
+          <div className="text-[11px] text-newTableText">
             {t('designer_gradient_map_ramp', 'Ramp')}
           </div>
           <div

@@ -6,8 +6,29 @@ describe('decodeHtmlEntities', () => {
     expect(decodeHtmlEntities('&gt;&amp;&#39;&#x27;')).toBe(">&''");
   });
 
+  it('decodes every named entity, not just the common handful', () => {
+    expect(decodeHtmlEntities('caf&eacute; &mdash; &copy; &ThickSpace;')).toBe(
+      'café — © \u205f\u200a'
+    );
+  });
+
+  it('decodes decimal and hex numeric references', () => {
+    expect(decodeHtmlEntities('&#8212; &#x2014; &#X2014;')).toBe('— — —');
+  });
+
+  it('decodes exactly once so escaped markup stays literal text', () => {
+    expect(decodeHtmlEntities('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;');
+    expect(decodeHtmlEntities('&amp;lt;script&amp;gt;')).toBe(
+      '&lt;script&gt;'
+    );
+  });
+
   it('leaves unknown entities intact', () => {
     expect(decodeHtmlEntities('&unknown;')).toBe('&unknown;');
+  });
+
+  it('leaves entities without a semicolon intact', () => {
+    expect(decodeHtmlEntities('a &amp b &copy')).toBe('a &amp b &copy');
   });
 });
 
@@ -32,12 +53,99 @@ describe('htmlToText', () => {
     ).toBe('@user');
   });
 
+  it('preserves anchor labels when asked, falling back to the href', () => {
+    expect(
+      htmlToText(
+        '<p>See <a href="https://example.com/post">the post</a></p>',
+        { preserveAnchorText: true }
+      )
+    ).toBe('See the post');
+    expect(
+      htmlToText('<a href="https://example.com/post"></a>', {
+        preserveAnchorText: true,
+      })
+    ).toBe('https://example.com/post');
+  });
+
+  it('drops script and style bodies along with their tags', () => {
+    expect(
+      htmlToText('<p>hi</p><script>alert(1)</script><style>p{color:red}</style>')
+    ).toBe('hi');
+  });
+
+  it('keeps single WordPress line breaks and smiley alt text', () => {
+    expect(
+      htmlToText(
+        '<p>one<br />\ntwo <img src="x.png" alt=":)" class="wp-smiley" /></p>\n<p>three <img src="a.png" alt="photo"></p>\n'
+      )
+    ).toBe('one\ntwo :)\n\nthree');
+  });
+
   it('strips nested/split tag fragments to a fixpoint', () => {
     // A single-pass strip would turn "<scr<b>ipt>" into "<script>".
-    expect(htmlToText('a<scr<b>ipt>alert(1)</scr</b>ipt>b')).not.toContain(
-      '<script>'
+    expect(htmlToText('a<scr<b>ipt>alert(1)</scr</b>ipt>b')).toBe('ab');
+    expect(htmlToText('<<i>b</i>>x')).toBe('x');
+  });
+
+  it('removes nested and split script tags completely', () => {
+    expect(
+      htmlToText('<script>one<script>two</script>three</script><p>ok</p>')
+    ).toBe('ok');
+    expect(
+      htmlToText('a<scr<script></script>ipt>alert(1)</script>b')
+    ).toBe('ab');
+  });
+
+  it('removes uppercase script tags and script tags with attributes', () => {
+    expect(
+      htmlToText('before<SCRIPT type="text/javascript">alert(1)</SCRIPT>after')
+    ).toBe('beforeafter');
+    expect(htmlToText('<Style media="all">p{color:red}</Style>ok')).toBe('ok');
+  });
+
+  it('does not leave tag-like sequences for unterminated script tags', () => {
+    const result = htmlToText('<p>ok</p><script>alert(1)');
+    expect(result).toBe('ok\nalert(1)');
+    expect(result).not.toContain('<');
+    expect(htmlToText('safe<script')).toBe('safescript');
+  });
+
+  it('keeps normal text, emoji image alt text, and line breaks unchanged', () => {
+    expect(htmlToText('plain text')).toBe('plain text');
+    expect(
+      htmlToText('hi <img src="x.png" alt=":)" class="emoji"> there')
+    ).toBe('hi :) there');
+    expect(htmlToText('one<br>two<br />three')).toBe('one\ntwo\nthree');
+  });
+
+  it('drops tag openers that only appear after entity decoding', () => {
+    expect(htmlToText('&lt;script&gt;alert(1)&lt;/script&gt;')).not.toContain(
+      '<'
     );
-    expect(htmlToText('<<i>b</i>>x')).toBe('b>x');
+  });
+
+  it('handles 100 KB of adversarial markup without quadratic blow-up', () => {
+    const inputs = [
+      '<'.repeat(100_000),
+      '<script'.repeat(14_000),
+      '<script>'.repeat(11_000),
+      '<a>'.repeat(25_000),
+    ];
+    const start = performance.now();
+    for (const input of inputs) {
+      expect(htmlToText(input)).not.toContain('<');
+    }
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it('decodes all named and numeric entities after stripping tags', () => {
+    expect(htmlToText('caf&eacute; &mdash; &#8212; &#x2014;')).toBe(
+      'café — — —'
+    );
+  });
+
+  it('never double-decodes escaped markup', () => {
+    expect(htmlToText('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;');
   });
 
   it('returns empty string for null/undefined', () => {

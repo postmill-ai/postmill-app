@@ -58,6 +58,17 @@ describe('useOverview', () => {
     expect(key).toContain('compare=true');
   });
 
+  it('uses the same key for reversed integration ids without mutating the input', () => {
+    stubSwr({ isLoading: true });
+    const integrations = ['i2', 'i1'];
+
+    renderHook(() => useOverview({ ...params, integrations }));
+    renderHook(() => useOverview({ ...params, integrations: [...integrations].reverse() }));
+
+    expect(mockUseSWR.mock.calls[0][0]).toBe(mockUseSWR.mock.calls[1][0]);
+    expect(integrations).toEqual(['i2', 'i1']);
+  });
+
   it('serializes compare=false correctly', () => {
     stubSwr({ isLoading: true });
 

@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, NotFoundException } from '@nestjs/common';
 import { zipSync, strToU8 } from 'fflate';
+import sharp from 'sharp';
 import { Readable } from 'stream';
 import * as postmillFile from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DesignService } from './design.service';
@@ -38,6 +39,8 @@ describe('DesignService', () => {
     update: ReturnType<typeof vi.fn>;
     createTemplate: ReturnType<typeof vi.fn>;
     updateTemplate: ReturnType<typeof vi.fn>;
+    deleteTemplate: ReturnType<typeof vi.fn>;
+    linkTemplatePreview: ReturnType<typeof vi.fn>;
     setTemplateThumbnail: ReturnType<typeof vi.fn>;
     findById: ReturnType<typeof vi.fn>;
     findTemplateForOrg: ReturnType<typeof vi.fn>;
@@ -70,8 +73,11 @@ describe('DesignService', () => {
     importFromUrl: ReturnType<typeof vi.fn>;
     getFileById: ReturnType<typeof vi.fn>;
     getFileByPath: ReturnType<typeof vi.fn>;
+    getDesignExportFiles: ReturnType<typeof vi.fn>;
     softDelete: ReturnType<typeof vi.fn>;
     saveFile: ReturnType<typeof vi.fn>;
+    hardDeleteFileRecord: ReturnType<typeof vi.fn>;
+    getFolder: ReturnType<typeof vi.fn>;
     backfillDesignMetadata: ReturnType<typeof vi.fn>;
   };
   let previewService: {
@@ -81,6 +87,7 @@ describe('DesignService', () => {
   let storageService: {
     getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
     resolveAdapterForFolder: ReturnType<typeof vi.fn>;
+    resolveAdapterForFile: ReturnType<typeof vi.fn>;
   };
   let brandsService: {
     getCustomFonts: ReturnType<typeof vi.fn>;
@@ -98,6 +105,8 @@ describe('DesignService', () => {
       update: vi.fn(),
       createTemplate: vi.fn(),
       updateTemplate: vi.fn(),
+      deleteTemplate: vi.fn(),
+      linkTemplatePreview: vi.fn(),
       setTemplateThumbnail: vi.fn(),
       findById: vi.fn(),
       findTemplateForOrg: vi.fn(),
@@ -130,8 +139,11 @@ describe('DesignService', () => {
       importFromUrl: vi.fn(),
       getFileById: vi.fn(),
       getFileByPath: vi.fn(),
+      getDesignExportFiles: vi.fn(),
       softDelete: vi.fn(),
       saveFile: vi.fn(),
+      hardDeleteFileRecord: vi.fn().mockResolvedValue(undefined),
+      getFolder: vi.fn(),
       findInlineAssetByHash: vi.fn().mockResolvedValue(null),
       saveGeneratedMedia: vi.fn(),
       deleteFile: vi.fn().mockResolvedValue(undefined),
@@ -146,6 +158,7 @@ describe('DesignService', () => {
     storageService = {
       getLocalAdapterForOrg: vi.fn(),
       resolveAdapterForFolder: vi.fn(),
+      resolveAdapterForFile: vi.fn(),
     };
     brandsService = {
       getCustomFonts: vi.fn().mockResolvedValue([]),
@@ -168,6 +181,157 @@ describe('DesignService', () => {
       brandsService as any,
       videoThumbnailService as any
     );
+  });
+
+  describe('exported formats', () => {
+    const outputs = [
+      { id: 'ig', formatId: 'ig-portrait', name: 'IG Portrait', width: 1080, height: 1350, children: [] },
+      { id: 'fb', formatId: 'fb-post', name: 'Facebook', width: 1200, height: 630, children: [] },
+      { id: 'story', formatId: 'ig-story', name: 'Story', width: 1080, height: 1920, children: [] },
+    ];
+    const source = {
+      id: 'file-ig',
+      deletedAt: null,
+      metadata: { designId: 'design-1', outputId: 'ig', formatId: 'ig-portrait' },
+    };
+
+    it('returns latest live siblings in design document order', async () => {
+      fileService.getFileById.mockResolvedValue(source);
+      repository.findById.mockResolvedValue({
+        id: 'design-1',
+        name: 'Launch',
+        doc: { mode: 'image', outputs },
+      });
+      fileService.getDesignExportFiles.mockResolvedValue([
+        { id: 'fb-new', path: '/fb-new.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'fb-post' } },
+        { id: 'fb-old', path: '/fb-old.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'fb-post' } },
+        { id: 'file-ig', path: '/ig.png', alt: 'Launch', thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'ig', formatId: 'ig-portrait' } },
+        { id: 'story', path: '/story.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'story', formatId: 'ig-story' } },
+        { id: 'wrong-format', path: '/wrong.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'ig-story' } },
+      ]);
+
+      const result = await service.getExportedFormats('org-1', 'file-ig');
+
+      expect(fileService.getFileById).toHaveBeenCalledWith('org-1', 'file-ig');
+      expect(repository.findById).toHaveBeenCalledWith('org-1', 'design-1');
+      expect(fileService.getDesignExportFiles).toHaveBeenCalledWith('org-1', 'design-1');
+      expect(result.design).toEqual({ id: 'design-1', name: 'Launch' });
+      expect(result.sourceOutputId).toBe('ig');
+      expect(result.formats.map((format) => [format.outputId, format.file.id])).toEqual([
+        ['ig', 'file-ig'],
+        ['fb', 'fb-new'],
+        ['story', 'story'],
+      ]);
+      expect(result.formats.map((format) => format.provider)).toEqual(['instagram', 'facebook', 'instagram']);
+    });
+
+    it('keeps the exact attached source export when a newer export exists', async () => {
+      const fileOld = {
+        ...source,
+        id: 'file-old',
+        path: '/old.png',
+        alt: 'Original',
+        metadata: { ...source.metadata, pageNumber: 0 },
+      };
+      fileService.getFileById.mockResolvedValue(fileOld);
+      repository.findById.mockResolvedValue({
+        id: 'design-1', name: 'Launch', doc: { mode: 'image', outputs },
+      });
+      fileService.getDesignExportFiles.mockResolvedValue([
+        { id: 'file-new', path: '/new.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'ig', formatId: 'ig-portrait', pageNumber: 0 } },
+        { id: 'file-old', path: '/old.png', alt: 'Original', thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'ig', formatId: 'ig-portrait', pageNumber: 0 } },
+      ]);
+
+      const result = await service.getExportedFormats('org-1', 'file-old');
+
+      expect(result.formats.find((format) => format.outputId === 'ig')?.file).toMatchObject({
+        id: 'file-old',
+        path: '/old.png',
+        alt: 'Original',
+      });
+    });
+
+    it('matches two pages per output and omits a sibling missing the source page', async () => {
+      const sources = [
+        { ...source, id: 'ig-page-1', metadata: { ...source.metadata, pageNumber: 0 } },
+        { ...source, id: 'ig-page-2', metadata: { ...source.metadata, pageNumber: 1 } },
+      ];
+      fileService.getFileById.mockImplementation((_orgId, id) =>
+        Promise.resolve(sources.find((candidate) => candidate.id === id))
+      );
+      repository.findById.mockResolvedValue({
+        id: 'design-1', name: 'Launch', doc: { mode: 'image', outputs },
+      });
+      fileService.getDesignExportFiles.mockResolvedValue([
+        { id: 'fb-page-2-new', path: '/fb-2-new.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'fb-post', pageNumber: 1 } },
+        { id: 'ig-page-2', path: '/ig-2.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'ig', formatId: 'ig-portrait', pageNumber: 1 } },
+        { id: 'fb-page-2-old', path: '/fb-2-old.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'fb-post', pageNumber: 1 } },
+        { id: 'fb-page-1', path: '/fb-1.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'fb', formatId: 'fb-post', pageNumber: 0 } },
+        { id: 'ig-page-1', path: '/ig-1.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'ig', formatId: 'ig-portrait', pageNumber: 0 } },
+        { id: 'story-page-1', path: '/story-1.png', alt: null, thumbnail: null, thumbnailTimestamp: null, metadata: { outputId: 'story', formatId: 'ig-story', pageNumber: 0 } },
+      ]);
+
+      const pageOne = await service.getExportedFormats('org-1', 'ig-page-1');
+      const pageTwo = await service.getExportedFormats('org-1', 'ig-page-2');
+
+      expect(pageOne.formats.map((format) => [format.outputId, format.file.id])).toEqual([
+        ['ig', 'ig-page-1'], ['fb', 'fb-page-1'], ['story', 'story-page-1'],
+      ]);
+      expect(pageTwo.formats.map((format) => [format.outputId, format.file.id])).toEqual([
+        ['ig', 'ig-page-2'], ['fb', 'fb-page-2-new'],
+      ]);
+    });
+
+    it('treats legacy files without provenance as plain media', async () => {
+      fileService.getFileById.mockResolvedValue({ id: 'plain', deletedAt: null, metadata: null });
+
+      await expect(service.getExportedFormats('org-1', 'plain')).resolves.toEqual({
+        design: null,
+        sourceFileId: 'plain',
+        sourceOutputId: null,
+        formats: [],
+      });
+      expect(repository.findById).not.toHaveBeenCalled();
+    });
+
+    it('treats provenance that does not match the design document as plain media', async () => {
+      fileService.getFileById.mockResolvedValue({
+        ...source,
+        metadata: { ...source.metadata, formatId: 'fb-post' },
+      });
+      repository.findById.mockResolvedValue({ id: 'design-1', name: 'Launch', doc: { outputs } });
+
+      await expect(service.getExportedFormats('org-1', 'file-ig')).resolves.toMatchObject({
+        design: null,
+        formats: [],
+      });
+      expect(fileService.getDesignExportFiles).not.toHaveBeenCalled();
+    });
+
+    it('batch resolves design and plain media without failing on missing files', async () => {
+      fileService.getFileById.mockImplementation((_orgId, id) => Promise.resolve(
+        id === 'file-ig'
+          ? source
+          : id === 'plain'
+            ? { id: 'plain', deletedAt: null, metadata: null }
+            : null
+      ));
+      repository.findById.mockResolvedValue({
+        id: 'design-1', name: 'Launch', doc: { mode: 'image', outputs },
+      });
+      fileService.getDesignExportFiles.mockResolvedValue([source]);
+
+      const results = await service.getExportedFormatsBatch('org-1', ['file-ig', 'plain', 'foreign']);
+
+      expect(results['file-ig'].design).toEqual({ id: 'design-1', name: 'Launch' });
+      expect(results.plain).toEqual({ design: null, sourceFileId: 'plain', sourceOutputId: null, formats: [] });
+      expect(results.foreign).toEqual({ design: null, sourceFileId: 'foreign', sourceOutputId: null, formats: [] });
+    });
+
+    it('returns 404 for a missing or foreign file', async () => {
+      fileService.getFileById.mockResolvedValue(null);
+      await expect(service.getExportedFormats('org-1', 'foreign')).rejects.toBeInstanceOf(NotFoundException);
+    });
   });
 
   describe('Bulk Create batches', () => {
@@ -308,6 +472,26 @@ describe('DesignService', () => {
       );
     });
 
+    it('treats an API-created design with a name as user-named', async () => {
+      await service.createDesign('org-1', 'user-1', { name: 'Q1 launch', doc: makeDoc() });
+
+      expect(repository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Q1 launch', isUserNamed: true }),
+      );
+    });
+
+    it('keeps the Designer generated-name marker when it is explicit', async () => {
+      await service.createDesign('org-1', 'user-1', {
+        name: 'Instagram Post · Dec 8',
+        doc: makeDoc(),
+        isUserNamed: false,
+      });
+
+      expect(repository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ isUserNamed: false }),
+      );
+    });
+
     it('rejects an invalid doc with BadRequestException', async () => {
       await expect(
         service.createDesign('org-1', 'user-1', {
@@ -352,6 +536,22 @@ describe('DesignService', () => {
   });
 
   describe('updateDesign', () => {
+    it('rejects a stale updatedAt revision with a conflict', async () => {
+      repository.update.mockResolvedValue(null);
+      repository.findById.mockResolvedValue({ id: 'd1', updatedAt: new Date('2026-12-10T12:01:00.000Z') });
+
+      await expect(service.updateDesign('org-1', 'd1', {
+        name: 'Stale save',
+        updatedAt: '2026-12-10T12:00:00.000Z',
+      })).rejects.toThrow(ConflictException);
+      expect(repository.update).toHaveBeenCalledWith(
+        'd1',
+        'org-1',
+        { name: 'Stale save', isUserNamed: true },
+        new Date('2026-12-10T12:00:00.000Z'),
+      );
+    });
+
     it('derives width/height from doc when doc is provided', async () => {
       const doc = makeDoc({ output: { width: 1920, height: 1080 } });
       await service.updateDesign('org-1', 'd1', {
@@ -388,6 +588,56 @@ describe('DesignService', () => {
           height: 300,
         })
       );
+    });
+
+    it('validates an owned folder and persists a folder-only move', async () => {
+      fileService.getFolder.mockResolvedValue({ id: 'folder-1', organizationId: 'org-1' });
+
+      await service.updateDesign('org-1', 'd1', { folderId: 'folder-1' });
+
+      expect(fileService.getFolder).toHaveBeenCalledWith('org-1', 'folder-1');
+      expect(repository.update).toHaveBeenCalledWith('d1', 'org-1', { folderId: 'folder-1' });
+    });
+
+    it('allows unfiled moves without a folder lookup', async () => {
+      await service.updateDesign('org-1', 'd1', { folderId: null });
+
+      expect(fileService.getFolder).not.toHaveBeenCalled();
+      expect(repository.update).toHaveBeenCalledWith('d1', 'org-1', { folderId: null });
+    });
+
+    it('rejects a foreign or missing folder before updating', async () => {
+      fileService.getFolder.mockRejectedValue(new NotFoundException('Folder not found'));
+
+      await expect(service.updateDesign('org-1', 'd1', { folderId: 'foreign-folder' }))
+        .rejects.toThrow(NotFoundException);
+      expect(repository.update).not.toHaveBeenCalled();
+    });
+
+    it('passes the user-named flag through to the repository', async () => {
+      await service.updateDesign('org-1', 'd1', { name: 'Renamed', isUserNamed: true });
+
+      expect(repository.update).toHaveBeenCalledWith(
+        'd1',
+        'org-1',
+        expect.objectContaining({ name: 'Renamed', isUserNamed: true }),
+      );
+    });
+
+    it('treats an API rename with no marker as user-named', async () => {
+      await service.updateDesign('org-1', 'd1', { name: 'Q1 launch' });
+
+      expect(repository.update).toHaveBeenCalledWith(
+        'd1',
+        'org-1',
+        expect.objectContaining({ name: 'Q1 launch', isUserNamed: true }),
+      );
+    });
+
+    it('does not reset the user-named marker on a doc-only save', async () => {
+      await service.updateDesign('org-1', 'd1', { doc: makeDoc() });
+
+      expect(repository.update.mock.calls[0][2]).not.toHaveProperty('isUserNamed');
     });
 
     it('preserves the previous preview when the server fallback cannot render', async () => {
@@ -495,6 +745,10 @@ describe('DesignService', () => {
   });
 
   describe('updateTemplate', () => {
+    beforeEach(() => {
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', organizationId: 'org-1' });
+    });
+
     it('validates the doc when present', async () => {
       const doc = makeDoc();
       await service.updateTemplate('org-1', 't1', { doc });
@@ -506,6 +760,69 @@ describe('DesignService', () => {
           doc: expect.objectContaining({ mode: 'image' }),
         })
       );
+    });
+
+    it('404s on a deleted or foreign template before writing', async () => {
+      repository.findTemplateForOrg.mockResolvedValue(null);
+
+      await expect(
+        service.updateTemplate('org-1', 't1', { name: 'Renamed' })
+      ).rejects.toThrow(NotFoundException);
+      expect(repository.updateTemplate).not.toHaveBeenCalled();
+    });
+
+    it('deleteTemplate 404s on a deleted or foreign template and never deletes', async () => {
+      repository.findTemplateForOrg.mockResolvedValue(null);
+
+      await expect(service.deleteTemplate('org-1', 't1')).rejects.toThrow(NotFoundException);
+      expect(repository.deleteTemplate).not.toHaveBeenCalled();
+    });
+
+    it('bumps previewRevision on a document save so older previews go stale', async () => {
+      await service.updateTemplate('org-1', 't1', { doc: makeDoc() });
+
+      expect(repository.updateTemplate).toHaveBeenCalledWith(
+        't1',
+        'org-1',
+        expect.objectContaining({ previewRevision: { increment: 1 } })
+      );
+    });
+
+    it('does not bump previewRevision for metadata-only updates', async () => {
+      await service.updateTemplate('org-1', 't1', { name: 'Renamed' });
+
+      expect(repository.updateTemplate).toHaveBeenCalledWith(
+        't1',
+        'org-1',
+        expect.not.objectContaining({ previewRevision: expect.anything() })
+      );
+    });
+
+    it('links an animated preview only when its revision is still current', async () => {
+      repository.linkTemplatePreview.mockResolvedValue({
+        linked: true,
+        currentThumbnailFileId: 'static-jpeg',
+        previousThumbnailFileId: 'static-jpeg',
+      });
+
+      const result = await service.linkTemplatePreview('org-1', 't1', 4, 'anim-webp');
+
+      expect(repository.linkTemplatePreview).toHaveBeenCalledWith('t1', 'org-1', 4, 'anim-webp');
+      expect(result.linked).toBe(true);
+      expect(fileService.softDelete).toHaveBeenCalledWith('static-jpeg', 'org-1');
+    });
+
+    it('leaves the current thumbnail and File untouched for a stale revision', async () => {
+      repository.linkTemplatePreview.mockResolvedValue({
+        linked: false,
+        currentThumbnailFileId: 'newer-webp',
+        previousThumbnailFileId: null,
+      });
+
+      const result = await service.linkTemplatePreview('org-1', 't1', 3, 'older-webp');
+
+      expect(result.linked).toBe(false);
+      expect(fileService.softDelete).not.toHaveBeenCalled();
     });
   });
 
@@ -879,6 +1196,7 @@ describe('DesignService', () => {
     });
 
     it('updateTemplate rejects a foreign thumbnailFileId', async () => {
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', organizationId: 'org-1' });
       fileService.getFileById.mockResolvedValue(null);
 
       await expect(
@@ -1073,6 +1391,7 @@ describe('DesignService', () => {
         }],
       }],
     ])('getVersionPreview validates and renders a %s document without persisting', async (mode, doc) => {
+      repository.findById.mockResolvedValue(designRow());
       repository.findVersion.mockResolvedValue({ id: 'v1', designId: 'd1', doc });
       previewService.renderPreviewBuffer.mockResolvedValue(Buffer.from(`png-${mode}`));
 
@@ -1089,6 +1408,7 @@ describe('DesignService', () => {
     });
 
     it('getVersionPreview 404s before rendering a foreign or unknown version', async () => {
+      repository.findById.mockResolvedValue(designRow());
       repository.findVersion.mockResolvedValue(null);
 
       await expect(service.getVersionPreview('org-1', 'd1', 'missing')).rejects.toThrow(NotFoundException);
@@ -1136,6 +1456,7 @@ describe('DesignService', () => {
     });
 
     it('deleteVersion removes the row and confirms', async () => {
+      repository.findById.mockResolvedValue(designRow());
       repository.findVersion.mockResolvedValue({ id: 'v1', designId: 'd1' });
       repository.deleteVersion.mockResolvedValue({ count: 1 });
 
@@ -1143,6 +1464,21 @@ describe('DesignService', () => {
         service.deleteVersion('org-1', 'd1', 'v1')
       ).resolves.toEqual({ success: true });
       expect(repository.deleteVersion).toHaveBeenCalledWith('org-1', 'd1', 'v1');
+    });
+
+    it('getVersion 404s on a deleted or foreign design before reading a version', async () => {
+      repository.findById.mockResolvedValue(null);
+
+      await expect(service.getVersion('org-1', 'd1', 'v1')).rejects.toThrow(NotFoundException);
+      expect(repository.findVersion).not.toHaveBeenCalled();
+    });
+
+    it('deleteVersion 404s on a deleted or foreign design and never deletes', async () => {
+      repository.findById.mockResolvedValue(null);
+
+      await expect(service.deleteVersion('org-1', 'd1', 'v1')).rejects.toThrow(NotFoundException);
+      expect(repository.findVersion).not.toHaveBeenCalled();
+      expect(repository.deleteVersion).not.toHaveBeenCalled();
     });
   });
 
@@ -1342,6 +1678,38 @@ describe('DesignService', () => {
     });
   });
 
+  describe('renderTemplatePreview', () => {
+    it('renders the selected output at a bounded 1200px long side', async () => {
+      const doc = makeDoc({ output: { width: 1080, height: 1350 } });
+      doc.outputs.push({ ...doc.outputs[0], id: 'out-2', width: 1920, height: 1080 });
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', doc });
+      previewService.renderPreviewBuffer.mockResolvedValue(Buffer.from('png'));
+
+      await expect(service.renderTemplatePreview('org-1', 't1', 1)).resolves.toEqual(Buffer.from('png'));
+
+      expect(repository.findTemplateForOrg).toHaveBeenCalledWith('t1', 'org-1');
+      expect(previewService.renderPreviewBuffer).toHaveBeenCalledWith(
+        expect.objectContaining({ outputs: expect.any(Array) }),
+        { orgId: 'org-1', outputIndex: 1, pixelRatio: 0.625 },
+      );
+    });
+
+    it('does not upscale smaller outputs and rejects missing templates or outputs', async () => {
+      const doc = makeDoc({ output: { width: 1080, height: 1350 } });
+      repository.findTemplateForOrg.mockResolvedValue({ id: 't1', doc });
+      previewService.renderPreviewBuffer.mockResolvedValue(Buffer.from('png'));
+      await service.renderTemplatePreview('org-1', 't1');
+      expect(previewService.renderPreviewBuffer).toHaveBeenCalledWith(
+        expect.anything(),
+        { orgId: 'org-1', outputIndex: 0, pixelRatio: 1200 / 1350 },
+      );
+
+      await expect(service.renderTemplatePreview('org-1', 't1', 4)).rejects.toBeInstanceOf(BadRequestException);
+      repository.findTemplateForOrg.mockResolvedValue(null);
+      await expect(service.renderTemplatePreview('org-1', 'missing')).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
   describe('regenPreviews', () => {
     const imageDoc = { mode: 'image', outputs: [{ children: [{ type: 'text' }] }] };
     const blankDoc = { mode: 'image', outputs: [{ children: [] }] };
@@ -1448,12 +1816,30 @@ describe('DesignService', () => {
       });
 
       expect(repository.findDesignsForPreviewRegen).toHaveBeenCalledWith('org-1', ['target-design']);
-      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', ['target-template']);
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', ['target-template'], false);
       expect(videoThumbnailService.repairThumbnails).toHaveBeenCalledWith('org-1', ['video-1', 'video-2']);
       expect(videoThumbnailService.backfillOrgThumbnails).not.toHaveBeenCalled();
       expect(fileService.backfillDesignMetadata).not.toHaveBeenCalled();
       expect(result.videoThumbnails.generated).toBe(2);
       expect(result.designs).toEqual({ scanned: 1, regenerated: 1, skipped: 0, failed: 0 });
+      expect(result.templates).toEqual({ scanned: 1, regenerated: 1, skipped: 0, failed: 0 });
+    });
+
+    it('forces a targeted static template regeneration and reports cleanup and counts', async () => {
+      repository.findDesignsForPreviewRegen.mockResolvedValue([]);
+      repository.findTemplatesForPreviewRegen.mockResolvedValue([
+        { id: 't2', organizationId: 'org-1', doc: imageDoc, thumbnailFileId: 'keep-thumb' },
+      ]);
+
+      const result = await service.regenPreviews('org-1', { templateIds: ['t2'] });
+
+      expect(repository.findDesignsForPreviewRegen).toHaveBeenCalledWith('org-1', []);
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', ['t2'], false);
+      expect(repository.updateTemplate).toHaveBeenCalledWith(
+        't2', 'org-1', { thumbnailFileId: 'new-file' },
+      );
+      expect(fileService.softDelete).toHaveBeenCalledWith('keep-thumb', 'org-1');
+      expect(result.designs).toEqual({ scanned: 0, regenerated: 0, skipped: 0, failed: 0 });
       expect(result.templates).toEqual({ scanned: 1, regenerated: 1, skipped: 0, failed: 0 });
     });
 
@@ -1464,8 +1850,27 @@ describe('DesignService', () => {
       await service.regenPreviews('org-1', { designIds: ['only-design'] });
 
       expect(repository.findDesignsForPreviewRegen).toHaveBeenCalledWith('org-1', ['only-design']);
-      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', []);
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith('org-1', [], false);
       expect(previewService.renderPreviewBuffer).not.toHaveBeenCalled();
+    });
+
+    it('leaves a system template untouched in an ordinary targeted run', async () => {
+      repository.findDesignsForPreviewRegen.mockResolvedValue([]);
+      repository.findTemplatesForPreviewRegen.mockResolvedValue([]);
+
+      const result = await service.regenPreviews('org-1', { templateIds: ['system-template'] });
+
+      expect(repository.findTemplatesForPreviewRegen).toHaveBeenCalledWith(
+        'org-1',
+        ['system-template'],
+        false
+      );
+      expect(previewService.renderPreviewBuffer).not.toHaveBeenCalled();
+      expect(previewService.uploadPreview).not.toHaveBeenCalled();
+      expect(repository.updateTemplate).not.toHaveBeenCalled();
+      expect(repository.setTemplateThumbnail).not.toHaveBeenCalled();
+      expect(fileService.softDelete).not.toHaveBeenCalled();
+      expect(result.templates).toEqual({ scanned: 0, regenerated: 0, skipped: 0, failed: 0 });
     });
 
     it('cleans a newly uploaded preview when linking it fails', async () => {
@@ -1508,7 +1913,7 @@ describe('DesignService', () => {
 
       await expect(service.importLibraryDesign('org-1', 'user-1', 'file-1'))
         .rejects.toBeInstanceOf(NotFoundException);
-      expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+      expect(storageService.resolveAdapterForFile).not.toHaveBeenCalled();
     });
 
     it('rejects non-pdesign and over-1GB files', async () => {
@@ -1524,13 +1929,13 @@ describe('DesignService', () => {
       });
       await expect(service.importLibraryDesign('org-1', 'user-1', 'file-1'))
         .rejects.toThrow(/max 1 GB/);
-      expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+      expect(storageService.resolveAdapterForFile).not.toHaveBeenCalled();
     });
 
     it('reads through the folder adapter and creates a new design from the snapshot', async () => {
       const bytes = snapshot();
       const readFile = vi.fn().mockResolvedValue(bytes);
-      storageService.resolveAdapterForFolder.mockResolvedValue({ readFile });
+      storageService.resolveAdapterForFile.mockResolvedValue({ adapter: { readFile }, configId: null });
       fileService.getFileById.mockResolvedValue({
         id: 'file-1',
         name: 'generated-storage-name',
@@ -1543,7 +1948,10 @@ describe('DesignService', () => {
 
       const created = await service.importLibraryDesign('org-1', 'user-1', 'file-1');
 
-      expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
+      expect(storageService.resolveAdapterForFile).toHaveBeenCalledWith(
+        expect.objectContaining({ folderId: 'folder-1' }),
+        'org-1'
+      );
       expect(readFile).toHaveBeenCalledWith('org/file.zip');
       expect(created.id).toBe('new-design');
       expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -1678,6 +2086,157 @@ describe('DesignService', () => {
       expect(created.doc.outputs[0].id).toMatch(/^out-/);
     });
 
+    const videoDocWithFileIdOnlyClip = () => ({
+      version: DESIGNER_DOC_VERSION,
+      mode: 'video',
+      outputs: [{
+        id: 'out-video',
+        formatId: 'reel',
+        name: 'Reel',
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        durationMs: 5000,
+        tracks: [{
+          id: 'track-image',
+          type: 'image',
+          clips: [{
+            id: 'clip-1',
+            startMs: 0,
+            endMs: 5000,
+            x: 0,
+            y: 0,
+            width: 1080,
+            height: 1920,
+            fileId: 'file-clip',
+          }],
+        }],
+      }],
+    });
+
+    it('resolves a fileId-only imported clip to the org-owned File path', async () => {
+      fileService.getFileById.mockResolvedValue({
+        id: 'file-clip',
+        path: '/uploads/org-1/clip.png',
+        type: 'image/png',
+      });
+      repository.create.mockImplementation((payload: any) => payload);
+
+      const created = await service.importDesign('org-1', 'user-1', {
+        buffer: Buffer.from(JSON.stringify(videoDocWithFileIdOnlyClip())),
+        originalname: 'fileid-only.json',
+      });
+
+      expect(fileService.getFileById).toHaveBeenCalledWith('org-1', 'file-clip');
+      expect(created.doc.outputs[0].tracks[0].clips[0]).toMatchObject({
+        fileId: 'file-clip',
+        src: '/uploads/org-1/clip.png',
+      });
+    });
+
+    it('keeps an unresolvable imported fileId-only clip verbatim instead of failing the import', async () => {
+      fileService.getFileById.mockResolvedValue(null);
+      repository.create.mockImplementation((payload: any) => payload);
+
+      const created = await service.importDesign('org-1', 'user-1', {
+        buffer: Buffer.from(JSON.stringify(videoDocWithFileIdOnlyClip())),
+        originalname: 'fileid-only.json',
+      });
+
+      expect(created.doc.outputs[0].tracks[0].clips[0].fileId).toBe('file-clip');
+      expect(created.doc.outputs[0].tracks[0].clips[0].src).toBeUndefined();
+    });
+
+    it.each([
+      ['a bare storage key', 'org-1/2026/clip.png'],
+      ['a root-relative non-uploads path', '/bucket/2026/clip.png'],
+    ])(
+      'keeps a fileId-only imported clip verbatim when the File path is %s',
+      async (_label, path) => {
+        fileService.getFileById.mockResolvedValue({
+          id: 'file-clip',
+          path,
+          type: 'image/png',
+        });
+        repository.create.mockImplementation((payload: any) => payload);
+
+        const created = await service.importDesign('org-1', 'user-1', {
+          buffer: Buffer.from(JSON.stringify(videoDocWithFileIdOnlyClip())),
+          originalname: 'fileid-only.json',
+        });
+
+        expect(created.doc.outputs[0].tracks[0].clips[0].fileId).toBe('file-clip');
+        expect(created.doc.outputs[0].tracks[0].clips[0].src).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ['a document', 'application/pdf'],
+      ['an audio file', 'audio/mpeg'],
+    ])(
+      'keeps a fileId-only imported clip verbatim when the File row is %s',
+      async (_label, type) => {
+        fileService.getFileById.mockResolvedValue({
+          id: 'file-clip',
+          path: '/uploads/org-1/2026/clip',
+          type,
+        });
+        repository.create.mockImplementation((payload: any) => payload);
+
+        const created = await service.importDesign('org-1', 'user-1', {
+          buffer: Buffer.from(JSON.stringify(videoDocWithFileIdOnlyClip())),
+          originalname: 'fileid-only.json',
+        });
+
+        expect(created.doc.outputs[0].tracks[0].clips[0].fileId).toBe('file-clip');
+        expect(created.doc.outputs[0].tracks[0].clips[0].src).toBeUndefined();
+      },
+    );
+
+    const videoDocWithFileIdOnlyBackground = () => {
+      const doc = videoDocWithFileIdOnlyClip();
+      (doc.outputs[0] as any).bg = { type: 'image', fileId: 'file-bg' };
+      return doc;
+    };
+
+    it('resolves a fileId-only imported image background from an image File row', async () => {
+      fileService.getFileById.mockResolvedValue({
+        id: 'file-bg',
+        path: '/uploads/org-1/bg.png',
+        type: 'image/png',
+      });
+      repository.create.mockImplementation((payload: any) => payload);
+
+      const created = await service.importDesign('org-1', 'user-1', {
+        buffer: Buffer.from(JSON.stringify(videoDocWithFileIdOnlyBackground())),
+        originalname: 'fileid-only-bg.json',
+      });
+
+      expect(created.doc.outputs[0].bg).toMatchObject({
+        type: 'image',
+        fileId: 'file-bg',
+        src: '/uploads/org-1/bg.png',
+      });
+    });
+
+    it('keeps an imported image background backed by a video File row verbatim', async () => {
+      fileService.getFileById.mockResolvedValue({
+        id: 'file-bg',
+        path: '/uploads/org-1/2026/background',
+        type: 'video/mp4',
+      });
+      repository.create.mockImplementation((payload: any) => payload);
+
+      const created = await service.importDesign('org-1', 'user-1', {
+        buffer: Buffer.from(JSON.stringify(videoDocWithFileIdOnlyBackground())),
+        originalname: 'fileid-only-bg.json',
+      });
+
+      // An image background cannot draw a video: import keeps the reference so
+      // enqueue can report it instead of the renderer silently dropping it.
+      expect(created.doc.outputs[0].bg).toEqual({ type: 'image', fileId: 'file-bg' });
+    });
+
     it('falls back to "Imported design" when there is no usable name', async () => {
       repository.create.mockImplementation((payload: any) => payload);
 
@@ -1766,7 +2325,14 @@ describe('DesignService', () => {
           },
         });
 
-      const v2Bundle = (opts: { withFont?: boolean; doc?: any } = {}) => {
+      const v2Bundle = (
+        opts: {
+          withFont?: boolean;
+          doc?: any;
+          assetSize?: number;
+          secondAsset?: boolean;
+        } = {}
+      ) => {
         const manifest = buildPostmillManifest(
           opts.doc ?? docWithMedia(),
           'Bundled Design',
@@ -1775,8 +2341,18 @@ describe('DesignService', () => {
               path: 'assets/old-file-1.png',
               mime: 'image/png',
               originalName: 'hero.png',
-              size: PNG_BYTES.length,
+              size: opts.assetSize ?? PNG_BYTES.length,
             },
+            ...(opts.secondAsset
+              ? {
+                  'old-file-2': {
+                    path: 'assets/old-file-2.png',
+                    mime: 'image/png',
+                    originalName: 'secondary.png',
+                    size: PNG_BYTES.length,
+                  },
+                }
+              : {}),
           },
           opts.withFont
             ? [{ family: 'Acme', weight: 700, italic: true, path: 'assets/fonts/acme-700i.ttf' }]
@@ -1786,6 +2362,9 @@ describe('DesignService', () => {
           'manifest.json': strToU8(JSON.stringify(manifest)),
           'doc.json': strToU8(JSON.stringify(opts.doc ?? docWithMedia())),
           'assets/old-file-1.png': new Uint8Array(PNG_BYTES),
+          ...(opts.secondAsset
+            ? { 'assets/old-file-2.png': new Uint8Array(PNG_BYTES) }
+            : {}),
           ...(opts.withFont
             ? // Minimal TTF header bytes — the local adapter only sniffs.
               { 'assets/fonts/acme-700i.ttf': new Uint8Array([0x00, 0x01, 0x00, 0x00, 0x00, 0x00]) }
@@ -1796,6 +2375,7 @@ describe('DesignService', () => {
       const mockLocalAdapter = () => {
         const adapter = {
           writeBuffer: vi.fn().mockResolvedValue('https://host.test/uploads/org-1/newpath.png'),
+          removeFile: vi.fn().mockResolvedValue(undefined),
           uploadFile: vi.fn().mockResolvedValue({
             filename: 'newfont.ttf',
             originalname: 'newfont.ttf',
@@ -1827,6 +2407,167 @@ describe('DesignService', () => {
         // ids re-minted, content intact
         expect(el.id).toMatch(/^el-/);
         expect(created.name).toBe('Bundled Design');
+      });
+
+      it('meters the real unpacked bytes, not the manifest self-reported size', async () => {
+        mockLocalAdapter();
+        fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+        repository.create.mockImplementation((payload: any) => payload);
+
+        await service.importDesign('org-1', 'user-1', {
+          // A crafted `size: 0` must not make the hosted quota see zero bytes.
+          buffer: Buffer.from(v2Bundle({ assetSize: 0 })),
+          originalname: 'zero-size.pdesign',
+        });
+
+        expect(fileService.saveFile).toHaveBeenCalledWith(
+          'org-1',
+          'hero.png',
+          'https://host.test/uploads/org-1/newpath.png',
+          'hero.png',
+          undefined,
+          PNG_BYTES.length
+        );
+      });
+
+      it('removes the stored object when the quota check fails the save (402)', async () => {
+        const adapter = mockLocalAdapter();
+        const quotaError = new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402
+        );
+        fileService.saveFile.mockRejectedValue(quotaError);
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle()),
+            originalname: 'over-quota.pdesign',
+          })
+        ).rejects.toBe(quotaError);
+        expect(adapter.removeFile).toHaveBeenCalledWith(
+          'https://host.test/uploads/org-1/newpath.png'
+        );
+      });
+
+      it('rolls back the assets already saved when a later asset is over quota', async () => {
+        const adapter = mockLocalAdapter();
+        adapter.writeBuffer
+          .mockResolvedValueOnce('https://host.test/uploads/org-1/first.png')
+          .mockResolvedValueOnce('https://host.test/uploads/org-1/second.png');
+        const quotaError = new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402
+        );
+        fileService.saveFile
+          .mockResolvedValueOnce({ id: 'new-file-1' })
+          .mockRejectedValueOnce(quotaError);
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle({ secondAsset: true })),
+            originalname: 'second-over-quota.pdesign',
+          })
+        ).rejects.toBe(quotaError);
+
+        expect(fileService.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'new-file-1');
+        expect(adapter.removeFile).toHaveBeenCalledWith(
+          'https://host.test/uploads/org-1/first.png'
+        );
+        expect(adapter.removeFile).toHaveBeenCalledWith(
+          'https://host.test/uploads/org-1/second.png'
+        );
+        expect(repository.create).not.toHaveBeenCalled();
+      });
+
+      it.each(['image/tiff', 'image/png'])(
+        'converts a bundled TIFF whose manifest mime is %s',
+        async (manifestMime) => {
+          const tiff = await sharp({
+            create: {
+              width: 37,
+              height: 21,
+              channels: 4,
+              background: { r: 7, g: 8, b: 9, alpha: 1 },
+            },
+          })
+            .tiff()
+            .toBuffer();
+          const doc = docWithMedia();
+          const manifest = buildPostmillManifest(doc, 'Bundled TIFF', {
+            'old-file-1': {
+              path: 'assets/old-file-1.tif',
+              mime: manifestMime,
+              originalName: 'scan.tif',
+              size: tiff.length,
+            },
+          });
+          const bundle = zipSync({
+            'manifest.json': strToU8(JSON.stringify(manifest)),
+            'doc.json': strToU8(JSON.stringify(doc)),
+            'assets/old-file-1.tif': new Uint8Array(tiff),
+          });
+          const adapter = mockLocalAdapter();
+          fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+          repository.create.mockImplementation((payload: any) => payload);
+
+          await service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(bundle),
+            originalname: 'bundle.pdesign',
+          });
+
+          expect(adapter.writeBuffer).toHaveBeenCalledTimes(1);
+          const [stored, mime] = adapter.writeBuffer.mock.calls[0];
+          expect(mime).toBe('image/png');
+          expect((stored as Buffer).subarray(0, 8)).toEqual(
+            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+          );
+          expect(fileService.saveFile).toHaveBeenCalledWith(
+            'org-1',
+            'scan.png',
+            'https://host.test/uploads/org-1/newpath.png',
+            'scan.png',
+            undefined,
+            (stored as Buffer).length
+          );
+        }
+      );
+
+      it('validates the doc before re-uploading bundled assets', async () => {
+        const adapter = mockLocalAdapter();
+        const invalidDoc = { version: DESIGNER_DOC_VERSION, mode: 'image', outputs: [] };
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle({ doc: invalidDoc })),
+            originalname: 'invalid-doc.pdesign',
+          })
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        // The doc fails validation first, so nothing is stored and no media
+        // row exists to clean up.
+        expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
+        expect(adapter.writeBuffer).not.toHaveBeenCalled();
+        expect(fileService.saveFile).not.toHaveBeenCalled();
+        expect(fileService.hardDeleteFileRecord).not.toHaveBeenCalled();
+        expect(repository.create).not.toHaveBeenCalled();
+      });
+
+      it('rolls back re-uploaded assets when the design save fails after the re-upload', async () => {
+        const adapter = mockLocalAdapter();
+        fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+        repository.create.mockRejectedValue(new BadRequestException('Design save failed'));
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle()),
+            originalname: 'save-fails.pdesign',
+          })
+        ).rejects.toThrow('Design save failed');
+
+        expect(fileService.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'new-file-1');
+        expect(adapter.removeFile).toHaveBeenCalledWith(
+          'https://host.test/uploads/org-1/newpath.png'
+        );
       });
 
       it('restores bundled fonts through the deduped addCustomFont path', async () => {

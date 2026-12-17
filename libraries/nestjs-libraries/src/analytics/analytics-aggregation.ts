@@ -20,6 +20,9 @@ import {
 
 dayjs.extend(utc);
 
+const MS_PER_DAY = 86_400_000;
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 export function getMetricDef(metric: string) {
   return (
     METRIC_REGISTRY[metric] || {
@@ -86,6 +89,24 @@ export function aggregateSnapshots(
   return allValues.reduce((a, b) => a + b, 0);
 }
 
+export function computeStockGrowth(
+  snapshots: SnapshotLike[],
+  baselines: Map<string, number>,
+  integrationIds: string[]
+): number {
+  let total = 0;
+  for (const integrationId of new Set(integrationIds)) {
+    const rows = snapshots
+      .filter((row) => row.integrationId === integrationId)
+      .sort((a, b) => a.date.getTime() - b.date.getTime());
+    const latest = rows.at(-1);
+    if (!latest) continue;
+    const baseline = baselines.get(integrationId) ?? rows[0].value;
+    total += latest.value - baseline;
+  }
+  return Math.max(0, total);
+}
+
 export function buildFilledDayMap(
   snapshots: {
     date: Date;
@@ -99,11 +120,16 @@ export function buildFilledDayMap(
   kind: string,
   dateOffset: number
 ): Record<string, number> {
+  const def = getMetricDef(metric);
+  const isPercent = def.format === 'percent';
+
   if (kind === 'stock') {
     const perInt: Record<string, Record<string, number>> = {};
     for (const row of snapshots) {
       if (row.metric !== metric) continue;
-      const key = dayjs(row.date).format('YYYY-MM-DD');
+      // Snapshot dates are `@db.Date`/UTC days; the fill cursor below is a local
+      // calendar day, so key on the UTC day to line the two up.
+      const key = dayjs.utc(row.date).format('YYYY-MM-DD');
       if (!perInt[row.integrationId]) perInt[row.integrationId] = {};
       perInt[row.integrationId][key] = row.value;
     }
@@ -118,23 +144,30 @@ export function buildFilledDayMap(
         ? cursor.add(dateOffset, 'day').format('YYYY-MM-DD')
         : rawKey;
       let total = 0;
+      let seen = 0;
       for (const intId of Object.keys(perInt)) {
         if (perInt[intId][rawKey] !== undefined) {
           lastSeen[intId] = perInt[intId][rawKey];
         }
-        total += lastSeen[intId] || 0;
+        if (lastSeen[intId] === undefined) continue;
+        total += lastSeen[intId];
+        seen += 1;
       }
-      result[outKey] = total;
+      // Stock counts (followers) span channels, so they sum. Stock percentages
+      // (e.g. upvote_ratio) are levels on the same scale, so average them.
+      result[outKey] = isPercent && seen > 0 ? total / seen : total;
       cursor = cursor.add(1, 'day');
     }
     return result;
   }
 
-  const dayMap: Record<string, number> = {};
+  const dayMap: Record<string, { total: number; count: number }> = {};
   for (const row of snapshots) {
     if (row.metric !== metric) continue;
-    const key = dayjs(row.date).format('YYYY-MM-DD');
-    dayMap[key] = (dayMap[key] || 0) + row.value;
+    const key = dayjs.utc(row.date).format('YYYY-MM-DD');
+    if (!dayMap[key]) dayMap[key] = { total: 0, count: 0 };
+    dayMap[key].total += row.value;
+    dayMap[key].count += 1;
   }
 
   const result: Record<string, number> = {};
@@ -145,7 +178,14 @@ export function buildFilledDayMap(
     const outKey = dateOffset
       ? cursor.add(dateOffset, 'day').format('YYYY-MM-DD')
       : rawKey;
-    result[outKey] = dayMap[rawKey] || 0;
+    const day = dayMap[rawKey];
+    if (!day) {
+      result[outKey] = 0;
+    } else {
+      // Flow counts sum across channels; flow percentages average so a
+      // multi-channel day stays on the metric's own scale (never 120%).
+      result[outKey] = isPercent ? day.total / day.count : day.total;
+    }
     cursor = cursor.add(1, 'day');
   }
   return result;
@@ -198,14 +238,23 @@ export function getRetentionDays(envKey: string, fallback: number): number {
   const raw = process.env[envKey];
   if (raw === undefined || raw === '') return fallback;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
+  const windowMs = parsed * MS_PER_DAY;
+  if (
+    !Number.isFinite(parsed) ||
+    parsed <= 0 ||
+    !Number.isFinite(windowMs) ||
+    windowMs < 1 ||
+    windowMs > MAX_DATE_MS
+  ) {
     Logger.warn(
-      `AnalyticsAggregation: invalid ${envKey}="${raw}", falling back to ${fallback}`,
-      'AnalyticsAggregation'
+      `Invalid ${envKey}="${raw}", falling back to ${fallback}`,
+      'RetentionDays'
     );
     return fallback;
   }
-  return Math.floor(parsed);
+  // Keep fractional days (0.5 = 12h). Flooring here produced a zero-day
+  // window, which prunes/rolls up data from before today immediately.
+  return parsed;
 }
 
 // ── 6.1: campaign-series granularity labelling ──
@@ -223,9 +272,16 @@ export function tagSeriesGranularity(
   series: MetricSeries[],
   now: dayjs.Dayjs = dayjs()
 ): MetricSeries[] {
-  const cutoff = now.subtract(postSnapshotRetentionDays(), 'day').startOf('day');
+  // Hours subtract as exact milliseconds; `day` would round 0.5 to zero.
+  // Snapshot days are UTC, so compare against a UTC-day cutoff.
+  const cutoff = dayjs
+    .utc(now.toDate())
+    .subtract(postSnapshotRetentionDays() * 24, 'hour')
+    .startOf('day');
   for (const point of series) {
-    point.granularity = dayjs(point.date).isBefore(cutoff) ? 'weekly' : 'daily';
+    point.granularity = dayjs.utc(point.date).isBefore(cutoff)
+      ? 'weekly'
+      : 'daily';
   }
   return series;
 }
@@ -249,9 +305,12 @@ export function computeDerivedMetrics(snapshots: SnapshotLike[]): DerivedMetrics
 }
 
 // ── 6.4: sample-size confidence tier for a best-time slot ──
+export { MIN_BEST_TIME_POSTS } from './analytics-constants';
+import { MIN_BEST_TIME_POSTS } from './analytics-constants';
+
 export function bestTimeConfidence(postCount: number): BestTimeConfidence {
   if (postCount >= 10) return 'high';
-  if (postCount >= 4) return 'medium';
+  if (postCount >= MIN_BEST_TIME_POSTS) return 'medium';
   if (postCount >= 1) return 'low';
   return 'none';
 }
@@ -416,8 +475,12 @@ export interface PostSnapshotLike {
 }
 
 // Windowed total for one metric across a set of post snapshots. Per post the
-// contribution is `lastLevelInWindow − baseline(post)`, clamped ≥ 0 (a level can
-// dip on unlikes; a window total must not go negative). Percent-format metrics
+// contribution is the signed `lastLevelInWindow − baseline(post)` counter
+// change, floored at 0 before summing (a level can dip on unlikes; a window
+// total must not go negative, and flooring per post keeps channel totals
+// additive). The daily series below uses the same signed deltas WITHOUT that
+// floor, so a dip and recovery net against each other there; the two differ
+// only for a post whose window ends below its baseline. Percent-format metrics
 // (e.g. upvote_ratio) are the AVERAGE of each post's last level — never summed
 // or differenced.
 export function aggregatePostSnapshotTotal(
@@ -452,11 +515,63 @@ export function aggregatePostSnapshotTotal(
   return total;
 }
 
+export interface PostSnapshotContribution<
+  T extends PostSnapshotLike = PostSnapshotLike
+> {
+  postId: string;
+  integrationId: string;
+  value: number;
+  row: T;
+}
+
+// Ranks distinct posts by their contribution to `metric` inside the window.
+// For count metrics that contribution is `lastLevelInWindow − baseline(post)`,
+// clamped ≥ 0, so pre-window lifetime accumulation cannot outrank the actual
+// in-window growth. Percent metrics have no additive contribution, so they rank
+// by their last level (matching aggregatePostSnapshotTotal's semantics). Rows
+// are expected to be within one window; ties break by postId for determinism.
+export function rankPostSnapshotContributions<T extends PostSnapshotLike>(
+  rows: T[],
+  baselines: Map<string, number>,
+  metric: string
+): PostSnapshotContribution<T>[] {
+  const def = getMetricDef(metric);
+  const lastByPost = new Map<string, T>();
+  for (const row of rows) {
+    if (row.metric !== metric) continue;
+    const cur = lastByPost.get(row.postId);
+    // `>= cur.date` so equal-date rows keep the later-seen value (rows arrive
+    // ascending, so last-seen wins on a tie).
+    if (!cur || !dayjs(row.date).isBefore(dayjs(cur.date))) {
+      lastByPost.set(row.postId, row);
+    }
+  }
+
+  const ranked = [...lastByPost.values()].map((row) => ({
+    postId: row.postId,
+    integrationId: row.integrationId,
+    value:
+      def.format === 'percent'
+        ? row.value
+        : Math.max(0, row.value - (baselines.get(row.postId) ?? 0)),
+    row,
+  }));
+
+  ranked.sort(
+    (a, b) => b.value - a.value || a.postId.localeCompare(b.postId)
+  );
+  return ranked;
+}
+
 // Per-day series for one metric under level semantics. Count metrics: per-day
-// value = Σ over posts of clamped `(levelOnDay − previousKnownLevel)`, carrying
+// value = Σ over posts of SIGNED `(levelOnDay − previousKnownLevel)`, carrying
 // the previous known level forward across gap days (previous level seeds from
-// the post's baseline). Percent metrics: per-day AVERAGE of that day's carried
-// levels. Returns the same zero-filled YYYY-MM-DD → value day-map that
+// the post's baseline). Signed deltas keep dips visible and make the series sum
+// to the same net window change as aggregatePostSnapshotTotal (before its
+// per-post zero floor) instead of discarding the negative days. Percent
+// metrics: per-day AVERAGE of that day's carried levels, each post seeded from
+// its baseline so initial gap days keep the last known percentage instead of
+// reporting 0. Returns the same zero-filled YYYY-MM-DD → value day-map that
 // buildFilledDayMap emits (with the same `dateOffset` shifting for prev-window
 // alignment), so it drops into the sparkline/series/prev-map wiring unchanged.
 export function buildPostSnapshotSeries(
@@ -473,7 +588,7 @@ export function buildPostSnapshotSeries(
   const perPost: Record<string, Record<string, number>> = {};
   for (const row of rows) {
     if (row.metric !== metric) continue;
-    const key = dayjs(row.date).format('YYYY-MM-DD');
+    const key = dayjs.utc(row.date).format('YYYY-MM-DD');
     if (!perPost[row.postId]) perPost[row.postId] = {};
     perPost[row.postId][key] = row.value;
   }
@@ -482,7 +597,14 @@ export function buildPostSnapshotSeries(
   const end = dayjs(to);
 
   if (def.format === 'percent') {
+    // Seed the carried level from each in-window post's pre-window baseline so
+    // a post with no first-day row still contributes its last known percentage
+    // instead of being absent (which the day average would report as 0).
     const lastLevel: Record<string, number> = {};
+    for (const postId of Object.keys(perPost)) {
+      const baseline = baselines.get(postId);
+      if (baseline !== undefined) lastLevel[postId] = baseline;
+    }
     let cursor = dayjs(from);
     while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
       const rawKey = cursor.format('YYYY-MM-DD');
@@ -520,12 +642,57 @@ export function buildPostSnapshotSeries(
       if (level === undefined) continue; // gap day: carry prev forward, Δ 0
       const delta = level - prevKnown[postId];
       prevKnown[postId] = level;
-      dayTotal += Math.max(0, delta);
+      dayTotal += delta;
     }
     result[outKey] = dayTotal;
     cursor = cursor.add(1, 'day');
   }
   return result;
+}
+
+// Day drill-down for a percent metric under the same level semantics as the
+// series. `rows` must be the metric's rows over the SERIES window (they define
+// which posts the chart is averaging); the clicked `day` only limits which rows
+// establish each post's level. Every post in the window contributes its last
+// known level on or before `day`, seeded from its pre-window baseline exactly
+// like `buildPostSnapshotSeries`'s percent branch. A post with neither an
+// on-or-before-day row nor a baseline is absent (the chart omits it too).
+export interface PostPercentDayLevel {
+  postId: string;
+  integrationId: string;
+  value: number;
+}
+
+export function buildPostPercentDayLevels(
+  rows: PostSnapshotLike[],
+  baselines: Map<string, number>,
+  metric: string,
+  day: Date
+): PostPercentDayLevel[] {
+  const dayKey = dayjs(day).format('YYYY-MM-DD');
+  const posts = new Map<
+    string,
+    { integrationId: string; lastLevel?: number }
+  >();
+
+  for (const row of rows) {
+    if (row.metric !== metric) continue;
+    const post = posts.get(row.postId);
+    const entry = post ?? { integrationId: row.integrationId };
+    // Rows arrive ascending, so the last row at or before the day wins.
+    if (dayjs(row.date).format('YYYY-MM-DD') <= dayKey && row.value !== undefined) {
+      entry.lastLevel = row.value;
+    }
+    if (!post) posts.set(row.postId, entry);
+  }
+
+  const levels: PostPercentDayLevel[] = [];
+  for (const [postId, post] of posts) {
+    const value = post.lastLevel ?? baselines.get(postId);
+    if (value === undefined) continue;
+    levels.push({ postId, integrationId: post.integrationId, value });
+  }
+  return levels;
 }
 
 export function buildPrevMap(

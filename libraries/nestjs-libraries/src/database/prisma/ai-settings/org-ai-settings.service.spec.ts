@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { BadRequestException } from '@nestjs/common';
 
 const mockRepo = {
   upsert: vi.fn(),
   getActive: vi.fn(),
+  getStoredPrimary: vi.fn(),
   getByOrg: vi.fn(),
   getByIdentifier: vi.fn(),
   // 1.2: _getPinnedVersion now reads version-agnostically. Delegate to
@@ -255,6 +257,53 @@ describe('OrgAiSettingsService.upsert auto-activation', () => {
     expect(mockRepo.upsert).not.toHaveBeenCalled();
   });
 
+  it('rejects an Azure resourceName that is not a DNS label at upsert', async () => {
+    mockRepo.getByOrg.mockResolvedValue([]);
+    mockResolution.resolveAI.mockReturnValue({
+      identifier: 'azure',
+      credentialFields: [
+        { key: 'apiKey', required: true },
+        {
+          key: 'resourceName',
+          label: 'Azure Resource Name',
+          required: true,
+          pattern: '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
+        },
+      ],
+    });
+
+    for (const resourceName of ['127.0.0.1:8443/x#', 'evil.com/x', 'user@host', 'bad.name', 'a/b']) {
+      await expect(
+        service.upsert('org-1', 'azure', { credentials: { apiKey: 'sk', resourceName } }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    }
+    expect(mockRepo.upsert).not.toHaveBeenCalled();
+  });
+
+  it('persists a valid Azure resourceName', async () => {
+    mockRepo.getByOrg.mockResolvedValue([{ id: 'cfg-1', identifier: 'azure' }]);
+    mockRepo.getByIdentifier.mockResolvedValue(null);
+    mockRepo.upsert.mockResolvedValue({ id: 'cfg-1', identifier: 'azure', version: 'v1' });
+    mockResolution.resolveAI.mockReturnValue({
+      identifier: 'azure',
+      credentialFields: [
+        { key: 'apiKey', required: true },
+        {
+          key: 'resourceName',
+          label: 'Azure Resource Name',
+          required: true,
+          pattern: '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
+        },
+      ],
+    });
+
+    await service.upsert('org-1', 'azure', {
+      credentials: { apiKey: 'sk', resourceName: 'my-openai-resource' },
+    });
+
+    expect(mockRepo.upsert).toHaveBeenCalled();
+  });
+
   it('seeds defaults and busts catalog cache after upsert (A-22)', async () => {
     mockRepo.getByOrg.mockResolvedValue([{ id: 'cfg-1', identifier: 'openai' }]);
     mockRepo.upsert.mockResolvedValue({ id: 'cfg-1' });
@@ -395,6 +444,23 @@ describe('OrgAiSettingsService reads/mutations', () => {
 
       expect(await service.getProviders('org-1')).toHaveLength(0);
     });
+
+    it('does not report a switched-off row as Primary', async () => {
+      mockKernel.listManifests.mockReturnValue([{ providerId: 'openai', version: 'v1' }]);
+      mockResolution.resolveAI.mockReturnValue(adapter);
+      mockRepo.getByOrg.mockResolvedValue([
+        {
+          identifier: 'openai',
+          enabled: false,
+          isActive: true,
+          credentials: 'enc:{"apiKey":"sk-x"}',
+          version: 'v1',
+        },
+      ]);
+
+      const res = await service.getProviders('org-1');
+      expect(res[0]).toMatchObject({ enabled: false, isActive: false });
+    });
   });
 
   describe('getActiveProvider', () => {
@@ -430,6 +496,20 @@ describe('OrgAiSettingsService reads/mutations', () => {
         name: 'OpenAI',
         credentials: { apiKey: 'sk-x' },
       });
+    });
+
+    it('returns null for a switched-off row that still has isActive set', async () => {
+      mockRepo.getActive.mockResolvedValue({
+        identifier: 'openai',
+        version: 'v1',
+        enabled: false,
+        isActive: true,
+        defaultModel: 'gpt-4',
+        credentials: 'enc:{"apiKey":"sk-x"}',
+      });
+      mockResolution.resolveAI.mockReturnValue(adapter);
+
+      expect(await service.getActiveProvider('org-1')).toBeNull();
     });
   });
 
@@ -750,7 +830,7 @@ describe('OrgAiSettingsService reads/mutations', () => {
         budgetDailyCap: null,
         budgetAlertThresholdPct: null,
       });
-      mockRepo.getActive.mockResolvedValue({
+      mockRepo.getStoredPrimary.mockResolvedValue({
         identifier: 'openai',
         version: 'v2',
         budgetMonthlyCap: 250,
@@ -785,7 +865,7 @@ describe('OrgAiSettingsService reads/mutations', () => {
         budgetDailyCap: 7,
         budgetAlertThresholdPct: 0.75,
       });
-      mockRepo.getActive.mockResolvedValue({
+      mockRepo.getStoredPrimary.mockResolvedValue({
         identifier: 'openai',
         version: 'v2',
         budgetMonthlyCap: 250,
@@ -799,6 +879,50 @@ describe('OrgAiSettingsService reads/mutations', () => {
       // No intermediate budget upsert because every column is already set.
       expect(mockRepo.upsert).not.toHaveBeenCalled();
       expect(mockRepo.setActive).toHaveBeenCalledWith('org-1', 'openai', 'v1');
+    });
+
+    it('carries the budget from a switched-off stored primary when another provider becomes primary', async () => {
+      mockKernel.latestActive.mockReturnValue({ manifest: { version: 'v1' } });
+      mockResolution.resolveAI.mockReturnValue({
+        identifier: 'openai',
+        credentialFields: [{ key: 'apiKey', required: true }],
+      });
+      mockRepo.getByIdentifier.mockResolvedValue({
+        identifier: 'openai',
+        version: 'v1',
+        credentials: 'enc:{"apiKey":"sk-x"}',
+        budgetMonthlyCap: null,
+        budgetDailyCap: null,
+        budgetAlertThresholdPct: null,
+      });
+      // Runtime-active lookup excludes the switched-off row...
+      mockRepo.getActive.mockResolvedValue(null);
+      // ...but its stored Primary flag still holds the org's cap.
+      mockRepo.getStoredPrimary.mockResolvedValue({
+        identifier: 'openai',
+        version: 'v2',
+        enabled: false,
+        isActive: true,
+        budgetMonthlyCap: 250,
+        budgetDailyCap: 25,
+        budgetAlertThresholdPct: 0.88,
+      });
+      mockRepo.upsert.mockResolvedValue({ ok: true });
+      mockRepo.setActive.mockResolvedValue({ ok: true });
+
+      await service.setActive('org-1', 'openai');
+
+      expect(mockRepo.getStoredPrimary).toHaveBeenCalledWith('org-1');
+      expect(mockRepo.upsert).toHaveBeenCalledWith(
+        'org-1',
+        'openai',
+        {
+          budgetMonthlyCap: 250,
+          budgetDailyCap: 25,
+          budgetAlertThresholdPct: 0.88,
+        },
+        'v1',
+      );
     });
 
     it('exposes budget fields in getProviders', async () => {

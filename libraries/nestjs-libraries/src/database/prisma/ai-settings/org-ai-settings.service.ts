@@ -75,7 +75,10 @@ export class OrgAiSettingsService {
         capabilities: adapter.capabilities,
         credentialFields: adapter.credentialFields,
         enabled: dbConfig?.enabled || false,
-        isActive: dbConfig?.isActive || false,
+        // A switched-off provider is not the effective Primary, even though the
+        // stored `isActive` flag is retained for re-enable. Keeps the settings
+        // badge and availability reads consistent with runtime resolution.
+        isActive: !!dbConfig?.isActive && dbConfig?.enabled !== false,
         isConfigured,
         defaultModel: dbConfig?.defaultModel || '',
         reasoningModel: dbConfig?.reasoningModel || '',
@@ -95,6 +98,10 @@ export class OrgAiSettingsService {
   async getActiveProvider(orgId: string) {
     const config = await this._repository.getActive(orgId);
     if (!config) return null;
+    // Defense in depth for callers/mocks that bypass the repository filter: a
+    // disabled row must never expose decrypted credentials as the org's active
+    // provider. The stored `isActive` flag alone is not enough.
+    if (config.enabled === false) return null;
 
     const adapter = this._resolveAdapter(config.identifier, config.version ?? 'v1');
     if (!adapter) return null;
@@ -107,7 +114,11 @@ export class OrgAiSettingsService {
       type: adapter.type,
       capabilities: adapter.capabilities,
       credentialFields: adapter.credentialFields,
-      enabled: config.enabled,
+      // `Boolean(...)` keeps the returned flag typed as `boolean`: after the
+      // disabled-row guard above, TypeScript narrows `config.enabled` to the
+      // literal `true`, which makes callers' defensive `enabled === false`
+      // checks compile as impossible comparisons.
+      enabled: Boolean(config.enabled),
       isActive: config.isActive,
       defaultModel: config.defaultModel,
       reasoningModel: config.reasoningModel,
@@ -166,6 +177,7 @@ export class OrgAiSettingsService {
       throw new BadRequestException('Unknown provider');
     }
 
+    this._assertCredentialFieldsValid(adapter, data.credentials);
     await this._assertBaseURLSafe(data.credentials?.baseURL);
 
     const { version: requestedVersion, ...payload } = data;
@@ -252,8 +264,10 @@ export class OrgAiSettingsService {
 
     // D3: provider-scoped budgets copy from the previously active row when the new
     // row's budget columns are null. This keeps a version activation from silently
-    // dropping an org's configured cap.
-    const previousActive = await this._repository.getActive(orgId);
+    // dropping an org's configured cap. Read the stored "Primary" flag, not the
+    // runtime-active row: switching the old primary Off retains `isActive` so its
+    // budget must still carry over when the org makes another provider Primary.
+    const previousActive = await this._repository.getStoredPrimary(orgId);
     const shouldCopyBudget =
       previousActive &&
       (previousActive.identifier !== identifier || previousActive.version !== resolvedVersion);
@@ -362,6 +376,25 @@ export class OrgAiSettingsService {
     );
     this._budget?.invalidateOrgCaps(orgId);
     return after;
+  }
+
+  // Provider-declared structural validation for values that are not URLs (e.g. the
+  // Azure resource name, which becomes a request host). Save-time rejection keeps a
+  // hostile value out of storage; the adapters re-check on use for rows written by an
+  // older release.
+  private _assertCredentialFieldsValid(
+    adapter: AIProviderAdapter,
+    credentials: Record<string, string> | undefined,
+  ) {
+    if (!credentials) return;
+    for (const field of adapter.credentialFields) {
+      if (!field.pattern) continue;
+      const value = credentials[field.key];
+      if (typeof value !== 'string' || value.length === 0) continue;
+      if (!new RegExp(field.pattern).test(value)) {
+        throw new BadRequestException(`${field.label} is invalid`);
+      }
+    }
   }
 
   private async _assertBaseURLSafe(baseURL: string | undefined) {

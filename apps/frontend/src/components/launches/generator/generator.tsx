@@ -1,5 +1,6 @@
 'use client';
 import { readApiError, providerErrorToastText } from '@postmill-ai/frontend/components/ai/provider-error';
+import { aiErrorMessage, isBudgetRefusal } from '@postmill-ai/frontend/components/ai/ai-error-message';
 
 import React, { FC, useCallback, useMemo, useState } from 'react';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
@@ -13,18 +14,14 @@ import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { Textarea } from '@postmill-ai/react/form/textarea';
 import { Checkbox } from '@postmill-ai/react/form/checkbox';
-import {
-  CalendarWeekProvider,
-  useCalendar,
-} from '@postmill-ai/frontend/components/launches/calendar.context';
 import dayjs from 'dayjs';
 import { Select } from '@postmill-ai/react/form/select';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { saveGeneratorHandoff } from '@postmill-ai/frontend/components/launches/generator/generator.handoff';
 
 const FirstStep: FC = (props) => {
   const router = useRouter();
-  const { integrations, reloadCalendarView } = useCalendar();
   const fetch = useFetch();
   const toaster = useToaster();
   const [loading, setLoading] = useState(false);
@@ -85,7 +82,9 @@ const FirstStep: FC = (props) => {
             // Surface it as an exception so onSubmit's catch shows it and re-enables
             // the form (do NOT store it as lastResponse — that would hang the wizard).
             if (data.error) {
-              throw new Error(data.error);
+              // A mid-stream budget refusal carries the raw reason code too
+              // (`{ error: 'org_budget_exceeded' }`), so resolve it the same way.
+              throw new Error(aiErrorMessage(t, data.error));
             }
             switch (data.name) {
               case 'agent':
@@ -156,11 +155,15 @@ const FirstStep: FC = (props) => {
           // {error} from the pre-flight catch, or the 502 provider envelope
           // ({message} naming the org's AI provider).
           const apiError = await readApiError(response, t('generation_failed', 'Generation failed'));
-          throw new Error(
-            apiError.providerError
-              ? providerErrorToastText(t, apiError.providerError)
-              : apiError.message
-          );
+          // A budget refusal's `message` is the raw reason code
+          // (org_budget_exceeded). Toasting it reads like a bug, so map the
+          // typed body to the friendly cap sentence the other AI surfaces use.
+          const message = apiError.providerError
+            ? providerErrorToastText(t, apiError.providerError)
+            : isBudgetRefusal(apiError.body)
+              ? aiErrorMessage(t, apiError.body)
+              : apiError.message;
+          throw new Error(message);
         }
         if (!response.body) {
           throw new Error(t('generation_failed', 'Generation failed'));
@@ -190,7 +193,26 @@ const FirstStep: FC = (props) => {
         setShowStep('');
         const params = new URLSearchParams();
         params.set('date', dayjs.utc(load.date).local().format('YYYY-MM-DDTHH:mm:ss'));
-        params.set('content', encodeURIComponent(messages[0]?.content || ''));
+        const posts = messages.map((message: any) => ({
+          content: message?.content || '',
+          imageIds: (message?.image || [])
+            .map((image: any) => image?.id)
+            .filter(
+              (id: unknown): id is string => typeof id === 'string' && !!id
+            ),
+        }));
+        // A whole thread can outgrow a proxy's request-line limit, so the
+        // payload rides in this tab's session storage and the URL carries only
+        // its id. Fall back to the first post when storage is unavailable.
+        const handoffId = saveGeneratorHandoff(posts);
+        if (handoffId) {
+          params.set('handoff', handoffId);
+        } else {
+          params.set('content', encodeURIComponent(posts[0]?.content || ''));
+          if (posts[0]?.imageIds.length) {
+            params.set('image', posts[0].imageIds.join(','));
+          }
+        }
         router.push(`/posts/post?${params.toString()}`);
       } catch (err: any) {
         setShowStep('');
@@ -312,7 +334,6 @@ export const GeneratorComponent = () => {
   const user = useUser();
   const router = useRouter();
   const modal = useModals();
-  const all = useCalendar();
   const generate = useCallback(async () => {
     if (!user?.tier?.mcp) {
       if (
@@ -333,20 +354,19 @@ export const GeneratorComponent = () => {
         modal: 'bg-transparent text-textColor',
       },
       size: 'xl',
-      children: (
-        <CalendarWeekProvider {...all}>
-          <GeneratorPopup />
-        </CalendarWeekProvider>
-      ),
+      children: <GeneratorPopup />,
     });
-  }, [user, all, modal, router, t]);
+  }, [user, modal, router, t]);
   return (
-    <div
-      className="h-[44px] w-[44px] group-[.sidebar]:w-full bg-ai justify-center items-center flex rounded-[8px] cursor-pointer"
+    <button
+      type="button"
+      aria-label={t('generate_posts', 'Generate Posts')}
+      className="h-[44px] w-[44px] group-[.sidebar]:w-full bg-ai justify-center items-center flex rounded-[8px] cursor-pointer p-0 border-0 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/70"
       onClick={generate}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
         width="20"
         height="20"
         viewBox="0 0 20 20"
@@ -374,6 +394,6 @@ export const GeneratorComponent = () => {
           </clipPath>
         </defs>
       </svg>
-    </div>
+    </button>
   );
 };

@@ -68,8 +68,12 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   changeNickname?: SocialCapability['changeNickname'];
   changeProfilePicture?: SocialCapability['changeProfilePicture'];
   missing?: SocialCapability['missing'];
+  listPublishedPosts?: SocialCapability['listPublishedPosts'];
   comment?: SocialCapability['comment'];
+  deletePost?: SocialCapability['deletePost'];
   fetchComments?: SocialCapability['fetchComments'];
+  fetchCommentUpdates?: SocialCapability['fetchCommentUpdates'];
+  createComment?: SocialCapability['createComment'];
   replyToComment?: SocialCapability['replyToComment'];
   likeComment?: SocialCapability['likeComment'];
   externalUrl?: SocialCapability['externalUrl'];
@@ -111,8 +115,14 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         );
     }
     if (_provider.changeNickname) {
-      this.changeNickname = (id, accessToken, name) =>
-        _provider.changeNickname!(id, accessToken, name);
+      this.changeNickname = (id, accessToken, name, integration, clientInformation) =>
+        _provider.changeNickname!(
+          id,
+          accessToken,
+          name,
+          integration,
+          this._creds(clientInformation)
+        );
     }
     if (_provider.changeProfilePicture) {
       this.changeProfilePicture = (id, accessToken, url) =>
@@ -120,6 +130,24 @@ export class SocialProviderKernelAdapter implements SocialCapability {
     }
     if (_provider.missing) {
       this.missing = (id, accessToken) => _provider.missing!(id, accessToken);
+    }
+    if (_provider.listPublishedPosts) {
+      this.listPublishedPosts = (
+        id,
+        accessToken,
+        since,
+        limit,
+        integration,
+        clientInformation
+      ) =>
+        _provider.listPublishedPosts!(
+          id,
+          accessToken,
+          since,
+          limit,
+          integration,
+          this._creds(clientInformation)
+        );
     }
     if (_provider.comment) {
       this.comment = (
@@ -141,6 +169,22 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           this._creds(clientInformation)
         );
     }
+    if (_provider.deletePost) {
+      this.deletePost = (
+        id,
+        accessToken,
+        postDetails,
+        integration,
+        clientInformation
+      ) =>
+        _provider.deletePost!(
+          id,
+          accessToken,
+          postDetails,
+          integration,
+          this._creds(clientInformation)
+        );
+    }
     if (_provider.fetchComments) {
       this.fetchComments = (
         id,
@@ -148,13 +192,49 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         postId,
         cursor,
         integration,
-        clientInformation
+        clientInformation,
+        postSettings
       ) =>
         _provider.fetchComments!(
           id,
           accessToken,
           postId,
           cursor,
+          integration,
+          this._creds(clientInformation),
+          postSettings
+        );
+    }
+    if (_provider.fetchCommentUpdates) {
+      this.fetchCommentUpdates = (
+        id,
+        accessToken,
+        integration,
+        cursor,
+        clientInformation
+      ) =>
+        _provider.fetchCommentUpdates!(
+          id,
+          accessToken,
+          integration,
+          cursor,
+          this._creds(clientInformation)
+        );
+    }
+    if (_provider.createComment) {
+      this.createComment = (
+        id,
+        accessToken,
+        postId,
+        message,
+        integration,
+        clientInformation
+      ) =>
+        _provider.createComment!(
+          id,
+          accessToken,
+          postId,
+          message,
           integration,
           this._creds(clientInformation)
         );
@@ -167,7 +247,9 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         parentCommentId,
         message,
         integration,
-        clientInformation
+        clientInformation,
+        postSettings,
+        replyContext
       ) =>
         _provider.replyToComment!(
           id,
@@ -176,7 +258,9 @@ export class SocialProviderKernelAdapter implements SocialCapability {
           parentCommentId,
           message,
           integration,
-          this._creds(clientInformation)
+          this._creds(clientInformation),
+          postSettings,
+          replyContext
         );
     }
     if (_provider.likeComment) {
@@ -203,8 +287,14 @@ export class SocialProviderKernelAdapter implements SocialCapability {
       this.externalUrl = (url) => _provider.externalUrl!(url);
     }
     if (_provider.mention) {
-      this.mention = (token, data, id, integration) =>
-        _provider.mention!(token, data, id, integration);
+      this.mention = (token, data, id, integration, clientInformation) =>
+        _provider.mention!(
+          token,
+          data,
+          id,
+          integration,
+          this._creds(clientInformation)
+        );
     }
     if (_provider.mentionFormat) {
       this.mentionFormat = (idOrHandle, name) =>
@@ -288,7 +378,12 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   }
 
   get commentsCapabilities():
-    | { read: boolean; reply: boolean; like: boolean }
+    | {
+        read: boolean;
+        reply: boolean;
+        like: boolean;
+        reconcileDeletions?: boolean;
+      }
     | undefined {
     return this._provider.commentsCapabilities;
   }

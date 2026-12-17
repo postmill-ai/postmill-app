@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OrgProviderConfigManager } from '@postmill-ai/nestjs-libraries/integrations/org-provider-config.manager';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { SocialCommentsService } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
+import { getCommentRetentionCutoff } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.retention';
 import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/webhooks/webhooks.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import dayjs from 'dayjs';
@@ -31,7 +32,7 @@ export class CommentsActivity {
     orgId: string,
     daysBack: number,
     cursor?: string
-  ): Promise<{ nextCursor?: string; processed: number }> {
+  ): Promise<{ nextCursor?: string; processed: number; newCommentIds: string[] }> {
     await this._orgProviderConfigManager.ensureFresh(orgId);
     const since = dayjs().subtract(daysBack, 'day').startOf('day').toDate();
 
@@ -41,11 +42,13 @@ export class CommentsActivity {
       cursor
     );
 
+    const newCommentIds: string[] = [];
     for (const post of posts) {
       if (!post.releaseId || post.releaseId === 'missing') continue;
 
       try {
-        await this._socialCommentsService.syncComments(orgId, post);
+        const syncedNewIds = await this._socialCommentsService.syncComments(orgId, post);
+        newCommentIds.push(...syncedNewIds);
         // Best-effort sentiment/priority classification on the just-synced batch.
         // A failure here is logged and swallowed so sync never fails.
         try {
@@ -68,37 +71,34 @@ export class CommentsActivity {
     return {
       nextCursor: hasMore ? posts[posts.length - 1].id : undefined,
       processed: posts.length,
+      newCommentIds,
     };
   }
 
   // Non-durable all-pages wrapper. Keeps the original contract for callers and
   // tests that don't need per-page checkpointing.
-  async syncPostComments(orgId: string, daysBack: number): Promise<void> {
+  async syncPostComments(orgId: string, daysBack: number): Promise<string[]> {
+    const newCommentIds: string[] = [];
     let cursor: string | undefined;
     do {
       const result = await this.syncPostCommentsPage(orgId, daysBack, cursor);
+      newCommentIds.push(...result.newCommentIds);
       cursor = result.nextCursor;
     } while (cursor);
+    return newCommentIds;
   }
 
   getSweepIntervalMinutes(): number {
     return getCommentsSweepIntervalMinutes();
   }
 
-  async dispatchWebhookForComments(orgId: string, daysBack: number): Promise<void> {
-    const since = dayjs().subtract(daysBack, 'day').startOf('day').toDate();
-
-    const posts = await this._socialCommentsService.getPostsWithRecentComments(
-      orgId,
-      since,
-      50
-    );
-
-    if (posts.length === 0) return;
+  async dispatchWebhookForComments(orgId: string, newCommentIds: string[]): Promise<void> {
+    if (newCommentIds.length === 0) return;
 
     try {
       await this._webhooksService.dispatchEvent(orgId, 'comment.new', {
-        batchSize: posts.length,
+        batchSize: newCommentIds.length,
+        commentIds: newCommentIds,
         timeframe: 'last_sync',
       });
     } catch (err) {
@@ -117,9 +117,10 @@ export class CommentsActivity {
   }
 
   async pruneComments(orgId: string): Promise<void> {
-    const days = parseInt(process.env.SOCIAL_COMMENT_RETENTION_DAYS || '90', 10);
-    const validatedDays = Number.isFinite(days) && days > 0 ? days : 90;
-    const cutoff = dayjs().subtract(validatedDays, 'day').toDate();
+    // Single source of truth for the retention window: sync skips comments
+    // older than the same cutoff, so the sweep never prunes a row that the next
+    // sync would restore (KAN-1420).
+    const cutoff = getCommentRetentionCutoff();
 
     let batch = await this._socialCommentsService.findCommentsToPrune(
       orgId,
@@ -146,7 +147,10 @@ export class CommentsActivity {
   }
 
   async notifyNewComments(orgId: string): Promise<void> {
-    const cutoff = dayjs().subtract(6, 'hour').toDate();
+    const notifiedAt = new Date();
+    const recentCutoff = dayjs(notifiedAt).subtract(6, 'hour').toDate();
+    const lastNotifiedAt = await this._notificationService.getCommentDigestLastNotifiedAt(orgId);
+    const cutoff = lastNotifiedAt && lastNotifiedAt > recentCutoff ? lastNotifiedAt : recentCutoff;
 
     const posts = await this._socialCommentsService.getPostsForCommentDigest(
       orgId,
@@ -156,14 +160,15 @@ export class CommentsActivity {
     if (!posts.length) return;
 
     const totalNewComments = posts.reduce(
-      (sum, p) => sum + p.socialComments.length,
+      (sum, p) => sum + (p._count?.socialComments ?? p.socialComments.length),
       0
     );
 
     await this._notificationService.notifyCommentDigest(
       orgId,
       totalNewComments,
-      posts
+      posts,
+      notifiedAt
     );
   }
 }

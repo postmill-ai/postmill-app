@@ -1,6 +1,6 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CanvasInspector } from './canvas-inspector';
 import { createDesignerStore, type VideoOutput } from '../designer.store';
 
@@ -11,10 +11,26 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ orgId: 'org-1' }),
 }));
 vi.mock('./use-brand-colors', () => ({ useBrandColors: () => [] }));
+
+const pickerMocks = vi.hoisted(() => ({
+  options: null as Record<string, any> | null,
+}));
 vi.mock('../../use-media-picker', () => ({
-  useMediaPicker: () => ({ open: vi.fn(), element: null }),
+  useMediaPicker: (options: Record<string, any>) => {
+    pickerMocks.options = options;
+    return { open: vi.fn(), element: null };
+  },
 }));
 
+const mediaImportMocks = vi.hoisted(() => ({ importStock: vi.fn() }));
+vi.mock('@postmill-ai/frontend/components/media-tools/media-import', () => ({
+  useImportStockMedia: () => mediaImportMocks.importStock,
+}));
+
+beforeEach(() => {
+  pickerMocks.options = null;
+  mediaImportMocks.importStock.mockReset();
+});
 afterEach(cleanup);
 
 const videoStore = () => {
@@ -56,5 +72,98 @@ describe('CanvasInspector video background', () => {
 
     expect(output(store).bg).toEqual({ type: 'color', color: '#B61A32' });
     expect(screen.getByRole('button', { name: '#B61A32', exact: true })).toBeTruthy();
+  });
+});
+
+describe('CanvasInspector gradient history', () => {
+  it('commits a stop drag once and restores the prior background with one Undo', () => {
+    const store = createDesignerStore(400, 400);
+    render(<CanvasInspector store={store} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient', exact: true }));
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history.length;
+    const stop = document.querySelector('[data-stop-index="0"]')!;
+
+    act(() => {
+      fireEvent.pointerDown(stop, { pointerId: 1, clientX: 10 });
+      fireEvent.pointerMove(stop, { pointerId: 1, clientX: 20 });
+      fireEvent.pointerMove(stop, { pointerId: 1, clientX: 30 });
+    });
+    expect(store.getState().history.length).toBe(historyBefore);
+    act(() => {
+      fireEvent.pointerUp(stop, { pointerId: 1 });
+    });
+
+    expect(store.getState().history.length).toBe(historyBefore + 1);
+    act(() => store.getState().undo());
+    expect(store.getState().doc).toBe(before);
+  });
+
+  it('commits an added stop as one history entry', () => {
+    const store = createDesignerStore(400, 400);
+    render(<CanvasInspector store={store} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient', exact: true }));
+    const historyBefore = store.getState().history.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add stop', exact: true }));
+
+    expect(store.getState().history.length).toBe(historyBefore + 1);
+  });
+
+  it('commits a Linear/Radial switch as one history entry', () => {
+    const store = createDesignerStore(400, 400);
+    render(<CanvasInspector store={store} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Gradient', exact: true }));
+    const historyBefore = store.getState().history.length;
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Radial', exact: true }));
+
+    expect(store.getState().history.length).toBe(historyBefore + 1);
+  });
+});
+
+describe('CanvasInspector background image', () => {
+  it('mints a content-pack image before setting it as the background', async () => {
+    const store = createDesignerStore(400, 400);
+    mediaImportMocks.importStock.mockResolvedValue({
+      source: 'file', url: '/uploads/licensed.png', fileId: 'licensed-1',
+      width: 400, height: 300, type: 'image',
+    });
+    render(<CanvasInspector store={store} />);
+    const onSelect = pickerMocks.options!.onSelect as (item: Record<string, unknown>) => Promise<unknown>;
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await onSelect({
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 400, height: 300,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
+      });
+    });
+
+    expect(outcome).toEqual(['licensed-1']);
+    expect(mediaImportMocks.importStock).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'vecteezy-1', stockSource: 'vecteezy', stockType: 'photo',
+    }));
+    expect((store.getState().doc.outputs[0] as any).bg).toMatchObject({
+      type: 'image', src: '/uploads/licensed.png', fileId: 'licensed-1',
+    });
+  });
+
+  it('sets a free stock image without an unnecessary import', async () => {
+    const store = createDesignerStore(400, 400);
+    render(<CanvasInspector store={store} />);
+    const onSelect = pickerMocks.options!.onSelect as (item: Record<string, unknown>) => Promise<boolean>;
+
+    await act(async () => {
+      await onSelect({
+        source: 'stock', url: 'https://cdn.example.test/photo.png', width: 400, height: 300,
+        type: 'image', stockSource: 'unsplash',
+      });
+    });
+
+    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
+    expect((store.getState().doc.outputs[0] as any).bg).toMatchObject({
+      type: 'image', src: 'https://cdn.example.test/photo.png',
+    });
   });
 });

@@ -94,7 +94,7 @@ describe('adobe-stock content pack adapter', () => {
       res({ files: [{ id: 1234, comp_url: 'https://cdn.adobe/comp1234.jpg' }] })
     );
 
-    const url = await adapter.resolveDownload('1234', 'photos');
+    const { url } = await adapter.resolveDownload('1234', 'photos');
 
     const q = new URL(recs[0].url).searchParams;
     expect(q.get('search_parameters[media_id]')).toBe('1234');

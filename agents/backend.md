@@ -47,7 +47,7 @@ Verified sites (grep `layering: sanctioned leaf-read`):
 | `PostsService` — `database/prisma/posts/posts.service.ts` | `AnalyticsRepository`, `CampaignsRepository` | `AnalyticsService` / `CampaignsService` → `PostsService` |
 | `PostActivity` — `inngest/activities/post.activity.ts` | `CampaignsRepository` (UTM flag), `PostsRepository` (atomic publish claim) | `CampaignsService` → `PostsService` |
 | `WebhooksService` — `database/prisma/webhooks/webhooks.service.ts` | `IntegrationRepository` (id-only ownership check) | id-only read, no token decrypt |
-| `PermissionsService` — `apps/backend/src/services/auth/permissions/permissions.service.ts` | `AiSettingsRepository` (F4 video-export in-flight `AIMediaJob` count) | repo has no service back-edge; a service hop adds nothing |
+| `PermissionsService` — `apps/backend/src/services/auth/permissions/permissions.service.ts` | `AiSettingsRepository` (F4 video-export in-flight count + keyed replay lookup) | repo has no service back-edge; a service hop adds nothing |
 | `StorageService` — `database/prisma/storage/storage.service.ts` | `SubscriptionRepository` | cycle: `IntegrationService → StorageService → SubscriptionService → IntegrationService` |
 | `NotificationService` — `database/prisma/notifications/notification.service.ts` | `OrganizationRepository` (`getTeam`) | `OrganizationService` → `NotificationService` |
 | `OrgMediaProviderSettingsService` — `database/prisma/media-providers/org-media-provider-settings.service.ts` | `@Optional() OrgAiSettingsRepository` | `OrgAiSettingsService` imports `ProviderCredentialLinkService` from media-providers |
@@ -108,7 +108,11 @@ export class BrandsController {
 
 A valid invite creates the user/profile and invited-org membership in one transaction, with the invite marked consumed. LOCAL and OAuth invited registration must never create a personal Organization or a second membership before that transaction succeeds. Registration rejects a present but invalid/expired invite cookie rather than silently creating a personal org; login proceeds without joining and clears that stale cookie. Ordinary uninvited signup continues through `createOrgAndUser`.
 
+Both redemption paths — existing-user `addUserToOrg` and new-user `createInvitedUser` — re-check the **current** effective enabled-seat allowance when the invite is accepted, not when it was minted. The allowance is the live plan base plus team-seat add-ons and `limitOverrides` (`effectiveTeamSeatLimit`); a lapsed grace window, soft-deleted subscription, or expired `cancelAt` falls back to `STARTER`. Admission takes a transaction-scoped per-org advisory lock before counting enabled memberships, so concurrent redemptions cannot both take the last seat. At capacity an existing user's join is skipped: login still succeeds and reports `inviteError: workspace_plan_requires_upgrade`, and `POST /user/join-org` returns `{ id: null }`. A new invited registration is refused with an actionable 400 and commits no user or membership.
+
 A user with no active membership keeps their session and receives `403 NO_WORKSPACE`; the frontend renders `/no-workspace` instead of a logout loop. Only `/user/organizations`, `/user/join-org`, and `/user/logout` bypass that rejection so the user can inspect memberships, accept a new invite, or sign out. No personal org is created automatically when the last membership is removed.
+
+Invite acceptance takes the per-organization membership advisory lock before creating the membership, and account deletion takes the same lock and re-checks the sole-member condition before tearing an organization down. A membership committed after the deletion's candidate scan therefore survives with its organization; a join that arrives after erasure skips instead of inserting into a deleted organization. See `organization-lock.ts` and `DeletionService._deleteOrganizationIfSoleMember`. An organization kept that way is shared from then on: the deletion requires another enabled Owner of it (409 otherwise), like any shared organization.
 
 ---
 
@@ -120,10 +124,25 @@ Both delegate to `OrgPortabilityService`; all Prisma access stays in `OrgPortabi
 The archive implementation is split into `org-portability.crypto.ts` (scrypt/AES-GCM/HMAC),
 `org-portability.archive.ts` (fflate-to-file streaming), and `org-portability.types.ts`
 (format version, exclusions and configurable byte limits). Do not change the unrelated GDPR
-`DataExportService`. `OrgImportController` handles owner-only setup imports; `OrgImportService`
+`DataExportService`. `OrgImportController` handles owner/admin setup imports (`organization:update`
+plus an actual owner/admin membership); `OrgImportService`
 validates and stages archives and processes them through `org/portability.import`, while all Prisma
 writes (including user creation and job completion) stay transaction-scoped in `OrgImportRepository`.
 The archive domain inventory is shared by export and import in `org-portability.domains.ts`.
+Before the import transaction may write, it locks the destination `Organization` row, rechecks the
+importing user's owner/admin membership, and revalidates the setup-incomplete/empty rules; an
+ordinary write or membership change that committed during staging fails the import instead of
+merging with it, and writes that arrive after the lock wait until the import commits. Every
+user reference is remapped to the destination organization owner, so `_importModel` deduplicates mapped rows on each
+model's Prisma unique keys before insert (user-keyed rows such as note reactions and recent opens
+collapse to one). `CommsUserLink` is deliberately never imported: per-user external chat identities
+cannot be safely collapsed onto the owner, so members re-link after import.
+Imported custom roles must pass both the importer's permission ceiling and the reserved system-key
+check before any role rows are written. Every user reference is remapped to the destination
+organization owner, so `_importModel` deduplicates mapped rows on each model's Prisma unique keys
+before insert (user-keyed rows such as note reactions and recent opens collapse to one).
+`CommsUserLink` is deliberately never imported: per-user external chat identities cannot be safely
+collapsed onto the owner, so members re-link after import.
 
 ---
 
@@ -202,33 +221,129 @@ Invariants:
 
 ## Brand Kits and Knowledge
 
-- `AIBrandProfile` is the only Brand Kit store. `BrandsService` and `brands/brand-kit.ts`
+- `AIBrandProfile` is the Brand Kit store. Named reusable hashtag sets live separately in
+  `BrandHashtagSet` and are managed through `/brands/:id/hashtag-sets`. Reads use `brands:read`,
+  create/update use `brands:update`, and delete uses `brands:delete`; set creation uses the at-cap-safe
+  brand Update billing action. Names are unique per brand, with at most 100 sets per brand. Every
+  read/write is scoped by both organization and brand; deleting a brand cascades to its sets.
+  `BrandsService` and `brands/brand-kit.ts`
   normalize current and legacy palette/font JSON, validate preferred channel formats, and resolve
-  explicit ids strictly by organization. Palette and logo entries may carry optional semantic roles
+  explicit ids strictly by organization. **Exactly one brand per org is default whenever the org has
+  brands.** Writes that can move the default (create, delete, set-default, `PUT /ai/brand-profile`)
+  run in a `BrandsRepository` transaction that first takes `Organization` `FOR UPDATE`; the earlier
+  clear/set pair and the create-time `countBrands` were separate auto-committed statements and could
+  interleave. `getDefaultBrand` orders by `(createdAt, id)` so a stray duplicate is still
+  deterministic, and a one-time migration collapses pre-existing duplicates / missing defaults.
+  Do not set `isDefault` through a plain `updateBrand` or a raw model write — go through the
+  repository transition methods. Palette and logo entries may carry optional semantic roles
   (`primary`/`accent`/`background`/`text` and `main`/`icon`/`dark`) inside their existing JSON columns.
+  `AIBrandProfile.timezone` is the nullable per-brand calendar zone: the calendar uses it before
+  falling back to the user's zone, and updates require `brands:update`.
   Normalized responses retain ordered `palette`/`logoFileIds` string arrays and add `colorRoles`/
   `logoRoles` only when present; writes store objects only for role-bearing entries. Color roles are
   not unique: multiple entries may share one role as ordered candidates for that purpose. No role backfill
   or migration is required, and duplicate palette values retain their indexed roles.
   `/ai/brand-profile` is a compatibility adapter over the same service, not a second schema or
   permission bypass. Editors have brand CRUD; members/viewers read only. Custom fonts and template
-  associations always carry an explicit brand id.
+  associations always carry an explicit brand id. `BrandsRepository.addCustomFont`/`removeCustomFont`
+  read and rewrite the brand's `customFonts` JSON inside one transaction that first takes the
+  `Organization` row `FOR UPDATE`, so concurrent font uploads and removals (and a first upload that
+  creates the default brand) serialize per org. Brand `assets` entries may carry optional
+  `kind: 'sticker'`; absent kind preserves legacy/reference-image behavior. Saved stickers stay out of
+  AI Designer reference attachments and are resolved for Designer reuse through bounded `/files/by-ids`
+  lookups, never a limited Files page.
 - Designer documents carry `brandProfileId`: string = Brand Mode, `null` = General Mode, absent =
   legacy default. Preserve it in schemas, migration, version restore, and `.pdesign` round trips.
 - Effective Knowledge access requires both the deployment RAG flag and the org not being disabled:
   `globalEnabled && Organization.ragEnabled !== false`. NULL preserves inheritance. `PUT /rag/enabled`
   changes only the current org and requires `ai-config:update`; deployment vector configuration, its
   secrets, and its read/write/test endpoints are super-admin only.
+- External vector-store resolution probes once per settings signature: a healthy store stays cached,
+  a failed probe is retried after a bounded window, and an admin backfill forces a fresh probe, so a
+  recovered store resumes indexing without a restart or a settings change.
 - `AIContentIndex.brandProfileId` associates brand-owned Knowledge. Indexing, replacement, vector
   and text search, item lists, delete, and backfill all scope by org + requested brand; legacy null
   rows remain available through `/brands/knowledge` (`scope=unassigned`) and intentionally org-wide
   searches. Public responses strip the internal `brand:<id>:` source prefix. Brand-owned source ids
   are namespaced internally so identical public source ids cannot replace another brand's chunks.
-  External vector stores persist and filter brand metadata natively. Brand backfills include only
-  posts with that `Post.brandId` and skip unowned media. Manual Knowledge mutations require
+  External vector stores persist and filter brand metadata natively. Each point carries its
+  submission `indexVersion`; after a successful write the service deletes older (and pre-versioning)
+  points for the same org + source by version filter. It deletes its own generation only when its
+  local chunk-row ids no longer exist, because a newer submission can allocate a version and then
+  skip the write for unchanged content. Local chunk-row ids are derived from
+  org + source + version + chunk (the same ids as the external points), so a job
+  rejected as stale whose own rows are still the stored generation completes its
+  external write and prune, and a failed upsert retry converges. Prune
+  failures throw so the worker retries, and retries reuse stable point ids, so concurrent or failed
+  workers converge on the newest generation. Deleting a Knowledge item allocates a version — a
+  tombstone — before deleting the local rows, so a queued or in-flight index job captured an older
+  version and is rejected instead of recreating the item. It also enqueues a source-removal job
+  that only removes points at or below that version; removal failures are requeued, never dropped.
+  Brand backfills include only posts with that `Post.brandId` and skip unowned media. Index jobs capture a per-source
+  submission version in `AIRagSourceVersion`; replacement locks that row and no-ops when a newer
+  version has been submitted, so concurrent workers cannot overwrite newer Knowledge content with
+  a slower older batch. Index and removal jobs live in `rag:index:queue`; each worker moves one at a
+  time into its own `rag:index:processing:worker:<id>` list, renews a 30 s liveness key
+  (`rag:index:worker:<id>`), and removes the item only after the job succeeds or is requeued.
+  A failed index job is parked in the `rag:index:delayed` sorted set with exponential backoff
+  (5s, 10s, 20s, 40s) and promoted back once due; after five attempts it moves to the
+  `rag:index:dead-letter` hash, which `GET /rag/status` surfaces as `failedJobs`/`failedSources`.
+  Removal jobs never dead-letter: they retry at the capped 5-minute backoff until the store accepts
+  the delete, because dropping one would leave deleted text searchable in the external store. A
+  successful retry clears that source's dead-letter entry. The local content hash is written with
+  the rows before the external upsert. An upsert or prune failure clears it on that generation's
+  rows, so the next submission or backfill re-indexes instead of treating a source missing from the
+  store as indexed. Re-saving unchanged content and an admin backfill retry a dead-lettered source
+  even though the stored hash matches (the hash is committed before the failed store write, and
+  clearing it may fail), and deleting the item clears its entry. A backfill retry that fails again
+  is logged and skipped, and the dead letter stays. Computed embeddings are cached in Redis for an
+  hour, so a retry after the
+  vector store (not the embedding provider) failed reuses the paid vectors instead of re-embedding.
+  The embedding model id comes from the RAG `embeddingModel` setting or the provider catalog's first
+  `kind: 'embedding'` entry — never the utility scope's chat model id. An explicit override wins. A
+  provider that cannot embed, whose catalog has no embedding entry, or whose embedding model's width
+  does not match the configured vector-store dimension indexes text-only instead of failing the job
+  (the dimension is checked from the catalog entry before the call and from the returned vectors
+  after it, for hubs that do not declare one). Those rows carry a `:text-only` content-hash suffix
+  that also records the embedding configuration that produced them (provider/model id and store
+  dimension, or `none`). An unchanged source under the same configuration is skipped, so a repeated
+  backfill is a no-op that neither rewrites chunks nor calls (pays) the provider; a changed
+  configuration re-indexes it once so it can gain vectors.
+  An embedding-provider failure, or a vector batch shorter than the chunk list, fails the index
+  before any rows or content hash are committed; the job is retried and a later backfill indexes the
+  source once the provider is fixed. A source whose stored hash matches but whose store reports no
+  vectors (legacy rows committed while embedding resolution was broken) is re-embedded by a save
+  through `indexContent`, by the backfill, and by the brand-memory reindex
+  (`indexTopPerformingPosts`); a source that already has vectors still takes the hash skip. That
+  presence check fails open (keeps the hash skip) when the configured external store is unreachable
+  or incompletely configured and resolution falls back to local pgvector: local rows for a source
+  indexed externally have no embeddings by design, so consulting them would re-embed the whole
+  organization into the local store. The Knowledge status reports the embedding model the org's AI
+  provider resolves, or none.
+  A provider with no embedding capability (or an org with AI off)
+  indexes text-only instead: chunks are committed with a hash suffix no later run reproduces, so the
+  source stays lexically searchable and a backfill re-indexes it with vectors once a model exists.
+  A source whose stored hash matches but whose store reports no vectors (legacy rows written while
+  embedding resolution was broken) is likewise re-embedded by the backfill, by the brand-memory
+  reindex (`indexTopPerformingPosts`, `POST /ai/brand-memory/index`), and by an unchanged
+  re-submission through `indexContent`; a source that already has vectors still takes the hash skip.
+  That presence check fails open (keeps the hash skip) when the configured external store is
+  unreachable or incompletely configured and resolution falls back to local pgvector: local rows
+  for a source indexed externally have no embeddings by design, so consulting them would re-embed
+  the whole organization into the local store.
+  Request-path reads (status, embedding cache) and recovery use the shared Redis client, never the
+  worker's duplicate connection that sits in a blocking `BRPOPLPUSH`. Recovery runs at boot and every
+  60 s: a short Redis lock makes one replica the recoverer, and it requeues only the lists of workers
+  whose liveness key has expired, plus the pre-upgrade shared `rag:index:processing` list at boot. A
+  live replica's in-flight job is therefore never requeued, even during a rolling deploy or
+  scale-out. Shutdown stops taking new jobs, waits up to 15 s for the one in flight, and requeues it
+  if that wait times out before closing its Redis connection. Requeues are safe because versions make
+  stale index writes no-ops and deletes only remove points at or below their captured version.
+  Manual Knowledge mutations require
   `brands:update`, reads require `brands:read`, and the expected disabled state is a 4xx, not a
   Sentry-worthy 500. Disabled brands still allow Knowledge list/delete. Brand deletion cascades its
-  chunks; template associations use `SetNull`. `GET /media/design-templates?scope=org` excludes
+  chunks; template associations use `SetNull`. `GET /brands` adds `templateCount`, computed in the
+  same org-scoped summary query with soft-deleted templates excluded. `GET /media/design-templates?scope=org` excludes
   system templates from both results and count while retaining brand-first SQL ordering. Designer gallery
   query/sort/folder/category parameters use the same scoped list/count predicates; recent ordering joins only
   the current user and organization through `DesignerRecentOpen`, never shared template rows. Brand Studio
@@ -250,7 +365,14 @@ Invariants:
   3. `HttpExceptionFilter` (`libraries/nestjs-libraries/src/services/exception.filter.ts`) —
      catches **`HttpForbiddenException`** only.
 - Additional `APP_FILTER` providers in `app.module.ts`: Sentry `FILTER`,
-  `PROVIDER_NOT_CONFIGURED_FILTER`, `SHORT_LINK_PROVIDER_FILTER`, `ProviderExceptionFilter`.
+  `PROVIDER_NOT_CONFIGURED_FILTER`, `TOOL_CALL_ERROR_FILTER`, `SHORT_LINK_PROVIDER_FILTER`,
+  `ProviderExceptionFilter`.
+  `ProviderExceptionFilter` also maps `RefreshTokenError` (a connected channel's token was revoked
+  or expired) to a quiet **400** with a reconnect message — never **401**, which the frontend reads
+  as the Postmill session logout — and never a Sentry capture.
+  `ProviderExceptionFilter` also maps `BadBodyError` (the connected platform rejected the request
+  body — bad content, or a like/reply permission error) to a quiet **422** carrying only the
+  provider's sanitized message, never the raw upstream/request body and never a Sentry capture.
   An uncaught Prisma **P2025** is answered by `SentryReportFilter` as a quiet **404**, with one
   sanitized warning containing only the Prisma model/cause and no Sentry capture.
 - **Naming trap:** `HttpForbiddenException` returns **401 Unauthorized**, not 403. It is the
@@ -270,7 +392,7 @@ Invariants:
 | Rule | Mechanism | Path |
 |---|---|---|
 | All user-influenced outbound HTTP | `safeFetch` (`isSafePublicHttpsUrl` + `ssrfSafeDispatcher` + per-hop redirect re-validation); never bare `fetch(userUrl)` | `libraries/nestjs-libraries/src/dtos/webhooks/safe.fetch.ts` |
-| Secrets at rest | AES-GCM, `v2:` prefix. Per-org rows → `EncryptionService`; global rows → `AuthService.fixedEncryption`. Same key behind two routes — never cross routes for one row | `libraries/nestjs-libraries/src/encryption/encryption.service.ts`, `libraries/helpers/src/auth/auth.service.ts:100` |
+| Secrets at rest | AES-GCM, `v2:` prefix. Per-org rows → `EncryptionService`; global rows → `AuthService.fixedEncryption`. Same key behind two routes — never cross routes for one row | `libraries/nestjs-libraries/src/encryption/encryption.service.ts`, `libraries/helpers/src/auth/auth.service.ts` |
 | User-facing notifications | **Only** `NotificationService.notify` — never `EmailService` directly from feature code | `libraries/nestjs-libraries/src/database/prisma/notifications/notification.service.ts`; `agents/notifications.md` |
 | Redis | Never blocking commands (BRPOP/BLPOP/BRPOPLPUSH) on the shared `ioRedis` client — they stall the per-request throttler. Use `ioRedis.duplicate()` | `libraries/nestjs-libraries/src/redis/redis.service.ts` |
 | Throttling | On by default: `ThrottlerBehindProxyGuard`, 600/h (`API_LIMIT` env) **per (controller, handler, org)** — per client IP only for unauthenticated routes, not one global budget. Sensitive routes add `@Throttle({ default: { limit, ttl } })` (login 10/min, register 5/min); polled job-status endpoints raise the hourly cap | `app.module.ts:58-73`; examples in `auth.controller.ts`, `heygen.controller.ts` |
@@ -307,7 +429,7 @@ Invariants:
 8. `helmet(...)` — skipped under `NOT_SECURED` (+ dev); CSP/HSTS/frameguard/noSniff otherwise.
 9. Global filters (see §6).
 10. `ConfigurationChecker` fail-fast — fatal-missing secrets exit non-zero before `listen` in
-    production or with `CONFIG_CHECK_STRICT` (`NOT_SECURED` bypasses).
+    production or with `CONFIG_CHECK_STRICT=true`/`1` (`NOT_SECURED` never bypasses it).
 
 ---
 

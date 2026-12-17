@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { styledLeafCacheKey } from './elements';
+import {
+  groupScopeCacheKey,
+  maskedLeafCacheKey,
+  styledLeafCacheKey,
+} from './elements';
 import { hasLayerStyles } from './layer-render';
 import type { DesignerElement } from './designer.store';
 
@@ -52,7 +56,54 @@ describe('styledLeafCacheKey', () => {
     // StyledLeaf passes no src for non-image layers, so `image` stays null
     // and nothing forces a re-cache for them.
     expect(styledLeafCacheKey(shape, null)).toBe(styledLeafCacheKey(shape, null));
-    expect(styledLeafCacheKey(shape, null)).toBe('shape-1:pending:0,0,200,200,0,0,0:unmasked:mask-ready');
+    expect(styledLeafCacheKey(shape, null)).toBe('shape-1:pending:0,0,200,200,0,0,0:fill-[null,null,null]:unmasked:mask-ready');
+  });
+
+  const fillCases = [
+    ['solid fill', { fill: '#112233' }],
+    ['gradient fill', { fillGradient: {
+      type: 'linear' as const, angle: 45,
+      stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }],
+    } }],
+    ['fill-layer style', { fillStyle: {
+      type: 'gradient' as const,
+      gradient: { type: 'linear' as const, stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }] },
+    } }],
+  ] as const;
+
+  it.each(fillCases)('turns over when the %s changes', (_name, patch) => {
+    const before = styledLeafCacheKey(styledImage, null);
+    expect(styledLeafCacheKey({ ...styledImage, ...patch } as DesignerElement, null)).not.toBe(before);
+  });
+
+  it.each(fillCases)('turns a masked leaf key over when the %s changes', (_name, patch) => {
+    const masked = {
+      ...styledImage,
+      maskSrc: '/uploads/mask-a.png',
+      maskFileId: 'mask-a',
+    } as DesignerElement;
+    const before = maskedLeafCacheKey(masked);
+    expect(maskedLeafCacheKey({ ...masked, ...patch } as DesignerElement)).not.toBe(before);
+  });
+
+  it.each(fillCases)('turns a group scope key over when the %s changes', (_name, patch) => {
+    const before = groupScopeCacheKey(1, [styledImage]);
+    expect(groupScopeCacheKey(1, [{ ...styledImage, ...patch } as DesignerElement])).not.toBe(before);
+  });
+
+  it('keeps a filled layer and its wrappers on stable keys when nothing changed', () => {
+    const filledShape = {
+      ...styledImage,
+      id: 'filled-shape',
+      type: 'shape',
+      src: undefined,
+      fill: '#112233',
+      maskSrc: '/uploads/mask-a.png',
+      maskFileId: 'mask-a',
+    } as DesignerElement;
+    expect(styledLeafCacheKey(filledShape, null)).toBe(styledLeafCacheKey(filledShape, null));
+    expect(maskedLeafCacheKey(filledShape)).toBe(maskedLeafCacheKey(filledShape));
+    expect(groupScopeCacheKey(1, [filledShape])).toBe(groupScopeCacheKey(1, [filledShape]));
   });
 
   it('turns over when the painted mask changes or is disabled', () => {

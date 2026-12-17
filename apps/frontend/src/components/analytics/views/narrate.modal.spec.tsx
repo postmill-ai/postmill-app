@@ -44,8 +44,21 @@ describe('NarrateModal', () => {
     mockNarrate.mockReturnValue(new Promise(() => {}));
     const { container } = render(<NarrateModal from="a" to="b" />);
     expect(container.querySelector('.animate-pulse')).toBeTruthy();
-    // narrate is invoked on mount with the range
-    expect(mockNarrate).toHaveBeenCalledWith('a', 'b');
+    // narrate is invoked on mount with the range and empty scope
+    expect(mockNarrate).toHaveBeenCalledWith('a', 'b', [], []);
+  });
+
+  it('forwards the active channel and campaign scope', () => {
+    mockNarrate.mockReturnValue(new Promise(() => {}));
+    render(
+      <NarrateModal
+        from="a"
+        to="b"
+        integrations={['i1', 'i2']}
+        campaigns={['c1']}
+      />
+    );
+    expect(mockNarrate).toHaveBeenCalledWith('a', 'b', ['i1', 'i2'], ['c1']);
   });
 
   it('renders the narration text on success', async () => {
@@ -95,6 +108,32 @@ describe('NarrateModal', () => {
     mockNarrate.mockResolvedValue('second');
     rerender(<NarrateModal from="c" to="d" />);
     expect(await screen.findByText('second')).toBeTruthy();
-    expect(mockNarrate).toHaveBeenLastCalledWith('c', 'd');
+    expect(mockNarrate).toHaveBeenLastCalledWith('c', 'd', [], []);
+  });
+
+  it('does not re-run when a new array has the same scope', () => {
+    mockNarrate.mockReturnValue(new Promise(() => {}));
+    const { rerender } = render(
+      <NarrateModal from="a" to="b" integrations={['i1']} campaigns={['c1']} />
+    );
+    expect(mockNarrate).toHaveBeenCalledTimes(1);
+    rerender(
+      <NarrateModal from="a" to="b" integrations={['i1']} campaigns={['c1']} />
+    );
+    expect(mockNarrate).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-runs narration when the channel or campaign scope changes', async () => {
+    mockNarrate.mockResolvedValue('first');
+    const { rerender } = render(
+      <NarrateModal from="a" to="b" integrations={['i1']} campaigns={[]} />
+    );
+    expect(await screen.findByText('first')).toBeTruthy();
+    mockNarrate.mockResolvedValue('second');
+    rerender(
+      <NarrateModal from="a" to="b" integrations={['i1']} campaigns={['c1']} />
+    );
+    expect(await screen.findByText('second')).toBeTruthy();
+    expect(mockNarrate).toHaveBeenLastCalledWith('a', 'b', ['i1'], ['c1']);
   });
 });

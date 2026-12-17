@@ -2,13 +2,14 @@ import {
   AnalyticsData,
   AuthTokenDetails,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
 } from '../social-provider';
 import { SocialCommentDTO } from '../social';
 import { makeId, makeOauthState } from '../social-make-id';
-import { SocialAbstract, ValidityMedia } from '../social-base';
+import { BadBody, SocialAbstract, ValidityMedia } from '../social-base';
 import { normalizeExternalInstanceUrl } from '../social-external-url';
 import dayjs from 'dayjs';
 import crypto from 'crypto';
@@ -16,6 +17,7 @@ import { Integration } from '@prisma/client';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Logger } from '@nestjs/common';
 import { safeFetch } from '../social-base';
+import { runSocialDelete } from '../social-delete';
 
 /**
  * Misskey-API family base — shared by every Misskey-fork channel (Misskey,
@@ -58,6 +60,15 @@ export class MisskeyProvider extends SocialAbstract implements SocialProvider {
   // only guards broken/legacy rows — subclasses set a sensible per-channel
   // default.
   protected defaultInstanceUrl = 'https://misskey.io';
+
+  // notes/children caps `limit` at 100 and paginates with `untilId`; nested
+  // replies require repeating the call per parent. Bound the traversal so a
+  // pathological thread cannot hammer the instance. Hitting a bound marks the
+  // result incomplete, which keeps deletion reconciliation off.
+  private static readonly CHILDREN_PAGE_LIMIT = 100;
+  private static readonly MAX_NOTES_PER_FETCH = 1000;
+  private static readonly MAX_REQUESTS_PER_FETCH = 100;
+  private static readonly MAX_REPLY_DEPTH = 50;
 
   override get commentsCapabilities() {
     // Misskey reacts with per-emoji reactions, not a plain like — there is no
@@ -345,6 +356,27 @@ export class MisskeyProvider extends SocialAbstract implements SocialProvider {
     ];
   }
 
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    return runSocialDelete(() =>
+      this.fetch(
+        `${instanceUrl}/api/notes/delete`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ i: accessToken, noteId: postDetails.releaseId }),
+        },
+        this.identifier
+      )
+    );
+  }
+
   async dynamicComment(
     id: string,
     postId: string,
@@ -413,57 +445,175 @@ export class MisskeyProvider extends SocialAbstract implements SocialProvider {
     id: string,
     accessToken: string,
     postId: string,
-    _cursor: string | undefined,
+    cursor: string | undefined,
     integration: Integration,
     clientInformation?: ClientInformation
-  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
-    try {
-      const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+  ): Promise<{
+    comments: SocialCommentDTO[];
+    nextCursor?: string;
+    complete?: boolean;
+  }> {
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
 
-      const notes = (await (
-        await this.fetch(`${instanceUrl}/api/notes/children`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ i: accessToken, noteId: postId, limit: 100 }),
-        })
-      ).json()) as any[];
+    // /api/notes/children returns direct replies (replyId = note) *and*
+    // quote-renotes (renoteId = note, no replyId). Only replies belong in the
+    // comment thread: a quote is an unrelated note that merely references this
+    // one and must not be imported as an incoming comment.
+    const fetchChildrenPage = async (
+      parentNoteId: string,
+      untilId?: string
+    ): Promise<any[]> => {
+      const body: Record<string, unknown> = {
+        i: accessToken,
+        noteId: parentNoteId,
+        limit: MisskeyProvider.CHILDREN_PAGE_LIMIT,
+      };
+      if (untilId) body.untilId = untilId;
 
-      const comments: SocialCommentDTO[] = (notes || []).map((n: any) => ({
-        platformCommentId: n.id,
-        parentPlatformCommentId: n.replyId || undefined,
-        author: {
-          id: n.user?.id || '',
-          name: n.user?.name || n.user?.username || '',
-          // Remote authors are addressed as @user@host on Misskey.
-          username: n.user?.username
-            ? n.user?.host
-              ? `@${n.user.username}@${n.user.host}`
-              : n.user.username
-            : undefined,
-          picture: n.user?.avatarUrl,
-          profileUrl: n.user?.username
-            ? n.user?.host
-              ? `https://${n.user.host}/@${n.user.username}`
-              : `${instanceUrl}/@${n.user.username}`
-            : undefined,
-        },
-        // Misskey note text is already plain text (no HTML stripping needed).
-        content: n.text || '',
-        createdAt: n.createdAt,
-        // Reactions are a {emoji: count} map; surface the total as likeCount.
-        likeCount: Object.values(n.reactions || {}).reduce(
-          (total: number, count: any) => total + Number(count || 0),
-          0
-        ),
-        replyCount: n.repliesCount,
-        likedByMe: !!n.myReaction,
-        raw: n,
-      }));
+      const response = await this.fetch(`${instanceUrl}/api/notes/children`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const notes = (await response.json()) as unknown;
+      // An empty list is authoritative for comment reconciliation, so only a
+      // real notes array may produce one. A 2xx error envelope or a null body
+      // must throw, otherwise the sync treats it as proof that every stored
+      // comment was deleted (agents/providers/social.md §7).
+      if (!Array.isArray(notes)) {
+        const detail =
+          (typeof (notes as any)?.error === 'string' &&
+            (notes as any).error.trim()) ||
+          (typeof (notes as any)?.error?.message === 'string' &&
+            (notes as any).error.message.trim()) ||
+          undefined;
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(notes),
+          '{}',
+          detail || 'Misskey comment fetch returned a malformed response'
+        );
+      }
+      return notes;
+    };
 
-      return { comments, nextCursor: undefined };
-    } catch (err) {
-      throw err;
+    const toComment = (note: any): SocialCommentDTO => ({
+      platformCommentId: note.id,
+      // A direct reply to the post carries the post's id as replyId; that is
+      // top-level, not a child of a comment.
+      parentPlatformCommentId:
+        note.replyId && note.replyId !== postId ? note.replyId : undefined,
+      author: {
+        id: note.user?.id || '',
+        name: note.user?.name || note.user?.username || '',
+        // Remote authors are addressed as @user@host on Misskey.
+        username: note.user?.username
+          ? note.user?.host
+            ? `@${note.user.username}@${note.user.host}`
+            : note.user.username
+          : undefined,
+        picture: note.user?.avatarUrl,
+        profileUrl: note.user?.username
+          ? note.user?.host
+            ? `https://${note.user.host}/@${note.user.username}`
+            : `${instanceUrl}/@${note.user.username}`
+          : undefined,
+      },
+      // Misskey note text is already plain text (no HTML stripping needed).
+      content: note.text || '',
+      createdAt: note.createdAt,
+      // Reactions are a {emoji: count} map; surface the total as likeCount.
+      likeCount: Object.values(note.reactions || {}).reduce(
+        (total: number, count: any) => total + Number(count || 0),
+        0
+      ),
+      replyCount: note.repliesCount,
+      likedByMe: !!note.myReaction,
+      raw: note,
+    });
+
+    const comments = new Map<string, SocialCommentDTO>();
+    let complete = true;
+    let fetchedNotes = 0;
+    let requests = 0;
+
+    const budgetExhausted = () =>
+      fetchedNotes >= MisskeyProvider.MAX_NOTES_PER_FETCH ||
+      requests >= MisskeyProvider.MAX_REQUESTS_PER_FETCH;
+
+    // Depth-first walk of every page of a reply's direct children. Misskey
+    // exposes no full-thread endpoint: nested replies only come from repeating
+    // notes/children per parent, and paging with `untilId` beyond `limit` 100.
+    const collectReplies = async (
+      parentNoteId: string,
+      depth: number
+    ): Promise<void> => {
+      if (depth > MisskeyProvider.MAX_REPLY_DEPTH) {
+        complete = false;
+        return;
+      }
+      let untilId: string | undefined;
+      for (;;) {
+        if (budgetExhausted()) {
+          complete = false;
+          return;
+        }
+        requests++;
+        const page = await fetchChildrenPage(parentNoteId, untilId);
+        fetchedNotes += page.length;
+        for (const note of page) {
+          // Direct reply only — a quote-renote has no replyId to this parent.
+          if (!note?.id || note.replyId !== parentNoteId) continue;
+          if (!comments.has(note.id)) comments.set(note.id, toComment(note));
+          const mayHaveReplies =
+            note.repliesCount == null || Number(note.repliesCount) > 0;
+          if (mayHaveReplies) await collectReplies(note.id, depth + 1);
+        }
+        if (page.length < MisskeyProvider.CHILDREN_PAGE_LIMIT) return;
+        untilId = page[page.length - 1]?.id;
+        if (!untilId) return;
+      }
+    };
+
+    // Root level: walk pages until this call has surfaced at least one direct
+    // reply. A quote-only page carries no comments, but it must not look like
+    // an authoritative empty thread. The sync caller follows nextCursor
+    // (`untilId`) for any remaining pages; nested replies under each returned
+    // reply are fetched before this call returns.
+    let rootPage: any[] = [];
+    let rootUntilId = cursor;
+    let rootHasMore = false;
+    for (;;) {
+      if (budgetExhausted()) {
+        complete = false;
+        break;
+      }
+      requests++;
+      rootPage = await fetchChildrenPage(postId, rootUntilId);
+      fetchedNotes += rootPage.length;
+      for (const note of rootPage) {
+        if (!note?.id || note.replyId !== postId) continue;
+        if (!comments.has(note.id)) comments.set(note.id, toComment(note));
+        const mayHaveReplies =
+          note.repliesCount == null || Number(note.repliesCount) > 0;
+        if (mayHaveReplies) await collectReplies(note.id, 1);
+      }
+
+      const lastId = rootPage[rootPage.length - 1]?.id;
+      rootHasMore =
+        rootPage.length >= MisskeyProvider.CHILDREN_PAGE_LIMIT && !!lastId;
+      if (!rootHasMore) break;
+      rootUntilId = lastId;
+      // Keep the call bounded: once we have replies to store, let the sync
+      // caller drive the next root page through nextCursor.
+      if (comments.size > 0) break;
     }
+
+    return {
+      comments: [...comments.values()],
+      nextCursor: rootHasMore ? rootUntilId : undefined,
+      complete,
+    };
   }
 
   async replyToComment(

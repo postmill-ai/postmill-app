@@ -2,8 +2,13 @@ import { describe, it, expect } from 'vitest';
 import {
   METRIC_REGISTRY,
   PROVIDER_METRIC_MAP,
+  CHANNEL_METRICS,
+  POST_ONLY_METRICS,
   normalizeMetric,
+  isChannelMetric,
   isKnownMetric,
+  pickPostCounters,
+  POST_COUNTER_METRICS,
 } from './analytics.metrics';
 
 describe('METRIC_REGISTRY', () => {
@@ -146,6 +151,7 @@ describe('normalizeMetric', () => {
     expect(normalizeMetric('youtube', 'Subscribers Gained')).toBe('subscribers_gained');
     expect(normalizeMetric('youtube', 'Subscribers Lost')).toBe('subscribers_lost');
     expect(normalizeMetric('youtube', 'Likes')).toBe('likes');
+    expect(normalizeMetric('youtube', 'Views')).toBe('views');
   });
 
   it('resolves gmb labels correctly', () => {
@@ -232,5 +238,81 @@ describe('isKnownMetric', () => {
 
   it('returns false for unknown metrics', () => {
     expect(isKnownMetric('nonexistent')).toBe(false);
+  });
+});
+
+describe('channel-level metric classification', () => {
+  it('marks post-only metrics as not channel-level', () => {
+    for (const metric of [
+      'score',
+      'upvote_ratio',
+      'favorites',
+      'reactions',
+      'outbound_clicks',
+      'unique_impressions',
+    ]) {
+      expect(POST_ONLY_METRICS.has(metric)).toBe(true);
+      expect(isChannelMetric(metric)).toBe(false);
+      expect(CHANNEL_METRICS).not.toContain(metric);
+    }
+  });
+
+  it('keeps metrics emitted by channel analytics() alertable', () => {
+    for (const metric of ['impressions', 'followers', 'likes', 'reach', 'page_views']) {
+      expect(isChannelMetric(metric)).toBe(true);
+      expect(CHANNEL_METRICS).toContain(metric);
+    }
+  });
+
+  it('rejects unknown metrics as non-channel-level', () => {
+    expect(isChannelMetric('nonexistent')).toBe(false);
+    expect(CHANNEL_METRICS).not.toContain('nonexistent');
+  });
+});
+
+describe('pickPostCounters', () => {
+  it('reads every counter key used by the sweep and enrichment paths', () => {
+    expect(POST_COUNTER_METRICS).toEqual(
+      expect.arrayContaining([
+        'views',
+        'impressions',
+        'likes',
+        'reactions',
+        'favorites',
+        'comments',
+        'replies',
+      ])
+    );
+  });
+
+  it('falls back to favorites for providers that report likes that way', () => {
+    expect(
+      pickPostCounters({ favorites: 10, replies: 2 })
+    ).toEqual({ views: undefined, likes: 10, comments: 2 });
+  });
+
+  it('prefers likes, then reactions, then favorites', () => {
+    expect(
+      pickPostCounters({ likes: 3, reactions: 4, favorites: 5 })
+    ).toMatchObject({ likes: 3 });
+    expect(pickPostCounters({ reactions: 4, favorites: 5 })).toMatchObject({
+      likes: 4,
+    });
+  });
+
+  it('keeps a reported zero instead of treating it as missing', () => {
+    expect(pickPostCounters({ views: 0, likes: 0, comments: 0 })).toEqual({
+      views: 0,
+      likes: 0,
+      comments: 0,
+    });
+  });
+
+  it('resolves views and comment aliases', () => {
+    expect(pickPostCounters({ impressions: 8, replies: 3 })).toEqual({
+      views: 8,
+      likes: undefined,
+      comments: 3,
+    });
   });
 });

@@ -6,6 +6,10 @@ import {
   ListObjectsV2Command,
   HeadBucketCommand,
 } from '@aws-sdk/client-s3';
+import { Agent as HttpAgent } from 'node:http';
+import { Agent as HttpsAgent } from 'node:https';
+import net from 'node:net';
+import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { randomBytes } from 'crypto';
 import { createReadStream, statSync } from 'fs';
 import { readFile } from 'fs/promises';
@@ -15,9 +19,13 @@ import type { Readable } from 'stream';
 import * as fileType from 'file-type';
 import { CredentialField } from '../manifest';
 import { ProviderModule, ProviderRuntimeContext } from '../module';
-import { LoggerPort, SafeFetchPort } from '../ports';
+import { LoggerPort, SafeFetchPort, SsrfSafeLookup } from '../ports';
 import { StorageCapability, StorageFileEntry } from './storage';
 import { UploadValidationError } from '../errors';
+import {
+  readCappedArrayBuffer,
+  ResponseSizeLimitError,
+} from './media-guards';
 
 // ── file-type compat shim ──────────────────────────────────────────────────
 // `file-type` renamed its named exports between v16 (`fromBuffer` / `fromFile`)
@@ -61,11 +69,75 @@ const TEXT_DOCUMENT_TYPES = new Map<string, { ext: string; mime: string }>([
   ['json', { ext: 'json', mime: 'application/json' }],
 ]);
 
+/**
+ * Resolve the document MIME carried by a filename extension. Text documents
+ * have no magic bytes, so this is the only way to keep `text/markdown`,
+ * `text/csv`, etc. intact when the bytes alone cannot identify them.
+ */
+export function textDocumentForFileName(
+  name: string | null | undefined,
+): { ext: string; mime: string } | undefined {
+  if (typeof name !== 'string') return undefined;
+  const base = name.split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  if (dot < 0 || dot === base.length - 1) return undefined;
+  return TEXT_DOCUMENT_TYPES.get(base.slice(dot + 1).toLowerCase());
+}
+
+/** Identity categories used in `File.type`; never valid content types. */
+const FILE_CATEGORY_VALUES = new Set([
+  'image',
+  'video',
+  'audio',
+  'document',
+  'photo',
+]);
+
+/**
+ * Normalise a declared content type, rejecting category values (`document`,
+ * `image`, …) and anything that is not a concrete `type/subtype`. Callers pass
+ * `File.type` in some legacy paths, and treating it as a MIME made every
+ * document move fail at the storage layer.
+ */
+export function normalizeDeclaredMime(
+  contentType: string | null | undefined,
+): string | undefined {
+  if (typeof contentType !== 'string') return undefined;
+  const value = contentType.split(';')[0].trim().toLowerCase();
+  if (!value || FILE_CATEGORY_VALUES.has(value)) return undefined;
+  return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(value) ? value : undefined;
+}
+
+/**
+ * Sniff a text payload that `file-type` cannot identify (TXT/MD/CSV/TSV).
+ * Returns `application/json` for valid JSON and `text/plain` otherwise, so a
+ * text document is never rejected just because its filename was unavailable.
+ */
+export async function detectTextMime(
+  buffer: Buffer,
+): Promise<string | undefined> {
+  if (!buffer.length || buffer.includes(0)) return undefined;
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    return undefined;
+  }
+  const text = buffer.toString('utf8').replace(/^\uFEFF/, '').trim();
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try {
+      JSON.parse(text);
+      return 'application/json';
+    } catch {
+      // Not JSON after all — fall through to plain text.
+    }
+  }
+  return 'text/plain';
+}
+
 export const detectTextDocument = async (value: any): Promise<DetectedFileType> => {
-  const extension = typeof value.originalname === 'string'
-    ? value.originalname.split('.').pop()?.toLowerCase()
-    : undefined;
-  const detected = extension ? TEXT_DOCUMENT_TYPES.get(extension) : undefined;
+  const detected = textDocumentForFileName(
+    typeof value.originalname === 'string' ? value.originalname : undefined,
+  );
   if (!detected) return undefined;
 
   let bytes: Buffer | undefined;
@@ -110,6 +182,35 @@ export function parseDataUrl(
   return { buffer, mime };
 }
 
+// Remote `uploadSimple` sources are channel avatars/page pictures or generated
+// post images. Cap the download well above the 10 MB per-image upload limit but
+// low enough that a compromised/broken picture host cannot exhaust the backend
+// heap: the reader aborts as soon as the running total passes this.
+export const DEFAULT_REMOTE_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Read a remote `uploadSimple` response into a Buffer with a hard byte cap.
+ * Unlike `response.arrayBuffer()`, this stops reading the moment the cap is
+ * exceeded, so a missing/false Content-Length cannot buffer the whole body.
+ * An over-cap response throws `UploadValidationError`, the same error an
+ * unsupported type raises.
+ */
+export async function readRemoteUploadBody(
+  response: Response,
+  maxBytes = DEFAULT_REMOTE_UPLOAD_MAX_BYTES,
+): Promise<Buffer> {
+  try {
+    return await readCappedArrayBuffer(response, maxBytes);
+  } catch (err) {
+    if (err instanceof ResponseSizeLimitError) {
+      throw new UploadValidationError(
+        `Remote file exceeds the maximum allowed size of ${maxBytes} bytes.`,
+      );
+    }
+    throw err;
+  }
+}
+
 function stripQueryStringAndExtractKey(filePath: string): string | undefined {
   let pathname: string;
   try {
@@ -125,6 +226,163 @@ const withoutTrailingSlash = (value: string) => {
   while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
   return value.slice(0, end);
 };
+
+/**
+ * Public base URL for objects in an S3-family bucket. An explicit Public URL
+ * (CDN or custom domain) wins; otherwise a custom endpoint uses the same
+ * path-style addressing as the S3 client (`<endpoint>/<bucket>`), and only
+ * native AWS S3 (no custom endpoint) gets the virtual-hosted amazonaws.com URL.
+ *
+ * Returning undefined means no reachable public reference can be derived; the
+ * adapter rejects such a config before any upload can run.
+ */
+export const resolveS3PublicBaseUrl = ({
+  type,
+  region,
+  bucket,
+  endpoint,
+  publicUrl,
+}: {
+  type: string;
+  region: string;
+  bucket: string;
+  endpoint?: string;
+  publicUrl?: string;
+}): string | undefined => {
+  if (publicUrl) {
+    return withoutTrailingSlash(publicUrl);
+  }
+  if (endpoint) {
+    return `${withoutTrailingSlash(endpoint)}/${encodeURIComponent(bucket)}`;
+  }
+  if (type === 'S3') {
+    return `https://${bucket}.s3.${region}.amazonaws.com`;
+  }
+  return undefined;
+};
+
+const IDRIVE_E2_REGION_CODES = new Set([
+  'us-west-1',
+  'us-west-2',
+  'us-west-3',
+  'us-west-4',
+  'us-southwest-1',
+  'us-midwest-1',
+  'us-central-1',
+  'us-east-1',
+  'us-southeast-1',
+  'ca-east-1',
+  'eu-west-1',
+  'eu-west-2',
+  'eu-west-3',
+  'eu-west-4',
+  'eu-central-1',
+  'eu-central-2',
+  'eu-south-1',
+  'ap-southeast-1',
+  'ap-southeast-2',
+  'ap-northeast-1',
+]);
+
+/**
+ * Resolve the region an S3-family adapter actually uses when the stored config
+ * leaves it blank. Shared by the provider modules and the provenance backfill
+ * so persisted URLs and their ownership prefixes cannot drift.
+ */
+export function resolveS3StorageRegion(
+  type: string,
+  region: string | undefined,
+): string | undefined {
+  const resolved = region || undefined;
+  switch (type) {
+    case 'DIGITALOCEAN_SPACES':
+      return resolved || 'nyc3';
+    case 'HETZNER':
+      return resolved || 'fsn1';
+    case 'SCALEWAY':
+      return resolved || 'fr-par';
+    case 'STORJ':
+      return resolved || 'us-1';
+    case 'VULTR':
+      return resolved || 'ewr1';
+    case 'S3_COMPATIBLE':
+    case 'LINODE':
+    case 'WASABI':
+      return resolved || 'us-east-1';
+    default:
+      return resolved;
+  }
+}
+
+// IDrive e2 publishes one S3 service endpoint per bucket region. When the
+// operator leaves the optional custom endpoint blank we derive the documented
+// hostname from the region code instead of guessing a vendor domain.
+// https://www.idrive.com/s3-storage-e2/e2-endpoint-urls
+export function resolveIdriveE2Endpoint(
+  region: string | undefined,
+  endpoint: string | undefined,
+): string {
+  const customEndpoint = endpoint?.trim();
+  if (customEndpoint) return customEndpoint;
+
+  const normalizedRegion = region?.trim().toLowerCase();
+  if (normalizedRegion && IDRIVE_E2_REGION_CODES.has(normalizedRegion)) {
+    return `https://s3.${normalizedRegion}.idrivee2.com`;
+  }
+
+  // Refuse before any outbound request: an unrecognised/blank region has no
+  // safe endpoint to infer, and deriving a made-up host would silently send
+  // credentials to a non-IDrive domain.
+  throw new Error(
+    'IDrive e2 requires a documented region code (for example us-east-1) ' +
+      'or an explicit custom endpoint URL (for example ' +
+      'https://s3.us-east-1.idrivee2.com).',
+  );
+}
+
+/**
+ * Resolve the effective endpoint an S3-family adapter uses. Explicit custom
+ * endpoints win; each vendor otherwise derives its documented default from the
+ * resolved region. Throws for configs the adapter itself rejects before any
+ * upload can persist a URL.
+ */
+export function resolveS3StorageEndpoint(
+  type: string,
+  region: string | undefined,
+  endpoint: string | undefined,
+): string | undefined {
+  switch (type) {
+    case 'S3_COMPATIBLE':
+      if (!endpoint) {
+        throw new Error(
+          'A generic S3-compatible provider requires a custom endpoint URL ' +
+            '(e.g. https://s3.example.com).',
+        );
+      }
+      return endpoint;
+    case 'IDRIVE_E2':
+      return resolveIdriveE2Endpoint(region, endpoint);
+    case 'BACKBLAZE_B2':
+      return endpoint || `https://s3.${region}.backblazeb2.com`;
+    case 'DIGITALOCEAN_SPACES':
+      return endpoint || `https://${region}.digitaloceanspaces.com`;
+    case 'HETZNER':
+      return endpoint || `https://${region}.your-objectstorage.com`;
+    case 'LINODE':
+      return endpoint || `https://${region}.linodeobjects.com`;
+    case 'SCALEWAY':
+      return endpoint || `https://s3.${region}.scw.cloud`;
+    case 'STORJ':
+      return endpoint || 'https://gateway.storjshare.io';
+    case 'VULTR':
+      return endpoint || `https://${region}.vultrobjects.com`;
+    case 'WASABI':
+      return endpoint || `https://s3.${region}.wasabisys.com`;
+    case 'S3':
+    default:
+      return endpoint || undefined;
+  }
+}
 
 const encodeStorageKey = (key: string) =>
   key.split('/').map((segment) => encodeURIComponent(segment)).join('/');
@@ -162,12 +420,14 @@ const ALLOWED_MIME_TYPES = new Set<string>([
   'font/woff2',
 ]);
 
-// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts (a
-// broader set than user uploads: adds video/webm + audio/webm and the text/plain &
-// application/json transcript/provenance sidecars). This blocks a provider from landing
-// `text/html` (or any other active type) in the org bucket, where it could be served
-// and executed. Types without dependable magic bytes use the caller's declared content-type only
-// after passing this allowlist.
+// §6.2: allowlist for `writeBuffer`, which lands provider/AI-generated artifacts
+// and cross-provider save copies. It is a superset of the upload allowlist above:
+// it adds video/x-m4v, audio/mp3 and application/zip, and includes PDFs and the
+// upload text types so a library file can be moved between storage providers
+// without losing its MIME. This blocks a provider from landing `text/html` (or
+// any other active type) in the org bucket, where it could be served and
+// executed. Types without dependable magic bytes use the caller's declared
+// content-type only after passing this allowlist.
 export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
   'image/jpeg',
   'image/png',
@@ -186,9 +446,18 @@ export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
   'audio/mp3',
   'audio/mp4',
   'audio/wav',
+  'audio/x-wav',
   'audio/ogg',
   'audio/webm',
+  // Safari/MediaRecorder uploads sniff to these; the upload pipe admits them, so
+  // the artifact allowlist must too or a completed audio file cannot be moved.
+  'audio/x-m4a',
+  'audio/aac',
+  'application/pdf',
   'text/plain',
+  'text/markdown',
+  'text/csv',
+  'text/tab-separated-values',
   'application/json',
   'font/ttf',
   'font/otf',
@@ -199,16 +468,48 @@ export const STORED_ARTIFACT_ALLOWED_MIME = new Set<string>([
 ]);
 
 const STORED_ARTIFACT_EXTENSIONS: Record<string, string> = {
+  'application/pdf': 'pdf',
   'application/json': 'json',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'aac',
+  'audio/x-wav': 'wav',
   'text/plain': 'txt',
+  'text/markdown': 'md',
+  'text/csv': 'csv',
+  'text/tab-separated-values': 'tsv',
   'font/ttf': 'ttf',
   'font/otf': 'otf',
   'font/woff2': 'woff2',
 };
 
+/**
+ * Resolve the MIME type and extension for a stored artifact from the sniffed
+ * magic bytes or the caller's declared content type. Categories such as
+ * `document` are ignored. Text-only payloads that cannot be sniffed fall back
+ * to a text MIME instead of `application/octet-stream`, which is not on the
+ * stored-artifact allowlist.
+ */
+export async function resolveStoredArtifactType(
+  buffer: Buffer,
+  contentType?: string,
+): Promise<{ mime: string; ext: string }> {
+  const detected = await fromBuffer(buffer);
+  const mime =
+    detected?.mime ||
+    normalizeDeclaredMime(contentType) ||
+    (await detectTextMime(buffer)) ||
+    'application/octet-stream';
+  const ext = detected?.ext || STORED_ARTIFACT_EXTENSIONS[mime] || 'bin';
+  return { mime, ext };
+}
+
 export async function storedArtifactFile(filePath: string, contentType?: string) {
   const detected = await fromFile(filePath);
-  const mime = detected?.mime || contentType || 'application/octet-stream';
+  const mime =
+    detected?.mime ||
+    normalizeDeclaredMime(contentType) ||
+    textDocumentForFileName(filePath)?.mime ||
+    'application/octet-stream';
   if (!STORED_ARTIFACT_ALLOWED_MIME.has(mime)) {
     throw new UploadValidationError(`Unsupported stored artifact type: ${mime}`);
   }
@@ -217,6 +518,64 @@ export async function storedArtifactFile(filePath: string, contentType?: string)
     ext: detected?.ext || STORED_ARTIFACT_EXTENSIONS[mime] || 'bin',
     size: statSync(filePath).size,
   };
+}
+
+/**
+ * The S3 SDK bypasses `safeFetch`, so a tenant-supplied endpoint could make the
+ * backend connect to loopback/private services. Hand the SDK a Node agent whose
+ * `lookup` is the host's DNS-pinned SSRF check (`ssrfSafeDispatcher`'s lookup),
+ * closing the DNS-rebinding window the save-time URL validation leaves open.
+ */
+function ssrfSafeRequestHandler(lookup: SsrfSafeLookup) {
+  const agentOptions = {
+    keepAlive: true,
+    maxSockets: 50,
+    lookup,
+  };
+  return new NodeHttpHandler({
+    httpAgent: new HttpAgent(agentOptions),
+    httpsAgent: new HttpsAgent(agentOptions),
+    connectionTimeout: 10_000,
+  });
+}
+
+/**
+ * S3Client options that route every request through the host's DNS-pinned SSRF
+ * lookup. Also rejects a blocked literal-IP endpoint up front (agents skip the
+ * custom lookup for literal hosts). Shared by the S3-family base and R2.
+ */
+export function ssrfSafeS3RequestOptions(
+  endpoint: string | undefined,
+  lookup: SsrfSafeLookup,
+): { requestHandler: NodeHttpHandler } {
+  if (endpoint) assertEndpointLiteralAllowed(endpoint, lookup);
+  return { requestHandler: ssrfSafeRequestHandler(lookup) };
+}
+
+/**
+ * Node's HTTP agents skip the custom `lookup` for a literal-IP host, so reject
+ * a blocked literal endpoint before the first SDK request. Hostnames are left
+ * to the connect-time lookup (which resolves and pins the address).
+ */
+function assertEndpointLiteralAllowed(
+  endpoint: string,
+  lookup: SsrfSafeLookup,
+) {
+  let hostname: string;
+  try {
+    hostname = new URL(endpoint).hostname.replace(/^\[|\]$/g, '');
+  } catch {
+    return;
+  }
+  if (!net.isIP(hostname)) return;
+
+  let blocked = false;
+  lookup(hostname, {}, (err) => {
+    blocked = !!err;
+  });
+  if (blocked) {
+    throw new Error('Storage endpoint resolves to a blocked address');
+  }
 }
 
 /**
@@ -239,8 +598,16 @@ export class S3StorageBase implements StorageCapability {
     protected bucket: string,
     protected endpoint?: string,
     protected publicUrl?: string,
+    ssrfSafeLookup?: SsrfSafeLookup,
   ) {
     this.type = type;
+    if (
+      !resolveS3PublicBaseUrl({ type, region, bucket, endpoint, publicUrl })
+    ) {
+      throw new Error(
+        `${type} storage requires a Public URL or a custom Endpoint so stored files get a reachable URL.`,
+      );
+    }
     this.client = new S3Client({
       region,
       credentials: {
@@ -255,6 +622,9 @@ export class S3StorageBase implements StorageCapability {
       // endpoint) keeps the virtual-hosted default.
       forcePathStyle: !!endpoint,
       requestChecksumCalculation: 'WHEN_REQUIRED',
+      ...(ssrfSafeLookup
+        ? ssrfSafeS3RequestOptions(endpoint, ssrfSafeLookup)
+        : {}),
     });
   }
 
@@ -269,11 +639,26 @@ export class S3StorageBase implements StorageCapability {
     return stripQueryStringAndExtractKey(pathOrKey);
   }
 
+  resolveStorageObjectKey(pathOrKey: string): string | undefined {
+    return this.objectKey(pathOrKey);
+  }
+
   protected listPrefix(prefix?: string): string | undefined {
     return prefix;
   }
 
   async testConnection(): Promise<{ ok: boolean; error?: string }> {
+    // Storj's S3 gateway only serves signed requests; public reads go through
+    // Linksharing or a custom domain. The endpoint-derived URL is therefore not
+    // publicly readable, so reject new configs without a Public URL. Existing
+    // rows keep reading/deleting (do not throw from the constructor).
+    if (this.type === 'STORJ' && !this.publicUrl) {
+      return {
+        ok: false,
+        error:
+          'Storj requires a Public URL (Linksharing or custom domain) so stored files get downloadable URLs.',
+      };
+    }
     try {
       await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
       return { ok: true };
@@ -316,10 +701,19 @@ export class S3StorageBase implements StorageCapability {
   }
 
   getFileUrl(key: string): string {
-    if (this.publicUrl) {
-      return `${this.publicUrl}/${key}`;
+    const base = resolveS3PublicBaseUrl({
+      type: this.type,
+      region: this.region,
+      bucket: this.bucket,
+      endpoint: this.endpoint,
+      publicUrl: this.publicUrl,
+    });
+    if (!base) {
+      throw new Error(
+        `${this.type} storage requires a Public URL or a custom Endpoint so stored files get a reachable URL.`,
+      );
     }
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${key}`;
+    return `${base}/${encodeStorageKey(key)}`;
   }
 
   async deleteFile(key: string): Promise<void> {
@@ -370,7 +764,7 @@ export class S3StorageBase implements StorageCapability {
       body = dataUrl.buffer;
     } else {
       const loadImage = await this._fetch(path);
-      body = Buffer.from(await loadImage.arrayBuffer());
+      body = await readRemoteUploadBody(loadImage);
     }
 
     const detected = await fromBuffer(body);
@@ -479,17 +873,13 @@ export class S3StorageBase implements StorageCapability {
   }
 
   async writeBuffer(buffer: Buffer, contentType?: string): Promise<string> {
-    const detected = await fromBuffer(buffer);
     // §6.2: prefer the sniffed type (magic bytes are trustworthy); text/JSON have no
-    // magic and fall back to the caller's declared content-type. Reject anything not on
-    // the allowlist so a provider can't land text/html in the org bucket.
-    const mime = detected?.mime || contentType || 'application/octet-stream';
+    // magic and use the caller's declared content-type (or a text fallback). Reject
+    // anything not on the allowlist so a provider can't land text/html in the org bucket.
+    const { mime, ext } = await resolveStoredArtifactType(buffer, contentType);
     if (!STORED_ARTIFACT_ALLOWED_MIME.has(mime)) {
       throw new Error(`Unsupported stored artifact type: ${mime}`);
     }
-    const ext =
-      detected?.ext ||
-      (mime === 'application/json' ? 'json' : mime === 'text/plain' ? 'txt' : 'bin');
     const key = this.newKey(ext);
 
     await this.client.send(
@@ -581,6 +971,16 @@ export class PlatformS3StorageBase extends S3StorageBase {
         this.legacyPublicUrl,
         this.publicUrl
           ? undefined
+          : resolveS3PublicBaseUrl({
+              type: this.type,
+              region: this.region,
+              bucket: this.bucket,
+              endpoint: this.endpoint,
+            }),
+        // Rows persisted before this change may still carry the virtual-hosted
+        // amazonaws.com reference even when a custom endpoint is configured.
+        this.publicUrl
+          ? undefined
           : `https://${this.bucket}.s3.${this.region}.amazonaws.com`,
       ].filter((base): base is string => !!base);
       const base = candidates.find((candidate) => {
@@ -644,10 +1044,19 @@ export class PlatformS3StorageBase extends S3StorageBase {
 
   getFileUrl(key: string): string {
     const encoded = encodeStorageKey(this.objectKey(key));
-    if (this.publicUrl) {
-      return `${this.publicUrl}/${encoded}`;
+    const base = resolveS3PublicBaseUrl({
+      type: this.type,
+      region: this.region,
+      bucket: this.bucket,
+      endpoint: this.endpoint,
+      publicUrl: this.publicUrl,
+    });
+    if (!base) {
+      throw new Error(
+        `${this.type} storage requires a Public URL or a custom Endpoint so stored files get a reachable URL.`,
+      );
     }
-    return `https://${this.bucket}.s3.${this.region}.amazonaws.com/${encoded}`;
+    return `${base}/${encoded}`;
   }
 
   async deleteFile(key: string): Promise<void> {
@@ -668,6 +1077,17 @@ export interface S3StorageModuleConfig {
     region: string,
     endpoint: string | undefined,
   ) => string | undefined;
+  /**
+   * Maps the provider's declared credential keys onto the keys the S3 client
+   * authenticates with. Defaults to the standard `accessKeyId`/`secretAccessKey`
+   * pair; providers whose vendor terminology differs (Backblaze B2's
+   * `keyId`/`applicationKey`) declare the mapping here so the form, validation,
+   * persistence and S3 client all share one credential contract.
+   */
+  credentialMap?: {
+    accessKeyId: string;
+    secretAccessKey: string;
+  };
 }
 
 /**
@@ -700,17 +1120,26 @@ export function makeS3StorageModule(
         const extras = (this.ctx.extras || {}) as Record<string, any>;
         const region = cfg.resolveRegion
           ? cfg.resolveRegion(extras.region)
-          : extras.region;
+          : resolveS3StorageRegion(cfg.type, extras.region);
         const endpoint = cfg.resolveEndpoint
           ? cfg.resolveEndpoint(region, extras.endpoint)
-          : extras.endpoint;
+          : resolveS3StorageEndpoint(cfg.type, region, extras.endpoint);
+        const credentialMap = cfg.credentialMap || {
+          accessKeyId: 'accessKeyId',
+          secretAccessKey: 'secretAccessKey',
+        };
+        const credentials = {
+          accessKeyId: this.ctx.credentials?.[credentialMap.accessKeyId],
+          secretAccessKey:
+            this.ctx.credentials?.[credentialMap.secretAccessKey],
+        } as { accessKeyId: string; secretAccessKey: string };
         if (extras.tenantId) {
           this.adapter = new PlatformS3StorageBase(
             this.ctx.logger,
             this.ctx.fetch,
             cfg.type,
             region,
-            this.ctx.credentials as any,
+            credentials,
             extras.bucket,
             endpoint,
             extras.publicUrl,
@@ -723,10 +1152,11 @@ export function makeS3StorageModule(
             this.ctx.fetch,
             cfg.type,
             region,
-            this.ctx.credentials as any,
+            credentials,
             extras.bucket,
             endpoint,
             extras.publicUrl,
+            this.ctx.ssrfSafeLookup,
           );
         }
       }
@@ -762,6 +1192,9 @@ export function makeS3StorageModule(
     }
     writeFileStream(path: string, contentType?: string) {
       return this.a.writeFileStream(path, contentType);
+    }
+    resolveStorageObjectKey(pathOrKey: string) {
+      return this.a.resolveStorageObjectKey(pathOrKey);
     }
     readFile(pathOrKey: string) {
       return this.a.readFile(pathOrKey);

@@ -134,6 +134,23 @@ export const textStyleFontSize = (
   canvas: { width: number; height: number }
 ): number => Math.max(1, Math.min(999, Math.round(preset.fontSize * textStyleScale(canvas))));
 
+export const isTextStyleActive = (
+  preset: TextStylePreset,
+  element: DesignerElement,
+  canvas: { width: number; height: number }
+): boolean => {
+  const scale = textStyleScale(canvas);
+  return (
+    (element.fontFamily || 'Arial') === preset.fontFamily &&
+    (element.fontSize ?? 16) === textStyleFontSize(preset, canvas) &&
+    (element.fontWeight ?? 400) === preset.fontWeight &&
+    (element.lineHeight ?? 1.2) === preset.lineHeight &&
+    (element.letterSpacing ?? 0) === Math.round(preset.letterSpacing * scale * 100) / 100 &&
+    (preset.fontStyle === undefined || (element.fontStyle ?? 'normal') === preset.fontStyle) &&
+    (preset.fill === undefined || ((element.fill ?? '#000000') === preset.fill && !element.fillGradient))
+  );
+};
+
 export const textStylePatch = (
   preset: TextStylePreset,
   element: DesignerElement,

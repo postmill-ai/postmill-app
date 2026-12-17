@@ -36,6 +36,19 @@ describe('deepinfra media adapter (native per-model inference)', () => {
     expect(out.images).toEqual(['https://cdn.deepinfra/out.png']);
   });
 
+  it('rejects a generic image-to-image sourceUrl before any paid request', async () => {
+    const { recs, ctx } = makeCtx(() => res({ images: ['https://cdn.deepinfra/out.png'] }));
+    const adapter: any = deepinfraMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'di-key',
+        model: 'black-forest-labs/FLUX-1-schnell',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('DeepInfra does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('wraps a bare base64 image payload into a data: URL', async () => {
     const { ctx } = makeCtx(() => res({ image: 'QUJD' }));
     const adapter: any = deepinfraMediaModule.create(ctx as any);
@@ -90,5 +103,20 @@ describe('deepinfra media adapter (native per-model inference)', () => {
     await expect(adapter.generateAvatar('x', { apiKey: 'k' })).rejects.toThrow(
       'does not support avatar',
     );
+  });
+});
+
+describe('deepinfra video orientation', () => {
+  it('maps the requested orientation to aspect_ratio and the request wins over a stored default', async () => {
+    const { recs, ctx } = makeCtx(() => res({ video_url: 'https://cdn.deepinfra/out.mp4' }));
+    const adapter: any = deepinfraMediaModule.create(ctx as any);
+    await adapter.generateVideo('p', {
+      apiKey: 'di-key', model: 'google/veo-3.1', aspectRatio: '9:16', input: { aspect_ratio: '16:9' },
+    });
+    await adapter.generateVideo('p', {
+      apiKey: 'di-key', model: 'google/veo-3.1', aspectRatio: '16:9', input: { aspect_ratio: '9:16' },
+    });
+    expect(JSON.parse(recs[0].body).aspect_ratio).toBe('9:16');
+    expect(JSON.parse(recs[1].body).aspect_ratio).toBe('16:9');
   });
 });

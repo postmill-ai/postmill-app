@@ -1,4 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { SubscriptionTier } from '@prisma/client';
+import { normalizeSupportedLanguage } from '@postmill-ai/helpers/translation/languages';
+import { getTranslationCatalog } from '@postmill-ai/react/translation/get.translation.catalog';
+import { renderSubscriptionCancellationEmail } from '@postmill-ai/nestjs-libraries/emails/subscription-cancellation';
 import { NotificationsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 // layering: sanctioned leaf-read — OrganizationService depends on NotificationService
@@ -7,15 +11,27 @@ import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.servi
 // here is a deliberate, behaviour-neutral leaf lookup.
 import { OrganizationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
+import type {
+  NotificationPreferenceData,
+  NotificationPreferenceClient,
+} from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { PushNotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/push-notification.service';
-import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
+import {
+  formatDigestBody,
+  NotificationDigestService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
+import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
+import type { MetricFormat } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import {
   BroadcastNotificationDto,
   ChannelToggles,
   DigestFrequency,
   NotificationCategory,
+  UpdateNotificationPreferenceDto,
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 
 export interface NotifyOptions {
   orgId: string;
@@ -31,7 +47,23 @@ export interface NotifyOptions {
   digest?: boolean;
   override?: boolean;
   targetUserIds?: string[];
+  /**
+   * Restrict the shared in-app row to one member. Use when the notice is
+   * personal activity (e.g. the caller's own export) rather than an org event.
+   * Email/push fan-out still follows `targetUserIds`.
+   */
+  inAppTargetUserId?: string;
   html?: string;
+}
+
+export interface NotifyResult {
+  /**
+   * True when at least one targeted recipient passed the in-app gate and the
+   * shared `Notifications` row was stored. Callers that promise a persistent
+   * notice (e.g. a transactional receipt) must check this: `notify` resolves
+   * without a row when every recipient has the channel disabled.
+   */
+  inApp: boolean;
 }
 
 @Injectable()
@@ -47,6 +79,10 @@ export class NotificationService {
     // repositories/services (never on NotificationService) — no DI cycle.
     private _commsDelivery: CommsDeliveryService
   ) {}
+
+  getCommentDigestLastNotifiedAt(orgId: string) {
+    return this._organizationRepository.getCommentDigestLastNotifiedAt(orgId);
+  }
 
   getMainPageCount(organizationId: string, userId: string) {
     return this._notificationRepository.getUnreadCount(organizationId, userId);
@@ -81,9 +117,8 @@ export class NotificationService {
   }
 
   getNotificationsPaginatedForOrg(organizationId: string, page: number) {
-    return this._notificationRepository.getNotificationsPaginated(
+    return this._notificationRepository.getNotificationsPaginatedForOrg(
       organizationId,
-      '',
       page
     );
   }
@@ -108,8 +143,196 @@ export class NotificationService {
     return this._notificationRepository.markAllAsRead(organizationId, userId);
   }
 
-  async deleteNotification(id: string, organizationId: string) {
-    return this._notificationRepository.deleteNotification(id, organizationId);
+  async deleteNotification(id: string, organizationId: string, userId: string) {
+    return this._notificationRepository.deleteNotification(
+      id,
+      organizationId,
+      userId
+    );
+  }
+
+  /**
+   * Persist notification preferences and keep the digest queue consistent with a
+   * frequency transition. This lives on the chokepoint (not the preference
+   * service) because flushing a queue sends user-facing email.
+   */
+  async updatePreferences(
+    userId: string,
+    body: UpdateNotificationPreferenceDto
+  ): Promise<NotificationPreferenceData> {
+    // The preference service takes the same per-user advisory lock as digest
+    // routing. Its `beforePersist` hook runs after reading the committed
+    // frequency and before the upsert, so it observes rows queued by a routing
+    // pass that held the lock first. That hook is database-only: the flush that
+    // may send email runs in `afterCommit`, outside the lock and the
+    // transaction's 5 s timeout.
+    let beforeFrequency: DigestFrequency | undefined;
+    let committed = false;
+
+    try {
+      return await this._preferenceService.updatePreferences(userId, body, {
+        beforePersist: async (before, client) => {
+          beforeFrequency = before.digestFrequency;
+          if (
+            body.digestFrequency &&
+            body.digestFrequency !== before.digestFrequency
+          ) {
+            await this._reconcileDigestQueueDatabaseOnly(
+              userId,
+              before,
+              body.digestFrequency,
+              client
+            );
+          }
+        },
+        afterCommit: async (before, saved) => {
+          committed = true;
+          if (
+            body.digestFrequency === 'instant' &&
+            (before.digestFrequency === 'daily' ||
+              before.digestFrequency === 'weekly')
+          ) {
+            // Gate the flush on the committed preferences: an opt-out saved in
+            // the same request must withhold/discard queued digest email. Keep
+            // the previous cadence for the subject line, matching when the
+            // queued rows were scheduled.
+            await this._flushPendingDigests(
+              userId,
+              saved,
+              before.digestFrequency
+            );
+          }
+        },
+      });
+    } catch (error) {
+      // #1581's retry story: a failed flush must leave the old frequency and
+      // the queued rows behind, so a later attempt can reconcile again. The
+      // upsert already committed before `afterCommit` ran, so compensate.
+      if (
+        committed &&
+        beforeFrequency &&
+        body.digestFrequency &&
+        body.digestFrequency !== beforeFrequency
+      ) {
+        try {
+          await this._preferenceService.restoreDigestFrequency(
+            userId,
+            body.digestFrequency,
+            beforeFrequency
+          );
+        } catch (restoreError) {
+          new Logger(NotificationService.name).error(
+            'Failed to restore the digest frequency after a failed queue flush',
+            restoreError as Error
+          );
+        }
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Already-queued digest rows must not be stranded or delivered under a stale
+   * schedule after a frequency change:
+   * - daily/weekly -> instant: flush the pending queue after the write commits.
+   * - any -> never: discard it (the user opted out of digest email).
+   * - daily <-> weekly: keep it; the newly selected cadence delivers it.
+   * - instant/never -> daily/weekly: drop rows left by the old behaviour so
+   *   stale content cannot resurface later.
+   *
+   * The deletes run inside the locked preference transaction. The daily/weekly
+   * -> instant flush is deliberately left to `_flushPendingDigests` after the
+   * commit, because it calls the email provider and the locked window must stay
+   * database-only.
+   */
+  private async _reconcileDigestQueueDatabaseOnly(
+    userId: string,
+    before: NotificationPreferenceData,
+    to: DigestFrequency,
+    client: NotificationPreferenceClient
+  ): Promise<void> {
+    const from = before.digestFrequency;
+
+    if (to === 'instant') {
+      if (from === 'daily' || from === 'weekly') return;
+      // A user who was on `never` opted out of the queued content; do not
+      // resurface legacy rows when they switch to instant.
+      await this._digestService.deleteForUserAcrossOrganizations(userId, client);
+      return;
+    }
+
+    if (to === 'never' || from === 'instant' || from === 'never') {
+      await this._digestService.deleteForUserAcrossOrganizations(userId, client);
+    }
+  }
+
+  private async _flushPendingDigests(
+    userId: string,
+    preferences: NotificationPreferenceData,
+    cadence: DigestFrequency = preferences.digestFrequency
+  ): Promise<void> {
+    // Same discard as DigestActivity.sendOneDigest: a disabled email master
+    // means the user no longer receives digest mail, so pending rows must not
+    // be delivered under the old schedule.
+    if (!preferences.masters.email) {
+      await this._digestService.deleteForUserAcrossOrganizations(userId);
+      return;
+    }
+
+    const email = await this._preferenceService.getUserEmail(userId);
+    if (!email) return;
+
+    const subject = `[Postmill] ${
+      cadence === 'weekly' ? 'Weekly' : 'Daily'
+    } digest`;
+    const organizationIds = await this._digestService.getOrganizationIdsForUser(userId);
+    for (const organizationId of organizationIds) {
+      // Same claim protocol and drain-time gates as DigestActivity.sendOneDigest.
+      // A batch an in-flight cron delivery already claimed comes back first and
+      // keeps its delivery key, so the email is sent once; the next claim takes
+      // the rows outside it. Repeat until nothing is left for this organization.
+      for (;;) {
+        const pending = await this._digestService.claimPendingForUser(
+          userId,
+          organizationId
+        );
+        if (pending.length === 0) break;
+
+        const deliveryId = pending[0].deliveryId;
+        if (!deliveryId) {
+          throw new Error('Claimed digest batch is missing its delivery id');
+        }
+
+        if (!pending[0].deliveryEnqueuedAt) {
+          // Withhold categories whose email toggle is off; they are deleted
+          // with the claimed batch, matching the drain-time gate.
+          const deliverable = pending.filter((item) =>
+            this._channelEnabled(
+              preferences,
+              item.category as NotificationCategory,
+              'email',
+              false
+            )
+          );
+
+          if (deliverable.length > 0) {
+            const result = await this._emailService.sendEmailSync(
+              email,
+              subject,
+              formatDigestBody(deliverable),
+              undefined,
+              undefined,
+              `digest_delivery_${deliveryId}`
+            );
+            // A skipped send keeps the batch claimed for the retry or the next
+            // sweep; stop instead of re-claiming the same batch forever.
+            if (result?.status !== 'sent') break;
+            await this._digestService.markDeliveryEnqueued(deliveryId);
+          }
+        }
+        await this._digestService.deleteByDeliveryId(deliveryId);
+      }
+    }
   }
 
   private _defaultChannels(): ChannelToggles {
@@ -129,7 +352,7 @@ export class NotificationService {
     return prefs.masters[channel] && categoryToggles[channel];
   }
 
-  async notify(options: NotifyOptions): Promise<void> {
+  async notify(options: NotifyOptions): Promise<NotifyResult> {
     const {
       orgId,
       category,
@@ -141,6 +364,7 @@ export class NotificationService {
       digest = false,
       override = false,
       targetUserIds,
+      inAppTargetUserId,
       html,
     } = options;
 
@@ -184,16 +408,21 @@ export class NotificationService {
       }
     }
 
-    // NOTIF-12: only create the shared in-app notification row if recipients exist.
+    // NOTIF-12: only create the shared in-app notification row if recipients
+    // exist. The recipient rows are the delivery boundary: every in-app list,
+    // unread count, read and delete operation is scoped to them, so targeted
+    // and preference-gated deliveries never leak to other org members.
     let notification: { id: string } | undefined;
     if (inAppUserIds.length > 0) {
       notification = await this._notificationRepository.createNotification({
         organizationId: orgId,
+        targetUserId: inAppTargetUserId,
         type: category,
         title,
         content: message,
         link,
         metadata,
+        recipientUserIds: inAppUserIds,
       });
     }
 
@@ -203,7 +432,7 @@ export class NotificationService {
         await this._routeDigestEmails(orgId, category, title, message, emailRecipients, html);
       } else {
         for (const recipient of emailRecipients) {
-          await this.sendEmail(recipient.email, title, message);
+          await this._sendNotificationEmail(recipient.email, title, message, html);
         }
       }
     }
@@ -236,6 +465,8 @@ export class NotificationService {
         );
       }
     }
+
+    return { inApp: Boolean(notification) };
   }
 
   /**
@@ -279,6 +510,9 @@ export class NotificationService {
       channels: body.channels ?? { email: true, push: false, inApp: true },
       override: true,
       targetUserIds: Array.from(targetUserIds),
+      // Preserve the sender's chosen presentation type with the announcement row;
+      // `type` on the row itself is the notification category.
+      metadata: body.type ? { broadcastType: body.type } : undefined,
     });
 
     return { success: true, sentTo: targetUserIds.size };
@@ -292,34 +526,54 @@ export class NotificationService {
     recipients: { userId: string; email: string }[],
     html?: string
   ): Promise<void> {
-    const frequencies = await this._preferenceService.getDigestFrequencies(
-      recipients.map((r) => r.userId)
+    const instantRecipients: string[] = [];
+
+    // Read the frequency and enqueue under the same per-user advisory lock as
+    // preference saves. A frequency change cannot commit between those two
+    // steps; if it lands first we see the new frequency, and if it lands after
+    // it reconciles the row we just queued (daily/weekly → instant flushes it,
+    // → never discards it). Instant sends happen after the lock so the
+    // transaction never wraps provider I/O.
+    await this._preferenceService.withUserLocks(
+      recipients.map((r) => r.userId),
+      async (client) => {
+        // Both the frequency read and the queue insert run on the transaction
+        // client that holds the lock, so a routing pass never borrows a second
+        // pooled connection while it waits.
+        const frequencies = await this._preferenceService.getDigestFrequencies(
+          recipients.map((r) => r.userId),
+          client
+        );
+        const queuedRecipients: string[] = [];
+
+        for (const recipient of recipients) {
+          const frequency = frequencies[recipient.userId] ?? 'instant';
+          if (frequency === 'never') continue;
+          if (frequency === 'instant') {
+            instantRecipients.push(recipient.email);
+          } else {
+            queuedRecipients.push(recipient.userId);
+          }
+        }
+
+        if (queuedRecipients.length > 0) {
+          await this._digestService.enqueueMany(
+            queuedRecipients,
+            orgId,
+            {
+              title,
+              message,
+              html,
+              category,
+            },
+            client
+          );
+        }
+      }
     );
 
-    const instantRecipients: string[] = [];
-    const queuedRecipients: string[] = [];
-
-    for (const recipient of recipients) {
-      const frequency = frequencies[recipient.userId] ?? 'instant';
-      if (frequency === 'never') continue;
-      if (frequency === 'instant') {
-        instantRecipients.push(recipient.email);
-      } else {
-        queuedRecipients.push(recipient.userId);
-      }
-    }
-
     for (const to of instantRecipients) {
-      await this.sendEmail(to, title, message);
-    }
-
-    if (queuedRecipients.length > 0) {
-      await this._digestService.enqueueMany(queuedRecipients, orgId, {
-        title,
-        message,
-        html,
-        category,
-      });
+      await this._sendNotificationEmail(to, title, message, html);
     }
   }
 
@@ -332,6 +586,22 @@ export class NotificationService {
 
   async sendEmail(to: string, subject: string, html: string, replyTo?: string) {
     await this._emailService.sendEmail(to, subject, html, 'top', replyTo);
+  }
+
+  // NOTIF-01 / KAN-1401: `message` is plain text that becomes the email's HTML
+  // body, so escape it at this single choke point — every notification sender
+  // funnels through here. A caller-built `html` payload is trusted markup and
+  // already escaped by its builder, so it is used verbatim. The title stays raw:
+  // EmailService escapes it where it becomes the `<h1>` heading and uses it
+  // verbatim as the plain-text subject/header. In-app, push, and comms get the
+  // raw title/message and are not escaped here.
+  private async _sendNotificationEmail(
+    to: string,
+    title: string,
+    message: string,
+    html?: string
+  ) {
+    await this.sendEmail(to, title, html ?? escapeHtml(message));
   }
 
   async sendCampaignEmail(
@@ -358,6 +628,40 @@ export class NotificationService {
   }
 
   // Convenience senders.
+  /**
+   * A finished Files/media upload is personal activity, not an organization
+   * event: the row is scoped to the uploader and points at the destination
+   * folder. In-app only — an upload must not email or push the team.
+   */
+  async notifyUploadComplete(params: {
+    orgId: string;
+    userId: string;
+    folderName: string | null;
+    link: string;
+    fileCount: number;
+  }) {
+    const { orgId, userId, folderName, link, fileCount } = params;
+    // Folder names are user content rendered through SafeContent; escape them
+    // before they become notification markup (NOTIF-01).
+    const destination = this._escapeHtml(folderName ?? 'All Files');
+    const message =
+      fileCount === 1
+        ? `1 file uploaded to "${destination}"`
+        : `${fileCount} files uploaded to "${destination}"`;
+
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'Upload complete',
+      message,
+      link,
+      metadata: { folderName, fileCount },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyPostPublishFailure(
     orgId: string,
     integrationName: string,
@@ -382,6 +686,25 @@ export class NotificationService {
     });
   }
 
+  async notifyPostPublishOutcomeUnknown(
+    orgId: string,
+    integrationName: string,
+    postId: string,
+    errMessage?: string
+  ) {
+    const detail = errMessage ? ` ${errMessage}` : '';
+    await this.notify({
+      orgId,
+      category: 'post_failed',
+      title: 'Post publish status needs verification',
+      message:
+        `The publish outcome for your post on ${integrationName} is unknown. ` +
+        `Verify the channel to confirm whether it was published before you retry or reschedule it.${detail}`,
+      metadata: { postId, integrationName, errMessage },
+      channels: { email: true, push: true, inApp: true },
+    });
+  }
+
   async notifyPostPublished(
     orgId: string,
     integrationName: string,
@@ -389,16 +712,53 @@ export class NotificationService {
     postId: string
   ) {
     const title = `Your post has been published on ${integrationName}`;
-    const message = `Your post has been published on ${integrationName} at ${releaseURL}`;
+    // Multi-destination providers (Reddit, Lemmy, Farcaster) store one
+    // comma-joined releaseURL. The in-app link must be a single URL, so point
+    // it at the first destination while the message lists all of them.
+    // splitReleaseUrls also drops empty/non-http(s) values (e.g. Reddit's
+    // websocket timeout), so never render a dangling "at " or link to an empty
+    // URL.
+    const releaseUrls = splitReleaseUrls(releaseURL);
+    const message = releaseUrls.length
+      ? `Your post has been published on ${integrationName} at ${releaseUrls.join(', ')}`
+      : `Your post has been published on ${integrationName}`;
     await this.notify({
       orgId,
       category: 'post_published',
       title,
       message,
-      link: releaseURL,
-      metadata: { postId, integrationName, releaseURL },
+      link: releaseUrls[0],
+      metadata: {
+        postId,
+        integrationName,
+        releaseURL,
+        releaseURLs: releaseUrls,
+      },
       channels: { email: true, push: false, inApp: true },
       digest: true,
+    });
+  }
+
+  /**
+   * The recurring-series date was committed but the replacement publish dispatch
+   * failed, so the series was re-held. Record an in-app notice: the reschedule
+   * request's error toast is transient, and the series needs a visible recovery
+   * path. Email/push/comms are off because this is not a publish failure.
+   *
+   * The link opens the calendar's held-posts list (`?held=1`). A re-held series
+   * keeps its PUBLISHED state, so it cannot be dragged or edited on the calendar
+   * itself — the held list is the only surface that can reschedule it.
+   */
+  async notifyPostRescheduleFailure(orgId: string, postId: string) {
+    await this.notify({
+      orgId,
+      category: 'post_failed',
+      title: 'A recurring series could not be rescheduled',
+      message:
+        'The new date was saved, but the recurring series could not be restarted. It is on hold — open Held posts on the calendar and choose a new date.',
+      link: '/posts?held=1',
+      metadata: { postId },
+      channels: { email: false, push: false, inApp: true, comms: false },
     });
   }
 
@@ -458,27 +818,404 @@ export class NotificationService {
     });
   }
 
+  async notifySubscriptionCancellation(
+    orgId: string,
+    plan: SubscriptionTier,
+    cancelAt: Date
+  ) {
+    const team = await this._organizationRepository.getTeam(orgId);
+    const owners = (team?.users ?? []).filter(
+      (member) =>
+        member.roleRef?.key === 'owner' &&
+        member.roleRef.isSystem &&
+        !member.disabled &&
+        member.user.activated !== false
+    );
+    const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/$/, '');
+
+    await Promise.all(
+      owners.map(async (owner) => {
+        const language =
+          normalizeSupportedLanguage(owner.user.profile?.preferredLanguage) || 'en';
+        const catalog = await getTranslationCatalog(language);
+        const translate: Parameters<typeof renderSubscriptionCancellationEmail>[0]['t'] = (
+          key,
+          fallback,
+          options = {}
+        ) => Object.entries(options).reduce(
+          (text, [name, value]) => text.replaceAll(`{{${name}}}`, value),
+          catalog[key] || fallback
+        );
+        const email = renderSubscriptionCancellationEmail({
+          t: translate,
+          language,
+          plan,
+          cancelAt,
+          timezone: owner.user.profile?.timezone,
+          manageUrl: `${frontendUrl}/settings/subscription`,
+          feedbackUrl: `${frontendUrl}/settings/subscription?cancellationFeedback=1`,
+        });
+        await this.notify({
+          orgId,
+          category: 'budget',
+          title: email.subject,
+          // `message` is the plain-text fallback; `html` is the trusted,
+          // already-escaped transactional body used for the email itself.
+          message: htmlToText(email.html),
+          html: email.html,
+          link: `${frontendUrl}/settings/subscription`,
+          targetUserIds: [owner.user.id],
+          channels: { email: true, push: false, inApp: false, comms: false },
+          override: true,
+        });
+      })
+    );
+  }
+
+  /**
+   * A synchronous generation endpoint saved its output to Files. The caller's
+   * request may already be gone (the panel unmounted or the tab navigated
+   * away), so this in-app row is the only durable proof that the paid image
+   * landed. It links straight to the file, so `/files?fileId=<id>` opens the
+   * exact preview instead of a generic library landing.
+   */
+  async notifyGeneratedImageSaved(
+    orgId: string,
+    userId: string,
+    file: { id: string; name: string; path?: string }
+  ) {
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'Your generated image is ready',
+      message: `${file.name} was saved to Files.`,
+      link: `/files?fileId=${encodeURIComponent(file.id)}`,
+      metadata: {
+        fileId: file.id,
+        name: file.name,
+        path: file.path,
+        source: 'generated-image',
+      },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyMediaProviderQuota(orgId: string, provider: string) {
     const team = await this._organizationRepository.getTeam(orgId);
     const ownerIds = (team?.users ?? [])
       .filter(
         (member) =>
           member.roleRef?.key === 'owner' &&
+          member.roleRef.isSystem &&
           !member.disabled &&
           member.user.activated !== false
       )
       .map((member) => member.user.id);
     if (ownerIds.length === 0) return;
 
+    const message = `${provider} reported that its quota or billing limit was reached. Review the provider plan or credentials in AI media settings before retrying.`;
+    // Each owner gets their own row so the notice stays owner-only and each
+    // owner's read/delete state is independent.
+    for (const ownerId of ownerIds) {
+      await this.notify({
+        orgId,
+        category: 'media',
+        title: 'Media provider quota reached',
+        message,
+        link: '/settings/content/ai-media',
+        metadata: { provider, reason: 'quota' },
+        targetUserIds: [ownerId],
+        inAppTargetUserId: ownerId,
+        channels: { email: true, push: false, inApp: true, comms: false },
+      });
+    }
+  }
+
+  /**
+   * A Designer static export finished after its dialog closed. The files are
+   * already in the Files library, but the dialog can no longer show its
+   * results list, so leave the initiator a persistent in-app notice (the
+   * frontend also shows an immediate toast with a Files link).
+   *
+   * The row is addressed to the caller (`inAppTargetUserId`) rather than the
+   * whole organization, because this is the caller's own activity.
+   */
+  async notifyDesignerExportCompleted(
+    orgId: string,
+    userId: string,
+    count: number
+  ) {
+    const noun = count === 1 ? 'file' : 'files';
     await this.notify({
       orgId,
       category: 'media',
-      title: 'Media provider quota reached',
-      message: `${provider} reported that its quota or billing limit was reached. Review the provider plan or credentials in AI media settings before retrying.`,
-      link: '/settings/content/ai-media',
-      metadata: { provider, reason: 'quota' },
-      targetUserIds: ownerIds,
-      channels: { email: true, push: false, inApp: true, comms: false },
+      title: 'Designer export finished',
+      message: `${count} exported ${noun} finished saving to Files after the export dialog closed.`,
+      link: '/files',
+      metadata: { count, source: 'designer-export' },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
+   * A Magic Grab run was billed by the inpainting provider, but the
+   * reconstructed background could not be filed. The object is discarded, so
+   * this in-app row is the only durable record the requester gets. Callers
+   * treat it as best-effort and still surface the original save error.
+   */
+  async notifyMagicGrabBackgroundNotSaved(
+    orgId: string,
+    userId: string,
+    reason: 'storage-quota' | 'save-failed'
+  ) {
+    const overQuota = reason === 'storage-quota';
+    const title = overQuota
+      ? 'Magic Grab background not saved — storage is full'
+      : 'Magic Grab background not saved';
+    const message = overQuota
+      ? 'The background was reconstructed and billed, but it could not be saved because this organization has reached its hosted storage limit. Free up space or buy more storage, then run Magic Grab again.'
+      : 'The background was reconstructed and billed, but saving it to Files failed, so nothing was kept. Run Magic Grab again when storage is available.';
+    await this.notify({
+      orgId,
+      category: 'media',
+      title,
+      message,
+      link: overQuota ? '/billing' : '/files',
+      metadata: { reason, requestedBy: userId },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
+   * A synchronous generation route was billed by the provider, but the result
+   * could not be filed: the organization was over its hosted storage cap, the
+   * provider result could not be downloaded, or the save itself failed. The
+   * output is discarded, so this in-app row is the only durable record the
+   * requester gets — it explains that the generation was paid for and how to
+   * retry. Callers treat it as best-effort.
+   */
+  async notifyGeneratedImageNotSaved(
+    orgId: string,
+    userId: string,
+    reason: 'storage-quota' | 'download-failed' | 'save-failed'
+  ) {
+    const overQuota = reason === 'storage-quota';
+    const downloadFailed = reason === 'download-failed';
+    const title = overQuota
+      ? 'Generated image not saved — storage is full'
+      : 'Generated image not saved';
+    const message = overQuota
+      ? 'Your image was generated and billed, but it could not be saved because this organization has reached its hosted storage limit. Free up space or buy more storage, then generate again.'
+      : downloadFailed
+        ? 'Your image was generated and billed, but the provider result could not be downloaded, so nothing was kept. Generate again to retry.'
+        : 'Your image was generated and billed, but saving it to Files failed, so nothing was kept. Generate again when storage is available.';
+    await this.notify({
+      orgId,
+      category: 'media',
+      title,
+      message,
+      link: overQuota ? '/billing' : '/files',
+      metadata: { reason, requestedBy: userId },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
+   * Durable record of a /files/save-media failure.
+   *
+   * Two callers share this sender:
+   * - the backend files controller reports a single refused save after it has
+   *   already produced and paid for the artifact (params carry fileName/path);
+   * - the uploader reports client-observed failures the server never saw (a
+   *   billing 402, a dropped connection, an unreadable body) via params.files.
+   * Both are in-app `media` notices addressed to the requester; email, push
+   * and comms are off because this is library state, not a campaign.
+   */
+  async notifyMediaSaveFailed(params: {
+    orgId: string;
+    userId?: string;
+    files?: string[];
+    total?: number;
+    status?: number;
+    fileName?: string;
+    path?: string;
+    detail?: string;
+    removed?: boolean;
+  }): Promise<void> {
+    if (Array.isArray(params.files)) {
+      if (params.files.length === 0) return;
+      const total = Math.max(
+        params.total ?? params.files.length,
+        params.files.length
+      );
+      const visible = params.files
+        .slice(0, 3)
+        // Escape markup and defuse URL schemes: the notification list linkifies
+        // bare URLs, and a file name must never turn into a clickable phish.
+        .map((name) => this._escapeHtml(name).replace(/:\/\//g, '&#58;//'))
+        .join(', ');
+      const files = total > 3 ? `${visible} +${total - 3}` : visible;
+      await this.notify({
+        orgId: params.orgId,
+        category: 'media',
+        title: 'Files were not added to your media library',
+        message: `These files were uploaded but could not be added to your media library: ${files}. Re-upload them if you still need them in Files.`,
+        link: '/files',
+        metadata: {
+          source: 'save-media',
+          files: params.files,
+          total,
+          ...(params.status !== undefined ? { status: params.status } : {}),
+        },
+        targetUserIds: params.userId ? [params.userId] : undefined,
+        inAppTargetUserId: params.userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+      return;
+    }
+
+    const { orgId, userId, status, removed } = params;
+    const fileName = (params.fileName || 'file').slice(0, 255);
+    const path = (params.path || '').slice(0, 1024);
+    const detail = (params.detail || 'the save request was refused').slice(0, 300);
+
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'A finished upload was not added to Files',
+      message: removed
+        ? `"${fileName}" finished uploading but could not be added to your media library (${detail}). The unsaved object at ${path} was removed from storage.`
+        : `"${fileName}" finished uploading but could not be added to your media library (${detail}). The finished file remains in storage at ${path}.`,
+      link: '/files',
+      metadata: {
+        fileName,
+        path,
+        reason: 'save-media',
+        ...(status === undefined ? {} : { status }),
+        ...(removed ? { removed: true } : {}),
+      },
+      targetUserIds: userId ? [userId] : undefined,
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
+   * A Transloadit batch persisted some of its artifacts even though a sibling
+   * save request failed. The uploader's warning toast is transient and the
+   * composer may already have closed, so record the saved rows as a durable
+   * in-app notice. Email/push/comms stay off: this is a library-state notice,
+   * not a campaign.
+   */
+  async notifyMediaSaved(params: {
+    orgId: string;
+    userId: string;
+    files: string[];
+    total?: number;
+  }) {
+    if (params.files.length === 0) return;
+
+    const total = Math.max(params.total ?? params.files.length, params.files.length);
+    const visible = params.files
+      .slice(0, 3)
+      // Escape markup and defuse URL schemes: the notification list linkifies
+      // bare URLs, and a file name must never turn into a clickable phish.
+      .map((name) => this._escapeHtml(name).replace(/:\/\//g, '&#58;//'))
+      .join(', ');
+    const files = total > 3 ? `${visible} +${total - 3}` : visible;
+
+    await this.notify({
+      orgId: params.orgId,
+      category: 'media',
+      title: 'Files were added to your media library',
+      message: `These uploads were saved to Files: ${files}. Another file in the same upload could not be saved.`,
+      link: '/files',
+      metadata: {
+        source: 'save-media',
+        outcome: 'saved',
+        files: params.files,
+        total,
+      },
+      targetUserIds: [params.userId],
+      inAppTargetUserId: params.userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
+   * Durable receipt for a paid export that could not be copied into the folder
+   * the user selected and was filed at its owning storage root instead. The
+   * uploader also shows an immediate warning, but this in-app row survives a
+   * reload, a later toast, or leaving the Files page.
+   */
+  async notifyMediaSaveFallback(params: {
+    orgId: string;
+    userId: string;
+    names: string[];
+    folderId?: string | null;
+  }): Promise<void> {
+    const names = params.names.filter((name) => name && name.trim());
+    if (names.length === 0) return;
+    const shown = names.slice(0, 3).map((name) => `"${name}"`).join(', ');
+    const remaining = names.length - 3;
+    const subject =
+      names.length === 1
+        ? 'File saved outside the selected folder'
+        : 'Files saved outside the selected folder';
+    await this.notify({
+      orgId: params.orgId,
+      category: 'media',
+      title: subject,
+      message: `${shown}${remaining > 0 ? ` and ${remaining} more` : ''} could not be copied into the selected folder, so ${names.length === 1 ? 'it was' : 'they were'} saved at the storage root instead. Find ${names.length === 1 ? 'it' : 'them'} in Files.`,
+      link: '/files',
+      metadata: {
+        reason: 'cross-provider-copy-failed',
+        folderId: params.folderId ?? null,
+        count: names.length,
+      },
+      targetUserIds: [params.userId],
+      inAppTargetUserId: params.userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
+   * The agent chat/MCP generator saves paid generated pictures to Files. Leave
+   * the requesting member one durable in-app notice linking to the first saved
+   * file so the pictures are not discoverable only by browsing Files manually.
+   */
+  async notifyGeneratedPicturesSaved(
+    orgId: string,
+    userId: string,
+    files: { id: string; name?: string }[]
+  ) {
+    if (!files.length) return;
+    const count = files.length;
+    const first = files[0];
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: count === 1 ? 'Generated picture ready' : 'Generated pictures ready',
+      message:
+        count === 1
+          ? `Your generated picture "${first.name || 'picture'}" was saved to Files.`
+          : `${count} generated pictures for your post were saved to Files.`,
+      link: `/files?highlight=${encodeURIComponent(first.id)}`,
+      metadata: {
+        fileIds: files.map((file) => file.id),
+        operation: 'generator',
+      },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
     });
   }
 
@@ -509,6 +1246,14 @@ export class NotificationService {
     deviation: number;
     integrationId: string;
     topPostTitle?: string;
+    rule?: {
+      comparator: string;
+      threshold: number;
+      direction: string;
+      value: number;
+      baseline: number;
+      deviation: number;
+    };
   }) {
     const {
       orgId,
@@ -521,19 +1266,34 @@ export class NotificationService {
       deviation,
       integrationId,
       topPostTitle,
+      rule,
     } = params;
 
-    const verb = direction === 'spike' ? 'Spike' : 'Drop';
-    const title = `${verb} in ${integrationName} ${metric}`;
+    const title = rule
+      ? `Alert rule: ${metric} on ${integrationName}`
+      : `${direction === 'spike' ? 'Spike' : 'Drop'} in ${integrationName} ${metric}`;
 
     let message = `${metric} ${
       direction === 'spike' ? 'jumped to' : 'fell to'
     } ${value.toLocaleString()} vs a 28-day average of ${baseline.toLocaleString()}.`;
+    if (rule?.comparator === 'gte' || rule?.comparator === 'lte') {
+      const condition =
+        rule.comparator === 'gte' ? 'is at or above' : 'is at or below';
+      message = `Your alert rule fired: ${metric} on ${integrationName} ${condition} ${rule.threshold.toLocaleString()}. Actual value: ${rule.value.toLocaleString()}.`;
+    } else if (rule?.comparator === 'change_pct') {
+      const condition = rule.direction === 'down' ? 'goes down by' : 'goes up by';
+      const actualChange = rule.deviation * 100;
+      const formattedChange = `${actualChange >= 0 ? '+' : ''}${actualChange.toLocaleString(
+        undefined,
+        { maximumFractionDigits: 2 }
+      )}%`;
+      message = `Your alert rule fired: ${metric} on ${integrationName} ${condition} ${rule.threshold.toLocaleString()}%. Actual change: ${formattedChange} week-over-week (latest 7 days: ${rule.value.toLocaleString()}, prior 7 days: ${rule.baseline.toLocaleString()}).`;
+    }
     if (topPostTitle) {
       message += ` — likely driven by "${topPostTitle}"`;
     }
 
-    const link = `/analytics?tab=insights&integrations=${integrationId}&metric=${encodeURIComponent(
+    const link = `/analytics?tab=insights&section=alerts&integrations=${integrationId}&metric=${encodeURIComponent(
       metricKey
     )}`;
 
@@ -554,7 +1314,14 @@ export class NotificationService {
   // be re-batched. Deep-links to /analytics. Modeled on notifyAnalyticsAnomaly.
   async notifyWeeklyAnalyticsSummary(params: {
     orgId: string;
-    metrics: { label: string; thisWeek: number; changePct: number | null }[];
+    // `format` mirrors the Analytics UI: percent metrics render as `60%` and
+    // their change as percentage points (`+10 pp`); counts render `+20%`.
+    metrics: {
+      label: string;
+      thisWeek: number;
+      changePct: number | null;
+      format?: MetricFormat;
+    }[];
     topPostTitle?: string;
     bestChannelName?: string;
     anomalyRecap?: string;
@@ -565,11 +1332,15 @@ export class NotificationService {
     const title = 'Your week in numbers';
 
     const metricParts = metrics.map((m) => {
+      const format = m.format ?? 'count';
       const change =
         m.changePct === null
           ? ''
-          : ` (${m.changePct >= 0 ? '+' : ''}${m.changePct}%)`;
-      return `${m.label} ${m.thisWeek.toLocaleString()}${change}`;
+          : ` (${this._formatWeeklyMetricChange(m.changePct, format)})`;
+      return `${m.label} ${this._formatWeeklyMetricValue(
+        m.thisWeek,
+        format
+      )}${change}`;
     });
 
     let message = metricParts.length
@@ -589,6 +1360,7 @@ export class NotificationService {
         metrics: metrics.map((m) => ({
           label: m.label,
           value: m.thisWeek,
+          format: m.format ?? 'count',
           changePct: m.changePct,
         })),
         bestChannel: bestChannelName,
@@ -602,12 +1374,14 @@ export class NotificationService {
   async notifyCommentDigest(
     orgId: string,
     totalNewComments: number,
-    posts: { id: string; content?: string | null; integration?: { name?: string | null } | null; socialComments: any[] }[]
+    posts: { id: string; content?: string | null; integration?: { name?: string | null } | null; socialComments: any[]; _count?: { socialComments: number } }[],
+    notifiedAt?: Date
   ) {
     if (totalNewComments <= 5) return;
 
     const htmlParts: string[] = [];
     for (const post of posts) {
+      const commentCount = post._count?.socialComments ?? post.socialComments.length;
       const platform = this._escapeHtml(post.integration?.name ?? 'Unknown');
       const postTitle = this._escapeHtml(
         post.content
@@ -618,7 +1392,7 @@ export class NotificationService {
         `<div style="margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid #e5e7eb;">
           <strong style="color:#1f2937;">${platform}</strong>
           <p style="margin:4px 0;color:#374151;">${postTitle}</p>
-          <span style="font-size:13px;color:#6b7280;">${post.socialComments.length} new comment${post.socialComments.length === 1 ? '' : 's'}</span>
+          <span style="font-size:13px;color:#6b7280;">${commentCount} new comment${commentCount === 1 ? '' : 's'}</span>
         </div>`
       );
     }
@@ -642,6 +1416,9 @@ export class NotificationService {
       digest: true,
       html,
     });
+    if (notifiedAt) {
+      await this._organizationRepository.setCommentDigestLastNotifiedAt(orgId, notifiedAt);
+    }
   }
 
   async notifyStreakReminder(orgId: string) {
@@ -657,6 +1434,44 @@ export class NotificationService {
     });
   }
 
+  // Weekly digest formatting stays consistent with the Analytics UI: percent
+  // values keep their `%` suffix and percent changes are point differences (`pp`).
+  private _formatWeeklyMetricValue(
+    value: number,
+    format: MetricFormat
+  ): string {
+    if (format === 'percent') {
+      return `${value.toLocaleString(undefined, {
+        maximumFractionDigits: 1,
+      })}%`;
+    }
+    if (format === 'currency') {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'USD',
+      }).format(value);
+    }
+    return value.toLocaleString();
+  }
+
+  private _formatWeeklyMetricChange(
+    change: number,
+    format: MetricFormat
+  ): string {
+    const sign = change >= 0 ? '+' : '';
+    if (format === 'percent') {
+      return `${sign}${change.toLocaleString(undefined, {
+        maximumFractionDigits: 1,
+      })} pp`;
+    }
+    if (format === 'currency') {
+      return `${sign}${change.toLocaleString(undefined, {
+        maximumFractionDigits: 1,
+      })}%`;
+    }
+    return `${sign}${Math.round(change)}%`;
+  }
+
   hasEmailProvider() {
     return this._emailService.hasProvider();
   }
@@ -667,11 +1482,6 @@ export class NotificationService {
 
   // NOTIF-01: escape user-controlled strings before interpolating into email HTML.
   private _escapeHtml(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+    return escapeHtml(text);
   }
 }

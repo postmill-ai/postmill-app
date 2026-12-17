@@ -1,7 +1,23 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
-import { FileService } from './file.service';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Readable } from 'stream';
+import { BadRequestException, HttpException, Logger } from '@nestjs/common';
+
+const mockSafeFetch = vi.fn();
+vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
+  safeFetch: (...args: unknown[]) => mockSafeFetch(...args),
+}));
+
+import { FileService, storagePathVariants } from './file.service';
+import {
+  generatedPosterUrlFromMetadata,
+  storedFileStorageIdentityKeys,
+} from './storage-object-path';
+import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
+import {
+  generatedPosterUrlFromMetadata,
+  storedFileStorageIdentityKeys,
+} from './storage-object-path';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
@@ -17,8 +33,12 @@ function makeModel() {
       update: vi.fn(),
       updateMany: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn(),
       count: vi.fn(),
       aggregate: vi.fn(),
+    },
+    design: {
+      count: vi.fn(),
     },
     fileFolder: {
       findUnique: vi.fn(),
@@ -41,27 +61,45 @@ function makeRepo(model = makeModel()) {
   return { fileRepo, model };
 }
 
-function makeService(fileRepo: FileRepository) {
+function makeServiceMocks(
+  adapterOverrides: Record<string, unknown> = {}
+) {
+  const adapter = {
+    getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
+    readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
+    writeBuffer: vi.fn().mockResolvedValue('path'),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+    ...adapterOverrides,
+  };
   const storageService = {
     assertWithinQuota: vi.fn().mockResolvedValue(undefined),
-    resolveAdapterForFolder: vi.fn().mockResolvedValue({
-      getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
-      readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
-      writeBuffer: vi.fn().mockResolvedValue('path'),
-      removeFile: vi.fn().mockResolvedValue(undefined),
-    }),
+    withHostedStorageQuota: vi.fn().mockImplementation(async (_org, _bytes, write) => write()),
+    resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
     resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
-      adapter: {
-        getFileUrl: vi.fn().mockReturnValue('https://example.com/file.png'),
-        readFile: vi.fn().mockResolvedValue(Buffer.from('file')),
-        writeBuffer: vi.fn().mockResolvedValue('path'),
-        removeFile: vi.fn().mockResolvedValue(undefined),
-      },
+      adapter,
       configId: null,
     }),
+    resolveAdapterForFile: vi.fn().mockResolvedValue({
+      adapter,
+      configId: null,
+    }),
+    resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(null),
+    resolveFolderBinding: vi.fn().mockResolvedValue({ configId: null, mounted: true }),
+    normalizeStorageProviderId: vi.fn().mockImplementation((_org: string, id: string | null) => Promise.resolve(id ?? null)),
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([]),
+    resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue(null),
+    isOrgStoragePath: vi.fn().mockResolvedValue(true),
     assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    assertFolderProviderBinding: vi.fn().mockResolvedValue({}),
   };
+  return { adapter, storageService };
+}
+
+function makeService(
+  fileRepo: FileRepository,
+  adapterOverrides: Record<string, unknown> = {}
+) {
+  const { storageService } = makeServiceMocks(adapterOverrides);
   return new FileService(fileRepo, storageService as any);
 }
 
@@ -98,11 +136,923 @@ describe('FileService — trashed file lifecycle', () => {
       deletedAt: new Date('2026-01-01'),
     });
     model.file.delete.mockResolvedValue({ id: 'file-1' });
+    model.file.findMany.mockResolvedValue([]);
     const service = makeService(fileRepo);
 
     await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({ id: 'file-1' });
     expect(model.file.delete).toHaveBeenCalledWith({
       where: { id: 'file-1', organizationId: 'org-1' },
+    });
+  });
+
+  it('still drops the row when the local object is already gone (ENOENT)', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: '/uploads/org/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const missing = Object.assign(new Error('ENOENT: no such file or directory'), {
+      code: 'ENOENT',
+    });
+    const service = makeService(fileRepo, {
+      removeFile: vi.fn().mockRejectedValue(missing),
+    });
+
+    await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({ id: 'file-1' });
+    expect(model.file.delete).toHaveBeenCalled();
+  });
+
+  it('still drops the row when MediaLocker reports the object already absent', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: 'https://cdn.example.com/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const service = makeService(fileRepo, {
+      removeFile: vi
+        .fn()
+        .mockRejectedValue(new Error('MediaLocker object not found for key "file-1.png"')),
+    });
+
+    await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({ id: 'file-1' });
+    expect(model.file.delete).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a transient provider outage', new Error('503 SlowDown')],
+    ['an authorization denial', Object.assign(new Error('Access Denied'), { code: 'AccessDenied' })],
+    ['an unknown 404 that is not a missing object', Object.assign(new Error('bucket not found'), { $metadata: { httpStatusCode: 404 } })],
+  ])('returns 502 and preserves the row on %s', async (_label, failure) => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: 'https://cdn.example.com/file-1.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.findMany.mockResolvedValue([]);
+    const service = makeService(fileRepo, {
+      removeFile: vi.fn().mockRejectedValue(failure),
+    });
+
+    await expect(service.deleteFile('org-1', 'file-1')).rejects.toMatchObject({
+      status: 502,
+      message: 'Could not delete the stored file. Please try again later.',
+    });
+    expect(model.file.delete).not.toHaveBeenCalled();
+  });
+
+  it('removes the stored thumbnail alongside the path on permanent delete', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(2);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+  });
+
+  it('removes a path stored as both path and thumbnail only once', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-1',
+      folderId: null,
+      path: '/uploads/org/image.png',
+      thumbnail: '/uploads/org/image.png',
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({
+      id: 'file-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/image.png');
+  });
+
+  it('returns 502 and preserves the row when thumbnail removal fails', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+    });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = {
+      removeFile: vi.fn().mockImplementation(async (storagePath: string) => {
+        if (storagePath === '/uploads/org/video-thumb.jpg') {
+          throw new Error('provider down');
+        }
+      }),
+    };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).rejects.toMatchObject({
+      status: 502,
+      message: 'Could not delete the stored file. Please try again later.',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+    expect(model.file.delete).not.toHaveBeenCalled();
+  });
+
+  it('still drops the row when thumbnail removal reports ENOENT', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = {
+      removeFile: vi.fn().mockImplementation(async (storagePath: string) => {
+        if (storagePath === '/uploads/org/video-thumb.jpg') {
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        }
+      }),
+    };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-video-1', organizationId: 'org-1' },
+    });
+  });
+
+  it('preserves a thumbnail still referenced by another live File row', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/image.png',
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([
+      { path: '/uploads/org/image.png', thumbnail: null },
+    ]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+  });
+
+  it('preserves a primary path still referenced by a trashed File row that can be restored', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-image-1',
+      folderId: null,
+      path: '/uploads/org/image.png',
+      thumbnail: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-image-1' });
+    model.file.findMany.mockResolvedValue([
+      { path: '/uploads/org/video.mp4', thumbnail: '/uploads/org/image.png' },
+    ]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-image-1')).resolves.toEqual({
+      id: 'file-image-1',
+    });
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.not.objectContaining({ deletedAt: expect.anything() }),
+    }));
+  });
+
+  it('removes a distinct metadata.generatedPosterUrl alongside the custom thumbnail', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/custom.png',
+      metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(3);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/custom.png');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+  });
+
+  it('deduplicates metadata.generatedPosterUrl against path and thumbnail', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/generated.jpg',
+      metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(2);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+  });
+
+  it.each([
+    ['absent', null],
+    ['non-object', 'not-an-object'],
+    ['array', ['not-an-object']],
+    ['non-string generatedPosterUrl', { generatedPosterUrl: 42 }],
+    ['empty generatedPosterUrl', { generatedPosterUrl: '' }],
+  ])('tolerates %s metadata when collecting cleanup paths', async (_label, metadata) => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-video-1',
+      folderId: null,
+      path: '/uploads/org/video.mp4',
+      thumbnail: '/uploads/org/video-thumb.jpg',
+      metadata,
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-video-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-video-1')).resolves.toEqual({
+      id: 'file-video-1',
+    });
+    expect(adapter.removeFile).toHaveBeenCalledTimes(2);
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+  });
+});
+
+describe('FileService — retention hard-purge', () => {
+  const cutoff = new Date('2026-09-01T00:00:00Z');
+
+  function makePurgeService(
+    removeFile: ReturnType<typeof vi.fn>,
+    resolveAdapterForFile = vi
+      .fn()
+      .mockResolvedValue({ adapter: { removeFile }, configId: null })
+  ) {
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    const storageService = { resolveAdapterForFile };
+    const service = new FileService(fileRepo, storageService as any);
+    return { service, model, resolveAdapterForFile };
+  }
+
+  it('removes each storage object before hard-deleting the expired row', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model, resolveAdapterForFile } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: 'folder-1',
+          storageProviderId: 'r2-1',
+          path: 'org-1/a.png',
+        },
+        {
+          id: 'f2',
+          organizationId: 'org-2',
+          folderId: null,
+          storageProviderId: null,
+          path: 'https://cdn.example.com/b.png',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(2);
+
+    expect(resolveAdapterForFile).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ storageProviderId: 'r2-1' }),
+      'org-1'
+    );
+    expect(resolveAdapterForFile).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ storageProviderId: null }),
+      'org-2'
+    );
+    expect(removeFile).toHaveBeenNthCalledWith(1, 'org-1/a.png');
+    expect(removeFile).toHaveBeenNthCalledWith(2, 'https://cdn.example.com/b.png');
+    expect(model.file.deleteMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        id: 'f1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+    expect(model.file.deleteMany).toHaveBeenNthCalledWith(2, {
+      where: {
+        id: 'f2',
+        organizationId: 'org-2',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+  });
+
+  it('skips removing a shared-base path outside the org namespace and still deletes the row', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          storageProviderId: null,
+          path: 'https://app.example.com/uploads/org-2/secret.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+    const resolveAdapterForFile = vi.fn().mockResolvedValue({
+      adapter: { removeFile, type: 'LOCAL' },
+      configId: null,
+    });
+    const isOrgStoragePath = vi.fn().mockResolvedValue(false);
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      isOrgStoragePath,
+    } as any);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(isOrgStoragePath).toHaveBeenCalledWith(
+      'org-1',
+      'https://app.example.com/uploads/org-2/secret.png'
+    );
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(model.file.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'f1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+  });
+
+  it('still removes a legacy BYO-bucket object without an org namespace prefix', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          storageProviderId: 'cfg-wasabi',
+          path: 'https://media.s3.us-east-1.amazonaws.com/key.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+    const resolveAdapterForFile = vi.fn().mockResolvedValue({
+      adapter: { removeFile, type: 'WASABI' },
+      configId: 'cfg-wasabi',
+    });
+    const isOrgStoragePath = vi.fn().mockResolvedValue(false);
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      isOrgStoragePath,
+    } as any);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(isOrgStoragePath).not.toHaveBeenCalled();
+    expect(removeFile).toHaveBeenCalledWith(
+      'https://media.s3.us-east-1.amazonaws.com/key.png'
+    );
+  });
+
+  it('resolves provenance from File.storageProviderId when the row is unfiled', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { fileRepo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'still-trashed' });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          storageProviderId: 'r2-1',
+          path: 'https://cdn.example.com/org-1/a.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+    const resolveAdapterForFile = vi
+      .fn()
+      .mockResolvedValue({ adapter: { removeFile }, configId: 'r2-1' });
+    const resolveAdapterForFolder = vi
+      .fn()
+      .mockRejectedValue(new Error('must not resolve by folder'));
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      resolveAdapterForFolder,
+    } as any);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'f1',
+        folderId: null,
+        storageProviderId: 'r2-1',
+      }),
+      'org-1'
+    );
+    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(removeFile).toHaveBeenCalledWith('https://cdn.example.com/org-1/a.png');
+  });
+
+  it('keeps the row when the storage delete fails so the next sweep can retry', async () => {
+    const removeFile = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('storage down'))
+      .mockResolvedValueOnce(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+        { id: 'f2', organizationId: 'org-1', folderId: null, path: 'b.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+    expect(model.file.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'f2',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+      },
+    });
+  });
+
+  it.each([
+    ['MediaLocker wrong bucket', new Error('Bucket not found')],
+    ['misrouted media base URL', new Error('Route GET:/api/media/file not found')],
+    [
+      'S3 missing bucket',
+      Object.assign(new Error('The specified bucket does not exist'), {
+        Code: 'NoSuchBucket',
+      }),
+    ],
+  ])(
+    'keeps the row when the storage delete fails with %s',
+    async (_label, failure) => {
+      const removeFile = vi.fn().mockRejectedValue(failure);
+      const { service, model } = makePurgeService(removeFile);
+      model.file.findMany
+        .mockResolvedValueOnce([
+          { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+        ])
+        .mockResolvedValue([]);
+      model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+      await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+      expect(model.file.deleteMany).not.toHaveBeenCalled();
+    }
+  );
+
+  it('skips a row restored before its object is touched', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model, resolveAdapterForFile } =
+      makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.findFirst.mockResolvedValue(null);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+
+    expect(resolveAdapterForFile).not.toHaveBeenCalled();
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('treats an already-missing storage object as a successful purge', async () => {
+    const removeFile = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count a row restored before the destructive write', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        { id: 'f1', organizationId: 'org-1', folderId: null, path: 'a.png' },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+  });
+
+  it('removes a separately stored thumbnail and generated poster during retention purge', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/video-thumb.jpg',
+          metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(removeFile).toHaveBeenCalledTimes(3);
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves objects referenced as path or thumbnail by another File row during retention purge', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany.mockImplementation(async (args: any) => {
+      if (args?.where?.deletedAt) {
+        const pageCalls = model.file.findMany.mock.calls.filter(
+          (call: any[]) => call[0]?.where?.deletedAt
+        );
+        if (pageCalls.length > 1) return [];
+        return [
+          {
+            id: 'f1',
+            organizationId: 'org-1',
+            folderId: null,
+            path: '/uploads/org/image.png',
+            thumbnail: '/uploads/org/thumb.jpg',
+            metadata: { generatedPosterUrl: '/uploads/org/generated.jpg' },
+          },
+        ];
+      }
+      return [
+        { path: '/uploads/org/other.mp4', thumbnail: '/uploads/org/image.png' },
+        { path: '/uploads/org/thumb.jpg', thumbnail: null },
+      ];
+    });
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(removeFile).toHaveBeenCalledTimes(1);
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the row when thumbnail removal fails during retention purge', async () => {
+    const removeFile = vi.fn().mockImplementation(async (storagePath: string) => {
+      if (storagePath === '/uploads/org/video-thumb.jpg') {
+        throw new Error('storage down');
+      }
+    });
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/video-thumb.jpg',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('treats an already-absent thumbnail as a successful purge', async () => {
+    const removeFile = vi.fn().mockImplementation(async (storagePath: string) => {
+      if (storagePath === '/uploads/org/video-thumb.jpg') {
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      }
+    });
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/video.mp4',
+          thumbnail: '/uploads/org/video-thumb.jpg',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('advances the id cursor past a full page that failed to purge', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const removeFile = vi.fn().mockRejectedValue(new Error('storage down'));
+    const { service, model } = makePurgeService(removeFile);
+    const fullPage = Array.from({ length: 500 }, (_, i) => ({
+      id: `f-${String(i).padStart(3, '0')}`,
+      organizationId: 'org-1',
+      folderId: null,
+      path: `p-${i}.png`,
+    }));
+    model.file.findMany.mockImplementation(async (args: any) => {
+      if (!args?.where?.deletedAt) return [];
+      const pageCalls = model.file.findMany.mock.calls.filter(
+        (call: any[]) => call[0]?.where?.deletedAt
+      );
+      return pageCalls.length === 1 ? fullPage : [];
+    });
+    model.file.deleteMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+
+    const pageCalls = model.file.findMany.mock.calls.filter(
+      (call: any[]) => call[0]?.where?.deletedAt
+    );
+    expect(pageCalls).toHaveLength(2);
+    expect(pageCalls[1][0]).toEqual(
+      expect.objectContaining({
+        where: {
+          deletedAt: { not: null, lt: cutoff },
+          id: { gt: 'f-499' },
+        },
+      })
+    );
+    warn.mockRestore();
+  });
+});
+
+describe('FileService — org storage namespace', () => {
+  it('rejects save-media paths outside the org namespace before reading', async () => {
+    const { fileRepo } = makeRepo();
+    const { storageService, adapter } = makeServiceMocks();
+    storageService.isOrgStoragePath.mockResolvedValue(false);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(
+      service.importFromPath('org-1', 'https://app.example.com/uploads/org-2/secret.png'),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+
+    expect(adapter.readFile).not.toHaveBeenCalled();
+    expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+  });
+
+  it('reads and sizes an object inside the org namespace', async () => {
+    const { fileRepo } = makeRepo();
+    const { storageService, adapter } = makeServiceMocks();
+    adapter.readFile.mockResolvedValue(Buffer.from('own bytes'));
+    storageService.resolveAdapterForPathWithConfigId.mockResolvedValue({
+      adapter,
+      configId: null,
+    });
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(
+      service.importFromPath('org-1', 'https://app.example.com/uploads/org-1/own.png'),
+    ).resolves.toMatchObject({
+      buffer: Buffer.from('own bytes'),
+      fileSize: 9,
+      configId: null,
+      path: 'https://app.example.com/uploads/org-1/own.png',
+    });
+
+    expect(adapter.readFile).toHaveBeenCalledWith('https://app.example.com/uploads/org-1/own.png');
+  });
+
+  it('does not remove a stored object outside the owning org namespace', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-foreign',
+      folderId: null,
+      path: 'https://app.example.com/uploads/org-2/secret.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-foreign' });
+    const { storageService, adapter } = makeServiceMocks();
+    storageService.isOrgStoragePath.mockResolvedValue(false);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(service.deleteFile('org-1', 'file-foreign')).resolves.toEqual({
+      id: 'file-foreign',
+    });
+
+    expect(storageService.resolveAdapterForFile).toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-foreign', organizationId: 'org-1' },
+    });
+  });
+
+  it('removes a legacy BYO-bucket object even when its URL has no org prefix', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-byo',
+      folderId: 'folder-wasabi',
+      path: 'https://media.s3.us-east-1.amazonaws.com/key.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-byo' });
+    const { storageService, adapter } = makeServiceMocks();
+    adapter.type = 'WASABI' as never;
+    storageService.resolveAdapterForFile.mockResolvedValue({
+      adapter,
+      configId: 'cfg-wasabi',
+    });
+    storageService.isOrgStoragePath.mockResolvedValue(false);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(service.deleteFile('org-1', 'file-byo')).resolves.toEqual({ id: 'file-byo' });
+
+    expect(storageService.isOrgStoragePath).not.toHaveBeenCalled();
+    expect(adapter.removeFile).toHaveBeenCalledWith(
+      'https://media.s3.us-east-1.amazonaws.com/key.png',
+    );
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-byo', organizationId: 'org-1' },
+    });
+  });
+
+  it('skips a foreign path on a LOCAL adapter even when a config id is set', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-local-foreign',
+      folderId: 'folder-local',
+      path: 'https://app.example.com/uploads/org-2/secret.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-local-foreign' });
+    const { storageService, adapter } = makeServiceMocks();
+    adapter.type = 'LOCAL' as never;
+    storageService.resolveAdapterForFile.mockResolvedValue({
+      adapter,
+      configId: 'cfg-local',
+    });
+    storageService.isOrgStoragePath.mockResolvedValue(false);
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(service.deleteFile('org-1', 'file-local-foreign')).resolves.toEqual({
+      id: 'file-local-foreign',
+    });
+
+    expect(storageService.isOrgStoragePath).toHaveBeenCalledWith(
+      'org-1',
+      'https://app.example.com/uploads/org-2/secret.png',
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-local-foreign', organizationId: 'org-1' },
+    });
+  });
+
+  it('removes the stored object when the path belongs to the owning org', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-own',
+      folderId: null,
+      path: 'https://app.example.com/uploads/org-1/own.png',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-own' });
+    const { storageService, adapter } = makeServiceMocks();
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(service.deleteFile('org-1', 'file-own')).resolves.toEqual({ id: 'file-own' });
+
+    expect(adapter.removeFile).toHaveBeenCalledWith('https://app.example.com/uploads/org-1/own.png');
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'file-own', organizationId: 'org-1' },
     });
   });
 });
@@ -141,6 +1091,47 @@ describe('FileService — rendered video posters', () => {
         thumbnailTimestamp: 1250,
       },
     }));
+  });
+});
+
+describe('FileService — save attempt identity', () => {
+  it('forwards the org-scoped save attempt lookup to the repository', async () => {
+    const { fileRepo, model } = makeRepo();
+    const committed = {
+      id: 'file-1',
+      path: 'https://byo.example.com/copies/asset.png',
+    };
+    model.file.findFirst.mockResolvedValue(committed);
+    const service = makeService(fileRepo);
+
+    await expect(
+      service.findBySaveAttemptKey('org-1', 'attempt-1'),
+    ).resolves.toEqual(committed);
+    expect(model.file.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-1', saveAttemptKey: 'attempt-1' },
+      }),
+    );
+  });
+
+  it('persists the save attempt key through saveFile', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    const service = makeService(fileRepo);
+
+    await service.saveFile(
+      'org-1',
+      'asset.png',
+      'https://byo.example.com/copies/asset.png',
+      'asset.png',
+      undefined,
+      4,
+      { saveAttemptKey: 'attempt-1' },
+    );
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.saveAttemptKey).toBe('attempt-1');
+    expect(data.metadata.saveAttemptKey).toBeUndefined();
   });
 });
 
@@ -274,6 +1265,18 @@ describe('FileService — deleteFolder', () => {
     expect(model.fileFolder.delete).not.toHaveBeenCalled();
   });
 
+  it('rejects a folder containing only a live design', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'f1' });
+    model.file.count.mockResolvedValue(0);
+    model.design.count.mockResolvedValue(1);
+    model.fileFolder.count.mockResolvedValue(0);
+
+    const service = makeService(fileRepo);
+    await expect(service.deleteFolder('org-1', 'f1')).rejects.toThrow(BadRequestException);
+    expect(model.fileFolder.delete).not.toHaveBeenCalled();
+  });
+
   it('treats a folder holding only trashed files as empty', async () => {
     const { fileRepo, model } = makeRepo();
     model.fileFolder.findFirst.mockResolvedValue({ id: 'f1' });
@@ -317,6 +1320,77 @@ describe('FileService — deleteFolder', () => {
   });
 });
 
+describe('FileService — folder URLs for "open in Files" links', () => {
+  const FOLDERS: Record<string, { id: string; name: string; parentId: string | null }> = {
+    'f-brand': { id: 'f-brand', name: 'Brand assets', parentId: null },
+    'f-logos': { id: 'f-logos', name: 'Q1 launch', parentId: 'f-brand' },
+    'f-odd': { id: 'f-odd', name: 'Spring / Summer #1', parentId: null },
+  };
+
+  const seedFolders = (model: ReturnType<typeof makeModel>) => {
+    model.fileFolder.findFirst.mockImplementation(async ({ where }: any) =>
+      FOLDERS[where.id] ?? null
+    );
+  };
+
+  it('builds the encoded name path the Files route resolves, root folder included', async () => {
+    const { fileRepo, model } = makeRepo();
+    seedFolders(model);
+    const service = makeService(fileRepo);
+
+    await expect(service.getFolderUrl('org-1', 'f-logos')).resolves.toBe(
+      '/files/Brand%20assets/Q1%20launch'
+    );
+  });
+
+  it('encodes separators and hashes inside a folder name', async () => {
+    const { fileRepo, model } = makeRepo();
+    seedFolders(model);
+    const service = makeService(fileRepo);
+
+    await expect(service.getFolderUrl('org-1', 'f-odd')).resolves.toBe(
+      '/files/Spring%20%2F%20Summer%20%231'
+    );
+  });
+
+  it('falls back to the library root for no folder or a folder that is gone', async () => {
+    const { fileRepo, model } = makeRepo();
+    seedFolders(model);
+    const service = makeService(fileRepo);
+
+    await expect(service.getFolderUrl('org-1', null)).resolves.toBe('/files');
+    await expect(service.getFolderUrl('org-1')).resolves.toBe('/files');
+    await expect(service.getFolderUrl('org-1', 'deleted')).resolves.toBe('/files');
+    expect(model.fileFolder.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'deleted', organizationId: 'org-1' } })
+    );
+  });
+
+  it('falls back to the root when an ancestor is missing instead of emitting a half path', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockImplementation(async ({ where }: any) =>
+      where.id === 'f-orphan' ? { id: 'f-orphan', name: 'Orphan', parentId: 'gone' } : null
+    );
+    const service = makeService(fileRepo);
+
+    await expect(service.getFolderUrl('org-1', 'f-orphan')).resolves.toBe('/files');
+  });
+
+  it('falls back to the root on a parent cycle instead of looping', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockImplementation(async ({ where }: any) =>
+      where.id === 'f-a'
+        ? { id: 'f-a', name: 'A', parentId: 'f-b' }
+        : where.id === 'f-b'
+          ? { id: 'f-b', name: 'B', parentId: 'f-a' }
+          : null
+    );
+    const service = makeService(fileRepo);
+
+    await expect(service.getFolderUrl('org-1', 'f-a')).resolves.toBe('/files');
+  });
+});
+
 describe('FileService — cross-provider move', () => {
   // Storage mock whose folder resolution is driven by the test: folder ids map
   // to (adapter, configId) pairs so same- vs cross-provider moves are exercised.
@@ -328,6 +1402,11 @@ describe('FileService — cross-provider move', () => {
       resolveAdapterForFolderWithConfigId: vi
         .fn()
         .mockImplementation((folderId: string | null) => Promise.resolve(resolveImpl(folderId))),
+      resolveAdapterForFile: vi
+        .fn()
+        .mockImplementation((file: { folderId: string | null }) =>
+          Promise.resolve(resolveImpl(file.folderId))
+        ),
       assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     };
     return new FileService(fileRepo, storageService as any);
@@ -382,11 +1461,11 @@ describe('FileService — cross-provider move', () => {
     const result = await service.moveFile('org-1', 'f-1', 'dst-folder');
 
     expect(srcAdapter.readFile).toHaveBeenCalledWith('old-path');
-    // writeBuffer sniffs the mime itself — no contentType argument is passed.
+    // No stored MIME/extension in this fixture — writeBuffer still sniffs.
     expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
     expect(model.file.update).toHaveBeenCalledWith({
       where: { id: 'f-1', organizationId: 'org-1' },
-      data: { folderId: 'dst-folder', path: 'new-path' },
+      data: { folderId: 'dst-folder', path: 'new-path', storageProviderId: 'dst-cfg' },
     });
     expect(srcAdapter.removeFile).toHaveBeenCalledWith('old-path');
     expect(srcAdapter.readFile.mock.invocationCallOrder[0]).toBeLessThan(
@@ -399,6 +1478,86 @@ describe('FileService — cross-provider move', () => {
       srcAdapter.removeFile.mock.invocationCallOrder[0]
     );
     expect(result).toEqual(expect.objectContaining({ path: 'new-path' }));
+  });
+
+  it('carries the stored document MIME across a cross-provider move', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: 'old-path',
+      name: 'a1b2.md',
+      originalName: 'notes.md',
+      type: 'document',
+      metadata: { mimeType: 'text/markdown' },
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({ id: 'f-1', folderId: 'dst-folder', path: 'new-path' });
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(
+      Buffer.from('bytes'),
+      'text/markdown'
+    );
+  });
+
+  it('never forwards a client-set name that maps to an unsafe content type', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: 'old-path',
+      name: 'x.svg',
+      type: 'document',
+      metadata: { mimeType: 'image/svg+xml' },
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({ id: 'f-1', folderId: 'dst-folder', path: 'new-path' });
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+  });
+
+  it('recovers the document MIME from the extension when saved metadata is generic', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: 'old-path',
+      name: 'a1b2.csv',
+      originalName: 'export.csv',
+      type: 'document',
+      metadata: { mimeType: 'application/octet-stream' },
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({ id: 'f-1', folderId: 'dst-folder', path: 'new-path' });
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(
+      Buffer.from('bytes'),
+      'text/csv'
+    );
   });
 
   it('write failure throws 502 and leaves the row untouched', async () => {
@@ -455,6 +1614,9 @@ describe('FileService — cross-provider move', () => {
               : { adapter: dstAdapter, configId: 'dst-cfg' }
           )
         ),
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter: srcAdapter, configId: 'src-cfg' }),
       assertWithinProviderQuota: vi.fn().mockRejectedValue(quotaError),
     };
     const service = new FileService(fileRepo, storageService as any);
@@ -490,6 +1652,48 @@ describe('FileService — cross-provider move', () => {
     expect(result).toEqual(expect.objectContaining({ path: 'new-path' }));
   });
 
+  it('a failed DB repoint removes the untracked destination and keeps the source', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({ id: 'f-1', folderId: 'src-folder', path: 'old-path' });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('database unavailable'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await expect(service.moveFile('org-1', 'f-1', 'dst-folder')).rejects.toThrow(
+      'database unavailable'
+    );
+
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    expect(dstAdapter.removeFile).toHaveBeenCalledWith('new-path');
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('a cleanup failure on a failed repoint does not mask the DB error', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({ id: 'f-1', folderId: 'src-folder', path: 'old-path' });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('database unavailable'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    dstAdapter.removeFile.mockRejectedValue(new Error('cleanup denied'));
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await expect(service.moveFile('org-1', 'f-1', 'dst-folder')).rejects.toThrow(
+      'database unavailable'
+    );
+
+    expect(dstAdapter.removeFile).toHaveBeenCalledWith('new-path');
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it('bulkMove: same-provider files batch-move with no byte transfer', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockImplementation(({ where }: any) =>
@@ -505,16 +1709,16 @@ describe('FileService — cross-provider move', () => {
 
     const result = await service.bulkMove('org-1', ['a', 'b'], 'dst-folder');
 
-    expect(result).toEqual({ count: 2 });
+    expect(result).toEqual({ count: 2, failedIds: [] });
     expect(model.file.updateMany).toHaveBeenCalledWith({
       where: { id: { in: ['a', 'b'] }, organizationId: 'org-1' },
-      data: { folderId: 'dst-folder' },
+      data: { folderId: 'dst-folder', storageProviderId: 'cfg-1' },
     });
     expect(srcAdapter.readFile).not.toHaveBeenCalled();
     expect(srcAdapter.writeBuffer).not.toHaveBeenCalled();
   });
 
-  it('bulkMove: partial failure moves what succeeds and keeps the { count } shape', async () => {
+  it('bulkMove: partial failure moves what succeeds and reports the files left behind', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockImplementation(({ where }: any) =>
       Promise.resolve({
@@ -540,20 +1744,85 @@ describe('FileService — cross-provider move', () => {
     const result = await service.bulkMove('org-1', ['a', 'b', 'c'], 'dst-folder');
 
     // a took the batched cheap path, b migrated, c failed and was skipped.
-    expect(result).toEqual({ count: 2 });
+    expect(result).toEqual({ count: 2, failedIds: ['c'] });
     expect(model.file.updateMany).toHaveBeenCalledWith({
       where: { id: { in: ['a'] }, organizationId: 'org-1' },
-      data: { folderId: 'dst-folder' },
+      data: { folderId: 'dst-folder', storageProviderId: 'dst-cfg' },
     });
     expect(model.file.update).toHaveBeenCalledTimes(1);
     expect(model.file.update).toHaveBeenCalledWith({
       where: { id: 'b', organizationId: 'org-1' },
-      data: { folderId: 'dst-folder', path: 'new-path-b' },
+      data: { folderId: 'dst-folder', path: 'new-path-b', storageProviderId: 'dst-cfg' },
     });
     expect(srcAdapter.removeFile).toHaveBeenCalledTimes(1);
     expect(srcAdapter.removeFile).toHaveBeenCalledWith('p-b');
     expect(srcAdapter.readFile).toHaveBeenCalledWith('p-b');
     expect(srcAdapter.readFile).toHaveBeenCalledWith('p-c');
+  });
+
+  it('bulkMove: reports a selected file that no longer exists', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockImplementation(({ where }: any) =>
+      Promise.resolve({
+        a: { id: 'a', folderId: 'same-folder', path: 'p-a' },
+      }[where.id as string] ?? null)
+    );
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+    const { srcAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, () => ({ adapter: srcAdapter, configId: 'cfg-1' }));
+
+    const result = await service.bulkMove('org-1', ['a', 'missing'], 'dst-folder');
+
+    expect(result).toEqual({ count: 1, failedIds: ['missing'] });
+  });
+
+  it('bulkMove: names cheap-path files that disappear before the batch update', async () => {
+    const { fileRepo, model } = makeRepo();
+    const rows: Record<string, any> = {
+      a: { id: 'a', folderId: 'same-folder', path: 'p-a' },
+      b: { id: 'b', folderId: 'same-folder', path: 'p-b' },
+    };
+    model.file.findUnique.mockImplementation(({ where }: any) =>
+      Promise.resolve(rows[where.id as string] ?? null)
+    );
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    // Only `a` is updated; `b` was deleted between the ownership read and the
+    // update, so the batch count is one short of the requested set.
+    model.file.updateMany.mockImplementation(async () => {
+      rows.a.folderId = 'dst-folder';
+      return { count: 1 };
+    });
+    const { srcAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, () => ({ adapter: srcAdapter, configId: 'cfg-1' }));
+
+    const result = await service.bulkMove('org-1', ['a', 'b'], 'dst-folder');
+
+    expect(result).toEqual({ count: 1, failedIds: ['b'] });
+  });
+
+  it("bulkMove: a failed repoint cleans up that file's destination copy", async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'b',
+      folderId: 'src-folder',
+      path: 'p-b',
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('database unavailable'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    const result = await service.bulkMove('org-1', ['b'], 'dst-folder');
+
+    expect(result).toEqual({ count: 0, failedIds: ['b'] });
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    expect(dstAdapter.removeFile).toHaveBeenCalledWith('new-path');
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
   });
 });
 
@@ -588,7 +1857,7 @@ describe('FileService — design metadata backfill', () => {
     };
     readFile.mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image')));
     const storage = {
-      resolveAdapterForFolder: vi.fn().mockResolvedValue({ readFile }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: { readFile }, configId: null }),
     };
     return {
       service: new FileService(repository as any, storage as any),
@@ -613,7 +1882,10 @@ describe('FileService — design metadata backfill', () => {
       skipped: 0,
       failed: 0,
     });
-    expect(storage.resolveAdapterForFolder).toHaveBeenCalledWith('folder-1', 'org-1');
+    expect(storage.resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({ folderId: 'folder-1' }),
+      'org-1'
+    );
     expect(repository.updateFileMetadata).toHaveBeenCalledWith('org-1', 'file-1', {
       source: 'design-export',
       kind: 'design',
@@ -663,11 +1935,11 @@ describe('FileService — design metadata backfill', () => {
       skipped: 1,
       failed: 0,
     });
-    expect(storage.resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(storage.resolveAdapterForFile).not.toHaveBeenCalled();
     expect(repository.updateFileMetadata).not.toHaveBeenCalled();
   });
 
-  it('stops after the bounded number of batches', async () => {
+  it('stops after 100 successful backfills', async () => {
     const rows = Array.from({ length: 25 }, (_, index) => ({
       id: `file-${index}`,
       path: `${index}.pdesign`,
@@ -679,8 +1951,11 @@ describe('FileService — design metadata backfill', () => {
       updateFileMetadata: vi.fn().mockResolvedValue({ count: 1 }),
     };
     const storage = {
-      resolveAdapterForFolder: vi.fn().mockResolvedValue({
-        readFile: vi.fn().mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image'))),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: {
+          readFile: vi.fn().mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image'))),
+        },
+        configId: null,
       }),
     };
     const service = new FileService(repository as any, storage as any);
@@ -690,6 +1965,516 @@ describe('FileService — design metadata backfill', () => {
     expect(result.scanned).toBe(100);
     expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(4);
     expect(repository.updateFileMetadata).toHaveBeenCalledTimes(100);
+  });
+
+  it('updates every file across 25-file batch boundaries', async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => ({
+      id: `file-${String(index).padStart(3, '0')}`,
+      path: `${index}.pdesign`,
+      folderId: null,
+      metadata: null,
+    }));
+    let remaining = rows;
+    const repository = {
+      findDesignFilesForMetadataBackfill: vi.fn().mockImplementation(
+        (_org: string, limit: number, cursor?: string) =>
+          Promise.resolve(
+            remaining
+              .filter((row) => !cursor || row.id > cursor)
+              .slice(0, limit)
+          )
+      ),
+      updateFileMetadata: vi.fn().mockImplementation((_org: string, id: string) => {
+        remaining = remaining.filter((row) => row.id !== id);
+        return Promise.resolve({ count: 1 });
+      }),
+    };
+    const adapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from(buildPostmillFile(imageDoc, 'Image'))),
+    };
+    const storage = {
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter, configId: null }),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 60,
+      updated: 60,
+      skipped: 0,
+      failed: 0,
+    });
+    expect(remaining).toHaveLength(0);
+    expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not loop forever when a file cannot be backfilled', async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => ({
+      id: `file-${String(index).padStart(3, '0')}`,
+      path: `${index}.pdesign`,
+      folderId: null,
+      metadata: null,
+    }));
+    let remaining = rows;
+    const repository = {
+      findDesignFilesForMetadataBackfill: vi.fn().mockImplementation(
+        (_org: string, limit: number, cursor?: string) =>
+          Promise.resolve(
+            remaining
+              .filter((row) => !cursor || row.id > cursor)
+              .slice(0, limit)
+          )
+      ),
+      updateFileMetadata: vi.fn().mockImplementation((_org: string, id: string) => {
+        remaining = remaining.filter((row) => row.id !== id);
+        return Promise.resolve({ count: 1 });
+      }),
+    };
+    const readFile = vi.fn().mockImplementation((path: string) =>
+      path === '0.pdesign'
+        ? Promise.reject(new Error('missing object'))
+        : Promise.resolve(Buffer.from(buildPostmillFile(imageDoc, 'Image')))
+    );
+    const storage = {
+      resolveAdapterForFolder: vi.fn().mockResolvedValue({ readFile }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: { readFile }, configId: null }),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 60,
+      updated: 59,
+      skipped: 0,
+      failed: 1,
+    });
+    expect(remaining.map((row) => row.id)).toEqual(['file-000']);
+    expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(3);
+  });
+
+  it('pages past unprocessable files to backfill a later file', async () => {
+    const failing = Array.from({ length: 100 }, (_, index) => ({
+      id: `fail-${String(index).padStart(3, '0')}`,
+      path: `fail-${index}.pdesign`,
+      folderId: null,
+      metadata: null,
+    }));
+    const good = {
+      id: 'good',
+      path: 'good.pdesign',
+      folderId: null,
+      metadata: null,
+    };
+    const all = [...failing, good];
+    const repository = {
+      findDesignFilesForMetadataBackfill: vi.fn(
+        (_org: string, limit: number, cursor?: string) => {
+          const start = cursor
+            ? all.findIndex((row) => row.id === cursor) + 1
+            : 0;
+          return Promise.resolve(all.slice(start, start + limit));
+        }
+      ),
+      updateFileMetadata: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    const readFile = vi.fn((filePath: string) =>
+      filePath === 'good.pdesign'
+        ? Promise.resolve(Buffer.from(buildPostmillFile(imageDoc, 'Image')))
+        : Promise.reject(new Error('missing object'))
+    );
+    const storage = {
+      resolveAdapterForFolder: vi.fn().mockResolvedValue({ readFile }),
+      resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter: { readFile }, configId: null }),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 101,
+      updated: 1,
+      skipped: 0,
+      failed: 100,
+    });
+    expect(repository.findDesignFilesForMetadataBackfill).toHaveBeenCalledTimes(5);
+    expect(repository.updateFileMetadata).toHaveBeenCalledOnce();
+    expect(repository.updateFileMetadata).toHaveBeenCalledWith(
+      'org-1',
+      'good',
+      expect.objectContaining({ mode: 'image' })
+    );
+  });
+});
+
+describe('FileService — importFromUrl download error mapping', () => {
+  function responseWithBody(chunks: Buffer[], failure?: Error) {
+    const all = Buffer.concat(chunks);
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      body: Readable.from(
+        (async function* () {
+          for (const chunk of chunks) yield chunk;
+          if (failure) throw failure;
+        })(),
+      ),
+      arrayBuffer: async () =>
+        all.buffer.slice(all.byteOffset, all.byteOffset + all.byteLength),
+    } as unknown as Response;
+  }
+
+  it('keeps 413 when readResponseCapped hits the byte cap', async () => {
+    mockSafeFetch.mockResolvedValue(
+      responseWithBody(
+        [Buffer.from('partial')],
+        new CappedStreamError('File too large (max 512 MB)'),
+      ),
+    );
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+
+    const err = await service
+      .importFromUrl('org-1', {
+        url: 'https://example.com/huge.png',
+        name: 'huge.png',
+        type: 'image',
+      })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(HttpException);
+    expect((err as HttpException).getStatus()).toBe(413);
+    expect((err as HttpException).message).toBe('File too large (max 512 MB)');
+  });
+
+  it('maps a connection dropped mid-download to 502, not 413', async () => {
+    mockSafeFetch.mockResolvedValue(
+      responseWithBody([Buffer.from('partial')], new Error('terminated')),
+    );
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+
+    const err = await service
+      .importFromUrl('org-1', {
+        url: 'https://example.com/dropped.png',
+        name: 'dropped.png',
+        type: 'image',
+      })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(HttpException);
+    expect((err as HttpException).getStatus()).toBe(502);
+    expect((err as HttpException).message).toBe('Could not download the file');
+  });
+
+  it('forwards the folder BYO config id to the hosted-quota check on save', async () => {
+    mockSafeFetch.mockResolvedValue(responseWithBody([Buffer.from('image')]));
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({
+      id: 'byo-folder',
+      organizationId: 'org-1',
+    });
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    const writeBuffer = vi.fn().mockResolvedValue('https://byo.example.com/img.png');
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const storageService = {
+      resolveAdapterForFolderWithConfigId: vi
+        .fn()
+        .mockResolvedValue({
+          adapter: { writeBuffer, removeFile },
+          configId: 's3-1',
+        }),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_org, _bytes, write) => write()),
+      normalizeStorageProviderId: vi
+        .fn()
+        .mockImplementation(async (_org: string, id: string | null) => id ?? null),
+      resolveFolderBinding: vi
+        .fn()
+        .mockResolvedValue({ configId: 's3-1', mounted: true }),
+    };
+    const service = new FileService(fileRepo, storageService as any);
+
+    await service.importFromUrl('org-1', {
+      url: 'https://example.com/byo.png',
+      name: 'byo.png',
+      folderId: 'byo-folder',
+      type: 'image',
+    });
+
+    expect(
+      storageService.resolveAdapterForFolderWithConfigId
+    ).toHaveBeenCalledWith('byo-folder', 'org-1', { forWrite: true });
+    expect(storageService.assertWithinProviderQuota).toHaveBeenCalledWith(
+      expect.anything(),
+      'org-1',
+      5,
+      's3-1'
+    );
+    expect(storageService.withHostedStorageQuota).toHaveBeenCalledWith(
+      'org-1',
+      5,
+      expect.any(Function),
+      's3-1'
+    );
+  });
+
+  it('logs the download host without leaking signed URL tokens', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    mockSafeFetch.mockResolvedValue(
+      responseWithBody([Buffer.from('partial')], new Error('terminated')),
+    );
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+
+    await service
+      .importFromUrl('org-1', {
+        url: 'https://cdn.example.com/a.png?X-Amz-Signature=sekret&token=t0k',
+        name: 'a.png',
+        type: 'image',
+      })
+      .catch(() => undefined);
+
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('cdn.example.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('t0k');
+    warn.mockRestore();
+  });
+});
+
+describe('FileService — save-media path import', () => {
+  const filePath = 'https://app.example.com/uploads/org-1/result.png';
+  const bytes = Buffer.from('bytes');
+
+  it('reads through the owner when the destination folder uses the same provider', async () => {
+    const adapter = { readFile: vi.fn().mockResolvedValue(bytes) };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: 'byo-1',
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter,
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+
+    expect(adapter.readFile).toHaveBeenCalledWith(filePath);
+    expect(storage.assertWithinQuota).toHaveBeenCalledWith(
+      'org-1',
+      bytes.length,
+      'byo-1',
+    );
+    expect(result).toMatchObject({
+      fileSize: bytes.length,
+      configId: 'byo-1',
+      path: filePath,
+    });
+    expect(result.cleanup).toBeUndefined();
+  });
+
+  it('copies a base-storage object into a folder mounted on another provider', async () => {
+    const source = { readFile: vi.fn().mockResolvedValue(bytes) };
+    const destination = {
+      writeBuffer: vi.fn().mockResolvedValue('https://byo.example.com/org-1/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter: source,
+        configId: null,
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter: destination,
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+
+    expect(source.readFile).toHaveBeenCalledWith(filePath);
+    expect(storage.assertWithinProviderQuota).toHaveBeenCalledWith(
+      destination,
+      'org-1',
+      bytes.length,
+      'byo-1',
+    );
+    expect(destination.writeBuffer).toHaveBeenCalledWith(bytes);
+    expect(result).toMatchObject({
+      fileSize: bytes.length,
+      path: 'https://byo.example.com/org-1/copied.png',
+    });
+
+    await result.cleanup?.();
+    expect(destination.removeFile).toHaveBeenCalledWith(
+      'https://byo.example.com/org-1/copied.png',
+    );
+  });
+
+  it('rejects a path that belongs to no org storage prefix', async () => {
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue(null),
+      resolveAdapterForFolderWithConfigId: vi.fn(),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', 'https://evil.example.com/x.png', 'folder-1'),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+    expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when the owning provider cannot read the object', async () => {
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter: { readFile: vi.fn().mockRejectedValue(new Error('NoSuchKey')) },
+        configId: null,
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter: {},
+        configId: 'byo-1',
+      }),
+      assertWithinQuota: vi.fn(),
+      assertWithinProviderQuota: vi.fn(),
+    };
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath, 'folder-1'),
+    ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
+    expect(storage.assertWithinProviderQuota).not.toHaveBeenCalled();
+  });
+
+  it('cleans up a copied object when its row cannot be saved', async () => {
+    const cleanup = vi.fn().mockResolvedValue(undefined);
+    const repository = {
+      saveFile: vi.fn().mockRejectedValue(new Error('row write failed')),
+    };
+    const storage = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_orgId, _bytes, write) => write()),
+      resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(null),
+      resolveAdapterForFolder: vi.fn(),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.bulkSave('org-1', [
+        { name: 'a.png', path: 'https://byo/copied.png', cleanup },
+      ]),
+    ).rejects.toThrow('row write failed');
+    expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('FileService — saved-media notice', () => {
+  const makeNotification = () => ({ notify: vi.fn().mockResolvedValue(undefined) });
+
+  it('notifies only the uploader, in-app only, for org-owned rows', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      { id: 'file-1', name: 'asset.png', originalName: 'asset.png' },
+      { id: 'file-2', name: 'clip.mp4', originalName: 'clip.mp4' },
+    ]);
+    const notifications = makeNotification();
+    const service = new FileService(fileRepo, {} as any, undefined, notifications as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', ['file-1', 'file-2', 'file-1'])
+    ).resolves.toEqual({ notified: true });
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: { in: ['file-1', 'file-2'] },
+          organizationId: 'org-1',
+          deletedAt: null,
+        },
+      })
+    );
+    expect(notifications.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+        link: '/files',
+        metadata: expect.objectContaining({
+          reason: 'composer-left',
+          fileIds: ['file-1', 'file-2'],
+        }),
+      })
+    );
+    expect(notifications.notify.mock.calls[0][0].message).toContain('asset.png');
+  });
+
+  it('covers a late-saved batch larger than 50 files in one notice', async () => {
+    const { fileRepo, model } = makeRepo();
+    const rows = Array.from({ length: 51 }, (_, i) => ({
+      id: `file-${i + 1}`,
+      name: `asset-${i + 1}.png`,
+      originalName: `asset-${i + 1}.png`,
+    }));
+    model.file.findMany.mockResolvedValue(rows);
+    const notifications = makeNotification();
+    const service = new FileService(fileRepo, {} as any, undefined, notifications as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', rows.map((row) => row.id))
+    ).resolves.toEqual({ notified: true });
+
+    expect(notifications.notify).toHaveBeenCalledTimes(1);
+    const options = notifications.notify.mock.calls[0][0];
+    expect(options.metadata.fileIds).toEqual(rows.map((row) => row.id));
+    expect(options.message).toContain('and 48 more');
+  });
+
+  it('does not notify for ids the org does not own', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([]);
+    const notifications = makeNotification();
+    const service = new FileService(fileRepo, {} as any, undefined, notifications as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', ['file-other-org'])
+    ).resolves.toEqual({ notified: false });
+    expect(notifications.notify).not.toHaveBeenCalled();
+  });
+
+  it('swallows a notification failure so the upload response is unaffected', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      { id: 'file-1', name: 'asset.png', originalName: null },
+    ]);
+    const notifications = {
+      notify: vi.fn().mockRejectedValue(new Error('smtp down')),
+    };
+    const service = new FileService(fileRepo, {} as any, undefined, notifications as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', ['file-1'])
+    ).resolves.toEqual({ notified: false });
+  });
+
+  it('is a no-op when no notification service is wired', async () => {
+    const { fileRepo, model } = makeRepo();
+    const service = new FileService(fileRepo, {} as any);
+
+    await expect(
+      service.notifySavedMedia('org-1', 'user-1', ['file-1'])
+    ).resolves.toEqual({ notified: false });
+    expect(model.file.findMany).not.toHaveBeenCalled();
   });
 });
 
@@ -711,6 +2496,1847 @@ describe('FileService — media reclassification', () => {
       mime: 'audio/webm',
       mimeType: 'audio/webm',
       attribution: { author: 'Ada' },
+    });
+  });
+});
+
+describe('FileService — folder storage binding (KAN-1435)', () => {
+  function makeFolderService() {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.create.mockResolvedValue({ id: 'folder-1' });
+    const storageService = {
+      assertFolderProviderBinding: vi.fn().mockResolvedValue({ id: 'r2-1' }),
+    };
+    return {
+      service: new FileService(fileRepo, storageService as any),
+      model,
+      storageService,
+    };
+  }
+
+  it('validates a client-supplied provider binding before creating the folder', async () => {
+    const { service, model, storageService } = makeFolderService();
+
+    await service.createFolder('org-1', {
+      name: 'BYO root',
+      storageProviderId: 'r2-1',
+    });
+
+    expect(storageService.assertFolderProviderBinding).toHaveBeenCalledWith(
+      'r2-1',
+      'org-1'
+    );
+    expect(model.fileFolder.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          organizationId: 'org-1',
+          storageProviderId: 'r2-1',
+        }),
+      })
+    );
+  });
+
+  it('does not create a folder when the provider binding is rejected', async () => {
+    const { service, model, storageService } = makeFolderService();
+    storageService.assertFolderProviderBinding.mockRejectedValue(
+      Object.assign(new Error('not mounted'), { status: 400 })
+    );
+
+    await expect(
+      service.createFolder('org-1', { name: 'bad', storageProviderId: 'r2-1' })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(model.fileFolder.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a provider-bound folder that has a parent', async () => {
+    const { service, model, storageService } = makeFolderService();
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'parent-1' });
+
+    await expect(
+      service.createFolder('org-1', {
+        name: 'nested mount',
+        parentId: 'parent-1',
+        storageProviderId: 'r2-1',
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    expect(storageService.assertFolderProviderBinding).not.toHaveBeenCalled();
+    expect(model.fileFolder.create).not.toHaveBeenCalled();
+  });
+
+  it('creates an ordinary folder without consulting storage', async () => {
+    const { service, model, storageService } = makeFolderService();
+
+    await service.createFolder('org-1', { name: 'plain' });
+
+    expect(storageService.assertFolderProviderBinding).not.toHaveBeenCalled();
+    expect(model.fileFolder.create).toHaveBeenCalled();
+  });
+});
+
+describe('FileService — upload destination', () => {
+  const tree = [
+    {
+      id: 'folder-a',
+      name: 'Brand assets',
+      children: [
+        { id: 'folder-b', name: 'Logos & marks', children: [] },
+      ],
+    },
+  ];
+
+  it('resolves the display name and the library path for the folder', async () => {
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+    vi.spyOn(fileRepo, 'getFolderTree').mockResolvedValue(tree as never);
+
+    await expect(service.getFolderDestination('org-1', 'folder-b')).resolves.toEqual({
+      name: 'Logos & marks',
+      link: '/files/Brand%20assets/Logos%20%26%20marks',
+    });
+  });
+
+  it('falls back to the library root for no folder or a foreign id', async () => {
+    const { fileRepo } = makeRepo();
+    const service = makeService(fileRepo);
+    vi.spyOn(fileRepo, 'getFolderTree').mockResolvedValue(tree as never);
+
+    await expect(service.getFolderDestination('org-1', null)).resolves.toEqual({
+      name: null,
+      link: '/files',
+    });
+    await expect(service.getFolderDestination('org-1', 'foreign')).resolves.toEqual({
+      name: null,
+      link: '/files',
+    });
+  });
+});
+
+describe('FileService — importFromPath error mapping', () => {
+  // An org-owned path: both the prefix check (release) and the namespace check
+  // (#1908) must accept it, so this suite survives either version of the guard.
+  const ownedPath = 'https://app.example.com/uploads/org-1/owned.png';
+
+  function makeImportService() {
+    const adapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')),
+    };
+    const storageService = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/']),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+      resolveAdapterForPathWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      resolveAdapterForFolderWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new FileService({} as any, storageService as any);
+    return { service, adapter, storageService };
+  }
+
+  it('maps only a read failure to 404', async () => {
+    const { service, adapter, storageService } = makeImportService();
+    adapter.readFile.mockRejectedValue(new Error('NoSuchKey'));
+
+    await expect(service.importFromPath('org-1', ownedPath)).rejects.toMatchObject({
+      status: 404,
+      message: 'Storage object not found',
+    });
+    expect(storageService.assertWithinQuota).not.toHaveBeenCalled();
+  });
+
+  it('passes the quota 402 through unchanged', async () => {
+    const { service, storageService } = makeImportService();
+    storageService.assertWithinQuota.mockRejectedValue(
+      new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402,
+      ),
+    );
+
+    await expect(service.importFromPath('org-1', ownedPath)).rejects.toMatchObject({
+      status: 402,
+      message:
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+    });
+  });
+
+  it('returns the read buffer and its size when the object is within quota', async () => {
+    const { service, adapter, storageService } = makeImportService();
+
+    const result = await service.importFromPath('org-1', ownedPath);
+    expect(result).toMatchObject({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+    });
+    // #1643 adds the destination configId to the result; null for the platform.
+    expect(
+      (result as { configId?: string | null }).configId ?? null,
+    ).toBeNull();
+    expect(adapter.readFile).toHaveBeenCalledWith(ownedPath);
+    // Assert the quota call without pinning the argument count: release and
+    // #1643 differ only by the trailing destination configId (null here).
+    expect(storageService.assertWithinQuota).toHaveBeenCalledTimes(1);
+    const [orgId, bytes, configId] =
+      storageService.assertWithinQuota.mock.calls[0];
+    expect(orgId).toBe('org-1');
+    expect(bytes).toBe(5);
+    expect(configId ?? null).toBeNull();
+  });
+});
+
+describe('FileService — discarding a refused import', () => {
+  const filePath = 'https://app.example.com/uploads/org-1/export.png';
+
+  type ReferenceRow = {
+    id: string;
+    path: string;
+    thumbnail: string | null;
+    metadata: Record<string, unknown> | null;
+    organizationId?: string;
+  };
+
+  function makeImportService(overrides: {
+    prefixes?: string[];
+    trackedRow?: { id: string } | null;
+    referenceRows?: ReferenceRow[];
+    removeFile?: (path: string) => Promise<void>;
+  } = {}) {
+    const adapter = {
+      removeFile: vi
+        .fn()
+        .mockImplementation(overrides.removeFile ?? (async () => undefined)),
+    };
+    const referenceRows = overrides.referenceRows ?? [];
+    const findStorageReference = vi
+      .fn()
+      .mockImplementation(
+        async (candidate: {
+          identityKeys: string[];
+          rawPaths: string[];
+        }) => {
+          if (overrides.trackedRow) {
+            return overrides.trackedRow;
+          }
+          const ids = new Set(candidate.identityKeys);
+          const raw = new Set(candidate.rawPaths);
+          const match = referenceRows.find((row) => {
+            const poster = generatedPosterUrlFromMetadata(row.metadata);
+            const references = [
+              row.path,
+              row.thumbnail,
+              poster,
+            ].filter((value): value is string => typeof value === 'string' && !!value);
+            if (references.some((reference) => raw.has(reference))) {
+              return true;
+            }
+            const keys = storedFileStorageIdentityKeys(
+              row.organizationId ?? 'org-1',
+              row.path,
+              row.thumbnail,
+              poster
+            );
+            return keys.some((key) => ids.has(key));
+          });
+          return match ? { id: match.id } : null;
+        }
+      );
+    const repository = {
+      findStorageReference,
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn(),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(
+          overrides.prefixes ?? ['https://app.example.com/uploads/org-1/']
+        ),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+    return { service, repository, storage, adapter };
+  }
+
+  it('removes an org-owned object that no File row references', async () => {
+    const { service, adapter, repository } = makeImportService();
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
+    ).resolves.toBe(true);
+
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(repository.findStorageReference.mock.calls[0][0].rawPaths).toEqual(
+      expect.arrayContaining([filePath])
+    );
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
+    expect(repository.findAnyByStorageReference).not.toHaveBeenCalled();
+    expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
+  });
+
+  it('uses the bounded indexed lookup without prefix-scanning when no exact row matches', async () => {
+    const canonical =
+      'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+    const aliased =
+      'https://app.example.com/uploads/org-1/./2026/01/15/export.png?cache=1';
+    const { service, adapter, repository } = makeImportService();
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', aliased),
+    ).resolves.toBe(true);
+
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    const candidate = repository.findStorageReference.mock.calls[0][0];
+    expect(candidate.rawPaths).toEqual(
+      expect.arrayContaining([aliased, canonical])
+    );
+    expect(candidate.identityKeys).toEqual(
+      expect.arrayContaining([
+        `path:${canonical}`,
+        'flat:export.png',
+        'key:2026/01/15/export.png',
+        'unresolved',
+      ])
+    );
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
+    expect(repository.findAnyByStorageReference).not.toHaveBeenCalled();
+    expect(adapter.removeFile).toHaveBeenCalledWith(canonical);
+  });
+
+  it('skips a path outside the org storage prefixes without touching storage', async () => {
+    const { service, adapter, storage, repository } = makeImportService();
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://evil.example.com/uploads/x.png'
+      ),
+    ).resolves.toBe(false);
+
+    expect(storage.resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(repository.findStorageReference).not.toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the object when any row still references it (trashed included)', async () => {
+    // A save that failed after the row committed — or a re-save of a trashed
+    // path — must never delete bytes another row still points at.
+    const { service, adapter } = makeImportService({
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it("keeps the object when another organization's row references it", async () => {
+    const { service, adapter, repository } = makeImportService({
+      trackedRow: { id: 'file-foreign' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(repository.findStorageReference.mock.calls[0][0].rawPaths).toEqual(
+      expect.arrayContaining([filePath])
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps an object referenced by another org when two orgs share a custom-provider public URL', async () => {
+    const sharedPrefix = 'https://shared-cdn.example.com/uploads/';
+    const sharedPath = `${sharedPrefix}export.png`;
+    const { service, adapter, repository } = makeImportService({
+      prefixes: [sharedPrefix],
+      referenceRows: [
+        {
+          id: 'file-org-2',
+          organizationId: 'org-2',
+          path: sharedPath,
+          thumbnail: null,
+          metadata: null,
+        },
+      ],
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', sharedPath),
+    ).resolves.toBe(false);
+
+    // The reference lookup is path-global, not scoped to org-1, so org-2's row
+    // protects the bytes both organizations address through the same URL.
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(
+      repository.findStorageReference.mock.calls[0][0].identityKeys
+    ).toEqual(expect.arrayContaining([`path:${sharedPath}`]));
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it("skips another organization's upload path under a permissive prefix list", async () => {
+    const originalFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    try {
+      const { service, adapter } = makeImportService({
+        prefixes: ['https://app.example.com/uploads/'],
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject(
+          'org-1',
+          'https://app.example.com/uploads/org-2/export.png'
+        ),
+      ).resolves.toBe(false);
+
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = originalFrontendUrl;
+    }
+  });
+
+  it('checks normalized path variants before removing an object', async () => {
+    const originalFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    try {
+      const { service, adapter, repository } = makeImportService({
+        trackedRow: { id: 'file-1' },
+      });
+      const trackedUrl =
+        'https://app.example.com/uploads/org-1/export.png?cache=1#frag';
+
+      await expect(
+        service.discardUntrackedStorageObject('org-1', trackedUrl),
+      ).resolves.toBe(false);
+
+      expect(
+        repository.findStorageReference.mock.calls[0][0].rawPaths
+      ).toEqual(
+        expect.arrayContaining([
+          trackedUrl,
+          'https://app.example.com/uploads/org-1/export.png',
+        ])
+      );
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = originalFrontendUrl;
+    }
+  });
+
+  it('checks decoded percent-encoded path variants before removing an object', async () => {
+    const { service, adapter, repository } = makeImportService({
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/%65xport.png'
+      ),
+    ).resolves.toBe(false);
+
+    expect(
+      repository.findStorageReference.mock.calls[0][0].rawPaths
+    ).toEqual(
+      expect.arrayContaining([
+        'https://app.example.com/uploads/org-1/%65xport.png',
+        'https://app.example.com/uploads/org-1/export.png',
+      ])
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('removes an untracked object passed with a query string', async () => {
+    const { service, adapter, repository } = makeImportService();
+    const trackedUrl =
+      'https://app.example.com/uploads/org-1/export.png?cache=1';
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', trackedUrl),
+    ).resolves.toBe(true);
+
+    const candidate = repository.findStorageReference.mock.calls[0][0];
+    expect(candidate.rawPaths).toEqual(
+      expect.arrayContaining([
+        trackedUrl,
+        'https://app.example.com/uploads/org-1/export.png',
+      ])
+    );
+    expect(adapter.removeFile).toHaveBeenCalledWith(
+      'https://app.example.com/uploads/org-1/export.png'
+    );
+  });
+
+  it('keeps an org-mounted S3 object tracked through a same-basename directory alias', async () => {
+    const { service, adapter, repository } = makeImportService({
+      prefixes: ['https://cdn.example.com/'],
+      referenceRows: [
+        {
+          id: 'file-flat-key',
+          path: 'https://cdn.example.com/dir1/victim.png',
+          thumbnail: null,
+          metadata: null,
+        },
+      ],
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://cdn.example.com/dir2/victim.png'
+      ),
+    ).resolves.toBe(false);
+
+    expect(
+      repository.findStorageReference.mock.calls[0][0].identityKeys
+    ).toEqual(expect.arrayContaining(['flat:victim.png', 'unresolved']));
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('removes the canonical local object when cleanup receives a C0 or backslash alias', async () => {
+    const { service, adapter } = makeImportService();
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png\u0001'
+      ),
+    ).resolves.toBe(true);
+    expect(adapter.removeFile).toHaveBeenLastCalledWith(
+      'https://app.example.com/uploads/org-1/2026/01/15/export.png'
+    );
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/foo/..\\2026/01/15/other.png'
+      ),
+    ).resolves.toBe(true);
+    expect(adapter.removeFile).toHaveBeenLastCalledWith(
+      'https://app.example.com/uploads/org-1/2026/01/15/other.png'
+    );
+  });
+
+  it.each([
+    ['dot segment', 'https://app.example.com/uploads/org-1/./2026/01/15/export.png'],
+    ['percent-encoded dot segment', 'https://app.example.com/uploads/org-1/%2e/2026/01/15/export.png'],
+    ['repeated separators', 'https://app.example.com/uploads/org-1/2026//01//15//export.png'],
+  ])('checks the canonical tracked path for a %s alias', async (_label, aliasedUrl) => {
+    const canonical = 'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+    const { service, adapter, repository } = makeImportService({
+      prefixes: ['https://app.example.com/uploads/org-1/'],
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', aliasedUrl),
+    ).resolves.toBe(false);
+
+    expect(
+      repository.findStorageReference.mock.calls[0][0].rawPaths
+    ).toEqual(expect.arrayContaining([canonical]));
+    expect(
+      repository.findStorageReference.mock.calls[0][0].identityKeys
+    ).toEqual(expect.arrayContaining([`path:${canonical}`]));
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('checks the trimmed canonical path for a platform-S3 URL alias', async () => {
+    const originalEnv = {
+      STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
+      S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+      S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
+      S3_BUCKET: process.env.S3_BUCKET,
+      S3_REGION: process.env.S3_REGION,
+      S3_PUBLIC_URL: process.env.S3_PUBLIC_URL,
+    };
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ACCESS_KEY_ID = 'key';
+    process.env.S3_SECRET_ACCESS_KEY = 'secret';
+    process.env.S3_BUCKET = 'bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_PUBLIC_URL = 'https://cdn.example.com';
+    try {
+      const canonical = 'https://cdn.example.com/org-1/2026/01/15/export.png';
+      const { service, adapter, repository } = makeImportService({
+        prefixes: ['https://cdn.example.com/org-1/'],
+        trackedRow: { id: 'file-1' },
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject(
+          'org-1',
+          '  https://cdn.example.com/org-1/./2026//01/15/export.png  '
+        ),
+      ).resolves.toBe(false);
+
+      expect(
+        repository.findStorageReference.mock.calls[0][0].rawPaths
+      ).toEqual(expect.arrayContaining([canonical]));
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      for (const [key, value] of Object.entries(originalEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it.each([
+    ['backslash dot segment', 'https://cdn.example.com/org-1/foo/..\\2026/01/15/export.png'],
+    ['trailing C0 control', 'https://cdn.example.com/org-1/2026/01/15/export.png\u0001'],
+  ])('checks the WHATWG canonical path for a platform-S3 %s alias', async (_label, aliasedUrl) => {
+    const originalEnv = {
+      STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
+      S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+      S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
+      S3_BUCKET: process.env.S3_BUCKET,
+      S3_REGION: process.env.S3_REGION,
+      S3_PUBLIC_URL: process.env.S3_PUBLIC_URL,
+    };
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ACCESS_KEY_ID = 'key';
+    process.env.S3_SECRET_ACCESS_KEY = 'secret';
+    process.env.S3_BUCKET = 'bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_PUBLIC_URL = 'https://cdn.example.com';
+    try {
+      const canonical = 'https://cdn.example.com/org-1/2026/01/15/export.png';
+      const { service, adapter, repository } = makeImportService({
+        prefixes: ['https://cdn.example.com/org-1/'],
+        trackedRow: { id: 'file-1' },
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject('org-1', aliasedUrl),
+      ).resolves.toBe(false);
+
+      expect(
+        repository.findStorageReference.mock.calls[0][0].rawPaths
+      ).toEqual(expect.arrayContaining([canonical]));
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+    } finally {
+      for (const [key, value] of Object.entries(originalEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('checks tracked references under every owned public base for the same object', async () => {
+    const canonical = 'https://cdn.example.com/org-1/2026/01/15/export.png';
+    const { service, adapter, repository } = makeImportService({
+      prefixes: [
+        'https://app.example.com/uploads/org-1/',
+        'https://cdn.example.com/org-1/',
+      ],
+      trackedRow: { id: 'file-1' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject(
+        'org-1',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png'
+      ),
+    ).resolves.toBe(false);
+
+    const candidate = repository.findStorageReference.mock.calls[0][0];
+    expect(candidate.rawPaths).toEqual(expect.arrayContaining([canonical]));
+    expect(candidate.identityKeys).toEqual(
+      expect.arrayContaining(['key:2026/01/15/export.png'])
+    );
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('skips cleanup when a dot-segment alias escapes the caller tenant', async () => {
+    const originalFrontendUrl = process.env.FRONTEND_URL;
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    try {
+      const { service, adapter, repository } = makeImportService({
+        prefixes: ['https://app.example.com/uploads/org-1/'],
+      });
+
+      await expect(
+        service.discardUntrackedStorageObject(
+          'org-1',
+          'https://app.example.com/uploads/org-1/../org-2/export.png'
+        ),
+      ).resolves.toBe(false);
+
+      expect(adapter.removeFile).not.toHaveBeenCalled();
+      expect(repository.findStorageReference).not.toHaveBeenCalled();
+    } finally {
+      if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = originalFrontendUrl;
+    }
+  });
+
+  it('logs and swallows a removal failure so the original refusal survives', async () => {
+    const { service } = makeImportService({
+      removeFile: async () => {
+        throw new Error('provider down');
+      },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+  });
+
+  it('keeps an object when an existing row persists a non-canonical alias path', async () => {
+    const canonical = 'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+    const { service, adapter, repository } = makeImportService({
+      referenceRows: [
+        {
+          id: 'file-alias',
+          path: 'https://app.example.com/uploads/org-1/./2026/01/15/export.png',
+          thumbnail: null,
+          metadata: null,
+        },
+      ],
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', canonical),
+    ).resolves.toBe(false);
+
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['thumbnail', { id: 'file-thumb', path: 'https://app.example.com/uploads/org-1/video.mp4', thumbnail: 'https://app.example.com/uploads/org-1/%2e/2026/01/15/thumb.jpg', metadata: null }],
+    ['generated poster', { id: 'file-poster', path: 'https://app.example.com/uploads/org-1/video.mp4', thumbnail: null, metadata: { generatedPosterUrl: 'https://app.example.com/uploads/org-1/2026//01//15/poster.jpg' } }],
+  ])('keeps a tracked %s referenced by an existing alias row', async (_label, row) => {
+    const canonical = _label === 'thumbnail'
+      ? 'https://app.example.com/uploads/org-1/2026/01/15/thumb.jpg'
+      : 'https://app.example.com/uploads/org-1/2026/01/15/poster.jpg';
+    const { service, adapter, repository } = makeImportService({
+      referenceRows: [row as ReferenceRow],
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', canonical),
+    ).resolves.toBe(false);
+
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps an object when the indexed lookup reports an unfilled legacy row', async () => {
+    const { service, adapter, repository } = makeImportService({
+      trackedRow: { id: 'legacy-unfilled' },
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the indexed reference lookup is unavailable', async () => {
+    const adapter = { removeFile: vi.fn() };
+    const repository = {
+      findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([]),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath),
+    ).resolves.toBe(false);
+
+    expect(repository.findStorageReferencesByPrefixes).not.toHaveBeenCalled();
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('removes an object through its path owner instead of the destination folder adapter', async () => {
+    const owner = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn(),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForPathWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter: owner, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(folder),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
+    ).resolves.toBe(true);
+
+    expect(storage.resolveAdapterForPathWithConfigId).toHaveBeenCalledWith(
+      filePath,
+      'org-1'
+    );
+    expect(owner.removeFile).toHaveBeenCalledWith(filePath);
+    expect(folder.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to the folder adapter when path ownership cannot be resolved', async () => {
+    const folder = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const repository = {
+      findStorageReference: vi.fn().mockResolvedValue(null),
+      findStorageReferencesByPrefixes: vi.fn(),
+    };
+    const storage = {
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/org-1/']),
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue(null),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(folder),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', filePath, 'folder-1'),
+    ).resolves.toBe(false);
+
+    expect(folder.removeFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileService — storage destination forwarding (KAN-1175)', () => {
+  function makeForwardingService() {
+    const { fileRepo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_org, _bytes, write) => write()),
+      resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(null),
+      normalizeStorageProviderId: vi
+        .fn()
+        .mockImplementation((_org: string, id: string | null) => Promise.resolve(id ?? null)),
+    };
+    return {
+      service: new FileService(fileRepo, storageService as any),
+      storageService,
+      model,
+    };
+  }
+
+  it('forwards the destination config through saveFile, saveGeneratedMedia and bulkSave', async () => {
+    const { service, storageService, model } = makeForwardingService();
+
+    await service.saveFile(
+      'org-1',
+      'a.png',
+      'https://cdn.example.com/a.png',
+      'a.png',
+      undefined,
+      5,
+      { storageConfigId: 'r2-1' }
+    );
+    expect(storageService.withHostedStorageQuota).toHaveBeenLastCalledWith(
+      'org-1',
+      5,
+      expect.any(Function),
+      'r2-1'
+    );
+    expect(model.file.create.mock.calls[0][0].data.metadata).not.toHaveProperty(
+      'storageConfigId'
+    );
+
+    await service.saveGeneratedMedia('org-1', {
+      name: 'b.png',
+      path: 'https://cdn.example.com/b.png',
+      type: 'image',
+      fileSize: 7,
+      storageConfigId: 'r2-1',
+    });
+    expect(storageService.withHostedStorageQuota).toHaveBeenLastCalledWith(
+      'org-1',
+      7,
+      expect.any(Function),
+      'r2-1'
+    );
+    expect(model.file.create.mock.calls[1][0].data).not.toHaveProperty(
+      'storageConfigId'
+    );
+
+    const saveSpy = vi
+      .spyOn(service, 'saveFile')
+      .mockResolvedValue({ id: 'bulk-file' } as any);
+    await service.bulkSave('org-1', [
+      {
+        name: 'c.png',
+        path: 'https://cdn.example.com/c.png',
+        fileSize: 3,
+        storageConfigId: 'r2-2',
+      },
+    ]);
+    expect(saveSpy).toHaveBeenCalledWith(
+      'org-1',
+      'c.png',
+      'https://cdn.example.com/c.png',
+      undefined,
+      undefined,
+      3,
+      { storageConfigId: 'r2-2' }
+    );
+  });
+});
+
+describe('FileService — generated media storage provenance (KAN-1171)', () => {
+  function makeProvenanceService(folderProviderId: string | null, mounted = true) {
+    const { fileRepo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1', path: 'p' });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'folder-1' });
+    const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_org, _bytes, write) => write()),
+      resolveFolderBinding: vi
+        .fn()
+        .mockResolvedValue({ configId: folderProviderId, mounted }),
+      resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(folderProviderId),
+      normalizeStorageProviderId: vi
+        .fn()
+        .mockImplementation((_org: string, id: string | null) => Promise.resolve(id ?? null)),
+    };
+    return { service: new FileService(fileRepo, storageService as any), model };
+  }
+
+  const data = {
+    name: 'out.png',
+    path: 'uploads/out.png',
+    type: 'image/png',
+    folderId: 'folder-1',
+    fileSize: 4,
+  };
+
+  it('records the backend that received the bytes', async () => {
+    const { service, model } = makeProvenanceService('r2-1');
+
+    await service.saveGeneratedMedia('org-1', { ...data, storageProviderId: 'r2-1' });
+
+    expect(model.file.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          storageProvider: { connect: { id: 'r2-1' } },
+          folder: { connect: { id: 'folder-1' } },
+        }),
+      })
+    );
+  });
+
+  it('drops a folder on a different backend instead of recording a mismatch', async () => {
+    const { service, model } = makeProvenanceService('other-provider');
+
+    await service.saveGeneratedMedia('org-1', { ...data, storageProviderId: 'r2-1' });
+
+    const created = model.file.create.mock.calls[0][0].data;
+    expect(created).not.toHaveProperty('folder');
+    expect(created.storageProvider).toEqual({ connect: { id: 'r2-1' } });
+  });
+
+  it('does not attach a BYO folder to a platform write', async () => {
+    const { service, model } = makeProvenanceService('r2-1');
+
+    await service.saveGeneratedMedia('org-1', data);
+
+    const created = model.file.create.mock.calls[0][0].data;
+    expect(created).not.toHaveProperty('folder');
+    expect(created).not.toHaveProperty('storageProvider');
+  });
+
+  it('does not attach a platform folder to a BYO write', async () => {
+    const { service, model } = makeProvenanceService(null);
+
+    await service.saveGeneratedMedia('org-1', { ...data, storageProviderId: 'r2-1' });
+
+    const created = model.file.create.mock.calls[0][0].data;
+    expect(created).not.toHaveProperty('folder');
+    expect(created.storageProvider).toEqual({ connect: { id: 'r2-1' } });
+  });
+
+  it('drops a folder whose provider was unmounted', async () => {
+    const { service, model } = makeProvenanceService('r2-1', false);
+
+    await service.saveGeneratedMedia('org-1', { ...data, storageProviderId: 'r2-1' });
+
+    const created = model.file.create.mock.calls[0][0].data;
+    expect(created).not.toHaveProperty('folder');
+    expect(created.storageProvider).toEqual({ connect: { id: 'r2-1' } });
+  });
+});
+
+describe('FileService — upload storage provenance (KAN-1171)', () => {
+  it('records the folder backend on upload', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'folder-1' });
+    const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_org, _bytes, write) => write()),
+      resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue('r2-1'),
+    };
+    const service = new FileService(fileRepo, storageService as any);
+
+    await service.saveFile('org-1', 'a.png', 'uploads/a.png', undefined, 'folder-1', 10);
+
+    expect(model.file.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          storageProvider: { connect: { id: 'r2-1' } },
+          folder: { connect: { id: 'folder-1' } },
+        }),
+      })
+    );
+  });
+});
+
+describe('FileService — saved-media notice', () => {
+  const rows = [
+    { id: 'file-1', name: 'photo.png', originalName: 'holiday.png' },
+    { id: 'file-2', name: 'clip.mp4', originalName: null },
+  ];
+
+  it('notifies only the uploader about every owned file that was saved', async () => {
+    const repository = { getByIds: vi.fn().mockResolvedValue(rows) };
+    const notifications = { notify: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(
+      repository as any,
+      {} as any,
+      undefined,
+      notifications as any
+    );
+
+    const result = await service.notifySavedWithoutDestination(
+      'org-1',
+      'user-1',
+      ['file-1', 'file-2', 'file-1']
+    );
+
+    expect(result).toEqual({ notified: true });
+    expect(repository.getByIds).toHaveBeenCalledWith('org-1', [
+      'file-1',
+      'file-2',
+    ]);
+    expect(notifications.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Media saved to Files',
+        link: '/files',
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+        metadata: expect.objectContaining({
+          reason: 'no-media-destination',
+          fileIds: ['file-1', 'file-2'],
+        }),
+      })
+    );
+    expect(notifications.notify.mock.calls[0][0].message).toContain(
+      'holiday.png, clip.mp4'
+    );
+  });
+
+  it('never announces ids that are not owned by the organization', async () => {
+    const repository = { getByIds: vi.fn().mockResolvedValue([]) };
+    const notifications = { notify: vi.fn() };
+    const service = new FileService(
+      repository as any,
+      {} as any,
+      undefined,
+      notifications as any
+    );
+
+    const result = await service.notifySavedWithoutDestination(
+      'org-1',
+      'user-1',
+      ['someone-elses-file']
+    );
+
+    expect(result).toEqual({ notified: false });
+    expect(notifications.notify).not.toHaveBeenCalled();
+  });
+
+  it('stays best-effort when the notification chokepoint fails', async () => {
+    const repository = { getByIds: vi.fn().mockResolvedValue([rows[0]]) };
+    const notifications = {
+      notify: vi.fn().mockRejectedValue(new Error('smtp down')),
+    };
+    const service = new FileService(
+      repository as any,
+      {} as any,
+      undefined,
+      notifications as any
+    );
+
+    await expect(
+      service.notifySavedWithoutDestination('org-1', 'user-1', ['file-1'])
+    ).resolves.toEqual({ notified: false });
+  });
+
+  it('supports direct construction without a notification service', async () => {
+    const repository = { getByIds: vi.fn().mockResolvedValue([rows[0]]) };
+    const service = new FileService(repository as any, {} as any);
+
+    await expect(
+      service.notifySavedWithoutDestination('org-1', 'user-1', ['file-1'])
+    ).resolves.toEqual({ notified: false });  });
+});
+describe('storagePathVariants', () => {
+  it('includes raw, decoded, trimmed, and canonical object-path spellings', () => {
+    const variants = storagePathVariants(
+      '  https://app.example.com/uploads/org-1/%2e/2026//01/15/export.png?cache=1  ',
+    );
+
+    expect(variants).toEqual(
+      expect.arrayContaining([
+        '  https://app.example.com/uploads/org-1/%2e/2026//01/15/export.png?cache=1  ',
+        'https://app.example.com/uploads/org-1/%2e/2026//01/15/export.png',
+        'https://app.example.com/uploads/org-1/2026/01/15/export.png',
+      ]),
+    );
+  });
+
+  it.each([
+    ['backslash dot segment', 'https://cdn.example.com/org-1/foo/..\\2026/01/15/export.png'],
+    ['trailing C0 control', 'https://cdn.example.com/org-1/2026/01/15/export.png\u0001'],
+  ])('includes the WHATWG canonical URL for a %s alias', (_label, aliasedUrl) => {
+    expect(storagePathVariants(aliasedUrl)).toContain(
+      'https://cdn.example.com/org-1/2026/01/15/export.png',
+    );
+  });
+});
+
+describe('FileService — importFromPath canonicalization', () => {
+  const originalFrontendUrl = process.env.FRONTEND_URL;
+
+  beforeEach(() => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+  });
+
+  afterEach(() => {
+    if (originalFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+    else process.env.FRONTEND_URL = originalFrontendUrl;
+  });
+
+  const makeStorage = (adapter: any, configId: string | null = null) => ({
+    resolveAdapterForPathWithConfigId: vi
+      .fn()
+      .mockResolvedValue({ adapter, configId }),
+    resolveAdapterForFolderWithConfigId: vi
+      .fn()
+      .mockResolvedValue({ adapter, configId }),
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+    assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+  });
+
+  it('reads and returns the canonical spelling for a client-supplied alias path', async () => {
+    const readFile = vi.fn().mockResolvedValue(Buffer.from('bytes'));
+    const adapter = { readFile, removeFile: vi.fn() };
+    const storage = makeStorage(adapter);
+    const service = new FileService({} as any, storage as any);
+    const canonical = 'https://app.example.com/uploads/org-1/2026/01/15/export.png';
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://app.example.com/uploads/org-1/./2026//01/15/export.png?cache=1',
+      ),
+    ).resolves.toMatchObject({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+      path: canonical,
+      configId: null,
+    });
+
+    expect(readFile).toHaveBeenCalledWith(canonical);
+  });
+
+  it('preserves literal +, @ and other URL path characters for org-mounted S3 adapters', async () => {
+    process.env.FRONTEND_URL = 'https://attacker.example.com';
+    const input = 'https://cdn.example.com/a+b@c:d$e&f=g,h;i.png';
+    const readFile = vi.fn().mockResolvedValue(Buffer.from('bytes'));
+    const adapter = { readFile, removeFile: vi.fn() };
+    const storage = makeStorage(adapter);
+    const service = new FileService({} as any, storage as any);
+
+    await expect(service.importFromPath('org-1', input)).resolves.toMatchObject({
+      buffer: Buffer.from('bytes'),
+      fileSize: 5,
+      path: input,
+    });
+
+    expect(readFile).toHaveBeenCalledWith(input);
+  });
+
+  it('rejects an alias whose canonical spelling escapes the caller tenant', async () => {
+    const storage = makeStorage({});
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath(
+        'org-1',
+        'https://app.example.com/uploads/org-1/../org-2/export.png',
+      ),
+    ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+    expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileService — bulkSave settling', () => {
+  it('settles every save before rejecting so no object is removed under an in-flight save', async () => {
+    let secondSettled = false;
+    const repository = {
+      saveFile: vi.fn(async (_org: string, name: string) => {
+        if (name === 'a.png') {
+          throw new HttpException('Hosted storage limit reached', 402);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        secondSettled = true;
+        return { id: 'file-2' };
+      }),
+    };
+    const storage = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_orgId, _bytes, write) => write()),
+      resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(null),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.bulkSave('org-1', [
+        { name: 'a.png', path: 'https://cdn.example.com/a.png' },
+        { name: 'b.png', path: 'https://cdn.example.com/b.png' },
+      ]),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(secondSettled).toBe(true);
+    expect(repository.saveFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the saved rows in item order when every save succeeds', async () => {
+    const repository = {
+      saveFile: vi.fn(async (_org: string, name: string) => ({ id: `id-${name}` })),
+    };
+    const storage = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_orgId, _bytes, write) => write()),
+      resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(null),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.bulkSave('org-1', [
+        { name: 'a.png', path: 'https://cdn.example.com/a.png' },
+        { name: 'b.png', path: 'https://cdn.example.com/b.png' },
+      ]),
+    ).resolves.toEqual([{ id: 'id-a.png' }, { id: 'id-b.png' }]);
+  });
+});
+
+describe('FileService — cross-provider source cleanup and content type', () => {
+  const filePath = 'https://app.example.com/uploads/org-1/result.png';
+  const bytes = Buffer.from('bytes');
+
+  const makeStorage = (
+    source: any,
+    destination: any,
+    repo: any,
+  ) => {
+    const storage = {
+      resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue({
+        adapter: source,
+        configId: null,
+      }),
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter: destination,
+        configId: 'byo-1',
+      }),
+      getOrgStoragePublicPrefixes: vi
+        .fn()
+        .mockResolvedValue(['https://app.example.com/uploads/']),
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    };
+    return new FileService(repo as any, storage as any);
+  };
+
+  const makeIndexedRepo = (
+    rows: Array<{
+      id: string;
+      path: string;
+      thumbnail?: string | null;
+      metadata?: Record<string, unknown> | null;
+    }>
+  ) => ({
+    findStorageReference: vi.fn(
+      async (candidate: { identityKeys: string[]; rawPaths: string[] }) => {
+        const keys = new Set(candidate.identityKeys);
+        const rawPaths = new Set(candidate.rawPaths);
+        const match = rows.find((row) => {
+          const poster = generatedPosterUrlFromMetadata(row.metadata);
+          const references = [row.path, row.thumbnail, poster].filter(
+            (value): value is string => typeof value === 'string' && !!value
+          );
+          if (references.some((reference) => rawPaths.has(reference))) {
+            return true;
+          }
+          return storedFileStorageIdentityKeys(
+            'org-1',
+            row.path,
+            row.thumbnail,
+            poster
+          ).some((key) => keys.has(key));
+        });
+        return match ? { id: match.id } : null;
+      }
+    ),
+  });
+
+  it('removes the source object only when no File row references it', async () => {
+    const source = {
+      readFile: vi.fn().mockResolvedValue(bytes),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const destination = {
+      writeBuffer: vi.fn().mockResolvedValue('https://byo.example.com/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const repo = { findAnyByPath: vi.fn().mockResolvedValue(null) };
+    const service = makeStorage(source, destination, repo);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+    await result.removeSource?.();
+
+    expect(repo.findAnyByPath).toHaveBeenCalledWith('org-1', filePath);
+    expect(source.removeFile).toHaveBeenCalledWith(filePath);
+  });
+
+  it('uses the indexed reference lookup and removes an unreferenced source', async () => {
+    const source = {
+      readFile: vi.fn().mockResolvedValue(bytes),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const destination = {
+      writeBuffer: vi
+        .fn()
+        .mockResolvedValue('https://byo.example.com/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const repo = makeIndexedRepo([]);
+    const service = makeStorage(source, destination, repo);
+
+    const result = await service.importFromPath('org-1', filePath, 'folder-1');
+    await result.removeSource?.();
+
+    expect(repo.findStorageReference).toHaveBeenCalledTimes(1);
+    const candidate = repo.findStorageReference.mock.calls[0][0];
+    expect(candidate.identityKeys).toEqual(
+      expect.arrayContaining([
+        `path:${filePath}`,
+        'flat:result.png',
+        'key:org-1/result.png',
+        'unresolved',
+      ])
+    );
+    expect(candidate.rawPaths).toEqual(expect.arrayContaining([filePath]));
+    expect(source.removeFile).toHaveBeenCalledWith(filePath);
+  });
+
+  it.each([
+    [
+      'noncanonical path alias',
+      {
+        id: 'file-path-alias',
+        path: 'https://app.example.com/uploads/org-1/./result.png?cache=1',
+      },
+    ],
+    [
+      'noncanonical thumbnail alias',
+      {
+        id: 'file-thumb-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        thumbnail:
+          'https://app.example.com/uploads/org-1/%2e/result.png?cache=1',
+      },
+    ],
+    [
+      'noncanonical generated-poster alias',
+      {
+        id: 'file-poster-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        metadata: {
+          generatedPosterUrl:
+            'https://app.example.com/uploads/org-1//result.png',
+        },
+      },
+    ],
+    [
+      'flat-key directory alias',
+      {
+        id: 'file-flat-key-alias',
+        path: 'https://app.example.com/other-dir/result.png',
+      },
+    ],
+  ])(
+    'keeps the source object when a File row references it through a %s',
+    async (_label, row) => {
+      const source = {
+        readFile: vi.fn().mockResolvedValue(bytes),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const destination = {
+        writeBuffer: vi
+          .fn()
+          .mockResolvedValue('https://byo.example.com/copied.png'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const service = makeStorage(source, destination, makeIndexedRepo([row]));
+
+      const result = await service.importFromPath('org-1', filePath, 'folder-1');
+      await result.removeSource?.();
+
+      expect(source.removeFile).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    [
+      'path alias',
+      {
+        id: 'file-path-alias',
+        path: 'https://app.example.com/uploads/org-1/./result.png?cache=1',
+        thumbnail: null,
+        metadata: null,
+      },
+    ],
+    [
+      'thumbnail alias',
+      {
+        id: 'file-thumb-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        thumbnail:
+          'https://app.example.com/uploads/org-1/%2e/result.png?cache=1',
+        metadata: null,
+      },
+    ],
+    [
+      'generated-poster alias',
+      {
+        id: 'file-poster-alias',
+        path: 'https://app.example.com/uploads/org-1/video.mp4',
+        thumbnail: null,
+        metadata: {
+          generatedPosterUrl:
+            'https://app.example.com/uploads/org-1//result.png',
+        },
+      },
+    ],
+  ])(
+    'keeps an aliased source object through the legacy prefix fallback (%s)',
+    async (_label, row) => {
+      const source = {
+        readFile: vi.fn().mockResolvedValue(bytes),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const destination = {
+        writeBuffer: vi
+          .fn()
+          .mockResolvedValue('https://byo.example.com/copied.png'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
+      };
+      const repo = {
+        findAnyByStorageReference: vi.fn().mockResolvedValue(null),
+        findStorageReferencesByPrefixes: vi.fn().mockResolvedValue([row]),
+      };
+      const service = makeStorage(source, destination, repo);
+
+      const result = await service.importFromPath('org-1', filePath, 'folder-1');
+      await result.removeSource?.();
+
+      expect(repo.findAnyByStorageReference).toHaveBeenCalledTimes(1);
+      expect(repo.findStorageReferencesByPrefixes).toHaveBeenCalledWith([
+        'https://app.example.com/uploads/',
+      ]);
+      expect(source.removeFile).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps a referenced source object and rejects active HTML copies', async () => {
+    const source = {
+      readFile: vi.fn().mockResolvedValue(bytes),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const destination = {
+      writeBuffer: vi.fn().mockResolvedValue('https://byo.example.com/copied.png'),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const referencedService = makeStorage(source, destination, {
+      findAnyByPath: vi.fn().mockResolvedValue({ id: 'file-1' }),
+    });
+    const result = await referencedService.importFromPath('org-1', filePath, 'folder-1');
+    await result.removeSource?.();
+    expect(source.removeFile).not.toHaveBeenCalled();
+
+    const htmlSource = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('<html><script>1</script></html>')),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+    };
+    const htmlService = makeStorage(htmlSource, { writeBuffer: vi.fn(), removeFile: vi.fn() }, {});
+    await expect(
+      htmlService.importFromPath(
+        'org-1',
+        'https://app.example.com/uploads/org-1/page.html',
+        'folder-1',
+      ),
+    ).rejects.toMatchObject({ status: 502 });
+  });
+});
+
+describe('FileService — failed design export cleanup', () => {
+  it('removes the artifact, its copied thumbnail, and the File rows', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      {
+        id: 'artifact-file-1',
+        path: '/uploads/org-1/artifact.zip',
+        thumbnail: '/uploads/org-1/thumb.png',
+        folderId: null,
+      },
+    ]);
+    model.file.findUnique.mockResolvedValue({
+      id: 'artifact-file-1',
+      path: '/uploads/org-1/artifact.zip',
+      thumbnail: '/uploads/org-1/thumb.png',
+      folderId: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const service = makeService(fileRepo, { removeFile });
+
+    await expect(service.discardDesignExportArtifacts('org-1', 'job-1')).resolves.toBe(1);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          organizationId: 'org-1',
+          deletedAt: null,
+          AND: expect.arrayContaining([
+            { metadata: { path: ['source'], equals: 'design-export' } },
+            { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+          ]),
+        }),
+      })
+    );
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org-1/thumb.png');
+    expect(removeFile).toHaveBeenCalledWith('/uploads/org-1/artifact.zip');
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'artifact-file-1', organizationId: 'org-1' },
+    });
+  });
+
+  it('removes the thumbnail through the File storage provider when its folder is unfiled', async () => {
+    const { fileRepo, model } = makeRepo();
+    const file = {
+      id: 'artifact-file-1',
+      path: '/r2/org-1/artifact.zip',
+      thumbnail: 'https://cdn.example.com/org-1/thumb.png',
+      folderId: null,
+      storageProviderId: 'r2-1',
+    };
+    // Project the mock row through the repository's real select so this test
+    // fails if findDesignExportFilesByJob stops fetching storageProviderId.
+    model.file.findMany.mockImplementation(async (args: any) =>
+      [file].map((row) =>
+        Object.fromEntries(
+          Object.keys(args.select)
+            .filter((key) => args.select[key] && key in row)
+            .map((key) => [key, (row as Record<string, unknown>)[key]])
+        )
+      )
+    );
+    model.file.findUnique.mockResolvedValue(file);
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const resolveAdapterForFile = vi
+      .fn()
+      .mockResolvedValue({ adapter: { removeFile }, configId: 'r2-1' });
+    const resolveAdapterForFolder = vi
+      .fn()
+      .mockRejectedValue(new Error('must not resolve by folder'));
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      resolveAdapterForFolder,
+    } as any);
+
+    await expect(
+      service.discardDesignExportArtifacts('org-1', 'job-1')
+    ).resolves.toBe(1);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ storageProviderId: true }),
+      })
+    );
+    expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'artifact-file-1',
+        folderId: null,
+        storageProviderId: 'r2-1',
+      }),
+      'org-1'
+    );
+    expect(removeFile).toHaveBeenCalledWith('https://cdn.example.com/org-1/thumb.png');
+  });
+
+  it('can restrict cleanup to one runner’s file id', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      {
+        id: 'artifact-file-1',
+        path: '/uploads/org-1/artifact.zip',
+        thumbnail: null,
+        folderId: null,
+      },
+    ]);
+    model.file.findUnique.mockResolvedValue({
+      id: 'artifact-file-1',
+      path: '/uploads/org-1/artifact.zip',
+      thumbnail: null,
+      folderId: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const service = makeService(fileRepo);
+
+    await expect(
+      service.discardDesignExportArtifacts('org-1', 'job-1', 'artifact-file-1')
+    ).resolves.toBe(1);
+
+    expect(model.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'artifact-file-1' }),
+      })
+    );
+    expect(model.file.delete).toHaveBeenCalledWith({
+      where: { id: 'artifact-file-1', organizationId: 'org-1' },
+    });
+  });
+
+  it('still removes the row when the thumbnail object is already gone', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findMany.mockResolvedValue([
+      {
+        id: 'artifact-file-1',
+        path: '/uploads/org-1/artifact.zip',
+        thumbnail: '/uploads/org-1/gone.png',
+        folderId: null,
+      },
+    ]);
+    model.file.findUnique.mockResolvedValue({
+      id: 'artifact-file-1',
+      path: '/uploads/org-1/artifact.zip',
+      thumbnail: '/uploads/org-1/gone.png',
+      folderId: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'artifact-file-1' });
+    const removeFile = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('not found'))
+      .mockResolvedValue(undefined);
+    const service = makeService(fileRepo, { removeFile });
+
+    await expect(service.discardDesignExportArtifacts('org-1', 'job-1')).resolves.toBe(1);
+    expect(model.file.delete).toHaveBeenCalled();
+  });
+});
+
+describe('FileService — save-media path probe error mapping', () => {
+  const orgPrefix = 'https://cdn.example.com/org-1/';
+  const filePath = `${orgPrefix}export.png`;
+  const bytes = Buffer.from('image-bytes');
+
+  function makeStorage(overrides: Record<string, unknown> = {}) {
+    const adapter = { readFile: vi.fn().mockResolvedValue(bytes) };
+    return {
+      adapter,
+      storage: {
+        getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([orgPrefix]),
+        resolveAdapterForPathWithConfigId: vi
+          .fn()
+          .mockImplementation(async (path: string) =>
+            path.startsWith(orgPrefix) ? { adapter, configId: null } : null,
+          ),
+        resolveAdapterForFolderWithConfigId: vi
+          .fn()
+          .mockResolvedValue({ adapter, configId: null }),
+        resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+        assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+        ...overrides,
+      },
+    };
+  }
+
+  it('lets the hosted-quota 402 through instead of reporting a missing object', async () => {
+    const quota = new HttpException(
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      402,
+    );
+    const { adapter, storage } = makeStorage({
+      assertWithinQuota: vi.fn().mockRejectedValue(quota),
+    });
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath),
+    ).rejects.toMatchObject({
+      status: 402,
+      message:
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+    });
+    expect(adapter.readFile).toHaveBeenCalledWith(filePath);
+    expect(storage.assertWithinQuota).toHaveBeenCalledWith(
+      'org-1',
+      bytes.length,
+      null,
+    );
+  });
+
+  it('reports an unreadable object as 404 without charging quota', async () => {
+    const { adapter, storage } = makeStorage();
+    adapter.readFile.mockRejectedValue(new Error('NoSuchKey'));
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: 'Storage object not found',
+    });
+    expect(storage.assertWithinQuota).not.toHaveBeenCalled();
+  });
+
+  it('returns the buffer and byte size when the object is within quota', async () => {
+    const { storage } = makeStorage();
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', filePath, 'folder-1'),
+    ).resolves.toEqual({
+      buffer: bytes,
+      fileSize: bytes.length,
+      configId: null,
+      path: filePath,
+    });
+    expect(storage.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(
+      'folder-1',
+      'org-1',
+      { forWrite: true },
+    );
+  });
+
+  it('rejects a path outside the org prefixes before touching storage', async () => {
+    const { storage } = makeStorage();
+    const service = new FileService({} as any, storage as any);
+
+    await expect(
+      service.importFromPath('org-1', 'https://elsewhere.example.com/org-1/x.png'),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Invalid storage path',
+    });
+    expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileService — generated media and delivery preview lookups', () => {
+  it('forwards a generated-media job lookup to the repository', async () => {
+    const { fileRepo, model } = makeRepo();
+    const row = {
+      id: 'file-1',
+      path: 'uploads/org-1/clip.mp4',
+      type: 'video',
+      metadata: { mediaJobId: 'job-1', source: 'ai-media' },
+    };
+    model.file.findFirst.mockResolvedValue(row);
+    const service = makeService(fileRepo);
+
+    await expect(
+      service.findGeneratedMediaByJobId('org-1', 'job-1', 'ai-media'),
+    ).resolves.toEqual(row);
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          { metadata: { path: ['mediaJobId'], equals: 'job-1' } },
+          { metadata: { path: ['source'], equals: 'ai-media' } },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, path: true, type: true, metadata: true },
+    });
+  });
+
+  it('forwards a delivery-preview lookup to the repository', async () => {
+    const { fileRepo, model } = makeRepo();
+    const rows = [
+      { id: 'file-1', path: 'uploads/org-1/page-1.png' },
+      { id: 'file-2', path: 'uploads/org-1/page-2.png' },
+    ];
+    model.file.findMany.mockResolvedValue(rows);
+    const service = makeService(fileRepo);
+
+    await expect(
+      service.findAiDesignerDeliveryPreviews('org-1', 'design-1'),
+    ).resolves.toEqual(rows);
+    expect(model.file.findMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [
+          {
+            metadata: {
+              path: ['aiDesignerDelivery'],
+              equals: 'preview',
+            },
+          },
+          { metadata: { path: ['designId'], equals: 'design-1' } },
+        ],
+      },
+      select: { id: true, path: true },
+      orderBy: { createdAt: 'asc' },
     });
   });
 });

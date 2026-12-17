@@ -74,7 +74,7 @@ export const ImageFilterControls: FC<ImageFilterControlsProps> = ({ element, ids
   const commit = () => {
     if (!changed.current) return;
     changed.current = false;
-    store.getState().pushHistory('Adjust image filters');
+    store.getState().pushHistory('adjust_image_filters');
   };
 
   const toggleFilter = (token: string) => {
@@ -106,7 +106,7 @@ export const ImageFilterControls: FC<ImageFilterControlsProps> = ({ element, ids
     <div className="flex flex-col gap-3 pt-1 border-t border-studioBorder">
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] text-textColor/50">{t('designer_label_looks', 'Looks')}</span>
+          <span className="text-[11px] text-newTableText">{t('designer_label_looks', 'Looks')}</span>
           {active && <span className="text-[10px] text-btnPrimaryAccent">{t(active.nameKey, active.name)}</span>}
         </div>
         <div className="grid grid-cols-3 gap-1.5">
@@ -144,7 +144,7 @@ export const ImageFilterControls: FC<ImageFilterControlsProps> = ({ element, ids
 
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] text-textColor/50">{t('designer_label_adjust', 'Adjust')}</span>
+          <span className="text-[11px] text-newTableText">{t('designer_label_adjust', 'Adjust')}</span>
           <button
             type="button"
             className="text-[10px] text-btnPrimaryAccent disabled:text-textColor/30"

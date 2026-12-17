@@ -1,5 +1,10 @@
 import * as Sentry from '@sentry/nextjs';
 import { makeFetchTransport } from '@sentry/browser';
+import {
+  scrubBreadcrumb,
+  scrubEvent,
+  scrubLog,
+} from '@postmill-ai/helpers/sentry/scrubber';
 import { makeEpureTransport } from './epure-transport';
 
 export const initializeSentryBasic = (
@@ -106,7 +111,19 @@ export const initializeSentryBasic = (
           }
         }
 
-        return event; // Send the event to Sentry
+        return scrubEvent(event); // Send the scrubbed event to Sentry
+      },
+
+      beforeSendTransaction(event) {
+        return scrubEvent(event);
+      },
+
+      beforeSendLog(log) {
+        return scrubLog(log);
+      },
+
+      beforeBreadcrumb(breadcrumb) {
+        return scrubBreadcrumb(breadcrumb);
       },
     });
   } catch (err) {

@@ -196,4 +196,15 @@ describe('ProviderConfigForm', () => {
     expect(screen.queryByText(/^configured$/i)).toBeNull();
     expect(screen.queryByText(/last updated/i)).toBeNull();
   });
+
+  it('shows optional provider cost guidance when the surface supplies it', () => {
+    renderForm({ costNote: 'You pay OpenAI directly for API usage.' });
+    expect(screen.getByText('What will it cost?')).toBeDefined();
+    expect(screen.getByText(/You pay OpenAI directly/)).toBeDefined();
+  });
+
+  it('does not show cost guidance by default', () => {
+    renderForm();
+    expect(screen.queryByText('What will it cost?')).toBeNull();
+  });
 });

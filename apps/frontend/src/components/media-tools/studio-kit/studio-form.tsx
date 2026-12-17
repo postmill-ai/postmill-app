@@ -58,7 +58,7 @@ const MediaPicker: FC<{ field: StudioField & { type: 'media' }; value?: FileFiel
           t('studio_media_wrong_kind', 'Please choose a {{kind}} file', { kind }),
           'warning'
         );
-        return;
+        return false;
       }
       onChange({ fileId: item.fileId, url: item.url, type: item.type });
     },

@@ -3,6 +3,7 @@ import {
   ContentPackCapability as ContentPackCapabilityContract,
   ContentPackCapabilityName as ContentPackCapability,
   ContentPackDailyCapError,
+  ContentPackDownload,
   ProviderModule,
   SafeFetchPort,
   StockIconItem,
@@ -71,7 +72,10 @@ export class MagnificContentPack implements ContentPackCapabilityContract {
     };
   }
 
-  async resolveDownload(id: string, capability: ContentPackCapability = 'photos'): Promise<string> {
+  async resolveDownload(
+    id: string,
+    capability: ContentPackCapability = 'photos'
+  ): Promise<ContentPackDownload> {
     const downloadPath = this.downloadPathForCapability(capability, id);
     const res = await this._fetch(`${BASE_URL}${downloadPath}`, {
       headers: { 'x-magnific-api-key': this._apiKey },
@@ -90,7 +94,7 @@ export class MagnificContentPack implements ContentPackCapabilityContract {
     if (!url) {
       throw new Error('Magnific download response did not include a URL');
     }
-    return url;
+    return { url };
   }
 
   private endpointForCapability(capability: ContentPackCapability): string {

@@ -11,6 +11,7 @@ import {
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
+import i18next from 'i18next';
 import { DatePicker } from '@mantine/dates';
 import { MantineProvider } from '@mantine/core';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -18,6 +19,10 @@ import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { ChannelFilterSelect } from '@postmill-ai/frontend/components/launches/channel-filter-select';
 import { CampaignFilterSelect } from '@postmill-ai/frontend/components/launches/campaign-filter-select';
+import {
+  formatAnalyticsRange,
+  formatPreviousAnalyticsRange,
+} from '../date-range';
 
 type WindowMode = 'day' | 'week' | 'month' | 'custom';
 const FMT = 'YYYY-MM-DD';
@@ -33,16 +38,18 @@ interface AnalyticsFilterBarProps {
   campaigns: { id: string; name: string }[];
   selectedCampaigns: string[];
   onCampaignsChange: (ids: string[]) => void;
+  onClearAll: () => void;
   /** Rendered inline next to the Filter button (e.g. the Export control). */
   exportSlot?: ReactNode;
 }
 
 // The dashboard boots on the last 30 days; used to decide whether the date
-// filter counts as "applied" and what "Clear" resets to.
+// filter counts as "applied" and what "Clear" resets to. Read the configured
+// timezone so the reset matches the Today button and the Home tile.
 function defaultRange() {
   return {
-    from: dayjs().subtract(30, 'day').format(FMT),
-    to: dayjs().format(FMT),
+    from: newDayjs().subtract(29, 'day').format(FMT),
+    to: newDayjs().format(FMT),
   };
 }
 
@@ -102,9 +109,11 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
   campaigns,
   selectedCampaigns,
   onCampaignsChange,
+  onClearAll,
   exportSlot,
 }) => {
   const t = useT();
+  const language = i18next.resolvedLanguage;
   const [open, setOpen] = useState(false);
   const [win, setWin] = useState<WindowMode>(() => inferWindow(from, to));
   const [customOpen, setCustomOpen] = useState(false);
@@ -157,32 +166,18 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     onRangeChange({ ...rangeFor(mode, newDayjs()), compare });
   }, [win, compare, onRangeChange]);
 
-  const displayText = useMemo(() => {
-    const f = newDayjs(from);
-    const tt = newDayjs(to);
-    if (win === 'day') return f.format('MMM D, YYYY');
-    if (win === 'month') return f.format('MMMM YYYY');
-    if (win === 'week') return `${f.format('MMM D')} – ${tt.format('MMM D')}`;
-    return `${f.format('MMM D')} – ${tt.format('MMM D, YYYY')}`;
-  }, [from, to, win]);
+  const displayText = useMemo(
+    () => formatAnalyticsRange(from, to, language),
+    [from, to, language]
+  );
+  const previousDisplayText = useMemo(
+    () => formatPreviousAnalyticsRange(from, to, language),
+    [from, to, language]
+  );
 
   // --- Applied filters (chips) ----------------------------------------------
-  const resetDate = useCallback(() => {
-    const d = defaultRange();
-    setWin(inferWindow(d.from, d.to));
-    setCustomOpen(false);
-    onRangeChange({ from: d.from, to: d.to, compare });
-  }, [compare, onRangeChange]);
-
-  const dateApplied = useMemo(() => {
-    const d = defaultRange();
-    return !(from === d.from && to === d.to);
-  }, [from, to]);
-
   const chips = useMemo<Chip[]>(() => {
     const list: Chip[] = [];
-    if (dateApplied)
-      list.push({ key: 'date', label: displayText, onClear: resetDate });
     if (selectedChannels.length) {
       const label =
         selectedChannels.length === 1
@@ -213,9 +208,6 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     }
     return list;
   }, [
-    dateApplied,
-    displayText,
-    resetDate,
     selectedChannels,
     selectedCampaigns,
     integrations,
@@ -225,13 +217,18 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
     t,
   ]);
 
-  const appliedCount = chips.length;
+  const dateApplied = useMemo(() => {
+    const d = defaultRange();
+    return from !== d.from || to !== d.to;
+  }, [from, to]);
+  const appliedCount = chips.length + (dateApplied ? 1 : 0);
 
   const clearAll = useCallback(() => {
-    resetDate();
-    onChannelsChange([]);
-    onCampaignsChange([]);
-  }, [resetDate, onChannelsChange, onCampaignsChange]);
+    const d = defaultRange();
+    setWin(inferWindow(d.from, d.to));
+    setCustomOpen(false);
+    onClearAll();
+  }, [onClearAll]);
 
   const navBtn =
     'cursor-pointer text-textColor px-[10px] bg-newBgColorInner h-full flex items-center justify-center hover:text-textColor hover:bg-designerAccent/15 transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-designerAccent/60';
@@ -245,9 +242,12 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
         !open && 'pointer-events-none'
       )}
     >
-      <div
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden="true"
         className={clsx(
-          'absolute inset-0 bg-black/50 transition-opacity duration-200',
+          'absolute inset-0 cursor-default bg-black/50 transition-opacity duration-200',
           open ? 'opacity-100' : 'opacity-0'
         )}
         onClick={() => setOpen(false)}
@@ -416,7 +416,7 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
                   onRangeChange({ from, to, compare: e.target.checked })
                 }
               />
-              <div className="relative w-[44px] h-[24px] shrink-0 bg-newTableBorder peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-[20px] after:w-[20px] after:transition-all peer-checked:bg-btnPrimary" />
+              <div className="relative w-[44px] h-[24px] shrink-0 bg-newTableBorder rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-[20px] after:w-[20px] after:transition-all peer-checked:bg-btnPrimary peer-focus-visible:ring-2 peer-focus-visible:ring-btnPrimary peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-newBgColorInner" />
               {t('compare_previous', 'Compare to previous period')}
             </label>
           </Section>
@@ -481,9 +481,19 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
   );
 
   return (
-    <div className="flex items-center gap-[10px]">
+    <div className="flex items-center gap-[10px] flex-wrap">
       {/* Applied-filter chip track — fills the left, buttons pinned right. */}
-      <div className="flex-1 min-w-0 flex flex-wrap gap-[8px] items-center">
+      <div className="flex-1 min-w-0 mobile:basis-full flex flex-wrap gap-[8px] items-center">
+        <div className="flex items-center h-[30px] px-[12px] rounded-full border border-newTableBorder bg-newBgColorInner text-[13px] max-w-full">
+          <span className="truncate">{displayText}</span>
+        </div>
+        {compare && (
+          <div className="flex items-center h-[30px] px-[12px] rounded-full border border-newTableBorder bg-newBgColorInner text-[13px] text-newTableText max-w-full">
+            <span className="truncate">
+              {t('analytics_vs_range', 'vs {{range}}', { range: previousDisplayText })}
+            </span>
+          </div>
+        )}
         {chips.map((chip) => (
           <div
             key={chip.key}

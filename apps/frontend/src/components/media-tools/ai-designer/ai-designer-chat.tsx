@@ -512,7 +512,7 @@ export const AiDesignerChat: React.FC<AiDesignerChatProps> = ({
             {t('ai_designer', 'AI Designer')}
           </h1>
           {effectiveState && (
-            <span className="text-[12px] text-textColor/50 capitalize truncate">
+            <span className="text-[12px] text-newTableText capitalize truncate">
               {effectiveState.replace(/_/g, ' ')}
             </span>
           )}
@@ -559,7 +559,7 @@ export const AiDesignerChat: React.FC<AiDesignerChatProps> = ({
             <div className="max-w-[80%] rounded-2xl px-4 py-3 border bg-newBgColorInner border-studioBorder rounded-bl-md">
               <TypingIndicator />
             </div>
-            <div className="text-[12px] text-textColor/50 ps-1">
+            <div className="text-[12px] text-newTableText ps-1">
               {(displaySession?.mode ?? mode) === 'prompt'
                 ? t(
                     'prompt_sent_agent_will_respond',

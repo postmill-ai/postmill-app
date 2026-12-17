@@ -68,7 +68,26 @@ export const PagesPanel: FC<PagesPanelProps> = ({ store, visible, onContentAdded
     if (current && 'children' in current && pageCount(current) > count) onContentAdded?.();
   };
 
+  const movePage = (i: number, delta: -1 | 1) => {
+    const target = i + delta;
+    if (target < 0 || target >= count) return;
+    store.getState().reorderPage(i, target);
+  };
+
   const actionsFor = (i: number): ContextMenuItem[] => [
+    ...(count > 1 ? [
+      {
+        label: t('designer_move_page_earlier', 'Move earlier'),
+        onClick: () => movePage(i, -1),
+        disabled: output.frozen === true || i === 0,
+      },
+      {
+        label: t('designer_move_page_later', 'Move later'),
+        onClick: () => movePage(i, 1),
+        disabled: output.frozen === true || i === count - 1,
+      },
+      { divider: true } as const,
+    ] : []),
     {
       label: t('designer_duplicate_page', 'Duplicate page'),
       onClick: () => duplicatePage(i),
@@ -110,7 +129,7 @@ export const PagesPanel: FC<PagesPanelProps> = ({ store, visible, onContentAdded
             className={`rounded-sm px-2 py-1 text-[10px] font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent ${
               view === option
                 ? 'bg-designerAccent/10 text-btnPrimaryAccent'
-                : 'text-textColor/50 hover:text-textColor'
+                : 'text-newTableText hover:text-textColor'
             }`}
           >
             {option === 'pages'
@@ -172,6 +191,7 @@ export const PagesPanel: FC<PagesPanelProps> = ({ store, visible, onContentAdded
             {editingPage === i ? (
               <input
                 autoFocus
+                maxLength={200}
                 value={editingName}
                 onChange={(e) => setEditingName(e.target.value)}
                 onBlur={() => commitRename(i)}
@@ -214,7 +234,7 @@ export const PagesPanel: FC<PagesPanelProps> = ({ store, visible, onContentAdded
             disabled={output.frozen || count >= MAX_PAGES_PER_OUTPUT}
             aria-label={t('designer_add_slide_after', 'Add slide after {{number}}', { number: i + 1 })}
             title={t('designer_add_slide_after', 'Add slide after {{number}}', { number: i + 1 })}
-            className="shrink-0 flex items-center justify-center rounded-md border-2 border-dashed border-studioBorder text-textColor/50 hover:border-designerAccent hover:text-btnPrimaryAccent text-[16px] disabled:opacity-30 disabled:hover:border-studioBorder focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+            className="shrink-0 flex items-center justify-center rounded-md border-2 border-dashed border-studioBorder text-newTableText hover:border-designerAccent hover:text-btnPrimaryAccent text-[16px] disabled:opacity-30 disabled:hover:border-studioBorder focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
             style={{ width: 32, height: thumbH + 18 }}
           >
             +
@@ -229,7 +249,7 @@ export const PagesPanel: FC<PagesPanelProps> = ({ store, visible, onContentAdded
           disabled={output.frozen || count >= MAX_PAGES_PER_OUTPUT}
           aria-label={t('designer_add_page', 'Add page')}
           title={t('designer_add_page', 'Add page')}
-          className="shrink-0 flex items-center justify-center rounded-md border-2 border-dashed border-studioBorder text-textColor/50 hover:border-designerAccent hover:text-btnPrimaryAccent text-[16px] disabled:opacity-30 disabled:hover:border-studioBorder focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
+          className="shrink-0 flex items-center justify-center rounded-md border-2 border-dashed border-studioBorder text-newTableText hover:border-designerAccent hover:text-btnPrimaryAccent text-[16px] disabled:opacity-30 disabled:hover:border-studioBorder focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent"
           style={{ width: 32, height: thumbH + 18 }}
         >
           +

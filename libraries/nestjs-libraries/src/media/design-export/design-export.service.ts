@@ -6,6 +6,7 @@ import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma
 import { DesignService } from '@postmill-ai/nestjs-libraries/database/prisma/design/design.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
@@ -26,6 +27,7 @@ import {
   PostmillFontEntry,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
+import type { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.interface';
 import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 
 /**
@@ -178,7 +180,33 @@ export class DesignExportService {
     private _brandsService: BrandsService,
     private _designRenderService: DesignRenderService,
     private _designPreviewService: DesignPreviewService,
+    private _notificationService: NotificationService,
   ) {}
+
+  /**
+   * Persist a File row for an object the caller just wrote. The caller gates the
+   * hosted meter before writing, but `saveGeneratedMedia` re-checks it while
+   * persisting the row — a concurrent job can consume the headroom in between,
+   * and the row insert can fail on its own. Remove the just-written object so the
+   * bucket keeps no unreferenced paid artifact; a cleanup failure is warn-only
+   * and never masks the original refusal.
+   */
+  async #saveOrDiscard<T>(
+    adapter: IStorageAdapter,
+    path: string,
+    save: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await save();
+    } catch (err) {
+      await adapter.removeFile(path).catch((cleanupErr: Error) => {
+        this._logger.warn(
+          `Could not remove orphaned export object ${path}: ${cleanupErr.message}`,
+        );
+      });
+      throw err;
+    }
+  }
 
   /** Org-scoped status read (mirrors VideoRenderService.getJob). */
   async getJob(orgId: string, jobId: string) {
@@ -273,12 +301,55 @@ export class DesignExportService {
       sourceId: source.id,
       enqueuedAt: new Date().toISOString(),
     };
-    await ioRedis.set(exportPayloadKey(job.id), JSON.stringify(payload), 'EX', PAYLOAD_TTL_SECONDS);
-
-    await this.dispatch(job.id);
+    try {
+      await ioRedis.set(exportPayloadKey(job.id), JSON.stringify(payload), 'EX', PAYLOAD_TTL_SECONDS);
+      await this.dispatch(job.id);
+    } catch (error) {
+      await this._failUnstartedExport(orgId, job.id, error);
+      throw error;
+    }
 
     this._logger.log(`Enqueued design export job ${job.id} (${source.kind} ${source.id}) for org ${orgId}`);
     return { id: job.id, status: job.status };
+  }
+
+  /**
+   * An enqueue that throws never started a runner, so its pending row must not
+   * survive for the media-jobs sweep to re-dispatch: a failed payload write
+   * would later fail as "payload expired", and a rejected dispatch would run
+   * an export the member was told had failed. Drop the (possibly partial)
+   * payload, claim the row pending → failed, and record the real reason.
+   * Every cleanup step is best-effort so the caller still receives the
+   * original enqueue error.
+   */
+  private async _failUnstartedExport(orgId: string, jobId: string, error: unknown): Promise<void> {
+    const message =
+      ((error instanceof Error ? error.message : String(error)) || 'Design export could not be started')
+        .slice(0, 1000);
+    let claimed = 0;
+    try {
+      claimed = await this._aiSettings.claimMediaJobStatus(orgId, jobId, ['pending'], 'failed');
+    } catch (cleanupError) {
+      this._logger.warn(
+        `Design export ${jobId}: failing the enqueue row failed: ${(cleanupError as Error)?.message}`
+      );
+      // The row may still be pending; dropping the payload stops the sweep
+      // from silently completing an export the member was told had failed.
+      await ioRedis.del(exportPayloadKey(jobId)).catch(() => undefined);
+      return;
+    }
+    if (!claimed) {
+      // A runner already owns the row — leave its payload intact.
+      return;
+    }
+    await ioRedis.del(exportPayloadKey(jobId)).catch(() => undefined);
+    try {
+      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
+    } catch (cleanupError) {
+      this._logger.warn(
+        `Design export ${jobId}: recording the enqueue error failed: ${(cleanupError as Error)?.message}`
+      );
+    }
   }
 
   /** Send the media/design-export event; no-op when Inngest is off (the sweep drives it inline). */
@@ -308,37 +379,94 @@ export class DesignExportService {
       raw != null &&
       (await ioRedis.set(exportClaimKey(jobId), '1', 'EX', PAYLOAD_TTL_SECONDS, 'NX')) !== null;
     if (!raw) {
-      await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'failed',
-        error: 'Export payload expired — please re-export the design',
-      });
+      // The row may have moved off `pending` after the read above: a slow runner
+      // that read the payload before the TTL expired can be mid-export, and a
+      // job may already have completed. Claim the genuine expiry failure
+      // conditionally so a late dispatch cannot overwrite that outcome (and its
+      // single notice); a lost claim leaves the recorded terminal state alone.
+      const expired = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['pending'],
+        'failed',
+        { error: 'Export payload expired — please re-export the design' }
+      );
+      if (expired !== 1) {
+        this._logger.log(
+          `Design export ${jobId} was already claimed by another path; keeping its recorded outcome`
+        );
+        return;
+      }
+      // The poll that started this job may already be gone (tab closed, network
+      // drop), so the terminal outcome must reach the initiating member itself.
+      await this.notifyExportFailed(job, 'The export payload expired before the job ran.');
       return;
     }
     if (!claimed) {
       return;
     }
 
-    await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'processing' });
+    // §3.1: claim pending→processing atomically so a late dispatch can never
+    // resurrect a job another path already finished or the sweep already failed.
+    const started = await this._aiSettings.claimMediaJobStatus(orgId, jobId, ['pending'], 'processing');
+    if (started !== 1) {
+      this._logger.log(`Design export ${jobId} is no longer pending; skipping duplicate run`);
+      return;
+    }
 
+    let artifactFileId: string | undefined;
+    let userId = job.userId ?? undefined;
     try {
       const payload = JSON.parse(raw) as DesignExportPayload;
+      userId = payload.userId ?? userId;
       const { name, bytes, previewPath, previewBuffer, metadata } = await this._buildBundle(orgId, jobId, payload);
 
       const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
+
+      // KAN-1701: refuse BEFORE the paid write. saveGeneratedMedia re-checks the
+      // quota while persisting the File row, so a near-cap org used to find its
+      // .pdesign bytes already in the tenant bucket when that check threw.
+      await this._storageService.assertWithinQuota(orgId, bytes.length);
+
       const path = await adapter.writeBuffer(bytes, 'application/zip');
-      const created = await this._fileService.saveGeneratedMedia(orgId, {
-        name: `${sanitizeDownloadName(name)}.pdesign`,
-        path,
-        type: 'document',
-        fileSize: bytes.length,
-        metadata: {
-          source: 'design-export',
-          mime: 'application/zip',
-          kind: payload.kind,
-          [`${payload.kind}Id`]: payload.sourceId,
-          ...metadata,
-        },
-      });
+      const created = await this.#saveOrDiscard(adapter, path, () =>
+        this._fileService.saveGeneratedMedia(orgId, {
+          name: `${sanitizeDownloadName(name)}.pdesign`,
+          path,
+          type: 'document',
+          fileSize: bytes.length,
+          metadata: {
+            source: 'design-export',
+            mediaJobId: jobId,
+            mime: 'application/zip',
+            kind: payload.kind,
+            [`${payload.kind}Id`]: payload.sourceId,
+            ...metadata,
+          },
+        })
+      );
+      artifactFileId = created.id;
+
+      // §3.1 truthful outcome: only a runner that still owns a `processing` row may
+      // complete it. If the sweep declared this job dead while the export was
+      // finishing, the member already got (or is getting) a failure notice — a
+      // late unconditional `completed` would contradict it and leave a "failed"
+      // job pointing at a live artifact. The status + artifactUrl land in one
+      // conditional write, so no window exposes `completed` without its artifact.
+      const completed = await this._aiSettings.claimMediaJobStatus(
+        orgId,
+        jobId,
+        ['processing'],
+        'completed',
+        { artifactUrl: path, error: null }
+      );
+      if (completed !== 1) {
+        this._logger.warn(
+          `Design export ${jobId} was declared finished by another path; discarding the late artifact`
+        );
+        await this.discardArtifact(orgId, jobId, artifactFileId);
+        return;
+      }
 
       // COPY the source preview as the artifact thumbnail — never reference
       // the preview file itself: DesignService._cleanupReplacedFile
@@ -348,16 +476,22 @@ export class DesignExportService {
         try {
           const previewBytes = previewBuffer ?? await adapter.readFile(previewPath!);
           const ext = previewPath ? pathExtension(previewPath) : undefined;
+          // The thumbnail copy is paid bytes too: gate it before the write. A
+          // refusal just skips the best-effort thumbnail (the export completes),
+          // and a metadata-save failure below discards the copy.
+          await this._storageService.assertWithinQuota(orgId, previewBytes.length);
           const copiedPath = await adapter.writeBuffer(
             previewBytes,
             ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png'
           );
-          await this._fileService.saveMediaInformation(orgId, {
-            id: created.id,
-            thumbnail: copiedPath,
-            alt: '',
-            thumbnailTimestamp: 0,
-          });
+          await this.#saveOrDiscard(adapter, copiedPath, () =>
+            this._fileService.saveMediaInformation(orgId, {
+              id: created.id,
+              thumbnail: copiedPath,
+              alt: '',
+              thumbnailTimestamp: 0,
+            })
+          );
         } catch (err) {
           this._logger.warn(
             `Design export ${jobId}: preview thumbnail copy failed: ${(err as Error)?.message}`
@@ -365,11 +499,7 @@ export class DesignExportService {
         }
       }
 
-      await this._aiSettings.updateMediaJob(orgId, jobId, {
-        status: 'completed',
-        artifactUrl: path,
-        error: null,
-      });
+      await this.notifyExportCompleted(orgId, userId, jobId, name, created.id);
       if (previewBuffer) {
         void this._designService.regenPreviews(orgId, {
           designIds: payload.kind === 'design' ? [payload.sourceId] : [],
@@ -384,8 +514,142 @@ export class DesignExportService {
     } catch (err) {
       const message = (err as Error)?.message || 'Export failed';
       this._logger.warn(`Design export job ${jobId} failed: ${message}`);
-      await this._aiSettings.updateMediaJob(orgId, jobId, { status: 'failed', error: message });
+      // Claim the failure atomically. If the completion write committed and then
+      // threw, the row is already `completed` and this claim returns 0 — never
+      // overwrite it. The error and cleared artifactUrl commit with the status,
+      // so a failed row cannot keep pointing at a discarded blob.
+      let failedClaim = 0;
+      let claimError: unknown;
+      try {
+        failedClaim = await this._aiSettings.claimMediaJobStatus(
+          orgId,
+          jobId,
+          ['processing'],
+          'failed',
+          { error: message, artifactUrl: null }
+        );
+      } catch (claimErr) {
+        claimError = claimErr;
+        this._logger.warn(
+          `Design export ${jobId}: could not record failure: ${(claimErr as Error)?.message}`
+        );
+      }
+      // On a won failure claim every job-stamped artifact belongs to a failed
+      // attempt, so remove them all. If the claim was lost or threw, discard only
+      // this runner's own file: discardArtifact re-reads the row, keeping a
+      // completed outcome's artifact and removing ours if the job is failed.
+      await this.discardArtifact(
+        orgId,
+        jobId,
+        failedClaim === 1 ? undefined : artifactFileId
+      );
+      // Only a won failure claim owns the failure notice; a lost claim means a
+      // completed outcome was already recorded (and notified).
+      if (failedClaim === 1) {
+        await this.notifyExportFailed({ ...job, userId }, message);
+      }
+      if (claimError) throw claimError;
     }
+  }
+
+  /**
+   * Remove the `.pdesign` File row + blobs a failed or crashed export left.
+   * Safe to call when nothing was written or the job completed meanwhile. When
+   * `fileId` is given, only that runner's artifact is considered. Never throws:
+   * a cleanup problem is logged, and the job row stays the source of truth.
+   */
+  async discardArtifact(orgId: string, jobId: string, fileId?: string): Promise<void> {
+    try {
+      const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
+      if (!job || job.status !== 'failed') {
+        this._logger.log(
+          `Design export ${jobId}: job is not failed; keeping any recorded artifact`
+        );
+        return;
+      }
+      const removed = fileId
+        ? await this._fileService.discardDesignExportArtifacts(orgId, jobId, fileId)
+        : await this._fileService.discardDesignExportArtifacts(orgId, jobId);
+      if (removed) {
+        this._logger.warn(
+          `Design export ${jobId}: discarded ${removed} artifact file(s) from the failed export`
+        );
+      }
+    } catch (err) {
+      this._logger.warn(
+        `Design export ${jobId}: discarding the failed artifact failed: ${(err as Error)?.message}`
+      );
+    }
+  }
+
+  /**
+   * In-app notice for the member who started the export, delivered even when
+   * the Designer's status poll already gave up (closed tab, network drop, 5xx).
+   * Best-effort: a notification failure never changes the job outcome.
+   */
+  private async _notifyExport(params: {
+    orgId: string;
+    userId?: string;
+    jobId: string;
+    title: string;
+    message: string;
+    link?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<void> {
+    if (!params.userId) return;
+    try {
+      await this._notificationService.notify({
+        orgId: params.orgId,
+        category: 'media',
+        title: params.title,
+        message: params.message,
+        ...(params.link ? { link: params.link } : {}),
+        metadata: { mediaJobId: params.jobId, ...params.metadata },
+        // Only the initiator — a media job is one member's action, not an org
+        // wide event (same targeting rule as async AI media jobs).
+        targetUserIds: [params.userId],
+        inAppTargetUserId: params.userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Design export ${params.jobId}: notification failed: ${(err as Error)?.message}`
+      );
+    }
+  }
+
+  private async notifyExportCompleted(
+    orgId: string,
+    userId: string | undefined,
+    jobId: string,
+    name: string,
+    fileId: string
+  ): Promise<void> {
+    await this._notifyExport({
+      orgId,
+      userId,
+      jobId,
+      title: 'Design file ready',
+      message: `"${sanitizeDownloadName(name)}.pdesign" is ready in Files.`,
+      link: '/files',
+      metadata: { exportOutcome: 'completed', fileId },
+    });
+  }
+
+  /** Announce a failed export. Also used by the media-jobs sweep. */
+  async notifyExportFailed(
+    job: { id?: string; organizationId: string; userId?: string | null; operation?: string | null },
+    error: string
+  ): Promise<void> {
+    if (job.operation && job.operation !== 'design-export') return;
+    await this._notifyExport({
+      orgId: job.organizationId,
+      userId: job.userId ?? undefined,
+      jobId: job.id ?? '',
+      title: 'Design export failed',
+      message: `The .pdesign export could not be completed: ${error}`,
+      metadata: { exportOutcome: 'failed' },
+    });
   }
 
   /**
@@ -478,7 +742,7 @@ export class DesignExportService {
         await this._writeProgress(jobId, done, total);
         continue;
       }
-      const adapter = await this._storageService.resolveAdapterForFolder(file.folderId, orgId);
+      const { adapter } = await this._storageService.resolveAdapterForFile(file, orgId);
       const bytes = await adapter.readFile(file.path);
       cache.assetBytes += bytes.length;
       if (cache.assetBytes > DESIGN_EXPORT_MAX_ASSET_BYTES) {

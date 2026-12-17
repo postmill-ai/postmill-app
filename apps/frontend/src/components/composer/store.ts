@@ -6,12 +6,23 @@ import { Integrations } from '@postmill-ai/frontend/components/launches/calendar
 import { createRef, RefObject } from 'react';
 import { PostComment } from '@postmill-ai/frontend/components/composer/providers/post-comment.enum';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
+import type { DesignExportedFormatsResponse } from '@postmill-ai/nestjs-libraries/media/designer-doc/design-exported-formats';
+import {
+  applyDesignFormatMatches,
+  designAttachmentKey,
+  designSelectionKey,
+  type DesignMedia,
+} from '@postmill-ai/frontend/components/composer/design-format-matching';
 
 interface Values {
   id: string;
+  // Client-only identity that travels with the content (not the slot). Upload
+  // completion resolves by this key so a reorder/delete can never redirect an
+  // attachment to whichever thread item happens to inherit the numeric slot.
+  key: string;
   content: string;
   delay: number;
-  media: { id: string; path: string; thumbnail?: string }[];
+  media: DesignMedia[];
 }
 
 export interface Internal {
@@ -23,6 +34,11 @@ export interface SelectedIntegrations {
   settings: any;
   integration: Integrations;
   ref?: RefObject<any>;
+}
+
+export interface ProviderValidation {
+  valid: boolean;
+  errors: string[];
 }
 
 interface StoreState {
@@ -40,12 +56,33 @@ interface StoreState {
   current: string;
   comments: boolean | 'no-media';
   locked: boolean;
+  /**
+   * Owners currently holding the composer lock. A lock is held while at least
+   * one upload/AI operation is in flight, and only the owner that acquired it
+   * may release it. The composer remains locked while any owner is present.
+   */
+  lockedBy: string[];
   hide: boolean;
-  setLocked: (locked: boolean) => void;
+  submissionPending: boolean;
+  acquireLock: (owner: string) => void;
+  releaseLock: (owner: string) => void;
+  hasPendingOperations: () => boolean;
+  /**
+   * Set while the composer is assembling/submitting its payload. A media
+   * upload that finishes after that point can no longer be attached, so the
+   * editor surfaces it as a saved-to-Files notice instead of appending it.
+   */
+  setSubmissionPending: (pending: boolean) => void;
   integrations: Integrations[];
   selectedIntegrations: SelectedIntegrations[];
   global: Values[];
   internal: Internal[];
+  designAttachments: Record<string, DesignExportedFormatsResponse>;
+  designManualSelections: Record<string, string>;
+  channelPostTypes: Record<string, string>;
+  setDesignAttachment: (key: string, catalog: DesignExportedFormatsResponse | null) => void;
+  setDesignManualSelection: (attachmentKey: string, integrationId: string, outputId?: string) => void;
+  setChannelPostType: (integrationId: string, postType: string) => void;
   addGlobalValue: (index: number, value: Values[]) => void;
   setGlobalDelay: (index: number, minutes: number) => void;
   setInternalDelay: (
@@ -72,16 +109,16 @@ interface StoreState {
   setGlobalValueText: (index: number, content: string) => void;
   setGlobalValueMedia: (
     index: number,
-    media: { id: string; path: string }[]
+    media: DesignMedia[]
   ) => void;
   setInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: { id: string; path: string }[]
+    media: DesignMedia[]
   ) => void;
   addGlobalValueMedia: (
     index: number,
-    media: { id: string; path: string }[]
+    media: DesignMedia[]
   ) => void;
   removeGlobalValueMedia: (index: number, mediaIndex: number) => void;
   setInternalValueText: (
@@ -92,7 +129,7 @@ interface StoreState {
   addInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: { id: string; path: string }[]
+    media: DesignMedia[]
   ) => void;
   removeInternalValueMedia: (
     integrationId: string,
@@ -112,19 +149,19 @@ interface StoreState {
   setTab: (tab: 0 | 1) => void;
   setHide: (hide: boolean) => void;
   setDate: (date: dayjs.Dayjs) => void;
-  setRepeater: (repeater: number) => void;
+  setRepeater: (repeater: number | undefined) => void;
   setTags: (tags: { label: string; value: string }[]) => void;
   setIsCreateSet: (isCreateSet: boolean) => void;
   setTotalChars?: (totalChars: number) => void;
   appendInternalValueMedia: (
     integrationId: string,
-    index: number,
-    media: { id: string; path: string }[]
-  ) => void;
+    valueKey: string,
+    media: DesignMedia[]
+  ) => boolean;
   appendGlobalValueMedia: (
-    index: number,
-    media: { id: string; path: string }[]
-  ) => void;
+    valueKey: string,
+    media: DesignMedia[]
+  ) => boolean;
   setPostComment: (postComment: PostComment) => void;
   setActivateExitButton?: (activateExitButton: boolean) => void;
   setDummy: (dummy: boolean) => void;
@@ -132,6 +169,13 @@ interface StoreState {
   setLoaded?: (loaded: boolean) => void;
   setChars: (id: string, chars: number) => void;
   chars: Record<string, number>;
+  providerValidation: Record<string, ProviderValidation>;
+  setProviderValidation: (
+    integrationId: string,
+    validation: ProviderValidation
+  ) => void;
+  settingsRevision: number;
+  bumpSettingsRevision: () => void;
   setComments: (comments: boolean | 'no-media') => void;
   firstComment: string;
   setFirstComment: (firstComment: string) => void;
@@ -148,6 +192,10 @@ const initialState = {
   comments: true,
   activateExitButton: true,
   date: newDayjs(),
+  // Per-post repeat interval. It must be part of the initial state so reset()
+  // clears the previous post's setting — otherwise a new post silently inherits
+  // the repeat interval of the post edited before it.
+  repeater: undefined as number | undefined,
   postComment: PostComment.ALL,
   tags: [] as { label: string; value: string }[],
   totalChars: 0,
@@ -155,23 +203,146 @@ const initialState = {
   isCreateSet: false,
   current: 'global',
   locked: false,
+  lockedBy: [] as string[],
   hide: false,
+  submissionPending: false,
   integrations: [] as Integrations[],
   selectedIntegrations: [] as SelectedIntegrations[],
   global: [] as Values[],
   internal: [] as Internal[],
+  designAttachments: {} as Record<string, DesignExportedFormatsResponse>,
+  designManualSelections: {} as Record<string, string>,
+  channelPostTypes: {} as Record<string, string>,
   chars: {},
+  providerValidation: {} as Record<string, ProviderValidation>,
+  settingsRevision: 0,
   firstComment: '',
   campaignId: null as string | null,
   brandId: null as string | null,
 };
 
-export const useLaunchStore = create<StoreState>()((set) => ({
+const pruneDesignState = (
+  state: Pick<StoreState, 'designAttachments' | 'designManualSelections'>,
+  global: Values[],
+) => {
+  const validKeys = new Set(
+    global.flatMap((value) =>
+      value.media.map((media) => designAttachmentKey(value.id, media.id))
+    )
+  );
+  const designAttachments = Object.fromEntries(
+    Object.entries(state.designAttachments).filter(([key]) => validKeys.has(key))
+  );
+  const designManualSelections = Object.fromEntries(
+    Object.entries(state.designManualSelections).filter(([key]) =>
+      [...validKeys].some((attachmentKey) => key.startsWith(`${attachmentKey}:`))
+    )
+  );
+  return { designAttachments, designManualSelections };
+};
+
+// Thread reorder and deletion keep each value's id pinned to its slot while
+// moving the slot's media to another id. Designer catalogs and manual format
+// choices are keyed by value id, so they have to travel with their source
+// attachment rather than staying on the old slot id.
+const moveDesignState = (
+  state: Pick<StoreState, 'designAttachments' | 'designManualSelections'>,
+  previous: Values[],
+  next: Values[],
+) => {
+  const nextIdsByMedia = new Map<string, string[]>();
+  const nextValueByMedia = new Map<DesignMedia, string>();
+  for (const value of next) {
+    for (const media of value.media) {
+      nextValueByMedia.set(media, value.id);
+      const ids = nextIdsByMedia.get(media.id) || [];
+      ids.push(value.id);
+      nextIdsByMedia.set(media.id, ids);
+    }
+  }
+
+  const mediaOffsets = new Map<string, number>();
+  const valueMoves = new Map<string, string>();
+  for (const value of previous) {
+    let nextId: string | undefined;
+    for (const media of value.media) {
+      const offset = mediaOffsets.get(media.id) || 0;
+      mediaOffsets.set(media.id, offset + 1);
+      // Reorder/delete reuse the media object, so identity resolves duplicate
+      // source ids unambiguously. Fall back to id order for cloned media.
+      nextId ||= nextValueByMedia.get(media) || nextIdsByMedia.get(media.id)?.[offset];
+    }
+    if (nextId) valueMoves.set(value.id, nextId);
+  }
+
+  const previousIds = previous
+    .map((value) => value.id)
+    .sort((a, b) => b.length - a.length);
+  const rekey = (key: string) => {
+    const previousId = previousIds.find((id) => key.startsWith(`${id}:`));
+    if (!previousId) return null;
+    const nextId = valueMoves.get(previousId);
+    if (!nextId) return null;
+    return `${nextId}${key.slice(previousId.length)}`;
+  };
+  const rekeyEntries = <T>(entries: [string, T][]) =>
+    entries.flatMap(([key, value]) => {
+      const nextKey = rekey(key);
+      return nextKey ? ([[nextKey, value]] as [string, T][]) : [];
+    });
+
+  return {
+    designAttachments: Object.fromEntries(
+      rekeyEntries(Object.entries(state.designAttachments))
+    ),
+    designManualSelections: Object.fromEntries(
+      rekeyEntries(Object.entries(state.designManualSelections))
+    ),
+  };
+};
+
+const preserveDesignState = (
+  state: Pick<StoreState, 'designAttachments' | 'designManualSelections'>,
+  previous: Values[],
+  next: Values[],
+) => pruneDesignState({ ...state, ...moveDesignState(state, previous, next) }, next);
+
+export const useLaunchStore = create<StoreState>()((set, get) => ({
   ...initialState,
+  bumpSettingsRevision: () =>
+    set((state) => ({ settingsRevision: state.settingsRevision + 1 })),
   setCurrent: (current: string) =>
     set((state) => ({
       current: current,
     })),
+  setDesignAttachment: (key, catalog) =>
+    set((state) => {
+      if (catalog?.design) {
+        if (state.designAttachments[key] === catalog) return {};
+        return { designAttachments: { ...state.designAttachments, [key]: catalog } };
+      }
+      if (!state.designAttachments[key]) return {};
+      const designAttachments = { ...state.designAttachments };
+      delete designAttachments[key];
+      const designManualSelections = Object.fromEntries(
+        Object.entries(state.designManualSelections).filter(
+          ([selectionKey]) => !selectionKey.startsWith(`${key}:`)
+        )
+      );
+      return { designAttachments, designManualSelections };
+    }),
+  setDesignManualSelection: (attachmentKey, integrationId, outputId) =>
+    set((state) => {
+      const key = designSelectionKey(attachmentKey, integrationId);
+      const designManualSelections = { ...state.designManualSelections };
+      if (outputId) designManualSelections[key] = outputId;
+      else delete designManualSelections[key];
+      return { designManualSelections };
+    }),
+  setChannelPostType: (integrationId, postType) =>
+    set((state) => state.channelPostTypes[integrationId] === postType
+      ? {}
+      : { channelPostTypes: { ...state.channelPostTypes, [integrationId]: postType } }),
   addOrRemoveSelectedIntegration: (
     integration: Integrations,
     settings: any
@@ -185,6 +356,16 @@ export const useLaunchStore = create<StoreState>()((set) => ({
         const selectedList = state.selectedIntegrations.filter(
           (s, index) => s.integration.id !== existing.integration.id
         );
+        const designManualSelections = Object.fromEntries(
+          Object.entries(state.designManualSelections).filter(
+            ([key]) => !key.endsWith(`:${existing.integration.id}`)
+          )
+        );
+        const channelPostTypes = { ...state.channelPostTypes };
+        delete channelPostTypes[existing.integration.id];
+
+        const providerValidation = { ...state.providerValidation };
+        delete providerValidation[existing.integration.id];
 
         return {
           ...(existing.integration.id === state.current
@@ -195,11 +376,14 @@ export const useLaunchStore = create<StoreState>()((set) => ({
           // clearing it made the editor vanish permanently after removing a
           // channel (observed live; only a full reload recovered).
           selectedIntegrations: selectedList,
+          providerValidation,
           // Drop any per-channel customizations for the deselected channel so a
           // later re-select doesn't resurrect stale `internal` content.
           internal: state.internal.filter(
             (i) => i.integration.id !== existing.integration.id
           ),
+          designManualSelections,
+          channelPostTypes,
           ...(selectedList.length === 0
             ? {
                 current: 'global',
@@ -301,12 +485,11 @@ export const useLaunchStore = create<StoreState>()((set) => ({
         .map(({ id, ...rest }) => rest);
 
       // Reconstruct with preserved IDs
-      return {
-        global: remainingData.map((data, i) => ({
-          id: ids[i],
-          ...data,
-        })),
-      };
+      const global = remainingData.map((data, i) => ({
+        id: ids[i],
+        ...data,
+      }));
+      return { global, ...preserveDesignState(state, state.global, global) };
     }),
   deleteInternalValue: (integrationId: string, index: number) =>
     set((state) => {
@@ -364,7 +547,14 @@ export const useLaunchStore = create<StoreState>()((set) => ({
           ...state.internal,
           {
             integration: integration.integration,
-            integrationValue: state.global.slice(0).map((p) => p),
+            integrationValue: applyDesignFormatMatches(
+              state.global,
+              state.designAttachments,
+              integrationId,
+              integration.integration.identifier,
+              state.channelPostTypes[integrationId] || integration.settings?.post_type,
+              state.designManualSelections,
+            ),
           },
         ],
       };
@@ -380,27 +570,31 @@ export const useLaunchStore = create<StoreState>()((set) => ({
       const currentItem = state.global[index];
       const targetItem = state.global[targetIndex];
 
-      return {
-        global: state.global.map((item, i) => {
-          if (i === index) {
-            return {
-              id: item.id,
-              content: targetItem.content,
-              delay: targetItem.delay,
-              media: targetItem.media,
-            };
-          }
-          if (i === targetIndex) {
-            return {
-              id: item.id,
-              content: currentItem.content,
-              delay: currentItem.delay,
-              media: currentItem.media,
-            };
-          }
-          return item;
-        }),
-      };
+      const global = state.global.map((item, i) => {
+        if (i === index) {
+          return {
+            id: item.id,
+            // The key is the upload's identity, so it must follow the content
+            // into the target slot instead of staying with this position.
+            key: targetItem.key,
+            content: targetItem.content,
+            delay: targetItem.delay,
+            media: targetItem.media,
+          };
+        }
+        if (i === targetIndex) {
+          return {
+            id: item.id,
+            key: currentItem.key,
+            content: currentItem.content,
+            delay: currentItem.delay,
+            media: currentItem.media,
+          };
+        }
+        return item;
+      });
+
+      return { global, ...preserveDesignState(state, state.global, global) };
     }),
   changeOrderInternal: (
     integrationId: string,
@@ -426,6 +620,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
                 if (i === index) {
                   return {
                     id: v.id,
+                    key: targetValue.key,
                     content: targetValue.content,
                     delay: targetValue.delay,
                     media: targetValue.media,
@@ -434,6 +629,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
                 if (i === targetIndex) {
                   return {
                     id: v.id,
+                    key: currentValue.key,
                     content: currentValue.content,
                     delay: currentValue.delay,
                     media: currentValue.media,
@@ -457,7 +653,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   setInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: { id: string; path: string }[]
+    media: DesignMedia[]
   ) => {
     return set((state) => ({
       internal: state.internal.map((item) =>
@@ -472,29 +668,31 @@ export const useLaunchStore = create<StoreState>()((set) => ({
       ),
     }));
   },
-  setGlobalValueMedia: (index: number, media: { id: string; path: string }[]) =>
-    set((state) => ({
-      global: state.global.map((item, i) =>
+  setGlobalValueMedia: (index: number, media: DesignMedia[]) =>
+    set((state) => {
+      const global = state.global.map((item, i) =>
         i === index ? { ...item, media } : item
-      ),
-    })),
-  addGlobalValueMedia: (index: number, media: { id: string; path: string }[]) =>
+      );
+      return { global, ...pruneDesignState(state, global) };
+    }),
+  addGlobalValueMedia: (index: number, media: DesignMedia[]) =>
     set((state) => ({
       global: state.global.map((item, i) =>
         i === index ? { ...item, media: [...item.media, ...media] } : item
       ),
     })),
   removeGlobalValueMedia: (index: number, mediaIndex: number) =>
-    set((state) => ({
-      global: state.global.map((item, i) =>
+    set((state) => {
+      const global = state.global.map((item, i) =>
         i === index
           ? {
               ...item,
               media: item.media.filter((_, idx) => idx !== mediaIndex),
             }
           : item
-      ),
-    })),
+      );
+      return { global, ...pruneDesignState(state, global) };
+    }),
   setInternalValueText: (
     integrationId: string,
     index: number,
@@ -516,7 +714,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   addInternalValueMedia: (
     integrationId: string,
     index: number,
-    media: { id: string; path: string }[]
+    media: DesignMedia[]
   ) =>
     set((state) => ({
       internal: state.internal.map((item) =>
@@ -556,6 +754,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     set((state) => ({
       ...state,
       ...initialState,
+      date: newDayjs(),
     })),
   setAllIntegrations: (integrations: Integrations[]) =>
     set((state) => ({
@@ -565,9 +764,31 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     set((state) => ({
       tab: tab,
     })),
-  setLocked: (locked: boolean) =>
+  acquireLock: (owner: string) =>
+    set((state) =>
+      state.lockedBy.includes(owner)
+        ? state
+        : {
+            lockedBy: [...state.lockedBy, owner],
+            locked: true,
+          }
+    ),
+  releaseLock: (owner: string) =>
+    set((state) => {
+      if (!state.lockedBy.includes(owner)) {
+        return state;
+      }
+
+      const lockedBy = state.lockedBy.filter((id) => id !== owner);
+      return {
+        lockedBy,
+        locked: lockedBy.length > 0,
+      };
+    }),
+  hasPendingOperations: () => get().lockedBy.length > 0,
+  setSubmissionPending: (pending: boolean) =>
     set((state) => ({
-      locked: locked,
+      submissionPending: pending,
     })),
   setHide: (hide: boolean) =>
     set((state) => ({
@@ -577,7 +798,7 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     set((state) => ({
       date,
     })),
-  setRepeater: (repeater: number) =>
+  setRepeater: (repeater: number | undefined) =>
     set((state) => ({
       repeater,
     })),
@@ -592,16 +813,27 @@ export const useLaunchStore = create<StoreState>()((set) => ({
   setSelectedIntegrations: (
     params: { selectedIntegrations: Integrations; settings: any }[]
   ) =>
-    set((state) => ({
-      selectedIntegrations: params.map((p) => ({
-        integration: p.selectedIntegrations,
-        settings: p.settings,
-        ref: createRef(),
-      })),
-    })),
+    set((state) => {
+      const selectedIds = new Set(
+        params.map((p) => p.selectedIntegrations.id)
+      );
+      return {
+        selectedIntegrations: params.map((p) => ({
+          integration: p.selectedIntegrations,
+          settings: p.settings,
+          ref: createRef(),
+        })),
+        providerValidation: Object.fromEntries(
+          Object.entries(state.providerValidation).filter(([id]) =>
+            selectedIds.has(id)
+          )
+        ),
+      };
+    }),
   setGlobalValue: (value: Values[]) =>
     set((state) => ({
       global: value,
+      ...pruneDesignState(state, value),
     })),
   setInternalValue: (integrationId: string, value: Values[]) =>
     set((state) => ({
@@ -617,34 +849,52 @@ export const useLaunchStore = create<StoreState>()((set) => ({
     })),
   appendInternalValueMedia: (
     integrationId: string,
-    index: number,
-    media: { id: string; path: string }[]
-  ) =>
+    valueKey: string,
+    media: DesignMedia[]
+  ) => {
+    const target = get().internal.find(
+      (item) => item.integration.id === integrationId
+    );
+    if (!target?.integrationValue.some((value) => value.key === valueKey)) {
+      // The item was deleted (or the channel was switched) while the upload was
+      // in flight. Report it as unattached instead of appending to whichever
+      // item inherited the numeric slot.
+      return false;
+    }
+
     set((state) => ({
       internal: state.internal.map((item) =>
         item.integration.id === integrationId
           ? {
               ...item,
-              integrationValue: item.integrationValue.map((v, i) =>
-                i === index
-                  ? { ...v, media: [...(v?.media || []), ...media] }
-                  : v
+              integrationValue: item.integrationValue.map((value) =>
+                value.key === valueKey
+                  ? { ...value, media: [...(value?.media || []), ...media] }
+                  : value
               ),
             }
           : item
       ),
-    })),
+    }));
+    return true;
+  },
   appendGlobalValueMedia: (
-    index: number,
-    media: { id: string; path: string }[]
-  ) =>
+    valueKey: string,
+    media: DesignMedia[]
+  ) => {
+    if (!get().global.some((value) => value.key === valueKey)) {
+      return false;
+    }
+
     set((state) => ({
-      global: state.global.map((item, i) =>
-        i === index
-          ? { ...item, media: [...(item?.media || []), ...media] }
-          : item
+      global: state.global.map((value) =>
+        value.key === valueKey
+          ? { ...value, media: [...(value?.media || []), ...media] }
+          : value
       ),
-    })),
+    }));
+    return true;
+  },
   setPostComment: (postComment: PostComment) =>
     set((state) => ({
       postComment,
@@ -672,6 +922,23 @@ export const useLaunchStore = create<StoreState>()((set) => ({
         [id]: chars,
       },
     })),
+  setProviderValidation: (integrationId, validation) =>
+    set((state) => {
+      const previous = state.providerValidation[integrationId];
+      if (
+        previous?.valid === validation.valid &&
+        previous.errors.length === validation.errors.length &&
+        previous.errors.every((error, index) => error === validation.errors[index])
+      ) {
+        return {};
+      }
+      return {
+        providerValidation: {
+          ...state.providerValidation,
+          [integrationId]: validation,
+        },
+      };
+    }),
   setComments: (comments: boolean | 'no-media') =>
     set((state) => ({
       comments,

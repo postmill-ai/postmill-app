@@ -22,13 +22,19 @@ import { UsersRepository } from '@postmill-ai/nestjs-libraries/database/prisma/u
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.repository';
 import { PaymentEventRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/payment-event.repository';
+import { CancellationFeedbackRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/cancellation-feedback.repository';
+import { CancellationFeedbackService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/cancellation-feedback.service';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { IntegrationRepository } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import { PostPauseService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-pause.service';
 import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
+import { CalendarShareRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.repository';
+import { CalendarShareService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/calendar-share.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { FileUsageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file-usage.repository';
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import { NotificationsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
@@ -71,6 +77,7 @@ import { AnnouncementsRepository } from '@postmill-ai/nestjs-libraries/database/
 import { AnnouncementsService } from '@postmill-ai/nestjs-libraries/database/prisma/announcements/announcements.service';
 import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service';
 import { OrgProviderConfigRepository } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.repository';
+import { TelegramBotTokenConflictRepository } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/telegram-bot-token-conflict.repository';
 import { FeaturedProviderRepository } from '@postmill-ai/nestjs-libraries/database/prisma/featured-providers/featured-provider.repository';
 import { FeaturedProviderService } from '@postmill-ai/nestjs-libraries/database/prisma/featured-providers/featured-provider.service';
 import { OrgProviderConfigManager } from '@postmill-ai/nestjs-libraries/integrations/org-provider-config.manager';
@@ -115,6 +122,7 @@ import { BackfillService } from '@postmill-ai/nestjs-libraries/database/seeds/ba
 import { DemoSeeder } from '@postmill-ai/nestjs-libraries/database/seeds/demo-seeder';
 import { FeaturedProviderSeeder } from '@postmill-ai/nestjs-libraries/database/seeds/featured-provider.seeder';
 import { DesignTemplateSeeder } from '@postmill-ai/nestjs-libraries/database/seeds/design-template.seeder';
+import { startDatabaseSeedOnInit } from './database-seed-on-init';
 import { MigrationLedgerRepository } from '@postmill-ai/nestjs-libraries/database/prisma/migration-ledger/migration-ledger.repository';
 import { InngestRunRepository } from '@postmill-ai/nestjs-libraries/database/prisma/inngest-runs/inngest-run.repository';
 import { HealthRepository } from '@postmill-ai/nestjs-libraries/database/prisma/health/health.repository';
@@ -149,6 +157,8 @@ import { OrgPortabilityService } from '@postmill-ai/nestjs-libraries/database/pr
 import { OrgPortabilityRepository } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-portability.repository';
 import { OrgImportService } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-import.service';
 import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/prisma/org-portability/org-import.repository';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { PostDeletionService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/post-deletion.service';
 
 @Global()
 @Module({
@@ -167,6 +177,8 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     SubscriptionService,
     SubscriptionRepository,
     PaymentEventRepository,
+    CancellationFeedbackRepository,
+    CancellationFeedbackService,
     NotificationService,
     NotificationsRepository,
     NotificationPreferenceService,
@@ -177,13 +189,19 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     IntegrationService,
     IntegrationRepository,
     PostsService,
+    PostPauseService,
     PostsRepository,
+    PostDeletionService,
+    ChannelEgressService,
+    CalendarShareRepository,
+    CalendarShareService,
     SignatureRepository,
     AutopostRepository,
     AutopostService,
     SignatureService,
     FileService,
     FileRepository,
+    FileUsageRepository,
     IntegrationManager,
     RefreshIntegrationService,
     MetaCallbacksService,
@@ -233,6 +251,7 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
     BrandsRepository,
     OrgProviderConfigService,
     OrgProviderConfigRepository,
+    TelegramBotTokenConflictRepository,
     OrgProviderConfigManager,
     AuditRepository,
     AuditService,
@@ -304,39 +323,34 @@ import { OrgImportRepository } from '@postmill-ai/nestjs-libraries/database/pris
         backfill: BackfillService,
         featured: FeaturedProviderSeeder,
         designTemplates: DesignTemplateSeeder,
+        demo: DemoSeeder,
       ) => {
-        // Run idempotently on every app bootstrap — safe and cheap.
-        seeder.seed()
-          .then(() => backfill.backfill())
-          .then(() => featured.seed())
-          .then(() => designTemplates.seed())
-          .catch((e: unknown) => {
-            const msg = e instanceof Error ? e.message : String(e);
-            new Logger('DatabaseModule').error(`RBAC seed/backfill/featured/templates failed: ${msg}`);
-          });
-        return true;
-      },
-      inject: [RbacSeeder, BackfillService, FeaturedProviderSeeder, DesignTemplateSeeder],
-    },
-    {
-      // Dev-only demo fixtures. Opt-in via DEV_SEED_DEMO=true (and NODE_ENV=
-      // development — DemoSeeder hard-gates on this too). Ledger-idempotent, so
-      // it seeds once; set DEV_SEED_DEMO_RESET=true to wipe + reseed. Never runs
-      // in prod. Runs after RBAC/backfill so the target org's roles exist.
-      provide: 'DEMO_SEED_ON_INIT',
-      useFactory: (demo: DemoSeeder) => {
-        if (
+        // Dev-only demo fixtures. Opt-in via DEV_SEED_DEMO=true (and NODE_ENV=
+        // development — DemoSeeder hard-gates on this too). Ledger-idempotent,
+        // so it seeds once; set DEV_SEED_DEMO_RESET=true to wipe + reseed.
+        // Never runs in prod. It runs as part of the seed orchestration so the
+        // system roles the RBAC step seeds exist before its memberships are
+        // written; a standalone provider would race the RBAC seed.
+        const demoSeedEnabled =
           process.env.NODE_ENV === 'development' &&
-          process.env.DEV_SEED_DEMO === 'true'
-        ) {
-          demo.seed().catch((e: unknown) => {
-            const msg = e instanceof Error ? e.message : String(e);
-            new Logger('DatabaseModule').error(`Demo seed failed: ${msg}`);
-          });
-        }
-        return true;
+          process.env.DEV_SEED_DEMO === 'true';
+        return (
+          startDatabaseSeedOnInit({
+            rbac: seeder,
+            backfill,
+            featured,
+            designTemplates,
+            demo: demoSeedEnabled ? demo : undefined,
+          }) !== false
+        );
       },
-      inject: [DemoSeeder],
+      inject: [
+        RbacSeeder,
+        BackfillService,
+        FeaturedProviderSeeder,
+        DesignTemplateSeeder,
+        DemoSeeder,
+      ],
     },
   ],
   get exports() {

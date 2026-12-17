@@ -166,6 +166,7 @@ export const DeveloperComponent: FC = () => {
       ),
       approveLabel: t('rotate', 'Rotate'),
       cancelLabel: t('cancel', 'Cancel'),
+      approveDanger: true,
     });
     if (!approved) return;
     try {
@@ -194,6 +195,7 @@ export const DeveloperComponent: FC = () => {
       ),
       approveLabel: t('delete', 'Delete'),
       cancelLabel: t('cancel', 'Cancel'),
+      approveDanger: true,
     });
     if (!approved) return;
     try {

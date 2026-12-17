@@ -20,9 +20,12 @@ and usage:
 - **Change plan** — upgrade or downgrade; the change is applied through the billing backend. A
   pending downgrade shows a banner with an **Undo** button.
 - **Cancel / resume** — cancel the subscription at the end of the current period, or resume a
-  cancelled subscription before it expires.
+  cancelled subscription before it expires. Cancelling asks you to confirm, then offers an optional
+  reason and details (**Skip and cancel** leaves them out).
 - **Payment method & invoices** — handled on the `/billing` page through your payment provider's
   customer portal.
+- **Billing contact** — when the operator sets `BILLING_CONTACT_EMAIL`, a
+  **Questions about your bill? Email …** link appears below the plans.
 
 Which of these controls appear depends on the payment provider your organisation is billed
 through — for example PayPal has no add-ons and cannot resume a cancelled subscription, and a
@@ -54,13 +57,17 @@ organisation:
   custom roles. A member who lacks a permission receives **HTTP 403** on the gated action
   (distinct from a 402, which means your plan doesn't include the feature).
 - **Custom roles** — the **Manage roles** button on the Team page (visible to members with
-  `members:manage` or `settings:update`) opens a modal that lets an admin clone a system role, toggle individual permissions grouped by
+  `members:manage`) opens a modal that lets an admin clone a system role, toggle individual permissions grouped by
   resource, create/edit/delete custom roles (system roles can't be deleted), and assign a role to
   a team member.
 - **Datatable** — the team list shows each member's name, role, and status (Active / Pending), and
   can be searched by name or email, filtered by role, and sorted by name or join date. Role
   changes and member removal are available from the per-row controls to members holding
   `members:manage`; only the owner can change or remove another owner.
+- **Leave organization** — any member can leave their own organization from the organization
+  switcher (`POST /settings/team/leave`). A member who is the last enabled Owner is refused and
+  must transfer ownership first. After leaving you switch to another active organization, or to
+  the **No active workspace** page when none remains.
 
 See [Team & Roles](./team-and-roles.md) for the full RBAC model.
 
@@ -69,8 +76,9 @@ See [Team & Roles](./team-and-roles.md) for the full RBAC model.
 Visible only to the organisation **Owner**. Create a passphrase-protected, restorable archive of the
 organisation (configuration, members, designs, posts, provider settings, files, and custom brand
 fonts), then generate a single-use, five-minute download link. Archives are deleted from the
-server after 24 hours. The archive can be imported into a new, empty organisation from
-**Setup → Import**. See [Organization export](./organization-export.md).
+server after 24 hours. The archive can be imported into a new, empty organisation with
+**Moving from another Postmill workspace? Import it** on the setup page. See
+[Organization export](./organization-export.md).
 
 ## Broadcast tab
 
@@ -223,7 +231,8 @@ Manage `AIPromptLibraryItem` records — user-created reusable prompts:
 
 Open **Brand Studio** from the main navigation (`/brands`) to keep each brand's voice, visuals,
 formats, templates, and knowledge in one place. Editors can create and manage brands; members and
-viewers can read them. The old Settings → AI → Brands links redirect here.
+viewers can read them. The old Settings → AI → Brands links redirect here. With no brands yet, the
+page shows **Create your first brand** to members with `brands:create`.
 
 - **Default brand** — one brand is the default and behaves like the old single brand profile for
   legacy documents and AI generations that do not select another brand.
@@ -231,10 +240,17 @@ viewers can read them. The old Settings → AI → Brands links redirect here.
   **Brand Mode** for an explicit kit and **General Mode** for unrestricted editing; the choice is
   saved with the design.
 - **Voice & Tone** — enable/disable a brand, choose its language, define instructions, and add
-  per-channel overrides for each language.
+  per-channel overrides for each language. The override channel picker is searchable by account
+  name or platform; disabled channels are not offered, and an override for a channel that was
+  disabled or removed stays listed (marked **Disabled** or as an unavailable channel) until you
+  remove it.
 - **Brand Kit** — use the section links (or their `#colors`, `#fonts`, `#logos`, `#images`,
-  `#formats`, and `#templates` deep links) to reach the palette, fonts, logos, reference images,
-  preferred formats, and associated templates. All sections remain on one form, so navigation keeps
+  `#stickers`, `#formats`, and `#templates` deep links) to reach the palette, fonts, logos, reference
+  images, stickers, preferred formats, and associated templates. **Preferred formats** has
+  **Image** and **Video** tabs, with formats grouped by platform; saved format IDs that no longer
+  match a preset are kept under **Other saved formats**. **Stickers** lists cutouts saved from the
+  Designer with **Save as sticker**; you can add a caption or remove one here, and they are offered
+  only in this brand's Designer Brand panel. All sections remain on one form, so navigation keeps
   unsaved edits; the save status shows when changes are pending. Colors can optionally be labeled
   Primary, Accent, Background, or Text for AI planning. Multiple colors may share one role as ordered
   candidate choices; unroled colors remain in the palette. Logo cards identify Main, Icon, and Dark
@@ -259,7 +275,7 @@ it used for brand-scoped retrieval. **Learn from
 my posts** adds only posts assigned to the selected brand; unbranded posts and media are not copied
 into every kit.
 
-The built-in **Postmill (PostgreSQL + pgvector)** store needs no configuration. Platform super-admins
+The built-in **Postmill (Default)** store (PostgreSQL + pgvector) needs no configuration. Platform super-admins
 can configure PG Vector Remote, Qdrant, or Pinecone, including connection tests and encrypted
 secrets. When a remote store is unreachable, indexing/search fall back to the built-in text path.
 
@@ -328,9 +344,11 @@ The **Content** page groups the content-authoring surfaces into one tabbed view:
 
 - **AI Media** — the AI media-generation providers (see [AI Media sub-tab](#ai-media-sub-tab) below).
 - **Media Defaults** — the default provider/model per media task (see below).
-- **Content Packs** — premium stock-media packs (shown to members who can manage media
-  configuration).
+- **Content Packs** — premium stock-media packs.
 - **Post Templates** (sets) and **Signatures** — reusable post templates and signatures.
+
+**Media Defaults** and **Content Packs** are shown only to members who can manage media
+configuration (`media-config:manage`).
 
 ### Content Packs sub-tab
 
@@ -504,7 +522,8 @@ Available on every tier. Create **Auto Post Rules** that turn an RSS feed into p
 
 ## Campaigns tab
 
-A shortcut to the Campaigns hub at `/campaigns`. Organize posts, channels, files, and planning
+A shortcut to the Campaigns hub at `/campaigns`; its rail entry carries an arrow and an
+**Opens Campaigns** hint because it leaves Settings. Organize posts, channels, files, and planning
 notes into campaigns; use Discussion threads, UTM tagging, goals, and public share reports. See
 [Campaigns](./campaigns.md).
 
@@ -566,7 +585,7 @@ These live outside the Settings page, in the avatar menu:
   currently using the first time they sign in.
 - **Security** (`/user/me/security`) — change your password, and an **Active Sessions** device list (browser,
   IP, last used). Revoke any session individually, or log out all other sessions at once. Logging
-  out revokes all of your sessions.
+  out signs out only the current device.
 - **Notifications** (`/user/me/notifications`) — per-category notification preferences across
   email, push, and in-app channels for all ten categories (post published, post failed, channel
   issues, replies, AI budget, media jobs, announcements, streak reminders, agent briefs, analytics
@@ -575,10 +594,30 @@ These live outside the Settings page, in the avatar menu:
 
 ## Who can see Settings
 
-Settings access is permission-gated: reading and changing the org-level settings tabs requires the
-`settings` permission, which the seeded **Owner** and **Admin** roles carry. The provider surfaces
-(AI, Media, Storage, Shortlinks, VPN) and brand management are likewise gated on their own
-permissions. A member whose role lacks the grant receives **HTTP 403**; an org can grant these
-permissions to a custom role. Billing management is owner-only.
+Every member can open Settings. The rail and the landing page list only the sections your role and
+plan allow, and a direct link to a section your role can't open shows **No access to settings**.
+Each section needs the permission its pages load with:
 
-> Verified against v1.6.0
+| Section | Permission |
+|---|---|
+| Subscription | `billing:read` |
+| Team | `members:read` |
+| Organization export | `organization:manage` (Owner only) |
+| Broadcast | `notifications:manage` |
+| Channels | `channels:manage` |
+| Template Store | `media:read` |
+| Comms, AI, VPN | `settings:read` |
+| Shortlinks | `shortlink-config:read` |
+| Content | `media-config:read` |
+| File Storage | `storage-config:manage` |
+| Campaigns | `posts:read` |
+| Webhooks | `webhooks:read` |
+| Auto Post | `autopost:read` |
+| Developers, Approved Apps | none: they manage your own API keys and authorized apps. The Developers **Apps** sub-tab needs `oauth_apps:manage`. |
+
+Plan limits still apply on top, for example Webhooks needs a plan with webhooks and Developers a
+plan with API access. Changing anything in a section needs that resource's write permission; a
+member whose role lacks it receives **HTTP 403**. An org can grant these permissions to a custom
+role. Billing management is owner-only.
+
+> Verified against v2.0.0
