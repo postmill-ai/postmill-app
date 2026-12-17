@@ -129,6 +129,52 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
       if (key !== DELAYED_KEY) return 0;
       return redisDelayed.delete(value) ? 1 : 0;
     }),
+    eval: vi.fn(
+      async (
+        _script: string,
+        _numKeys: number,
+        key: string,
+        op: string,
+        field: string,
+        version: string,
+        value: string,
+      ) => {
+        if (key !== DEAD_LETTER_KEY) return 0;
+        const incoming = version === '' ? 0n : BigInt(version);
+        const raw = redisDeadLetters.get(field);
+        let entry: any = null;
+        if (raw !== undefined) {
+          try {
+            entry = JSON.parse(raw);
+          } catch {
+            entry = null;
+          }
+        }
+        if (op === 'set') {
+          const existing =
+            entry?.indexVersion === undefined || entry?.indexVersion === null || entry?.indexVersion === ''
+              ? 0n
+              : BigInt(entry.indexVersion);
+          if (entry === null || existing <= incoming) {
+            redisDeadLetters.set(field, value);
+            return 1;
+          }
+          return 0;
+        }
+        if (op === 'clear') {
+          if (entry === null) return 0;
+          const existing =
+            entry?.indexVersion === undefined || entry?.indexVersion === null || entry?.indexVersion === ''
+              ? 0n
+              : BigInt(entry.indexVersion);
+          if (existing <= incoming) {
+            return redisDeadLetters.delete(field) ? 1 : 0;
+          }
+          return 0;
+        }
+        return 0;
+      },
+    ),
     hset: vi.fn(async (key: string, field: string, value: string) => {
       if (key === DEAD_LETTER_KEY) redisDeadLetters.set(field, value);
       return 1;
@@ -2928,9 +2974,13 @@ describe('RagService', () => {
 
       await (service as any)._handleJobFailure(item, job, new Error('still offline'));
       expect(ioRedis.zadd).toHaveBeenCalledTimes(4);
-      expect(ioRedis.hset).toHaveBeenCalledWith(
-        DEAD_LETTER_KEY,
+      expect(ioRedis.eval).toHaveBeenCalledWith(
         expect.any(String),
+        1,
+        DEAD_LETTER_KEY,
+        'set',
+        expect.any(String),
+        '1',
         expect.stringContaining('"attempts":5'),
       );
       expect(redisDeadLetters.size).toBe(1);
@@ -3013,6 +3063,64 @@ describe('RagService', () => {
       expect(redisDeadLetters.size).toBe(0);
     });
 
+    it("keeps a newer generation's dead letter when an older job fails", async () => {
+      enableRag();
+      const service = createService();
+      const newer = { ...makeJob(), indexVersion: '2' };
+      await (service as any)._deadLetter(JSON.stringify(newer), newer, 5, new Error('store offline'));
+
+      const older = { ...makeJob(), indexVersion: '1' };
+      await (service as any)._deadLetter(JSON.stringify(older), older, 5, new Error('store offline'));
+
+      const entries = Array.from(redisDeadLetters.values());
+      expect(entries).toHaveLength(1);
+      expect(JSON.parse(entries[0])).toMatchObject({ indexVersion: '2' });
+
+      await (service as any)._clearDeadLetter(older);
+      expect(redisDeadLetters.size).toBe(1);
+      expect(JSON.parse(Array.from(redisDeadLetters.values())[0])).toMatchObject({
+        indexVersion: '2',
+      });
+    });
+
+    it('treats a legacy dead letter without indexVersion as generation 0', async () => {
+      enableRag();
+      const service = createService();
+      const legacy = { ...makeJob(), indexVersion: undefined };
+      await (service as any)._deadLetter(JSON.stringify(legacy), legacy, 5, new Error('store offline'));
+      expect(JSON.parse(Array.from(redisDeadLetters.values())[0])).not.toHaveProperty(
+        'indexVersion',
+      );
+
+      await (service as any)._clearDeadLetter({ ...makeJob(), indexVersion: '1' });
+      expect(redisDeadLetters.size).toBe(0);
+
+      const newer = { ...makeJob(), indexVersion: '2' };
+      await (service as any)._deadLetter(JSON.stringify(newer), newer, 5, new Error('store offline'));
+      await (service as any)._deadLetter(JSON.stringify(legacy), legacy, 5, new Error('store offline'));
+      expect(JSON.parse(Array.from(redisDeadLetters.values())[0])).toMatchObject({
+        indexVersion: '2',
+      });
+    });
+
+    it('clears a dead letter with one atomic Redis script operation', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = makeJob();
+      await (service as any)._deadLetter(JSON.stringify(job), job, 5, new Error('store offline'));
+      vi.mocked(ioRedis.eval).mockClear();
+      vi.mocked(ioRedis.hget).mockClear();
+      vi.mocked(ioRedis.hdel).mockClear();
+
+      await (service as any)._clearDeadLetter(job);
+
+      expect(redisDeadLetters.size).toBe(0);
+      expect(ioRedis.eval).toHaveBeenCalledTimes(1);
+      expect(ioRedis.hget).not.toHaveBeenCalled();
+      expect(ioRedis.hdel).not.toHaveBeenCalled();
+    });
+
     it("does not clear a newer generation's dead letter when a stale job is skipped", async () => {
       enableRag();
       mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
@@ -3078,7 +3186,7 @@ describe('RagService', () => {
 
       expect(ioRedis.zadd).toHaveBeenCalledTimes(8);
       expect(job.attempts).toBe(8);
-      expect(ioRedis.hset).not.toHaveBeenCalled();
+      expect(ioRedis.eval).not.toHaveBeenCalled();
       expect(redisDeadLetters.size).toBe(0);
     });
 

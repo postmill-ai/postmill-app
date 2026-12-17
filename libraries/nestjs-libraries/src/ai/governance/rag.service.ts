@@ -101,6 +101,60 @@ const RAG_EMBEDDING_CACHE_TTL_SEC = 60 * 60;
 const RAG_EMBEDDING_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 const RAG_DEAD_LETTER_MAX_ERROR_CHARS = 500;
 
+// The dead-letter hash stores one JSON entry per source. Both the write
+// (compare-and-set) and the clear (compare-and-delete) must be atomic so a
+// delayed job cannot overwrite or remove a newer generation's warning. Legacy
+// entries without an indexVersion are treated as generation 0. KEYS[1] is the
+// dead-letter hash; ARGV = op ('set' | 'clear'), field, job indexVersion, value.
+const RAG_DEAD_LETTER_LUA = `
+local function versionString(value)
+  if value == nil or value == cjson.null then return '0' end
+  if type(value) == 'number' then
+    if value <= 0 then return '0' end
+    return string.format('%.0f', value)
+  end
+  if type(value) ~= 'string' then return '0' end
+  local v = string.match(value, '^%s*(.-)%s*$')
+  if v == '' or not string.match(v, '^%d+$') then return '0' end
+  v = string.gsub(v, '^0+', '')
+  if v == '' then return '0' end
+  return v
+end
+
+local function versionLeq(a, b)
+  if #a ~= #b then return #a < #b end
+  return a <= b
+end
+
+local raw = redis.call('hget', KEYS[1], ARGV[2])
+local op = ARGV[1]
+local incoming = versionString(ARGV[3])
+local entry = nil
+if raw then
+  local ok, decoded = pcall(cjson.decode, raw)
+  if ok and type(decoded) == 'table' then entry = decoded end
+end
+
+if op == 'set' then
+  if entry == nil or versionLeq(versionString(entry['indexVersion']), incoming) then
+    redis.call('hset', KEYS[1], ARGV[2], ARGV[4])
+    return 1
+  end
+  return 0
+end
+
+if op == 'clear' then
+  if entry == nil then return 0 end
+  if versionLeq(versionString(entry['indexVersion']), incoming) then
+    redis.call('hdel', KEYS[1], ARGV[2])
+    return 1
+  end
+  return 0
+end
+
+return 0
+`;
+
 interface RagHit {
   text: string;
   sourceType: string;
@@ -1718,12 +1772,16 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       lastError: this._truncateError(err.message),
       lastFailedAt: new Date().toISOString(),
     };
-    // Write the durable dead letter before dropping the processing copy. If the
-    // write fails the item stays in processing for recovery; if only lrem fails
-    // the same request is retried and overwrites the same registry field.
-    await this._workerRedis.hset(
-      this._DEAD_LETTER_KEY,
+    // Write the durable dead letter before dropping the processing copy. The
+    // compare-and-set keeps a newer generation's warning when a delayed older
+    // job also exhausts retries. If the write fails the item stays in
+    // processing for recovery; if only lrem fails the same request is retried
+    // and updates the same registry field.
+    await this._applyDeadLetterOp(
+      this._workerRedis,
+      'set',
       this._deadLetterField(entry),
+      job?.indexVersion,
       JSON.stringify(entry),
     );
     await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
@@ -1754,28 +1812,29 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     await this._scheduleRetry(item, job, attempt, err);
   }
 
-  private _deadLetterVersion(value: bigint | string | number | null | undefined): bigint | null {
-    if (value === undefined || value === null || value === '') return BigInt(0);
-    try {
-      return BigInt(value);
-    } catch {
-      return null;
-    }
-  }
-
-  // A dead letter belongs to the generation that failed. A successful job may
-  // clear it only when the dead letter is from the same or an older generation;
-  // a skipped stale job never reaches this method.
-  private _shouldClearDeadLetter(stored: string | null, job: { indexVersion?: bigint | string }): boolean {
-    if (!stored) return false;
-    try {
-      const entry = JSON.parse(stored) as RagDeadLetterEntry;
-      const storedVersion = this._deadLetterVersion(entry.indexVersion);
-      const jobVersion = this._deadLetterVersion(job.indexVersion);
-      return storedVersion !== null && jobVersion !== null && storedVersion <= jobVersion;
-    } catch {
-      return false;
-    }
+  // Atomic compare-and-set/delete in Redis: a slower job can neither downgrade
+  // a newer dead-letter generation nor delete a warning written concurrently.
+  private async _applyDeadLetterOp(
+    client: { eval: typeof ioRedis.eval },
+    op: 'set' | 'clear',
+    field: string,
+    indexVersion: bigint | string | number | null | undefined,
+    value = '',
+  ): Promise<boolean> {
+    const version =
+      indexVersion === undefined || indexVersion === null || indexVersion === ''
+        ? '0'
+        : String(indexVersion);
+    const result = await client.eval(
+      RAG_DEAD_LETTER_LUA,
+      1,
+      this._DEAD_LETTER_KEY,
+      op,
+      field,
+      version,
+      value,
+    );
+    return Number(result) === 1;
   }
 
   // A successful retry clears the failure record for that source, so a stale
@@ -1783,10 +1842,12 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   private async _clearDeadLetter(job: RagQueueJob): Promise<void> {
     if (!job.organizationId || !job.sourceType || !job.sourceId) return;
     try {
-      const field = this._deadLetterField(job);
-      const stored = await this._workerRedis.hget(this._DEAD_LETTER_KEY, field);
-      if (!this._shouldClearDeadLetter(stored, job)) return;
-      await this._workerRedis.hdel(this._DEAD_LETTER_KEY, field);
+      await this._applyDeadLetterOp(
+        this._workerRedis,
+        'clear',
+        this._deadLetterField(job),
+        job.indexVersion,
+      );
     } catch (err) {
       this._logger.warn(`RAG worker could not clear the dead letter: ${(err as Error).message}`);
     }
@@ -1804,10 +1865,12 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   }): Promise<void> {
     if (!job.organizationId || !job.sourceType || !job.sourceId) return;
     try {
-      const field = this._deadLetterField(job);
-      const stored = await ioRedis.hget(this._DEAD_LETTER_KEY, field);
-      if (!this._shouldClearDeadLetter(stored, job)) return;
-      await ioRedis.hdel(this._DEAD_LETTER_KEY, field);
+      await this._applyDeadLetterOp(
+        ioRedis,
+        'clear',
+        this._deadLetterField(job),
+        job.indexVersion,
+      );
     } catch (err) {
       this._logger.warn(`RAG could not clear the dead letter: ${(err as Error).message}`);
     }
