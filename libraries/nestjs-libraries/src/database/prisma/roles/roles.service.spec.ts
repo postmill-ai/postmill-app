@@ -125,12 +125,42 @@ describe('RolesService', () => {
       );
     });
 
-    it('returns null when the membership has no role assigned', async () => {
+    it('resolves an enabled roleless membership to the seeded system member role', async () => {
       repository.getMemberEffectivePermissions.mockResolvedValue({
         id: 'uo1',
+        roleId: null,
         roleRef: null,
       });
+      repository.getSystemRoleByKey.mockResolvedValue(memberRole);
+
+      expect(await service.getEffectivePermissions('o1', 'u1')).toEqual({
+        role: 'member',
+        isSystem: true,
+        permissions: ['posts:create', 'posts:read'],
+      });
+      expect(repository.getSystemRoleByKey).toHaveBeenCalledWith('member');
+    });
+
+    it('returns null when a roleless membership has no seeded member role', async () => {
+      repository.getMemberEffectivePermissions.mockResolvedValue({
+        id: 'uo1',
+        roleId: null,
+        roleRef: null,
+      });
+      repository.getSystemRoleByKey.mockResolvedValue(null);
+
       expect(await service.getEffectivePermissions('o1', 'u1')).toBeNull();
+    });
+
+    it('fails closed when a membership carries a roleId but no role reference', async () => {
+      repository.getMemberEffectivePermissions.mockResolvedValue({
+        id: 'uo1',
+        roleId: 'deleted-role',
+        roleRef: null,
+      });
+
+      expect(await service.getEffectivePermissions('o1', 'u1')).toBeNull();
+      expect(repository.getSystemRoleByKey).not.toHaveBeenCalled();
     });
 
     it('maps the role key and flattens resource:action permission strings', async () => {
