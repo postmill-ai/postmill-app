@@ -17,12 +17,43 @@ export function decodeHtmlEntities(input: string | null | undefined): string {
 const MAX_SANITIZE_PASSES = 20;
 
 /**
- * Strip one layer of complete tags. Both `<` and `>` are excluded from the
- * class so malformed/unclosed tags cannot make the regex backtrack across the
- * input (the same negated-bracket rule used elsewhere for CodeQL js/polynomial-redos).
+ * Strip one layer of complete tags in a single linear scan. A tag is a `<`
+ * followed by characters other than `<`/`>` and then a `>`. Malformed or
+ * nested openers are copied through for the next pass instead of making the
+ * scanner backtrack across the input.
  */
 function stripTagsOnce(input: string): string {
-  return input.replace(/<[^<>]*>/g, '');
+  const parts: string[] = [];
+  let copyFrom = 0;
+  let pos = 0;
+  while (pos < input.length) {
+    if (input.charCodeAt(pos) !== 60) {
+      pos++;
+      continue;
+    }
+    let end = pos + 1;
+    let closed = false;
+    while (end < input.length) {
+      const code = input.charCodeAt(end);
+      if (code === 62) {
+        closed = true;
+        break;
+      }
+      if (code === 60) {
+        break;
+      }
+      end++;
+    }
+    if (closed) {
+      parts.push(input.slice(copyFrom, pos));
+      pos = end + 1;
+      copyFrom = pos;
+    } else {
+      pos++;
+    }
+  }
+  parts.push(input.slice(copyFrom));
+  return parts.join('');
 }
 
 const DANGEROUS_OPEN = /<(script|style)\b[^<>]*>/iy;
