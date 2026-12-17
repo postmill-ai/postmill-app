@@ -28,6 +28,41 @@ function stripTags(input: string): string {
   return out;
 }
 
+const MENTION_OR_TAG_CLASS = /mention|hashtag|u-url/i;
+const EMOJI_CLASS = /wp-smiley|emoji/i;
+const HREF_OPEN = /href="/i;
+const ALT_OPEN = /alt="/i;
+
+/**
+ * Check whether any complete `class="..."` attribute value contains one of the
+ * tokens, scanning linearly so an unterminated quote cannot trigger quadratic
+ * regex backtracking.
+ */
+function hasClassToken(attrs: string, token: RegExp): boolean {
+  const opener = /class="/gi;
+  let match: RegExpExecArray | null;
+  while ((match = opener.exec(attrs)) !== null) {
+    const valueStart = match.index + match[0].length;
+    const valueEnd = attrs.indexOf('"', valueStart);
+    if (valueEnd === -1) return false;
+    if (token.test(attrs.slice(valueStart, valueEnd))) return true;
+  }
+  return false;
+}
+
+/**
+ * Extract the first `name="value"` attribute without a backtracking regex. If
+ * the opening quote is never closed there is no value (and no later occurrence
+ * can close either).
+ */
+function getQuotedAttribute(attrs: string, opener: RegExp): string | undefined {
+  const match = opener.exec(attrs);
+  if (!match) return undefined;
+  const valueStart = match.index + match[0].length;
+  const end = attrs.indexOf('"', valueStart);
+  return end === -1 ? undefined : attrs.slice(valueStart, end);
+}
+
 export interface HtmlToTextOptions {
   /**
    * Keep an anchor's visible text instead of preferring its `href`. The default
@@ -57,9 +92,8 @@ export function htmlToText(
   let text = html
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
     .replace(/<img\b([^>]*)>/gi, (_match, attrs: string) => {
-      if (!/class="[^"]*(wp-smiley|emoji)[^"]*"/i.test(attrs)) return '';
-      const alt = attrs.match(/alt="([^"]*)"/i);
-      return alt ? alt[1] : '';
+      if (!hasClassToken(attrs, EMOJI_CLASS)) return '';
+      return getQuotedAttribute(attrs, ALT_OPEN) ?? '';
     })
     .replace(/<br\s*\/?>\r?\n?/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
@@ -68,9 +102,8 @@ export function htmlToText(
     /<a\b([^>]*)>([\s\S]*?)<\/a>/gi,
     (_match, attrs: string, inner: string) => {
       const innerText = stripTags(inner).trim();
-      const isMentionOrTag = /class="[^"]*(mention|hashtag|u-url)[^"]*"/i.test(attrs);
-      const hrefMatch = attrs.match(/href="([^"]*)"/i);
-      const href = hrefMatch ? hrefMatch[1] : '';
+      const isMentionOrTag = hasClassToken(attrs, MENTION_OR_TAG_CLASS);
+      const href = getQuotedAttribute(attrs, HREF_OPEN) ?? '';
 
       if (options.preserveAnchorText) {
         return innerText || href;
