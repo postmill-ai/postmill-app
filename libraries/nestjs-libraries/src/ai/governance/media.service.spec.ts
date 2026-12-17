@@ -609,6 +609,7 @@ describe('AiMediaService', () => {
           title: 'AI image ready',
           link: '/media/queue?job=job-1',
           targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
           metadata: expect.objectContaining({
             mediaJobId: 'job-1',
             operation: 'image',
