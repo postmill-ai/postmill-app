@@ -68,7 +68,7 @@ import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/dat
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const INSERT_BATCH_SIZE = 500;
 const FILE_ID_KEYS = new Set(['fileId', 'originalFileId', 'maskFileId', 'introFileId', 'outroFileId']);
-const USER_FIELDS = new Set(['userId', 'createdById', 'ownerId', 'approvedById', 'assignedToId', 'resolvedById']);
+const USER_FIELDS = new Set(['userId', 'createdById', 'ownerId', 'approvedById', 'assignedToId', 'resolvedById', 'targetUserId']);
 const PROVIDER_CONFIGS = new Set([
   'StorageProviderConfig',
   'OrgProviderConfiguration',
