@@ -469,9 +469,11 @@ describe('FileRepository refusal reference lookup (integration)', () => {
         rawPaths: [canonicalPoster],
       };
 
-      // The stale nonempty array fails closed before the main indexed lookup.
+      // The stale nonempty array fails closed as a conservative guard.
       await expect(repository.findStorageReference(candidate)).resolves.toEqual({
         id: legacyId,
+        matched: false,
+        guard: 'stale-identity',
       });
 
       await (new BackfillService({} as never) as any).backfillFileStorageIdentityKeys(
@@ -492,6 +494,7 @@ describe('FileRepository refusal reference lookup (integration)', () => {
 
       await expect(repository.findStorageReference(candidate)).resolves.toEqual({
         id: legacyId,
+        matched: true,
       });
       await expect(
         repository.findStorageReference({

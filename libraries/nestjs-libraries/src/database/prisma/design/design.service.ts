@@ -1152,9 +1152,13 @@ export class DesignService {
       try {
         await this._fileService.hardDeleteFileRecord(orgId, id);
       } catch (err) {
+        // Keep the stored object when its File row could not be removed: the
+        // surviving row still points at these bytes, and deleting them would
+        // leave a live file with a missing object.
         this._logger.warn(
-          `Failed to roll back file record ${id} after import failure: ${(err as Error)?.message}`
+          `Failed to roll back file record ${id} after import failure; keeping stored asset ${path}: ${(err as Error)?.message}`
         );
+        continue;
       }
       try {
         await adapter.removeFile(path);
@@ -1281,16 +1285,24 @@ export class DesignService {
       // FileService.deleteFile — that resolves the row's folder adapter, which
       // may be a BYO bucket.
       for (const { id, path } of map.values()) {
-        await this._fileService.hardDeleteFileRecord(orgId, id).catch((cleanupErr) => {
+        try {
+          await this._fileService.hardDeleteFileRecord(orgId, id);
+        } catch (cleanupErr) {
+          // Keep the stored object when its File row could not be removed: the
+          // surviving row still points at these bytes, and deleting them would
+          // leave a live file with a missing object.
           this._logger.warn(
-            `Failed to roll back file record ${id} after import failure: ${(cleanupErr as Error)?.message}`
+            `Failed to roll back file record ${id} after import failure; keeping stored asset ${path}: ${(cleanupErr as Error)?.message}`
           );
-        });
-        await adapter.removeFile(path).catch((cleanupErr) => {
+          continue;
+        }
+        try {
+          await adapter.removeFile(path);
+        } catch (cleanupErr) {
           this._logger.warn(
             `Failed to roll back stored asset ${path} after import failure: ${(cleanupErr as Error)?.message}`
           );
-        });
+        }
       }
       throw err;
     }

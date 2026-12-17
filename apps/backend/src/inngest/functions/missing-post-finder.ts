@@ -15,6 +15,24 @@ export const createMissingPostFinder = (
     },
     async ({ step }) =>
       trackRun(step, runRepo, 'missing-post-finder', async () => {
+        // KAN-2371: commit the stale-PUBLISHING flags in their own memoized
+        // step, then send cancel/review-notice side effects from the memoized
+        // identities. If a send fails, retrying that step still targets the
+        // rows even though they no longer match PUBLISHING.
+        const flagged = await step.run('recover-stale-publishing', () =>
+          postActivity.recoverStalePublishing()
+        );
+        for (const row of flagged ?? []) {
+          if (!row?.id || !row.organizationId) continue;
+          const flaggedRow = {
+            id: row.id,
+            organizationId: row.organizationId,
+            integrationName: row.integrationName ?? '',
+          };
+          await step.run(`notify-stale-publishing-${flaggedRow.id}`, () =>
+            postActivity.notifyStalePublishing([flaggedRow])
+          );
+        }
         await step.run('find-missing', () =>
           postActivity.searchForMissingThreeHoursPosts()
         );

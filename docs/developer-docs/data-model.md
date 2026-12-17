@@ -296,10 +296,12 @@ fields, `Notifications.targetUserId`, `Subscription.providerSubscriptionRef`,
 `20261207210000_add_imported_posts` adds the
 `IMPORT` value to `CreationMethod`, and `20261206125000_allow_undated_channelless_drafts` drops
 `NOT NULL` from `Post.publishDate` and `Post.integrationId`;
-`20261212120001_notification_recipients` makes `NotificationRead.readAt` nullable and adds
-`deletedAt`; `20261214100000_audit_log_org_deletion_tombstone` makes `AuditLog.organizationId`
-nullable. Partial unique indexes enforce one active provider config per org, one canonical system
-role key, and one user per provider identity; `UsedCodes.code` becomes unique after deduplication.
+`20261212120001_notification_recipients` only adds nullable `NotificationRead.deletedAt` (`readAt`
+stays `NOT NULL` with its default), with per-recipient delivery staged in `NotificationDelivery` and
+materialized for legacy notifications by `BackfillService` on boot;
+`20261214100000_audit_log_org_deletion_tombstone` makes `AuditLog.organizationId` nullable. Partial
+unique indexes enforce one active provider config per org, one canonical system role key, and one
+user per provider identity; `UsedCodes.code` becomes unique after deduplication.
 See `docs/operations-guide/upgrading.md` § v2.0.0 for the data repairs and indexes on the large
 `File`, `Design`, `Post` and `SocialComment` tables that are built `CONCURRENTLY` in single-statement
 migrations.

@@ -13,6 +13,7 @@ describe('ApiKeysService', () => {
     listForUserOrg: ReturnType<typeof vi.fn>;
     findActiveByHash: ReturnType<typeof vi.fn>;
     findOwnedExpiry: ReturnType<typeof vi.fn>;
+    findOwned: ReturnType<typeof vi.fn>;
     revoke: ReturnType<typeof vi.fn>;
     rotate: ReturnType<typeof vi.fn>;
     touchLastUsed: ReturnType<typeof vi.fn>;
@@ -25,6 +26,7 @@ describe('ApiKeysService', () => {
       listForUserOrg: vi.fn().mockResolvedValue([]),
       findActiveByHash: vi.fn().mockResolvedValue(null),
       findOwnedExpiry: vi.fn().mockResolvedValue({ expiresAt: null }),
+      findOwned: vi.fn().mockResolvedValue({ id: 'key-1' }),
       revoke: vi.fn().mockResolvedValue({ count: 1 }),
       rotate: vi.fn().mockResolvedValue({ id: 'key-2' }),
       touchLastUsed: vi.fn().mockResolvedValue({ count: 1 }),
@@ -264,18 +266,35 @@ describe('ApiKeysService', () => {
       const result = await service.revokeKey('key-1', 'user-1', 'org-1');
       expect(repo.revoke).toHaveBeenCalledWith('key-1', 'user-1', 'org-1');
       expect(result).toEqual({ count: 1 });
+      expect(repo.findOwned).not.toHaveBeenCalled();
     });
 
-    it('answers 404 when no active key was revoked', async () => {
-      // A missing, foreign, or already-revoked key matches no row in the
-      // conditional updateMany. The controller must not answer 200 for it.
+    it('succeeds idempotently when an owned key is already revoked', async () => {
+      // A retry (or a concurrent revoke that already won) matches no active
+      // row in the conditional updateMany, but the owned key still exists in
+      // the desired revoked state, so the request must answer success.
       repo.revoke.mockResolvedValue({ count: 0 });
+      repo.findOwned.mockResolvedValue({ id: 'key-1' });
+
+      const result = await service.revokeKey('key-1', 'user-1', 'org-1');
+
+      expect(result).toEqual({ count: 0 });
+      expect(repo.revoke).toHaveBeenCalledWith('key-1', 'user-1', 'org-1');
+      expect(repo.findOwned).toHaveBeenCalledWith('key-1', 'user-1', 'org-1');
+    });
+
+    it('answers 404 when no owned key exists', async () => {
+      // A missing or foreign key matches no row in the conditional
+      // updateMany and has no owned row, so the controller must answer 404.
+      repo.revoke.mockResolvedValue({ count: 0 });
+      repo.findOwned.mockResolvedValue(null);
 
       await expect(
         service.revokeKey('unknown-key-id', 'user-1', 'org-1'),
       ).rejects.toBeInstanceOf(NotFoundException);
 
       expect(repo.revoke).toHaveBeenCalledTimes(1);
+      expect(repo.findOwned).toHaveBeenCalledWith('unknown-key-id', 'user-1', 'org-1');
     });
   });
 

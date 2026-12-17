@@ -63,6 +63,34 @@ test('evaluateSentryEnv enforces --expect-sha, allowing an abbreviated SHA', () 
   assert.equal(evaluateSentryEnv(base, { expectSha: 'deadbeef' }).status, 'fail');
 });
 
+test('evaluateSentryEnv requires exact tag equality', () => {
+  const withRelease = (release) => ({
+    NEXT_PUBLIC_SENTRY_DSN: 'https://x',
+    SENTRY_RELEASE: release,
+  });
+
+  assert.equal(evaluateSentryEnv(withRelease('v2.0.0'), { expectSha: 'v2.0.0' }).status, 'pass');
+  assert.equal(evaluateSentryEnv(withRelease('v1'), { expectSha: 'v1.7.0' }).status, 'fail');
+  assert.equal(evaluateSentryEnv(withRelease('v2.0.0'), { expectSha: 'v2.0.0-rc1' }).status, 'fail');
+  assert.equal(evaluateSentryEnv(withRelease('1d8f6e'), { expectSha: '1d8f6e3f1773' }).status, 'fail');
+});
+
+test('evaluateSentryEnv rejects short SHA prefixes and accepts 7+ hex characters', () => {
+  const full = '1d8f6e3f1773abcd';
+  const withRelease = (release) => ({
+    NEXT_PUBLIC_SENTRY_DSN: 'https://x',
+    SENTRY_RELEASE: release,
+  });
+
+  for (const short of [full.slice(0, 1), full.slice(0, 2), full.slice(0, 3), full.slice(0, 4), full.slice(0, 5), full.slice(0, 6)]) {
+    assert.equal(evaluateSentryEnv(withRelease(short), { expectSha: full }).status, 'fail', short);
+    assert.equal(evaluateSentryEnv(withRelease(full), { expectSha: short }).status, 'fail', short);
+  }
+
+  assert.equal(evaluateSentryEnv(withRelease(full.slice(0, 7)), { expectSha: full }).status, 'pass');
+  assert.equal(evaluateSentryEnv(withRelease(full), { expectSha: full.slice(0, 7) }).status, 'pass');
+});
+
 test('buildImportChunkCases hits both sides of the 12 MiB character bound', () => {
   const cases = buildImportChunkCases(16);
 
@@ -189,6 +217,61 @@ test('verifyDeploy rebuilds an existing render image when asked', async () => {
 
   assert.equal(summary.ok, true);
   assert.ok(deps.calls.some((call) => call.startsWith('podman build ')));
+});
+
+test('verifyDeploy fails when podman image inspect exits nonzero', async () => {
+  const deps = fakeDeps();
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
+  deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
+    status: 125,
+    stderr: 'Error: storage is corrupted\n',
+  }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.render.status, 'fail');
+  assert.match(summary.checks.render.detail, /inspect.*failed \(exit 125\)/);
+  assert.match(summary.checks.render.detail, /storage is corrupted/);
+});
+
+test('verifyDeploy fails when podman image inspect returns an error', async () => {
+  const deps = fakeDeps();
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
+  deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
+    status: null,
+    error: new Error('spawnSync podman EACCES'),
+  }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.render.status, 'fail');
+  assert.match(summary.checks.render.detail, /inspect.*spawnSync podman EACCES/);
+});
+
+test('verifyDeploy fails when podman image inspect returns no image ID', async () => {
+  const deps = fakeDeps();
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
+  deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
+    status: 0,
+    stdout: '\n',
+  }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.render.status, 'fail');
+  assert.match(summary.checks.render.detail, /no image ID/);
 });
 
 test('verifyDeploy lets the process environment override repo .env values', async () => {

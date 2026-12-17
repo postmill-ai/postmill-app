@@ -1,7 +1,14 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import type { ValidationArguments } from 'class-validator';
-import { ValidUrlExtension, ValidUrlPath } from './valid.url.path';
-import { POSTABLE_MEDIA_EXTENSIONS } from '../upload-limits.client';
+import {
+  ValidUrlExtension,
+  ValidUrlImportExtension,
+  ValidUrlPath,
+} from './valid.url.path';
+import {
+  POSTABLE_MEDIA_EXTENSIONS,
+  URL_IMPORT_MEDIA_EXTENSIONS,
+} from '../upload-limits.client';
 
 const validator = new ValidUrlPath();
 const validate = (value: unknown) =>
@@ -103,6 +110,50 @@ describe('ValidUrlExtension', () => {
       {} as ValidationArguments,
     );
     for (const extension of POSTABLE_MEDIA_EXTENSIONS) {
+      expect(message).toContain(`.${extension}`);
+    }
+  });
+});
+
+const validateUrlImportExtension = (path: string) =>
+  new ValidUrlImportExtension().validate(path, {} as ValidationArguments);
+
+describe('ValidUrlImportExtension', () => {
+  it.each([
+    'https://example.com/image.png',
+    'https://example.com/IMAGE.JPG',
+    'https://example.com/image.jpeg',
+    'https://example.com/image.gif',
+    'https://example.com/image.webp?x=1',
+    'https://example.com/image.avif',
+    'https://example.com/cover.BMP',
+    'https://example.com/clip.mp4',
+    'https://example.com/CLIP.MP4',
+  ])('accepts %s', (path) => {
+    expect(validateUrlImportExtension(path)).toBe(true);
+  });
+
+  it.each([
+    'https://example.com/malware.exe',
+    'https://example.com/image.svg',
+    'https://example.com/document.pdf',
+    'https://example.com/voice.mp3',
+    'https://example.com/cover.tif',
+    'https://example.com/cover.tiff',
+    'https://example.com/clip.webm',
+    'https://example.com/clip.mov',
+    'https://example.com/no-extension',
+    'https://example.com/image.png.exe',
+    '',
+  ])('rejects %s', (path) => {
+    expect(validateUrlImportExtension(path)).toBe(false);
+  });
+
+  it('derives the error message from the URL-import extension list', () => {
+    const message = new ValidUrlImportExtension().defaultMessage(
+      {} as ValidationArguments,
+    );
+    for (const extension of URL_IMPORT_MEDIA_EXTENSIONS) {
       expect(message).toContain(`.${extension}`);
     }
   });

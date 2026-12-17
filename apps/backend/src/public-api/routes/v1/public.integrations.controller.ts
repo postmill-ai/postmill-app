@@ -55,7 +55,7 @@ import { Readable } from 'stream';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
-import { POSTABLE_MEDIA_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
+import { URL_IMPORT_MEDIA_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 
 // J2 — hard cap for the public `/posts` list (default page size == max).
@@ -226,10 +226,11 @@ export class PublicIntegrationsController {
     }
 
     const detected = await fromBuffer(buffer);
-    // Post attachment formats, plus TIFF which is converted to PNG below.
+    // URL import formats (including legacy AVIF/BMP), plus TIFF which is
+    // converted to PNG below.
     if (
       !detected ||
-      (!POSTABLE_MEDIA_MIME_TYPES.has(detected.mime) &&
+      (!URL_IMPORT_MEDIA_MIME_TYPES.has(detected.mime) &&
         detected.mime !== 'image/tiff')
     ) {
       throw new HttpException({ msg: 'Unsupported file type.' }, 400);

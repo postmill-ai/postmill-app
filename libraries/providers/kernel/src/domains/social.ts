@@ -39,6 +39,10 @@ export interface SocialAnalyticsData {
   percentageChange?: number;
 }
 
+export interface SocialAnalyticsWindowOptions {
+  offsetDays?: number;
+}
+
 export interface SocialMediaContent {
   type: 'image' | 'video';
   /** Local storage path or remote URL the adapter reads the media from. */
@@ -197,7 +201,8 @@ export interface SocialAuthenticator {
   refreshToken(refreshToken: string, clientInformation?: SocialClientInformation): Promise<SocialAuthTokenDetails>;
   reConnect?(id: string, requiredId: string, accessToken: string): Promise<Omit<SocialAuthTokenDetails, 'refreshToken' | 'expiresIn'>>;
   generateAuthUrl(clientInformation?: SocialClientInformation): Promise<SocialGenerateAuthUrlResponse>;
-  analytics?(id: string, accessToken: string, date: number, clientInformation?: SocialClientInformation): Promise<SocialAnalyticsData[]>;
+  analytics?(id: string, accessToken: string, date: number, clientInformation?: SocialClientInformation, options?: SocialAnalyticsWindowOptions): Promise<SocialAnalyticsData[]>;
+  analyticsMaxWindowDays?: number;
   postAnalytics?(integrationId: string, accessToken: string, postId: string, fromDate: number, clientInformation?: SocialClientInformation): Promise<SocialAnalyticsData[]>;
   changeNickname?(
     id: string,

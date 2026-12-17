@@ -1529,6 +1529,55 @@ describe('AnalyticsActivity', () => {
       expect(err).toBeInstanceOf(RefreshToken);
       expect(err.message).toBe('Token expired');
     });
+
+    it('splits windowed providers into bounded offset batches and persists each batch', async () => {
+      const integration = buildIntegration({ providerIdentifier: 'instagram' });
+      const provider = stubProvider({
+        identifier: 'instagram',
+        analyticsMaxWindowDays: 30,
+      });
+      provider.analytics.mockResolvedValue([
+        buildAnalyticsEntry('Likes', [{ date: '2024-01-15', total: 5 }]),
+      ]);
+
+      (analyticsRepository.findIntegrationByIdRaw as any).mockResolvedValue(integration);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      (normalizeMetric as any).mockReturnValue('likes');
+
+      const first = await activity.backfillIntegration({ integrationId, organizationId });
+      expect(provider.analytics).toHaveBeenCalledWith(
+        'fb-page-1',
+        'fb-token',
+        30,
+        expect.anything()
+      );
+      expect(first).toEqual({ nextOffsetDays: 30 });
+      expect(analyticsRepository.upsertChannelSnapshots).toHaveBeenCalledTimes(1);
+
+      provider.analytics.mockClear();
+      const second = await activity.backfillIntegration({
+        integrationId,
+        organizationId,
+        offsetDays: 30,
+      });
+      expect(provider.analytics).toHaveBeenCalledWith(
+        'fb-page-1',
+        'fb-token',
+        30,
+        expect.anything(),
+        { offsetDays: 30 }
+      );
+      expect(second).toEqual({ nextOffsetDays: 60 });
+      expect(analyticsRepository.upsertChannelSnapshots).toHaveBeenCalledTimes(2);
+
+      const last = await activity.backfillIntegration({
+        integrationId,
+        organizationId,
+        offsetDays: 60,
+      });
+      expect(last).toBeUndefined();
+      expect(analyticsRepository.upsertChannelSnapshots).toHaveBeenCalledTimes(3);
+    });
   });
 
   // ---------------------------------------------------------------------------

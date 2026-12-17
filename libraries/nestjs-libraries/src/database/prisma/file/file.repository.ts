@@ -12,6 +12,7 @@ import {
   generatedPosterUrlFromMetadata,
   STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   storedFileStorageIdentityKeys,
+  unresolvedStorageIdentityKey,
 } from './storage-object-path';
 
 // Resolve a (possibly user-influenced) path and confine it to `root`, returning the
@@ -66,6 +67,14 @@ const MIME_MAP: Record<string, string> = {
   '.tsv': 'text/tab-separated-values',
   '.json': 'application/json',
 };
+
+export type StorageReferenceLookupResult =
+  | { id: string; matched: true }
+  | {
+      id: string;
+      matched: false;
+      guard: 'stale-identity' | 'unresolved-identity';
+    };
 
 const IMAGE_EXTS = new Set(['.jpg','.jpeg','.png','.gif','.webp','.avif','.bmp','.tif','.tiff']);
 const VIDEO_EXTS = new Set(['.mp4','.webm','.mov','.avi','.mkv']);
@@ -678,17 +687,51 @@ export class FileRepository {
    * custom storage can be shared across organizations and a trashed row still
    * owns its restore bytes.
    *
-   * Fails closed while any File row lacks the current identity schema marker
-   * (for example before the boot backfill finishes, when seed-on-init is
-   * disabled, or a row written by an older replica during a rolling deploy):
-   * such a row may reference the requested object through an alias the raw
-   * path/thumbnail check cannot see, so deletion must wait until it is healed.
-   * The check is a single indexed query against the partial stale-keys index.
+   * Confirmed matches (`matched: true`) are returned before the conservative
+   * guards so a real reference still completes cleanup without deleting bytes
+   * while a guard is pending. When no confirmed row matches, rows that only
+   * trip a guard are returned with `matched: false` (stale schema marker or the
+   * global unresolved identity key): they may reference the object through an
+   * alias the raw path/thumbnail check cannot see, so callers must fail closed
+   * until the guard is healed. Callers that retry durable work (storage cleanup)
+   * keep the task queued; one-shot cleanup fails closed.
    */
   async findStorageReference(candidate: {
     identityKeys: string[];
     rawPaths: string[];
-  }) {
+  }): Promise<StorageReferenceLookupResult | null> {
+    const unresolvedKey = unresolvedStorageIdentityKey();
+    const identityKeys = [
+      ...new Set(
+        candidate.identityKeys.filter((key) => !!key && key !== unresolvedKey)
+      ),
+    ];
+    const rawPaths = [...new Set(candidate.rawPaths.filter((path) => !!path))];
+    const or: Prisma.FileWhereInput[] = [];
+    if (identityKeys.length) {
+      or.push({
+        storageIdentityKeys: { hasSome: identityKeys },
+      });
+    }
+    if (rawPaths.length) {
+      or.push(
+        { path: { in: rawPaths } },
+        { thumbnail: { in: rawPaths } },
+        ...rawPaths.map((path) => ({
+          metadata: { path: ['generatedPosterUrl'], equals: path },
+        }))
+      );
+    }
+    if (or.length) {
+      const match = await this._file.model.file.findFirst({
+        where: { OR: or },
+        select: { id: true },
+      });
+      if (match) {
+        return { id: match.id, matched: true };
+      }
+    }
+
     const marker = Prisma.raw(
       `ARRAY['${STORAGE_IDENTITY_KEYS_SCHEMA_KEY.replace(/'/g, "''")}']::text[]`,
     );
@@ -709,35 +752,22 @@ export class FileRepository {
           });
     const staleRow = Array.isArray(stale) ? stale[0] : stale;
     if (staleRow) {
-      return staleRow;
+      return { id: staleRow.id, matched: false, guard: 'stale-identity' };
     }
 
-    const identityKeys = [
-      ...new Set(candidate.identityKeys.filter((key) => !!key)),
-    ];
-    const rawPaths = [...new Set(candidate.rawPaths.filter((path) => !!path))];
-    const or: Prisma.FileWhereInput[] = [];
-    if (identityKeys.length) {
-      or.push({
-        storageIdentityKeys: { hasSome: identityKeys },
-      });
-    }
-    if (rawPaths.length) {
-      or.push(
-        { path: { in: rawPaths } },
-        { thumbnail: { in: rawPaths } },
-        ...rawPaths.map((path) => ({
-          metadata: { path: ['generatedPosterUrl'], equals: path },
-        }))
-      );
-    }
-    if (!or.length) {
-      return Promise.resolve(null);
-    }
-    return this._file.model.file.findFirst({
-      where: { OR: or },
+    const unresolvedRow = await this._file.model.file.findFirst({
+      where: { storageIdentityKeys: { has: unresolvedKey } },
       select: { id: true },
     });
+    if (unresolvedRow) {
+      return {
+        id: unresolvedRow.id,
+        matched: false,
+        guard: 'unresolved-identity',
+      };
+    }
+
+    return null;
   }
 
   findInlineAssetByHash(org: string, hash: string) {
@@ -871,10 +901,52 @@ export class FileRepository {
   }
 
   /**
+   * Durably claim an expired trashed row for purging before any storage object
+   * is removed. The update commits on its own (outside the purge's storage
+   * work), so a later object-delete failure or transaction rollback cannot
+   * clear the claim. Restore refuses claimed rows, preventing a live row from
+   * pointing at bytes the purge already deleted.
+   *
+   * Returns true when this sweep owns the claim — either just acquired it or
+   * found a claim persisted by an interrupted sweep (so it can retry) — and
+   * false when the row was restored or deleted before the claim landed.
+   */
+  async claimExpiredTrashedFile(
+    org: string,
+    id: string,
+    cutoff: Date
+  ): Promise<boolean> {
+    const r = await this._file.model.file.updateMany({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: new Date() },
+    });
+    if ((r?.count ?? 0) > 0) return true;
+
+    // Zero rows updated: either another sweep already claimed the row (retry it)
+    // or it is gone/restored (skip it).
+    const existing = await this._file.model.file.findFirst({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
+      },
+      select: { id: true },
+    });
+    return !!existing;
+  }
+
+  /**
    * Hard-delete an expired trashed row after its storage object is gone.
    * The predicate is re-asserted so a file restored between the candidate read
-   * and this write is not destroyed; returns the number of rows actually
-   * deleted (0 when it was restored or already purged).
+   * and this write is not destroyed; only a claimed row is deleted so a purge
+   * that lost the claim race cannot destroy a restored row. Returns the number
+   * of rows actually deleted (0 when it was restored or already purged).
    */
   async deleteExpiredTrashedFile(org: string, id: string, cutoff: Date) {
     const r = await this._file.model.file.deleteMany({
@@ -882,6 +954,7 @@ export class FileRepository {
         id,
         organizationId: org,
         deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
       },
     });
     return r.count;
@@ -1552,11 +1625,22 @@ export class FileRepository {
     return r.count;
   }
 
-  restoreFile(org: string, fileId: string) {
-    return this._file.model.file.update({
-      where: { id: fileId, organizationId: org },
-      data: { deletedAt: null },
-    });
+  /**
+   * Restore a trashed file only while no purge has claimed it. The condition is
+   * part of the write predicate so a concurrent purge claim wins atomically:
+   * when the claim commits first this update matches no row and returns null;
+   * when the restore commits first the purge's claim predicate fails.
+   */
+  async restoreFile(org: string, fileId: string) {
+    try {
+      return await this._file.model.file.update({
+        where: { id: fileId, organizationId: org, purgeClaimedAt: null },
+        data: { deletedAt: null },
+      });
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code === 'P2025') return null;
+      throw err;
+    }
   }
 
   getTrashedFiles(org: string) {

@@ -7,6 +7,7 @@ export type {
   ClientInformation,
   IAuthenticator,
   AnalyticsData,
+  AnalyticsWindowOptions,
   GenerateAuthUrlResponse,
   AuthTokenDetails,
   ISocialMediaIntegration,

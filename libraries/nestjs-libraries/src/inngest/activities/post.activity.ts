@@ -31,6 +31,7 @@ import { CampaignsRepository } from '@postmill-ai/nestjs-libraries/database/pris
 import {
   PostsRepository,
   STALE_PUBLISHING_REVIEW_MESSAGE,
+  StalePublishingFlag,
 } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 import { v4 as uuidv4 } from 'uuid';
 import { CircuitBreakerService } from '@postmill-ai/nestjs-libraries/ai/governance/circuit-breaker.service';
@@ -233,10 +234,17 @@ export class PostActivity {
     return ((full as unknown) as Integration) ?? integration;
   }
 
-  async searchForMissingThreeHoursPosts() {
+  /**
+   * KAN-2371: state-update half of the missing-post sweep. Runs in its own
+   * durable step so the flagged row identities are memoized before any
+   * cancel/notification side effect attempt. Once these writes move rows out
+   * of PUBLISHING, a re-run would not find them again, so the returned list
+   * must drive the retriable side effects rather than a second query.
+   */
+  async recoverStalePublishing(): Promise<StalePublishingFlag[]> {
     // KAN-1084: rows past the automatic recovery window are surfaced as retryable
     // ERROR instead of being dispatched months late or sitting nonterminal
-    // forever. QUEUE flagging runs first so the finder below never sees them.
+    // forever. QUEUE flagging runs first so the finder never sees them.
     await this._postService.flagAgedOutQueueAsError();
     // KAN-1084: PUBLISHING rows past the requeue floor become ERROR too, but only
     // after the 3-hour updatedAt grace so a just-claimed live run is not flagged.
@@ -244,8 +252,8 @@ export class PostActivity {
 
     // 0.7 follow-up + KAN-948: recover posts orphaned in PUBLISHING (a terminal
     // run loss after the atomic claim). Only rows that were claimed but never
-    // attempted go back to QUEUE for the finder below; rows that may already
-    // have published are flagged for an operator instead. Idempotent.
+    // attempted go back to QUEUE for the finder; rows that may already have
+    // published are flagged for an operator instead. Idempotent.
     const recovery = await this._postService.recoverStalePublishing();
 
     if (recovery.flagged.length) {
@@ -255,23 +263,38 @@ export class PostActivity {
             .map((row) => row.id)
             .join(', ')}`
       );
-      for (const flagged of recovery.flagged) {
-        if (isInngestEnabled()) {
-          // Stop any lingering run before an operator decides what to do.
-          await inngest.send({
-            name: 'post/cancel',
-            data: { postId: flagged.id },
-          });
-        }
-        await this.notifyPostPublishOutcomeUnknown(
-          flagged.organizationId,
-          flagged.integrationName,
-          flagged.id,
-          STALE_PUBLISHING_REVIEW_MESSAGE
-        );
-      }
     }
 
+    return recovery.flagged;
+  }
+
+  /**
+   * KAN-2371: side-effect half of the stale PUBLISHING recovery. Receives the
+   * flagged identities memoized by the durable recovery step so a failed cancel
+   * or review notice is retried instead of being skipped after the rows have
+   * already left PUBLISHING.
+   */
+  async notifyStalePublishing(
+    flagged: StalePublishingFlag[]
+  ): Promise<void> {
+    for (const row of flagged) {
+      if (isInngestEnabled()) {
+        // Stop any lingering run before an operator decides what to do.
+        await inngest.send({
+          name: 'post/cancel',
+          data: { postId: row.id },
+        });
+      }
+      await this.notifyPostPublishOutcomeUnknown(
+        row.organizationId,
+        row.integrationName,
+        row.id,
+        STALE_PUBLISHING_REVIEW_MESSAGE
+      );
+    }
+  }
+
+  async searchForMissingThreeHoursPosts() {
     const list = await this._postService.searchForMissingThreeHoursPosts();
     for (const post of list) {
       // 5.4: thread the row's pinned version so recovery resolves the EXACT

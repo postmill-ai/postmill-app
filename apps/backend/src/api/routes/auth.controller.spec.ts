@@ -53,6 +53,7 @@ function makeController(overrides: {
     getOrgFromCookie: vi.fn().mockReturnValue(false),
     routeAuth: vi.fn(),
     checkExists: vi.fn(),
+    storeNativeOAuthPkce: vi.fn().mockResolvedValue(undefined),
     refreshAccessToken: vi.fn(),
     createSession: vi.fn(),
     resendActivationEmail: vi.fn().mockResolvedValue(true),
@@ -1771,6 +1772,193 @@ describe('AuthController — F1 behavioural tests', () => {
       ).resolves.toBe('wallet-link');
       expect(res.cookie).not.toHaveBeenCalled();
     });
+
+    it('stores a native PKCE challenge under the minted state', async () => {
+      const link =
+        'https://accounts.google.com/o/oauth2/auth?state=postmill%3Agoogle%3Aabcdefghijklmnop';
+      const { controller, authService } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue(link),
+        } as any,
+      });
+      const res = mockResponse();
+      const challenge = 'a'.repeat(43);
+
+      await controller.oauthLink(
+        'GOOGLE',
+        {
+          redirect_uri: 'https://api.example.com/auth/oauth-mobile-callback',
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
+        } as any,
+        res
+      );
+
+      expect(authService.storeNativeOAuthPkce).toHaveBeenCalledWith(
+        'GOOGLE',
+        'postmill:google:abcdefghijklmnop',
+        challenge
+      );
+      expect(res.cookie).toHaveBeenCalledWith(
+        OAUTH_STATE_COOKIE,
+        'postmill:google:abcdefghijklmnop',
+        expect.any(Object)
+      );
+    });
+
+    it.each([
+      [{ code_challenge: 'a'.repeat(43) }],
+      [{ code_challenge: 'a'.repeat(43), code_challenge_method: 'plain' }],
+      [{ code_challenge_method: 'S256' }],
+    ])('rejects an incomplete or unsupported PKCE setup: %j', async (query) => {
+      const link =
+        'https://accounts.google.com/o/oauth2/auth?state=postmill%3Agoogle%3Aabcdefghijklmnop';
+      const { controller, authService } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue(link),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.oauthLink('GOOGLE', query as any, res)
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(authService.storeNativeOAuthPkce).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /native/v1/oauth/:provider/exists', () => {
+    it('forwards the PKCE verifier for the versioned native exchange', async () => {
+      const checkExists = vi.fn().mockResolvedValue({ token: 'provider-token' });
+      const { controller } = makeController({
+        authService: { checkExists } as any,
+      });
+      const res = mockResponse();
+      const state = 'postmill:google:abcdefghijklmnop';
+      const verifier = 'verifier-'.padEnd(64, 'a');
+
+      await controller.oauthNativeExists(
+        { cookies: {}, headers: {} } as any,
+        'code-1',
+        '',
+        state,
+        verifier,
+        'GOOGLE',
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(checkExists).toHaveBeenCalledWith(
+        'GOOGLE',
+        'code-1',
+        '',
+        state,
+        undefined,
+        false,
+        '1.2.3.4',
+        'agent',
+        { native: true, codeVerifier: verifier }
+      );
+      expect(res.json).toHaveBeenCalledWith({
+        token: 'provider-token',
+        emailRequired: undefined,
+      });
+    });
+
+    it('allows a cookieless non-browser one-time state claim when no verifier is sent', async () => {
+      const checkExists = vi.fn().mockResolvedValue({ token: 'provider-token' });
+      const { controller } = makeController({
+        authService: { checkExists } as any,
+      });
+      const res = mockResponse();
+      const state = 'postmill:google:abcdefghijklmnop';
+
+      await controller.oauthNativeExists(
+        { cookies: {}, headers: {} } as any,
+        'code-1',
+        '',
+        state,
+        undefined,
+        'GOOGLE',
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(checkExists).toHaveBeenCalledWith(
+        'GOOGLE',
+        'code-1',
+        '',
+        state,
+        undefined,
+        false,
+        '1.2.3.4',
+        'agent',
+        { native: true, legacyNative: true }
+      );
+    });
+
+    it('requires a verifier for a browser-shaped cookieless native request', async () => {
+      const checkExists = vi.fn().mockResolvedValue({ token: 'provider-token' });
+      const { controller } = makeController({
+        authService: { checkExists } as any,
+      });
+      const res = mockResponse();
+      const state = 'postmill:google:abcdefghijklmnop';
+
+      await controller.oauthNativeExists(
+        {
+          headers: {
+            origin: 'https://app.example.com',
+            'content-type': 'application/json',
+          },
+        } as any,
+        'code-1',
+        '',
+        state,
+        undefined,
+        'GOOGLE',
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(checkExists).toHaveBeenCalledWith(
+        'GOOGLE',
+        'code-1',
+        '',
+        state,
+        undefined,
+        false,
+        '1.2.3.4',
+        'agent',
+        { native: true }
+      );
+    });
+
+    it('rejects an array code_verifier before exchanging the code', async () => {
+      const checkExists = vi.fn();
+      const { controller } = makeController({
+        authService: { checkExists } as any,
+      });
+      const res = mockResponse();
+
+      await expect(
+        controller.oauthNativeExists(
+          { cookies: {}, headers: {} } as any,
+          'code-1',
+          '',
+          'postmill:google:abcdefghijklmnop',
+          ['a', 'b'] as any,
+          'GOOGLE',
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(checkExists).not.toHaveBeenCalled();
+    });
   });
 
   describe('POST /oauth/:provider/exists', () => {
@@ -2154,6 +2342,78 @@ describe('AuthController — F1 behavioural tests', () => {
         inviteError: 'invitation_already_used',
       });
       expect(res.header).not.toHaveBeenCalledWith('reload', 'true');
+    });
+
+    it('forwards the legacy native migration flag for a cookieless non-browser exchange', async () => {
+      const checkExists = vi.fn().mockResolvedValue({ token: 'provider-token' });
+      const { controller } = makeController({
+        authService: { checkExists } as any,
+      });
+      const res = mockResponse();
+      const state = 'postmill:google:abcdefghijklmnop';
+
+      await controller.oauthExists(
+        { cookies: {}, headers: {} } as any,
+        'code-1',
+        '',
+        state,
+        'GOOGLE',
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(checkExists).toHaveBeenCalledWith(
+        'GOOGLE',
+        'code-1',
+        '',
+        state,
+        undefined,
+        false,
+        '1.2.3.4',
+        'agent',
+        { legacyNative: true }
+      );
+      expect(res.json).toHaveBeenCalledWith({
+        token: 'provider-token',
+        emailRequired: undefined,
+      });
+    });
+
+    it('does not take the legacy native path for a browser-shaped cookieless request', async () => {
+      const checkExists = vi.fn().mockResolvedValue({ token: 'provider-token' });
+      const { controller } = makeController({
+        authService: { checkExists } as any,
+      });
+      const res = mockResponse();
+      const state = 'postmill:google:abcdefghijklmnop';
+
+      await controller.oauthExists(
+        {
+          headers: {
+            origin: 'https://app.example.com',
+            'content-type': 'application/json',
+          },
+        } as any,
+        'code-1',
+        '',
+        state,
+        'GOOGLE',
+        res,
+        '1.2.3.4',
+        'agent'
+      );
+
+      expect(checkExists).toHaveBeenCalledWith(
+        'GOOGLE',
+        'code-1',
+        '',
+        state,
+        undefined,
+        false,
+        '1.2.3.4',
+        'agent'
+      );
     });
 
     it('rejects a cross-site OAuth code exchange before calling the provider', async () => {

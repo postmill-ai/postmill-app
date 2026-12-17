@@ -3677,6 +3677,259 @@ describe('AuthService (backend)', () => {
       expect(providerInstance.getUser).not.toHaveBeenCalled();
     });
 
+    it('checkExists accepts the legacy cookieless native exchange via the server state claim', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'gh-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
+      const state = stateFor('GITHUB');
+
+      const result = await service.checkExists(
+        'GITHUB',
+        'code',
+        undefined,
+        state,
+        undefined,
+        undefined,
+        '',
+        '',
+        { legacyNative: true }
+      );
+
+      expect(result).toMatchObject({ jwt: 'jwt:user-1', userId: 'user-1' });
+      expect(providerInstance.getToken).toHaveBeenCalledWith('code', undefined, state);
+    });
+
+    it('checkExists rejects the legacy cookieless native exchange without a state', async () => {
+      await expect(
+        service.checkExists(
+          'GITHUB',
+          'code',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          '',
+          '',
+          { legacyNative: true }
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+    });
+
+    it('checkExists requires a PKCE verifier on the versioned native exchange', async () => {
+      await expect(
+        service.checkExists(
+          'GITHUB',
+          'code',
+          undefined,
+          stateFor('GITHUB'),
+          undefined,
+          undefined,
+          '',
+          '',
+          { native: true }
+        )
+      ).rejects.toMatchObject({
+        response: {
+          message:
+            'Sign-in could not be completed. Please restart the sign-in and try again.',
+        },
+        status: 400,
+      });
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+    });
+
+    it('checkExists verifies a native PKCE verifier once and exchanges cookielessly', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'google-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
+      const state = stateFor('GOOGLE');
+      const verifier = 'verifier-'.padEnd(64, 'a');
+      const challenge = crypto
+        .createHash('sha256')
+        .update(verifier)
+        .digest('base64url');
+      await service.storeNativeOAuthPkce('GOOGLE', state, challenge);
+
+      const result = await service.checkExists(
+        'GOOGLE',
+        'code',
+        undefined,
+        state,
+        undefined,
+        undefined,
+        '',
+        '',
+        { native: true, codeVerifier: verifier }
+      );
+
+      expect(result).toMatchObject({ jwt: 'jwt:user-1', userId: 'user-1' });
+      expect(providerInstance.getToken).toHaveBeenCalledWith('code', undefined, state);
+
+      // The challenge was cleared after the successful exchange, so replaying
+      // it cannot pass the PKCE check again.
+      await expect(
+        service.checkExists(
+          'GOOGLE',
+          'code',
+          undefined,
+          state,
+          undefined,
+          undefined,
+          '',
+          '',
+          { native: true, codeVerifier: verifier }
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('checkExists rejects a wrong native PKCE verifier before exchanging the code', async () => {
+      const state = stateFor('GOOGLE');
+      const verifier = 'verifier-'.padEnd(64, 'a');
+      await service.storeNativeOAuthPkce(
+        'GOOGLE',
+        state,
+        crypto.createHash('sha256').update(verifier).digest('base64url')
+      );
+
+      await expect(
+        service.checkExists(
+          'GOOGLE',
+          'code',
+          undefined,
+          state,
+          undefined,
+          undefined,
+          '',
+          '',
+          { native: true, codeVerifier: 'wrong-'.padEnd(64, 'b') }
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+    });
+
+    it('checkExists never downgrades a PKCE-bound state to the legacy native claim', async () => {
+      const state = stateFor('GOOGLE');
+      await service.storeNativeOAuthPkce(
+        'GOOGLE',
+        state,
+        'a'.repeat(43)
+      );
+
+      await expect(
+        service.checkExists(
+          'GOOGLE',
+          'code',
+          undefined,
+          state,
+          undefined,
+          undefined,
+          '',
+          '',
+          { native: true, legacyNative: true }
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+    });
+
+    it('checkExists requires the PKCE verifier even when the state cookie matches', async () => {
+      const state = stateFor('GOOGLE');
+      const verifier = 'verifier-'.padEnd(64, 'a');
+      await service.storeNativeOAuthPkce(
+        'GOOGLE',
+        state,
+        crypto.createHash('sha256').update(verifier).digest('base64url')
+      );
+
+      await expect(
+        service.checkExists(
+          'GOOGLE',
+          'code',
+          undefined,
+          state,
+          state,
+          undefined,
+          '',
+          '',
+          { native: true }
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+    });
+
+    it('checkExists rejects a PKCE-bound state with a wrong verifier even when the cookie matches', async () => {
+      const state = stateFor('GOOGLE');
+      const verifier = 'verifier-'.padEnd(64, 'a');
+      await service.storeNativeOAuthPkce(
+        'GOOGLE',
+        state,
+        crypto.createHash('sha256').update(verifier).digest('base64url')
+      );
+
+      await expect(
+        service.checkExists(
+          'GOOGLE',
+          'code',
+          undefined,
+          state,
+          state,
+          undefined,
+          '',
+          '',
+          { native: true, codeVerifier: 'wrong-'.padEnd(64, 'b') }
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+    });
+
+    it('checkExists does not let a matching cookie downgrade a PKCE-bound state to the legacy native path', async () => {
+      const state = stateFor('GOOGLE');
+      await service.storeNativeOAuthPkce('GOOGLE', state, 'a'.repeat(43));
+
+      await expect(
+        service.checkExists(
+          'GOOGLE',
+          'code',
+          undefined,
+          state,
+          state,
+          undefined,
+          '',
+          '',
+          { legacyNative: true }
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(providerInstance.getToken).not.toHaveBeenCalled();
+    });
+
+    it('checkExists completes a PKCE-bound exchange with a matching cookie once the verifier is correct', async () => {
+      providerInstance.getToken.mockResolvedValue('token-1');
+      providerInstance.getUser.mockResolvedValue({ id: 'google-1' });
+      usersService.getUserByProvider.mockResolvedValue({ id: 'user-1', activated: true });
+      const state = stateFor('GOOGLE');
+      const verifier = 'verifier-'.padEnd(64, 'a');
+      await service.storeNativeOAuthPkce(
+        'GOOGLE',
+        state,
+        crypto.createHash('sha256').update(verifier).digest('base64url')
+      );
+
+      const result = await service.checkExists(
+        'GOOGLE',
+        'code',
+        undefined,
+        state,
+        state,
+        undefined,
+        '',
+        '',
+        { native: true, codeVerifier: verifier }
+      );
+
+      expect(result).toMatchObject({ jwt: 'jwt:user-1', userId: 'user-1' });
+      expect(providerInstance.getToken).toHaveBeenCalledWith('code', undefined, state);
+    });
+
     it('checkExists rejects a state that belongs to a different browser', async () => {
       const state = stateFor('GITHUB');
 
