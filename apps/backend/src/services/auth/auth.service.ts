@@ -13,9 +13,15 @@ import {
   AUTH_TOKEN_PURPOSE,
 } from '@postmill-ai/helpers/auth/auth.service';
 import {
+  clearOAuthPkceChallenge,
+  getOAuthPkceChallenge,
+  isValidOAuthPkceVerifier,
+  OAUTH_STATE_MAX_LENGTH,
   oauthStateMatchesCookie,
   OAuthLoginStateError,
+  OAuthPkceRedis,
   requiresBrowserBoundOAuthState,
+  storeOAuthPkceChallenge,
 } from '@postmill-ai/helpers/auth/oauth.state';
 import { ProvidersManager } from '@postmill-ai/backend/services/auth/providers/providers.manager';
 import { AuthProviderAbstract } from '@postmill-ai/backend/services/auth/providers.interface';
@@ -45,6 +51,22 @@ export const DUMMY_PASSWORD_HASH =
 const ACTIVATION_TTL = '7d';
 
 const PASSWORD_RESET_TTL = '20m';
+
+/**
+ * How an OAuth code exchange proves the callback belongs to the client that
+ * started the login. Browser logins use the HttpOnly state cookie; native
+ * clients use either their own PKCE verifier (the versioned native exchange)
+ * or, during migration, a cookieless non-browser request whose provider state
+ * the adapter still redeems exactly once from Redis.
+ */
+export interface OAuthExchangeOptions {
+  /** Set for POST /auth/native/v1/oauth/:provider/exists. */
+  native?: boolean;
+  /** PKCE verifier echoed by a native client that stored a code_challenge. */
+  codeVerifier?: string;
+  /** Migration bridge for existing native clients on the legacy endpoint. */
+  legacyNative?: boolean;
+}
 
 // The browser only ever holds a short-lived, server-signed ticket between the
 // OAuth code exchange (POST /auth/oauth/:provider/exists) and the final
@@ -1032,6 +1054,71 @@ export class AuthService {
   }
 
   /**
+   * Remember a native client's PKCE challenge under the state just minted into
+   * its authorize URL. The challenge is later checked against the verifier at
+   * the versioned native exchange, keeping the cookieless flow bound to the
+   * client that started it.
+   */
+  async storeNativeOAuthPkce(
+    provider: string,
+    state: string,
+    codeChallenge: string
+  ): Promise<void> {
+    await storeOAuthPkceChallenge(
+      ioRedis as unknown as OAuthPkceRedis,
+      provider,
+      state,
+      codeChallenge
+    );
+  }
+
+  private async verifyNativeOAuthPkce(
+    provider: string,
+    state: string | undefined,
+    codeVerifier: string | undefined
+  ): Promise<boolean> {
+    if (
+      typeof state !== 'string' ||
+      !state ||
+      state.length > OAUTH_STATE_MAX_LENGTH ||
+      !isValidOAuthPkceVerifier(codeVerifier)
+    ) {
+      return false;
+    }
+    const expected = await getOAuthPkceChallenge(
+      ioRedis as unknown as OAuthPkceRedis,
+      provider,
+      state
+    );
+    if (!expected) {
+      return false;
+    }
+    const actual = crypto
+      .createHash('sha256')
+      .update(codeVerifier)
+      .digest('base64url');
+    const actualBuffer = Buffer.from(actual);
+    const expectedBuffer = Buffer.from(expected);
+    if (actualBuffer.length !== expectedBuffer.length) {
+      return false;
+    }
+    return crypto.timingSafeEqual(actualBuffer, expectedBuffer);
+  }
+
+  private async hasNativeOAuthPkce(
+    provider: string,
+    state: string
+  ): Promise<boolean> {
+    return (
+      (await getOAuthPkceChallenge(
+        ioRedis as unknown as OAuthPkceRedis,
+        provider,
+        state
+      )) !== null
+    );
+  }
+
+  /**
    * Refuse a provider this deployment cannot authenticate with before any
    * adapter or user lookup. Every auth module is registered in the kernel
    * regardless of its credentials, so kernel resolution alone let an
@@ -1054,25 +1141,72 @@ export class AuthService {
     stateCookie?: string,
     addToOrg?: boolean | { orgId: string; role: 'USER' | 'ADMIN'; id: string; roleId?: string },
     ip = '',
-    userAgent = ''
+    userAgent = '',
+    exchangeOptions?: OAuthExchangeOptions
   ) {
     await this.assertProviderConfigured(provider);
     const providerInstance = this._providerManager.getProvider(provider);
     let token: string;
     try {
-      // OAuth login is bound to the browser that started it: the authorize
-      // endpoint sets an HttpOnly cookie with the per-attempt state, and the
-      // callback must echo that same state. A missing or mismatched pair fails
-      // closed before the code is exchanged (login CSRF).
-      if (
-        requiresBrowserBoundOAuthState(provider) &&
-        !oauthStateMatchesCookie(state, stateCookie)
-      ) {
-        throw new OAuthLoginStateError(
-          'Login state is missing or was not issued to this browser — restart the login'
-        );
+      // Browser OAuth login is bound to the browser that started it: the
+      // authorize endpoint sets an HttpOnly cookie with the per-attempt state,
+      // and the callback must echo that same state. A missing or mismatched
+      // pair fails closed before the code is exchanged (login CSRF).
+      //
+      // Native clients cannot send that cookie. A native exchange proves the
+      // binding with its own PKCE verifier, while existing native clients on
+      // the legacy endpoint (cookieless, non-browser request) rely on the
+      // server-side one-time state claim the provider adapter enforces in
+      // getToken. A state that was started with PKCE always requires its
+      // verifier — even when a matching state cookie is presented, since the
+      // cookie value is the public state and cannot substitute for the
+      // client-held verifier.
+      if (requiresBrowserBoundOAuthState(provider)) {
+        const validState =
+          typeof state === 'string' &&
+          state.length > 0 &&
+          state.length <= OAUTH_STATE_MAX_LENGTH;
+        const pkceBound =
+          validState &&
+          (await this.hasNativeOAuthPkce(provider, state as string));
+        if (pkceBound || typeof exchangeOptions?.codeVerifier === 'string') {
+          if (
+            !(await this.verifyNativeOAuthPkce(
+              provider,
+              state,
+              exchangeOptions?.codeVerifier
+            ))
+          ) {
+            throw new OAuthLoginStateError(
+              'Native login verifier is invalid or expired — restart the login'
+            );
+          }
+        } else if (!oauthStateMatchesCookie(state, stateCookie)) {
+          if (exchangeOptions?.legacyNative) {
+            if (!validState) {
+              throw new OAuthLoginStateError(
+                'Login state is missing — restart the login'
+              );
+            }
+          } else if (exchangeOptions?.native) {
+            throw new OAuthLoginStateError(
+              'Native login requires a PKCE verifier — restart the login'
+            );
+          } else {
+            throw new OAuthLoginStateError(
+              'Login state is missing or was not issued to this browser — restart the login'
+            );
+          }
+        }
       }
       token = await providerInstance.getToken(code, redirectUri, state);
+      if (typeof exchangeOptions?.codeVerifier === 'string' && state) {
+        await clearOAuthPkceChallenge(
+          ioRedis as unknown as OAuthPkceRedis,
+          provider,
+          state
+        ).catch(() => undefined);
+      }
     } catch (error) {
       const providerError = (error as { response?: { data?: { error?: string } } })
         ?.response?.data?.error;
