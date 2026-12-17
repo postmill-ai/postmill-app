@@ -95,6 +95,68 @@ export interface OAuthStateRedis {
   getdel(key: string): Promise<string | null>;
 }
 
+/** Redis surface needed to bind a native OAuth exchange to its PKCE verifier. */
+export interface OAuthPkceRedis extends OAuthStateRedis {
+  get(key: string): Promise<string | null>;
+  del(key: string): Promise<unknown>;
+}
+
+// RFC 7636 §4.1/§4.2: the S256 challenge is 43 base64url chars, while verifiers
+// are 43–128 unreserved characters. Keep the challenge bound conservative so a
+// client cannot plant an oversized or malformed value in Redis.
+export const OAUTH_PKCE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
+export const OAUTH_PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
+
+export function isValidOAuthPkceChallenge(value?: unknown): value is string {
+  return typeof value === 'string' && OAUTH_PKCE_CHALLENGE_PATTERN.test(value);
+}
+
+export function isValidOAuthPkceVerifier(value?: unknown): value is string {
+  return typeof value === 'string' && OAUTH_PKCE_VERIFIER_PATTERN.test(value);
+}
+
+/**
+ * Native/mobile clients cannot present the browser's HttpOnly state cookie.
+ * The client instead sends an S256 PKCE challenge when it fetches the
+ * authorize link; the server stores it under the server-minted state and later
+ * verifies the client's verifier during the native code exchange. This binds
+ * the callback to the client that started it even though the exchange happens
+ * outside the browser cookie jar.
+ */
+export function oauthPkceKey(provider: string, state: string): string {
+  return `${OAUTH_STATE_KEY_PREFIX}:${provider.toLowerCase()}:native:pkce:${state}`;
+}
+
+export async function storeOAuthPkceChallenge(
+  redis: OAuthPkceRedis,
+  provider: string,
+  state: string,
+  challenge: string
+): Promise<void> {
+  await redis.set(
+    oauthPkceKey(provider, state),
+    challenge,
+    'EX',
+    OAUTH_STATE_TTL_SECONDS
+  );
+}
+
+export async function getOAuthPkceChallenge(
+  redis: OAuthPkceRedis,
+  provider: string,
+  state: string
+): Promise<string | null> {
+  return (await redis.get(oauthPkceKey(provider, state))) ?? null;
+}
+
+export async function clearOAuthPkceChallenge(
+  redis: OAuthPkceRedis,
+  provider: string,
+  state: string
+): Promise<void> {
+  await redis.del(oauthPkceKey(provider, state));
+}
+
 /**
  * A callback state that this server did not mint, has already been redeemed,
  * or that belongs to the other provider. AuthService.checkExists turns it into
