@@ -587,7 +587,9 @@ export class DesignBulkCreateService extends DesignBulkService {
         { forWrite: true }
       );
     // KAN-1701: refuse before the paid write; saveGeneratedMedia re-checks after.
-    await this._storageService.assertWithinQuota(orgId, data.bytes.length);
+    // KAN-2292: pass the destination config so an entitled BYO mount waives the
+    // hosted meter; platform/root writes keep configId null and stay metered.
+    await this._storageService.assertWithinQuota(orgId, data.bytes.length, configId);
     const path = await adapter.writeBuffer(data.bytes, 'image/png');
     return this._saveOrDiscard(adapter, path, () =>
       this._fileService.saveGeneratedMedia(orgId, {
@@ -596,6 +598,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         type: 'image',
         folderId: data.folderId,
         storageProviderId: configId,
+        storageConfigId: configId,
         fileSize: data.bytes.length,
         metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId: data.jobId, mime: 'image/png' },
       })
@@ -613,7 +616,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         { forWrite: true }
       );
     // KAN-1701: same pre-write gate + delete-on-refused-save as _saveBuffer.
-    await this._storageService.assertWithinQuota(orgId, data.bytes.length);
+    await this._storageService.assertWithinQuota(orgId, data.bytes.length, configId);
     const path = await adapter.writeBuffer(data.bytes, data.name.endsWith('.csv') ? 'text/csv' : 'application/zip');
     const created = await this._saveOrDiscard(adapter, path, () =>
       this._fileService.saveGeneratedMedia(orgId, {
@@ -622,6 +625,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         type: 'document',
         folderId: data.folderId,
         storageProviderId: configId,
+        storageConfigId: configId,
         fileSize: data.bytes.length,
         metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId: data.jobId, mime: data.name.endsWith('.csv') ? 'text/csv' : 'application/zip' },
       })
@@ -912,7 +916,8 @@ export class DesignBulkCreateService extends DesignBulkService {
           ...zipEntries,
         ], zipPath, (path) => adapter.readFileStream(path));
         // KAN-1701: gate the hosted meter before the paid batch write.
-        await this._storageService.assertWithinQuota(orgId, zipSize);
+        // KAN-2292: the destination config waives the meter for an entitled BYO folder.
+        await this._storageService.assertWithinQuota(orgId, zipSize, configId);
         artifactPath = await adapter.writeFileStream(zipPath, 'application/zip');
       } finally {
         await rm(temporaryDirectory, { recursive: true, force: true });
@@ -924,6 +929,7 @@ export class DesignBulkCreateService extends DesignBulkService {
           type: 'document',
           folderId: payload.folderId,
           storageProviderId: configId,
+          storageConfigId: configId,
           fileSize: zipSize,
           metadata: { source: DESIGN_BULK_CREATE_OPERATION, jobId, mime: 'application/zip' },
         })
