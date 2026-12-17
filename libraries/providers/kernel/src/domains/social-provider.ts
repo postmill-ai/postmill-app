@@ -58,8 +58,15 @@ export interface IAuthenticator {
     id: string,
     accessToken: string,
     date: number,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    options?: AnalyticsWindowOptions
   ): Promise<AnalyticsData[]>;
+  /**
+   * Maximum number of days a provider can fetch in one analytics() call.
+   * Adapters that issue one upstream request per day set this so callers can
+   * split large windows into bounded, resumable batches. Omitted = unbounded.
+   */
+  analyticsMaxWindowDays?: number;
   postAnalytics?(
     integrationId: string,
     accessToken: string,
@@ -97,6 +104,15 @@ export interface AnalyticsData {
   label: string;
   data: Array<{ total: string; date: string }>;
   percentageChange?: number;
+}
+
+export interface AnalyticsWindowOptions {
+  /**
+   * Shift the window backward from today by this many days. Providers that
+   * support bounded windows use it to fetch an older slice of history;
+   * providers that do not support it ignore the option.
+   */
+  offsetDays?: number;
 }
 
 export type GenerateAuthUrlResponse = {
