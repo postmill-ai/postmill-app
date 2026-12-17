@@ -27,7 +27,7 @@ overrides:
   # running on vite 6: vite 8's module runner breaks CJS default-export interop
   # (dayjs.extend et al) across the backend specs, and under the hoisted linker
   # the peer context otherwise follows whatever version wins the root hoist.
-  'vitest>vite': '^6.4.3'
+  'vitest>vite': '^6.4.6'
   # Security overrides — each entry is documented inline below. Both parents are at their
   # latest and pin the vulnerable version *exactly*, so there is no upgrade-the-parent
   # path; these patched ranges are the only way to close the high advisories.
@@ -60,6 +60,11 @@ overrides:
   # code execution via NPM_CONFIG_REGISTRY (GHSA-gv7w-rqvm-qjhr), pulled by terser-webpack-plugin,
   # vite, and @prisma/config. Bump vulnerable <0.28.1 to patched 0.28.x (same major).
   'esbuild@<0.28.1': '>=0.28.1 <0.29'
+  # vite >=4.0.0 <6.4.6 and >=8.0.0 <8.3.7 (also >=7.0.0 <7.3.8): critical RCE on a
+  # network-exposed dev server (GHSA-p4f5-76q4-ffq7). Bump the vulnerable 6.x and 8.x
+  # lines to the patched releases (same majors).
+  'vite@>=4.0.0 <6.4.6': '>=6.4.6 <7'
+  'vite@>=8.0.0 <8.3.7': '>=8.3.7 <9'
   # hono <4.12.25: high CORS middleware reflects any origin when `origin` defaults to wildcard
   # (GHSA-88fw-hqm2-52qc), pulled by @copilotkit/runtime and @modelcontextprotocol/sdk.
   # Bump to patched 4.12.x (same major).
