@@ -3,6 +3,10 @@ import { Organization, StorageProviderType, User } from '@prisma/client';
 import { FilesController } from './files.controller';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import {
+  generatedPosterUrlFromMetadata,
+  storedFileStorageIdentityKeys,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import { LocalStorage } from '../../../../../libraries/providers/local/src/v1/storage.adapter';
 import * as fs from 'fs/promises';
 import * as os from 'os';
@@ -105,7 +109,35 @@ function makeController(fileRepo: FileRepository, storageService: any) {
 
 /** Minimal in-memory evaluation of FileRepository storage-reference filters. */
 function matchesStorageReferenceWhere(where: any, row: any): boolean {
+  const rowKeys = () =>
+    row.storageIdentityKeys ??
+    storedFileStorageIdentityKeys(
+      row.organizationId ?? 'org-1',
+      row.path,
+      row.thumbnail,
+      generatedPosterUrlFromMetadata(row.metadata),
+    );
+  if (where?.storageIdentityKeys?.isEmpty) {
+    const keys = rowKeys();
+    return Array.isArray(keys) && keys.length === 0;
+  }
+  if (where?.NOT?.storageIdentityKeys?.has) {
+    const keys = rowKeys();
+    return !Array.isArray(keys) || !keys.includes(where.NOT.storageIdentityKeys.has);
+  }
   return (where?.OR || []).some((clause: any) => {
+    if (clause.storageIdentityKeys?.hasSome) {
+      const keys = row.storageIdentityKeys ??
+        storedFileStorageIdentityKeys(
+          row.organizationId ?? 'org-1',
+          row.path,
+          row.thumbnail,
+          generatedPosterUrlFromMetadata(row.metadata),
+        );
+      return clause.storageIdentityKeys.hasSome.some((key: string) =>
+        Array.isArray(keys) && keys.includes(key)
+      );
+    }
     if (clause.path?.in) return clause.path.in.includes(row.path);
     if (clause.path?.startsWith) {
       return typeof row.path === 'string' && row.path.startsWith(clause.path.startsWith);

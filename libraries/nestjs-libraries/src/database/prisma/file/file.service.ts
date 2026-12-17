@@ -2075,6 +2075,11 @@ export class FileService {
    * local/S3 root is shared by every org), and an object any File row — in any
    * org — still references (live or trashed) is kept.
    *
+   * The reference guard is a bounded indexed lookup over persisted
+   * storage-object identity keys plus raw path/thumbnail/poster candidates, so
+   * large shared storage prefixes cannot trigger a full-table scan and an
+   * unfilled identity backfill fails closed.
+   *
    * Never throws: the caller must surface the original refusal, and a cleanup
    * failure is a logged warning only.
    */
@@ -2099,9 +2104,29 @@ export class FileService {
         return false;
       }
 
+      // Resolve the storage provider that owns the path before the reference
+      // guard: a cross-provider export must be removed through the bucket that
+      // actually holds it, not the destination folder's adapter (#2205).
+      let owner: { adapter: IStorageAdapter } | null | undefined;
+      if (
+        typeof this._storageService.resolveAdapterForPathWithConfigId ===
+        'function'
+      ) {
+        owner = await this._storageService.resolveAdapterForPathWithConfigId(
+          canonicalPath,
+          orgId
+        );
+        if (owner === null) {
+          return false;
+        }
+      }
+      const adapter =
+        owner?.adapter ??
+        (await this._storageService.resolveAdapterForFolder(folderId, orgId));
+
       // The same object is addressable through every public base the org owns
       // (for example the legacy /uploads URL and the platform S3 public URL),
-      // so check persisted references under each equivalent owned spelling too.
+      // so include every equivalent owned spelling in the raw candidates too.
       const variants = storagePathVariants(filePath);
       const trackingVariants = new Set(variants);
       trackingVariants.add(canonicalPath);
@@ -2117,77 +2142,47 @@ export class FileService {
         }
       }
 
-      let tracked = await this._fileRepository.findAnyByStorageReference(
-        [...trackingVariants]
-      );
-      let owner: { adapter: IStorageAdapter } | null | undefined;
-      if (
-        typeof this._storageService.resolveAdapterForPathWithConfigId ===
-        'function'
-      ) {
-        owner = await this._storageService.resolveAdapterForPathWithConfigId(
-          canonicalPath,
-          orgId
+      const canonicalPrefixes = prefixes
+        .map((prefix) =>
+          canonicalizeStorageObjectPath(prefix, { allowTrailingSlash: true })
+        )
+        .filter((prefix): prefix is string => !!prefix);
+      // Persisted keys are stored with flat-key and all-suffix identities
+      // (storedFileStorageIdentityKeys), so derive the same candidate keys from
+      // the canonical request path. The unresolved marker makes cleanup fail
+      // closed whenever any stored row could not be canonicalized.
+      const identityKeys = [
+        ...new Set([
+          ...storageObjectIdentityKeys(
+            canonicalPath,
+            canonicalPrefixes,
+            orgId,
+            { flatKey: true }
+          ),
+          unresolvedStorageIdentityKey(),
+        ]),
+      ];
+      const rawPaths = [...new Set([...trackingVariants, canonicalPath])];
+
+      const repository = this._fileRepository as unknown as {
+        findStorageReference?: FileRepository['findStorageReference'];
+      };
+      if (typeof repository.findStorageReference !== 'function') {
+        // Fail closed when the indexed guard is unavailable: an exact-only or
+        // prefix scan cannot prove an alias row does not own these bytes.
+        this._logger.warn(
+          `Could not verify untracked storage object ${filePath} for org=${orgId}: indexed reference lookup unavailable`
         );
-        if (owner === null) {
-          return false;
-        }
+        return false;
       }
-      let adapter: IStorageAdapter | null = null;
-      let targetKey: string | undefined;
-      if (!tracked) {
-        adapter =
-          owner?.adapter ??
-          (await this._storageService.resolveAdapterForFolder(
-            folderId,
-            orgId
-          ));
-        targetKey = adapterStorageObjectKey(adapter, canonicalPath);
-      }
-      if (!tracked) {
-        // Existing rows may still persist a non-canonical alias spelling saved
-        // before paths were canonicalized on write, or address the same
-        // flat-key object through a different URL directory. Compare those
-        // rows by object-identity variants and the adapter-resolved key.
-        const referencedRows =
-          await this._fileRepository.findStorageReferencesByPrefixes(prefixes);
-        tracked =
-          referencedRows.find((row) => {
-            const references: string[] = [row.path, row.thumbnail].filter(
-              (value): value is string => typeof value === 'string' && !!value
-            );
-            const metadata =
-              row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
-                ? (row.metadata as Record<string, unknown>)
-                : null;
-            if (typeof metadata?.generatedPosterUrl === 'string') {
-              references.push(metadata.generatedPosterUrl);
-            }
-            return references.some((reference) => {
-              if (
-                storagePathVariants(reference).some((variant) =>
-                  trackingVariants.has(variant)
-                )
-              ) {
-                return true;
-              }
-              return (
-                !!targetKey &&
-                adapterStorageObjectKey(adapter, reference) === targetKey
-              );
-            });
-          }) ?? null;
-      }
+      const tracked = await repository.findStorageReference({
+        identityKeys,
+        rawPaths,
+      });
       if (tracked) {
         return false;
       }
 
-      adapter ??=
-        owner?.adapter ??
-        (await this._storageService.resolveAdapterForFolder(
-          folderId,
-          orgId
-        ));
       // Use the canonical spelling so adapters that expect WHATWG-normalized
       // paths (local storage trims C0 and collapses backslash/dot segments)
       // unlink the object importFromPath accepted, not a raw alias that fails.
