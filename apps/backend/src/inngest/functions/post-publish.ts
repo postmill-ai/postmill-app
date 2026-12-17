@@ -6,12 +6,69 @@ import {
   BadBodyError,
 } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
-import { SocialProvider } from '@postmill-ai/provider-kernel';
+import { SocialProvider, splitReleaseIds } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { capitalize, sortBy } from 'lodash';
 
 const MAX_RETRIES = 5;
+
+// Internal settings key holding the resumable state of a scheduled comment
+// fan-out that already wrote to some targets before a later target failed.
+const PARTIAL_COMMENT_RETRY_KEY = '__postmillPartialCommentRetry';
+
+type PartialCommentRetryState = {
+  pendingPostId: string;
+  pendingLastCommentId?: string;
+  completedPostId: string;
+  completedReleaseURL: string;
+  completedCount: number;
+  totalTargets: number;
+};
+
+const parseSettingsObject = (value: unknown): Record<string, any> => {
+  if (!value) {
+    return {};
+  }
+  if (typeof value === 'object') {
+    return { ...(value as Record<string, any>) };
+  }
+  try {
+    const parsed = JSON.parse(String(value));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed
+      : {};
+  } catch {
+    return {};
+  }
+};
+
+const readPartialCommentRetry = (
+  post: any
+): PartialCommentRetryState | undefined => {
+  const settings = parseSettingsObject(post?.settings);
+  const state = settings?.[PARTIAL_COMMENT_RETRY_KEY];
+  return state && typeof state === 'object'
+    ? (state as PartialCommentRetryState)
+    : undefined;
+};
+
+const partialResponsesFromError = (
+  err: any
+): { responses: any[]; totalTargets?: number } | undefined => {
+  const responses = err?.responses ?? err?.results ?? err?.partialResults;
+  if (!Array.isArray(responses) || !responses.length) {
+    return undefined;
+  }
+  return {
+    responses,
+    totalTargets:
+      typeof err?.totalTargets === 'number' ? err.totalTargets : undefined,
+  };
+};
+
+const releaseIdList = (value: unknown): string[] =>
+  value ? splitReleaseIds(String(value)) : [];
 
 /**
  * The stable publish time for the current occurrence, as an ISO string.
@@ -293,8 +350,48 @@ const runPostPublish = (postActivity: PostActivity) =>
     const postsList = toComment ? postsListBefore : [postsListBefore[0]];
     const postsResults: any[] = [];
 
-    postItems: for (let i = 0; i < postsList.length; i++) {
+    // A retried thread follow-up starts from the failed child row (the event's
+    // postId). Seed the already-published ancestors' release ids so the resumed
+    // child can comment under the same root post / previous comment, and start
+    // the loop at the failed row instead of republishing the root.
+    const resumeIndex = !repeat
+      ? postsList.findIndex((candidate: any) => candidate.id === postId)
+      : -1;
+    if (resumeIndex > 0) {
+      for (let j = 0; j < resumeIndex; j++) {
+        const parent = postsList[j];
+        if (!parent?.releaseId) {
+          await step.run('mark-error-missing-parent-release', () =>
+            postActivity.changeState(
+              postsList[resumeIndex].id,
+              'ERROR',
+              organizationId,
+              'Cannot retry comment without the parent post id',
+              [postsList[resumeIndex]]
+            )
+          );
+          return;
+        }
+        postsResults.push({
+          id: parent.id,
+          postId: parent.releaseId,
+          releaseURL: parent.releaseURL || '',
+          status: 'published',
+        });
+      }
+    }
+    const startIndex = resumeIndex > 0 ? resumeIndex : 0;
+
+    postItems: for (let i = startIndex; i < postsList.length; i++) {
       const before = postsResults.length;
+      const existingRetryState = readPartialCommentRetry(postsList[i]);
+      let attemptedPostId = postsResults[0]?.postId;
+      let attemptedLastCommentId =
+        postsResults.length === 1 ? undefined : postsResults[i - 1]?.postId;
+      if (existingRetryState) {
+        attemptedPostId = existingRetryState.pendingPostId;
+        attemptedLastCommentId = existingRetryState.pendingLastCommentId;
+      }
 
       // Publish only. Once this succeeds the provider has accepted the post, so
       // a later bookkeeping failure must never be reported as a publish failure
@@ -339,12 +436,10 @@ const runPostPublish = (postActivity: PostActivity) =>
               return;
             }
 
-            const result = await step.run('post-comment', () =>
+            let result = await step.run('post-comment', () =>
               postActivity.postComment(
-                postsResults[0].postId,
-                postsResults.length === 1
-                  ? undefined
-                  : postsResults[i - 1].postId,
+                attemptedPostId,
+                attemptedLastCommentId,
                 post.integration,
                 [postsList[i]],
                 currentOccurrenceIso
@@ -358,6 +453,36 @@ const runPostPublish = (postActivity: PostActivity) =>
               result,
               post.integration?.providerIdentifier ?? ''
             );
+            if (existingRetryState?.completedPostId) {
+              // Merge the targets that succeeded on the earlier attempt with the
+              // ones this retry completed, preserving their original order
+              // (successes are always a prefix of the fan-out).
+              const [first] = result;
+              const cleanedSettings = parseSettingsObject(
+                postsList[i].settings
+              );
+              delete cleanedSettings[PARTIAL_COMMENT_RETRY_KEY];
+              const merged = {
+                ...first,
+                postId: [
+                  existingRetryState.completedPostId,
+                  first?.postId,
+                ]
+                  .filter(Boolean)
+                  .join(','),
+                releaseURL: [
+                  existingRetryState.completedReleaseURL,
+                  first?.releaseURL,
+                ]
+                  .filter(Boolean)
+                  .join(','),
+                settings: {
+                  ...cleanedSettings,
+                  ...(first?.settings || {}),
+                },
+              };
+              result = [merged, ...result.slice(1)];
+            }
             postsResults.push(...result);
           }
 
@@ -423,6 +548,78 @@ const runPostPublish = (postActivity: PostActivity) =>
           // and leave the already-PUBLISHED root live; a root (i===0) failure marks
           // the whole group ERROR.
           const isRoot = i === 0;
+          const partial = !isRoot ? partialResponsesFromError(err) : undefined;
+          if (partial) {
+            // A fan-out wrote to some targets before failing. Persist the
+            // successful ids/links and the unfinished-target plan BEFORE marking
+            // the row ERROR so a manual retry resumes only the remaining targets.
+            const previousState = readPartialCommentRetry(postsList[i]);
+            const newIds = partial.responses.flatMap((response: any) =>
+              releaseIdList(response?.postId)
+            );
+            const newUrls = partial.responses
+              .map((response: any) => response?.releaseURL)
+              .filter(Boolean);
+            const completedPostId = [
+              previousState?.completedPostId,
+              newIds.join(','),
+            ]
+              .filter(Boolean)
+              .join(',');
+            const completedReleaseURL = [
+              previousState?.completedReleaseURL,
+              newUrls.join(','),
+            ]
+              .filter(Boolean)
+              .join(',');
+            const completedCount =
+              (previousState?.completedCount ?? 0) + newIds.length;
+            const callPostIds = releaseIdList(attemptedPostId);
+            const pendingPostId = callPostIds
+              .slice(newIds.length)
+              .join(',');
+            const callLastIds = releaseIdList(attemptedLastCommentId);
+            const pairLast =
+              !!attemptedLastCommentId &&
+              callLastIds.length === callPostIds.length;
+            const pendingLastCommentId = pairLast
+              ? callLastIds.slice(newIds.length).join(',')
+              : undefined;
+            const totalTargets =
+              previousState?.totalTargets ??
+              partial.totalTargets ??
+              completedCount + releaseIdList(pendingPostId).length;
+            const updatedSettings = {
+              ...parseSettingsObject(postsList[i].settings),
+              [PARTIAL_COMMENT_RETRY_KEY]: {
+                pendingPostId,
+                ...(pendingLastCommentId !== undefined
+                  ? { pendingLastCommentId }
+                  : {}),
+                completedPostId,
+                completedReleaseURL,
+                completedCount,
+                totalTargets,
+              },
+            };
+            await step.run('save-partial-comment', async () => {
+              await postActivity.updatePostSettings(
+                postsList[i].id,
+                JSON.stringify(updatedSettings),
+                organizationId
+              );
+              // Keep the completed release ids/links on the ERROR row as well
+              // when the activity exposes the partial-release writer.
+              if (typeof postActivity.savePartialPost === 'function') {
+                await postActivity.savePartialPost(
+                  postsList[i].id,
+                  completedPostId,
+                  completedReleaseURL,
+                  organizationId
+                );
+              }
+            });
+          }
           await step.run('mark-error', () =>
             postActivity.changeState(
               isRoot ? postsList[0].id : postsList[i].id,

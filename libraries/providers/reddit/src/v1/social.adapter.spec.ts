@@ -27,6 +27,7 @@ vi.mock('ws', () => ({ default: FakeWebSocket }));
 
 import {
   SocialCommentPartialError,
+  SocialPostPartialError,
   SocialRateLimitError,
   setSocialFetchPorts,
 } from '@postmill-ai/provider-kernel';
@@ -1018,9 +1019,14 @@ describe('RedditProvider.comment — multi-subreddit post ids', () => {
     );
 
     expect(thingIds).toEqual(['t3_aaa', 't3_bbb']);
-    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).toBeInstanceOf(SocialPostPartialError);
     expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    expect(error.responses).toEqual([
+      expect.objectContaining({ postId: 'c1' }),
+    ]);
+    expect(error.totalTargets).toBe(2);
     expect(error.message).toContain('later one failed');
+    expect(error.message).toContain('1 of 2');
   });
 });
 
@@ -1115,8 +1121,12 @@ describe('RedditProvider.comment — thread replies', () => {
     ).catch((err) => err);
 
     expect(thingIds).toEqual(['t1_c1', 't1_c2']);
-    expect(error).toBeInstanceOf(NonRetriableBadBodyError);
+    expect(error).toBeInstanceOf(SocialPostPartialError);
     expect(error).not.toBeInstanceOf(SocialRateLimitError);
+    expect(error.responses).toEqual([
+      expect.objectContaining({ postId: 'c1' }),
+    ]);
+    expect(error.totalTargets).toBe(2);
   });
 });
 describe('RedditProvider.createComment', () => {

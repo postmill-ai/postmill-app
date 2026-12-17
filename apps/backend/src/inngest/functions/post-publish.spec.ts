@@ -28,6 +28,7 @@ import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/p
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { postPublishEvent } from '@postmill-ai/nestjs-libraries/inngest/inngest.types';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
+import { SocialPostPartialError } from '@postmill-ai/provider-kernel';
 
 describe('createPostPublishFunctions', () => {
   const postActivity = {} as any;
@@ -1521,6 +1522,238 @@ describe('runPostPublish handler', () => {
       `post_post-1_repeat_0_${Date.parse('2026-07-04T00:00:00.000Z')}`
     );
     expect(second.id).not.toBe(first.id);
+  });
+
+  it('KAN-2387 — persists partial comment successes and unfinished targets before marking the child ERROR', async () => {
+    const root = rootPost({
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier: 'reddit',
+        name: 'Reddit',
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      delay: 0,
+      settings: JSON.stringify({ subreddit: ['a', 'b'] }),
+      integration: root.integration,
+    };
+    const partialError = new SocialPostPartialError(
+      'reddit',
+      [
+        {
+          id: child.id,
+          postId: 'c1',
+          releaseURL: 'http://reddit/c1',
+          status: 'published',
+        },
+      ],
+      2,
+      undefined,
+      'Reddit published the comment on an earlier subreddit, but a later one failed (1 of 2 subreddits succeeded)'
+    );
+    const activity = makeActivity({
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postSocial: vi.fn(async () => [
+        { id: root.id, postId: 'a,b', releaseURL: 'http://a,http://b' },
+      ]),
+      postComment: vi.fn(async () => {
+        throw partialError;
+      }),
+      savePartialPost: vi.fn(async () => {}),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePostSettings).toHaveBeenCalledWith(
+      child.id,
+      expect.any(String),
+      'org-1'
+    );
+    const savedSettings = JSON.parse(
+      activity.updatePostSettings.mock.calls[0][1]
+    );
+    expect(savedSettings.subreddit).toEqual(['a', 'b']);
+    expect(savedSettings.__postmillPartialCommentRetry).toEqual({
+      pendingPostId: 'b',
+      completedPostId: 'c1',
+      completedReleaseURL: 'http://reddit/c1',
+      completedCount: 1,
+      totalTargets: 2,
+    });
+    expect(activity.savePartialPost).toHaveBeenCalledWith(
+      child.id,
+      'c1',
+      'http://reddit/c1',
+      'org-1'
+    );
+    expect(activity.updatePost).not.toHaveBeenCalledWith(
+      child.id,
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
+    expect(activity.changeState).toHaveBeenCalledWith(
+      child.id,
+      'ERROR',
+      'org-1',
+      partialError,
+      [child]
+    );
+  });
+
+  it('KAN-2387 — retries only unfinished Reddit comment targets and merges the completed ones', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'a,b',
+      releaseURL: 'http://a,http://b',
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier: 'reddit',
+        name: 'Reddit',
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      settings: JSON.stringify({
+        subreddit: ['a', 'b'],
+        __postmillPartialCommentRetry: {
+          pendingPostId: 'b',
+          completedPostId: 'c1',
+          completedReleaseURL: 'http://reddit/c1',
+          completedCount: 1,
+          totalTargets: 2,
+        },
+      }),
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => [
+        { id: child.id, postId: 'c2', releaseURL: 'http://reddit/c2' },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(activity.postSocial).not.toHaveBeenCalled();
+    expect(activity.postComment).toHaveBeenCalledWith(
+      'b',
+      undefined,
+      root.integration,
+      [child],
+      expect.any(String)
+    );
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      child.id,
+      'c1,c2',
+      'http://reddit/c1,http://reddit/c2',
+      'org-1',
+      { subreddit: ['a', 'b'] },
+      undefined
+    );
+    expect(activity.changeState).not.toHaveBeenCalledWith(
+      child.id,
+      'ERROR',
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    );
+  });
+
+  it('KAN-2387 — accumulates completed targets when a retry partially fails again', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'a,b,c',
+      releaseURL: 'http://a,http://b,http://c',
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier: 'reddit',
+        name: 'Reddit',
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      settings: JSON.stringify({
+        subreddit: ['a', 'b', 'c'],
+        __postmillPartialCommentRetry: {
+          pendingPostId: 'b,c',
+          completedPostId: 'c1',
+          completedReleaseURL: 'http://reddit/c1',
+          completedCount: 1,
+          totalTargets: 3,
+        },
+      }),
+      integration: root.integration,
+    };
+    const partialError = new SocialPostPartialError(
+      'reddit',
+      [
+        {
+          id: child.id,
+          postId: 'c2',
+          releaseURL: 'http://reddit/c2',
+          status: 'published',
+        },
+      ],
+      2,
+      undefined,
+      'Reddit published the comment on an earlier subreddit, but a later one failed (1 of 2 subreddits succeeded)'
+    );
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => {
+        throw partialError;
+      }),
+      savePartialPost: vi.fn(async () => {}),
+    });
+    const handler = getHandler(activity);
+
+    await handler({
+      step: makeStep(),
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(activity.postComment).toHaveBeenCalledWith(
+      'b,c',
+      undefined,
+      root.integration,
+      [child],
+      expect.any(String)
+    );
+    const savedSettings = JSON.parse(
+      activity.updatePostSettings.mock.calls[0][1]
+    );
+    expect(savedSettings.__postmillPartialCommentRetry).toEqual({
+      pendingPostId: 'c',
+      completedPostId: 'c1,c2',
+      completedReleaseURL: 'http://reddit/c1,http://reddit/c2',
+      completedCount: 2,
+      totalTargets: 3,
+    });
   });
 
   it('4.4f — a legacy repeat without occurrenceDate anchors on publishDate', async () => {
