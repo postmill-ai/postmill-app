@@ -54,11 +54,45 @@ export class CampaignsRepository {
   }
 
   // A copy is replayed only once every step has committed; the claim row exists
-  // from the create onward, so completion is recorded separately.
-  markCopyCompleted(id: string, organizationId: string) {
-    return this._prisma.campaign.update({
-      where: { id, organizationId },
+  // from the create onward, so completion is recorded separately. Fence the
+  // completion to the still-live claim row carrying this request's idempotency
+  // key: if a stale-claim reclaimer soft-deleted the row or released the key,
+  // the original in-flight request must not mark it complete. Returns whether
+  // this caller completed the claim.
+  async markCopyCompleted(
+    id: string,
+    organizationId: string,
+    copyIdempotencyKey: string,
+  ) {
+    const { count } = await this._prisma.campaign.updateMany({
+      where: {
+        id,
+        organizationId,
+        deletedAt: null,
+        copyIdempotencyKey,
+        copyCompletedAt: null,
+      },
       data: { copyCompletedAt: new Date() },
+    });
+    return count > 0;
+  }
+
+  // Fence for in-flight copy writes: the claimed destination campaign must
+  // still exist, be incomplete, and carry this request's idempotency key.
+  findActiveCopyClaim(
+    id: string,
+    organizationId: string,
+    copyIdempotencyKey: string,
+  ) {
+    return this._prisma.campaign.findFirst({
+      where: {
+        id,
+        organizationId,
+        deletedAt: null,
+        copyIdempotencyKey,
+        copyCompletedAt: null,
+      },
+      select: { id: true },
     });
   }
 
@@ -88,6 +122,32 @@ export class CampaignsRepository {
       });
       if (count === 0) return false;
 
+      await tx.post.updateMany({
+        where: { campaignId: id, organizationId, deletedAt: null },
+        data: { deletedAt: now },
+      });
+      await tx.campaignItem.deleteMany({
+        where: { campaignId: id, organizationId },
+      });
+      return true;
+    });
+  }
+
+  // KAN-2368 follow-up: if the original in-flight copy loses its claim to a
+  // stale-claim reclaimer, `releaseIncompleteCopy` already soft-deleted the old
+  // campaign, so its conditional update matches zero rows. Any drafts/tags the
+  // original wrote in the race after the release still belong to that released
+  // campaign and must not stay live. Only touches rows whose campaign is
+  // already soft-deleted, so a completed campaign is never affected.
+  discardAbandonedCopyArtifacts(id: string, organizationId: string) {
+    return this._prisma.$transaction(async (tx) => {
+      const campaign = await tx.campaign.findFirst({
+        where: { id, organizationId, deletedAt: { not: null } },
+        select: { id: true },
+      });
+      if (!campaign) return false;
+
+      const now = new Date();
       await tx.post.updateMany({
         where: { campaignId: id, organizationId, deletedAt: null },
         data: { deletedAt: now },

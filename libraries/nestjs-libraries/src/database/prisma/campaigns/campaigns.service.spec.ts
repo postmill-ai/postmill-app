@@ -16,8 +16,10 @@ function makeService(overrides: any = {}) {
     }),
     findByOrg: vi.fn().mockResolvedValue([]),
     findByCopyIdempotencyKey: vi.fn().mockResolvedValue(null),
-    markCopyCompleted: vi.fn().mockResolvedValue({ id: 'c1' }),
+    markCopyCompleted: vi.fn().mockResolvedValue(true),
+    findActiveCopyClaim: vi.fn().mockResolvedValue({ id: 'c1' }),
     releaseIncompleteCopy: vi.fn().mockResolvedValue(true),
+    discardAbandonedCopyArtifacts: vi.fn().mockResolvedValue(false),
     enableShare: vi.fn().mockResolvedValue({ count: 1 }),
     getEngagement: vi.fn().mockResolvedValue({ totalComments: 0 }),
     getPostStateCounts: vi.fn().mockResolvedValue({}),
@@ -1147,7 +1149,153 @@ describe('CampaignsService', () => {
       COPY_CLAIM_STALE_MS - 100
     );
     expect(campaignsRepository.create).toHaveBeenCalledTimes(1);
-    expect(campaignsRepository.markCopyCompleted).toHaveBeenCalledWith('c1', 'org1');
+    expect(campaignsRepository.markCopyCompleted).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      expect.stringMatching(/^[a-f0-9]{64}$/)
+    );
+  });
+
+  it('fences an in-flight copy after a same-key retry reclaims its stale claim', async () => {
+    let releaseOriginalTagCopy!: () => void;
+    let originalTagCopyStarted!: () => void;
+    const originalPaused = new Promise<void>((resolve) => {
+      releaseOriginalTagCopy = resolve;
+    });
+    const tagCopyStarted = new Promise<void>((resolve) => {
+      originalTagCopyStarted = resolve;
+    });
+
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce({
+        id: 'copy-original',
+        organizationId: 'org1',
+        name: 'Source (Copy)',
+      })
+      .mockResolvedValueOnce({
+        id: 'copy-retry',
+        organizationId: 'org1',
+        name: 'Source (Copy)',
+      });
+    const copyTags = vi.fn(async () => {
+      if (copyTags.mock.calls.length === 1) {
+        originalTagCopyStarted();
+        await originalPaused;
+      }
+    });
+    const staleClaim = {
+      id: 'copy-original',
+      organizationId: 'org1',
+      name: 'Source (Copy)',
+      copyIdempotencyKey: 'stored-fingerprint',
+      copyCompletedAt: null,
+      createdAt: new Date(Date.now() - COPY_CLAIM_STALE_MS - 1000),
+    };
+    let released = false;
+    const releaseIncompleteCopy = vi.fn(
+      async (campaignId: string, _orgId: string, staleBefore?: Date) => {
+        if (campaignId !== 'copy-original') return true;
+        if (staleBefore && !released) {
+          released = true;
+          return true;
+        }
+        return false;
+      }
+    );
+    const findActiveCopyClaim = vi.fn(async (campaignId: string) => {
+      if (campaignId === 'copy-original') {
+        return released ? null : { id: campaignId };
+      }
+      return { id: campaignId };
+    });
+    const markCopyCompleted = vi.fn(
+      async (campaignId: string) => campaignId === 'copy-retry'
+    );
+    const createdCampaignIds: string[] = [];
+    const createPost = vi.fn(async (_orgId: string, dto: any) => {
+      createdCampaignIds.push(dto.campaignId);
+      return [{ postId: 'p-retry' }];
+    });
+    const { service, campaignsRepository, audit } = makeService({
+      campaignsRepository: {
+        create,
+        findByCopyIdempotencyKey: vi
+          .fn()
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(staleClaim),
+        releaseIncompleteCopy,
+        findActiveCopyClaim,
+        markCopyCompleted,
+      },
+      campaignTagService: { copyTags },
+      postsService: {
+        getCampaignDrafts: vi.fn().mockResolvedValue({
+          group1: [
+            { id: 'd1', title: 'Draft', publishDate: new Date('2024-01-01') },
+          ],
+        }),
+        buildCreateDtoFromPost: vi.fn().mockReturnValue({}),
+        createPost,
+        setDraftPending: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    const originalSettled = service
+      .copy('src', 'org1', 'u2', {}, 'same-key')
+      .then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error })
+      );
+    await tagCopyStarted;
+
+    // The retry sees the stale claim, reclaims it, and completes a fresh copy
+    // while the original request is still paused after its tag copy.
+    await expect(
+      service.copy('src', 'org1', 'u2', {}, 'same-key')
+    ).resolves.toMatchObject({ id: 'copy-retry' });
+
+    releaseOriginalTagCopy();
+    const original = await originalSettled;
+
+    expect(original.ok).toBe(false);
+    if (!original.ok) {
+      expect(original.error).toMatchObject({ status: 409 });
+    }
+    // The original never creates a draft under the released campaign.
+    expect(createdCampaignIds).toEqual(['copy-retry']);
+    // Only the reclaiming copy marks its own campaign complete.
+    expect(markCopyCompleted).toHaveBeenCalledTimes(1);
+    expect(markCopyCompleted).toHaveBeenCalledWith(
+      'copy-retry',
+      'org1',
+      expect.stringMatching(/^[a-f0-9]{64}$/)
+    );
+    expect(audit.create).toHaveBeenCalledTimes(1);
+    expect(audit.create.mock.calls[0][0].entityId).toBe('copy-retry');
+    expect(campaignsRepository.discardAbandonedCopyArtifacts).toHaveBeenCalledWith(
+      'copy-original',
+      'org1'
+    );
+  });
+
+  it('aborts when the conditional completion write loses claim ownership', async () => {
+    const markCopyCompleted = vi.fn().mockResolvedValue(false);
+    const releaseIncompleteCopy = vi.fn().mockResolvedValue(false);
+    const { service, campaignsRepository, audit } = makeService({
+      campaignsRepository: { markCopyCompleted, releaseIncompleteCopy },
+    });
+
+    await expect(
+      service.copy('src', 'org1', 'u2', {}, 'client-key')
+    ).rejects.toMatchObject({ status: 409 });
+
+    expect(markCopyCompleted).toHaveBeenCalledTimes(1);
+    expect(campaignsRepository.discardAbandonedCopyArtifacts).toHaveBeenCalledWith(
+      'c1',
+      'org1'
+    );
+    expect(audit.create).toHaveBeenCalledTimes(1);
   });
 
   it('treats a live incomplete winner of the unique-key race as in progress', async () => {
@@ -1180,7 +1328,11 @@ describe('CampaignsService', () => {
     expect(campaignTagService.copyTags).toHaveBeenCalledTimes(1);
     expect(postsService.getCampaignDrafts).toHaveBeenCalledTimes(1);
     expect(audit.create).toHaveBeenCalledTimes(1);
-    expect(campaignsRepository.markCopyCompleted).toHaveBeenCalledWith('c1', 'org1');
+    expect(campaignsRepository.markCopyCompleted).toHaveBeenCalledWith(
+      'c1',
+      'org1',
+      expect.stringMatching(/^[a-f0-9]{64}$/)
+    );
     const order = (fn: any) => fn.mock.invocationCallOrder[0];
     expect(order(campaignsRepository.markCopyCompleted)).toBeGreaterThan(
       order(campaignTagService.copyTags)
@@ -1236,7 +1388,11 @@ describe('CampaignsService', () => {
     expect(result.id).toBe('copy-retry');
     expect(campaignsRepository.findByCopyIdempotencyKey).toHaveBeenCalledTimes(2);
     expect(copyTags).toHaveBeenCalledTimes(2);
-    expect(campaignsRepository.markCopyCompleted).toHaveBeenCalledWith('copy-retry', 'org1');
+    expect(campaignsRepository.markCopyCompleted).toHaveBeenCalledWith(
+      'copy-retry',
+      'org1',
+      expect.stringMatching(/^[a-f0-9]{64}$/)
+    );
     expect(audit.create).toHaveBeenCalledTimes(1);
   });
 

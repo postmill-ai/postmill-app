@@ -157,6 +157,23 @@ export class CampaignsService {
     throw CampaignsService._copyInProgress();
   }
 
+  // Fence in-flight copy writes against stale-claim reclaim: once a retry
+  // releases this claim, the original request no longer owns the destination
+  // campaign and must abort instead of writing drafts/audit or reporting
+  // success. Throws the same 409 code a concurrent copy would return.
+  private async _assertCopyClaimActive(
+    campaignId: string,
+    organizationId: string,
+    fingerprint: string,
+  ) {
+    const claim = await this._campaignsRepository.findActiveCopyClaim(
+      campaignId,
+      organizationId,
+      fingerprint,
+    );
+    if (!claim) throw CampaignsService._copyInProgress();
+  }
+
   private mapCampaign(row: any) {
     const {
       posts,
@@ -785,12 +802,28 @@ export class CampaignsService {
 
     try {
       await this._campaignTagService.copyTags(organizationId, id, claimedCopy.id, userId);
+      if (fingerprint) {
+        await this._assertCopyClaimActive(
+          claimedCopy.id,
+          organizationId,
+          fingerprint,
+        );
+      }
 
       const sourceDrafts = await this._postsService.getCampaignDrafts(organizationId, id);
       const draftIdsCopiedWithoutMedia = new Set<string>();
       const draftIdsFailedToCopy = new Set<string>();
       for (const group of Object.values(sourceDrafts)) {
         for (const draft of group) {
+          // Re-check before every draft insert: a stale reclaim can happen
+          // while a large copy is still working through its drafts.
+          if (fingerprint) {
+            await this._assertCopyClaimActive(
+              claimedCopy.id,
+              organizationId,
+              fingerprint,
+            );
+          }
           const dto = this._postsService.buildCreateDtoFromPost(draft);
           dto.campaignId = claimedCopy.id;
           dto.date =
@@ -834,6 +867,14 @@ export class CampaignsService {
 
       const draftsCopiedWithoutMedia = draftIdsCopiedWithoutMedia.size;
       const draftsFailedToCopy = draftIdsFailedToCopy.size;
+      if (fingerprint) {
+        // Do not leave an audit row for a campaign another retry reclaimed.
+        await this._assertCopyClaimActive(
+          claimedCopy.id,
+          organizationId,
+          fingerprint,
+        );
+      }
       await this._audit.create({
         organizationId,
         userId,
@@ -854,10 +895,16 @@ export class CampaignsService {
       // success. Only idempotent copies carry a claim, so only they need a
       // completion marker.
       if (fingerprint) {
-        await this._campaignsRepository.markCopyCompleted(
+        const completed = await this._campaignsRepository.markCopyCompleted(
           claimedCopy.id,
           organizationId,
+          fingerprint,
         );
+        if (!completed) {
+          // Ownership was lost between the pre-audit check and this
+          // conditional write. Never report the released row as success.
+          throw CampaignsService._copyInProgress();
+        }
       }
 
       return {
@@ -874,10 +921,19 @@ export class CampaignsService {
       // fails, the stale-claim recovery path on a later retry releases it.
       if (fingerprint) {
         try {
-          await this._campaignsRepository.releaseIncompleteCopy(
+          const released = await this._campaignsRepository.releaseIncompleteCopy(
             claimedCopy.id,
             organizationId,
           );
+          if (!released) {
+            // The claim was already released/reclaimed by another attempt:
+            // sweep any draft/tag rows this request wrote into the released
+            // campaign after that release.
+            await this._campaignsRepository.discardAbandonedCopyArtifacts(
+              claimedCopy.id,
+              organizationId,
+            );
+          }
         } catch (cleanupErr) {
           this.logger.error(
             `Failed to release incomplete campaign copy ${claimedCopy.id}: ${
