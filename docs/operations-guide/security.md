@@ -11,7 +11,7 @@ Applied in production via `helmet()` middleware. **Bypassed in development** —
 `NOT_SECURED` in production does not strip these headers.
 
 ```typescript
-// apps/backend/src/main.ts:152-177
+// apps/backend/src/main.ts:145-173
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -85,7 +85,7 @@ Body fields are not an auth source, so they never exempt a request. `NOT_SECURED
 HTTP CSRF enforcement; it only relaxes the cookie flags below (in development).
 
 ```typescript
-// apps/backend/src/services/auth/csrf.middleware.ts:27
+// apps/backend/src/services/auth/csrf.middleware.ts:37-48
 // Exempt: header/API-key auth, or no cookie auth
 if (!authFromCookie || authFromHeader) {
   next();
