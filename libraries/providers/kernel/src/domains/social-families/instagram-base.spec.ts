@@ -1039,4 +1039,177 @@ describe('InstagramProvider', () => {
       expect(url).not.toContain('user-token');
     });
   });
+
+  describe('KAN-2430 — comment failure handling and credential redaction', () => {
+    const integration = {
+      internalId: 'int-1',
+      name: 'Test User',
+      profile: 'testuser',
+      picture: 'https://ex.com/pic.jpg',
+    } as Integration;
+
+    class CapturingBadBodyError extends Error {
+      constructor(
+        public identifier: string,
+        public json: string,
+        public body: unknown,
+        message = '',
+        public status?: number
+      ) {
+        super(message);
+        this.name = 'BadBodyError';
+      }
+    }
+
+    function setPortsWithCapture(
+      undiciFetch: (url: string, init?: RequestInit) => Promise<Response>
+    ) {
+      const ports = setupPorts(undiciFetch);
+      ports.BadBodyError = CapturingBadBodyError as any;
+      setSocialFetchPorts(ports);
+    }
+
+    it('createComment passes a credential-free identifier to fetch so timeout errors cannot leak the token', async () => {
+      const undiciFetch = vi.fn(async () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'TimeoutError';
+        throw err;
+      });
+      setPortsWithCapture(undiciFetch);
+      const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+      const err = await provider
+        .createComment(
+          'id',
+          'page-token___user-token',
+          'media-1',
+          'hello',
+          integration
+        )
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(Error);
+      expect(err.name).toBe('TimeoutError');
+      expect(err.message).toContain('Outbound request to instagram timed out');
+      expect(err.message).not.toContain('page-token');
+      expect(err.message).not.toContain('user-token');
+      expect(loggerError).toHaveBeenCalledTimes(1);
+      expect(loggerError.mock.calls[0][0]).not.toContain('page-token');
+      expect(loggerError.mock.calls[0][0]).not.toContain('user-token');
+    });
+
+    it('createComment redacts credentials in logged errors and rethrows the original error', async () => {
+      const original = new Error(
+        'request failed: https://graph.facebook.com/v20.0/media-1/comments?access_token=secret-token&message=hello'
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw original;
+      });
+      const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+      const err = await provider
+        .createComment('id', 'secret-token', 'media-1', 'hello', integration)
+        .catch((e) => e);
+
+      expect(err).toBe(original);
+      expect(loggerError).toHaveBeenCalledTimes(1);
+      expect(loggerError.mock.calls[0][0]).toContain('access_token=[REDACTED]');
+      expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+    });
+
+    it('createComment preserves the provider rejection instead of returning an empty comment id', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse(
+          { error: { message: 'Instagram user is restricted', code: 400, error_subcode: 2207050 } },
+          400
+        )
+      );
+      setPortsWithCapture(undiciFetch);
+      vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+      const err = await provider
+        .createComment('id', 'page-token___user-token', 'media-1', 'hello', integration)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toBe('Instagram user is restricted');
+      expect(err.status).toBe(400);
+      expect(err.identifier).toBe('instagram');
+    });
+
+    it('createComment throws when a 2xx response carries no comment id', async () => {
+      (provider as any).fetch = vi.fn(async () => jsonResponse({ success: true }));
+      vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+      setPortsWithCapture(vi.fn());
+
+      const err = await provider
+        .createComment('id', 'token', 'media-1', 'hello', integration)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toMatch(/returned no comment id/);
+    });
+
+    it('replyToComment redacts credentials in logged errors and rethrows the original error', async () => {
+      const original = new Error(
+        'request failed: https://graph.facebook.com/v20.0/parent-1/replies?access_token=secret-token'
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw original;
+      });
+      const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+      const err = await provider
+        .replyToComment('id', 'secret-token', 'media-1', 'parent-1', 'Thanks!', integration)
+        .catch((e) => e);
+
+      expect(err).toBe(original);
+      expect(loggerError).toHaveBeenCalledTimes(1);
+      expect(loggerError.mock.calls[0][0]).toContain('access_token=[REDACTED]');
+      expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+    });
+
+    it('replyToComment passes a credential-free identifier so timeout errors cannot leak the token', async () => {
+      const undiciFetch = vi.fn(async () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'TimeoutError';
+        throw err;
+      });
+      setPortsWithCapture(undiciFetch);
+      const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+      const err = await provider
+        .replyToComment(
+          'id',
+          'page-token___user-token',
+          'media-1',
+          'parent-1',
+          'Thanks!',
+          integration
+        )
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(Error);
+      expect(err.name).toBe('TimeoutError');
+      expect(err.message).toContain('Outbound request to instagram timed out');
+      expect(err.message).not.toContain('page-token');
+      expect(err.message).not.toContain('user-token');
+      expect(loggerError).toHaveBeenCalledTimes(1);
+      expect(loggerError.mock.calls[0][0]).not.toContain('page-token');
+      expect(loggerError.mock.calls[0][0]).not.toContain('user-token');
+    });
+
+    it('replyToComment throws when a 2xx response carries no comment id', async () => {
+      (provider as any).fetch = vi.fn(async () => jsonResponse({ success: true }));
+      vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+      setPortsWithCapture(vi.fn());
+
+      const err = await provider
+        .replyToComment('id', 'token', 'media-1', 'parent-1', 'Thanks!', integration)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toMatch(/returned no comment id/);
+    });
+  });
 });

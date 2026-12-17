@@ -72,7 +72,9 @@ describe('InstagramStandaloneProvider identities', () => {
 describe('InstagramStandaloneProvider comment APIs', () => {
   it('routes comment fetch and reply to graph.instagram.com', async () => {
     const provider = new InstagramStandaloneProvider();
-    const fetchMock = vi.fn(async () => json({ data: [], paging: {} }));
+    const fetchMock = vi.fn(async (url: string) =>
+      url.includes('/replies') ? json({ id: 'reply-1' }) : json({ data: [], paging: {} })
+    );
     (provider as any).instagramProvider.fetch = fetchMock;
 
     await provider.fetchComments('ig-1', 'tok', 'media-1', undefined, {} as any);
