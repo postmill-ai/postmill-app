@@ -35,11 +35,22 @@ function makePrismaModel(overrides: Record<string, any> = {}) {
 
 function makeRepo(modelOverrides: Record<string, any> = {}) {
   const model = makePrismaModel(modelOverrides);
+  const queryRaw = vi.fn().mockResolvedValue([{ id: 'locked-file' }]);
+  const txFile = { update: vi.fn() };
+  const tx = { file: txFile, $queryRaw: queryRaw };
+  const transaction = {
+    model: {
+      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) =>
+        fn(tx)
+      ),
+    },
+  };
   const fileRepo = new FileRepository(
     { model } as any,
     { model } as any,
+    transaction as any,
   );
-  return { fileRepo, model };
+  return { fileRepo, model, transaction, tx, txFile, queryRaw };
 }
 
 function makeStorageService(adapter: any) {
@@ -233,7 +244,7 @@ describe('FilesController — storage cleanup on permanent delete', () => {
   });
 
   it('keeps the storage object on soft-delete and restore', async () => {
-    const { fileRepo, model } = makeRepo();
+    const { fileRepo, model, transaction, txFile, queryRaw } = makeRepo();
     model.file.findUnique.mockResolvedValue({
       id: 'file-3',
       organizationId: 'org-1',
@@ -241,6 +252,7 @@ describe('FilesController — storage cleanup on permanent delete', () => {
       path: 'https://app.example.com/uploads/kept.png',
     });
     model.file.update.mockResolvedValue({ id: 'file-3' });
+    txFile.update.mockResolvedValue({ id: 'file-3', deletedAt: null });
 
     const adapter = {
       type: StorageProviderType.LOCAL,
@@ -253,12 +265,15 @@ describe('FilesController — storage cleanup on permanent delete', () => {
     await expect(ctrl.restore(org, 'file-3')).resolves.toEqual({ success: true });
 
     expect(adapter.removeFile).not.toHaveBeenCalled();
-    expect(model.file.update).toHaveBeenCalledTimes(2);
-    expect(model.file.update).toHaveBeenNthCalledWith(1, {
+    expect(transaction.model.$transaction).toHaveBeenCalledTimes(1);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(model.file.update).toHaveBeenCalledTimes(1);
+    expect(model.file.update).toHaveBeenCalledWith({
       where: { id: 'file-3', organizationId: 'org-1' },
       data: { deletedAt: expect.any(Date) },
     });
-    expect(model.file.update).toHaveBeenNthCalledWith(2, {
+    expect(txFile.update).toHaveBeenCalledTimes(1);
+    expect(txFile.update).toHaveBeenCalledWith({
       where: { id: 'file-3', organizationId: 'org-1' },
       data: { deletedAt: null },
     });
