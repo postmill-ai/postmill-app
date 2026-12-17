@@ -58,6 +58,77 @@ describe('File retention purge claim (integration)', () => {
     }
   });
 
+  it('claims a manual delete before object removal so partial deletes cannot be restored', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService)
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgId = `manual-delete-claim-org-${suffix}`;
+    const fileId = `manual-delete-claim-file-${suffix}`;
+    const primaryPath = `/uploads/${orgId}/video.mp4`;
+    const thumbnailPath = `/uploads/${orgId}/video-thumb.jpg`;
+
+    try {
+      await prisma.organization.create({ data: { id: orgId, name: 'Manual delete claim org' } });
+      await prisma.file.create({
+        data: {
+          id: fileId,
+          organizationId: orgId,
+          name: 'video.mp4',
+          path: primaryPath,
+          thumbnail: thumbnailPath,
+          deletedAt: new Date('2026-08-01T00:00:00Z'),
+        },
+      });
+
+      const adapter = {
+        type: 'LOCAL',
+        removeFile: vi.fn(async (storagePath: string) => {
+          if (storagePath === thumbnailPath) throw new Error('storage down');
+        }),
+      };
+      const storageService = {
+        resolveAdapterForFile: vi.fn().mockResolvedValue({ adapter, configId: null }),
+        isOrgStoragePath: vi.fn().mockResolvedValue(true),
+      };
+      const service = new FileService(repository, storageService as any);
+
+      // Primary object is removed, then the thumbnail delete fails: the row
+      // stays trashed but must be durably claimed.
+      await expect(service.deleteFile(orgId, fileId)).rejects.toMatchObject({ status: 502 });
+      const partial = await prisma.file.findUnique({ where: { id: fileId } });
+      expect(partial).toMatchObject({
+        id: fileId,
+        deletedAt: new Date('2026-08-01T00:00:00Z'),
+      });
+      expect(partial?.purgeClaimedAt).toBeInstanceOf(Date);
+      expect(adapter.removeFile).toHaveBeenCalledWith(primaryPath);
+      expect(adapter.removeFile).toHaveBeenCalledWith(thumbnailPath);
+
+      // Restore must not turn the broken row live.
+      await expect(service.restore(fileId, orgId)).rejects.toMatchObject({ status: 409 });
+      const stillTrashed = await prisma.file.findUnique({ where: { id: fileId } });
+      expect(stillTrashed?.deletedAt).toEqual(new Date('2026-08-01T00:00:00Z'));
+      expect(stillTrashed?.purgeClaimedAt).toBeInstanceOf(Date);
+
+      // Retrying the manual delete tolerates the already-absent primary,
+      // removes the thumbnail, and hard-deletes the row.
+      adapter.removeFile.mockImplementation(async (storagePath: string) => {
+        if (storagePath === primaryPath) {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+      });
+      await expect(service.deleteFile(orgId, fileId)).resolves.toMatchObject({ id: fileId });
+      await expect(prisma.file.findUnique({ where: { id: fileId } })).resolves.toBeNull();
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: orgId } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('keeps a partially deleted row non-restorable and finishes it on the next sweep', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const repository = new FileRepository(

@@ -944,6 +944,39 @@ export class FileRepository {
   }
 
   /**
+   * Durably claim a File row for a manual permanent delete before any of its
+   * storage objects are removed. The standalone update commits before the
+   * storage work, so a partial object removal leaves the row claimed: restore
+   * refuses it and a retry can finish deleting the remaining objects and row.
+   *
+   * Returns true when the row exists and is claimed (just acquired or left by
+   * an interrupted delete), false when it is already gone.
+   */
+  async claimFileForDeletion(org: string, id: string): Promise<boolean> {
+    const r = await this._file.model.file.updateMany({
+      where: {
+        id,
+        organizationId: org,
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: new Date() },
+    });
+    if ((r?.count ?? 0) > 0) return true;
+
+    // Zero rows updated: either a previous delete already claimed the row
+    // (retry it) or it no longer exists.
+    const existing = await this._file.model.file.findFirst({
+      where: {
+        id,
+        organizationId: org,
+        purgeClaimedAt: { not: null },
+      },
+      select: { id: true },
+    });
+    return !!existing;
+  }
+
+  /**
    * Hard-delete an expired trashed row after its storage object is gone.
    * The predicate is re-asserted so a file restored between the candidate read
    * and this write is not destroyed; only a claimed row is deleted so a purge
