@@ -747,6 +747,47 @@ describe('applyEvent — stale subscription refs (KAN-1376)', () => {
     warn.mockRestore();
   });
 
+  it('keeps the live subscription when a delayed activation for the old one arrives (KAN-2327)', async () => {
+    const { service, subscriptionService, paymentEventRepository, audit, notificationService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+      subscriptionTier: 'TEAM',
+      cancelAt: null,
+      pendingTier: 'PRO',
+    });
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const stale = activated(
+      {},
+      { providerSubscriptionRef: 'sub_A', identifier: 'A', tier: 'PRO', pendingTier: 'AGENCY' }
+    );
+    expect(await service.applyEvent('stripe', stale)).toEqual({ ok: false });
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.setPendingTier).not.toHaveBeenCalled();
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(notificationService.notifySubscriptionCancellation).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
+  });
+
+  it('still applies an activation that matches the live subscription ref', async () => {
+    const { service, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_1',
+      identifier: 'u1',
+      cancelAt: null,
+    });
+
+    await service.applyEvent('stripe', activated());
+
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalled();
+  });
+
   it('still applies an update that matches the live subscription ref', async () => {
     const { service, subscriptionService } = build();
     subscriptionService.getSubscription.mockResolvedValue({

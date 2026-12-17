@@ -1273,18 +1273,14 @@ export class PaymentsService {
         if (state.status === 'incomplete') {
           return { ok: false };
         }
-        const dbSub =
-          event.type === 'subscription.updated' || state.cancelAt
-            ? await this._subscriptionService.getSubscription(org.id)
-            : null;
-        // Vendor events are unordered snapshots. An update for an old
-        // subscription that lands after the org resubscribed must not overwrite
-        // the live row (that would also resurrect its stale pending downgrade).
-        // Only a row this provider bills can be replaced: an update over a
-        // manual (admin-granted) or lifetime row is the checkout that supersedes
-        // it, and may arrive before its `created` event.
+        const dbSub = await this._subscriptionService.getSubscription(org.id);
+        // Vendor events are unordered snapshots. An activation or update for
+        // an old subscription that lands after the org resubscribed must not
+        // overwrite the live row (that would also resurrect its stale pending
+        // downgrade). Only a row this provider bills can be replaced: an event
+        // over a manual (admin-granted) or lifetime row is the checkout that
+        // supersedes it, and may arrive before its `created` event.
         if (
-          event.type === 'subscription.updated' &&
           dbSub?.provider === providerId &&
           this._isStaleSubscriptionEvent(dbSub, state.providerSubscriptionRef, state.identifier)
         ) {
@@ -1342,7 +1338,7 @@ export class PaymentsService {
         if (rebound && paid && (!state.pendingTier || state.pendingTier === state.tier)) {
           await this._subscriptionService.clearPendingTier(org.id);
         }
-        const previous = dbSub ?? (await this._subscriptionService.getSubscription(org.id));
+        const previous = dbSub;
         const previousCancelAt = state.cancelAt ? previous?.cancelAt ?? null : null;
         // A snapshot that raises the tier means the customer upgraded. That
         // abandons a scheduled downgrade — even when a stale provider snapshot
