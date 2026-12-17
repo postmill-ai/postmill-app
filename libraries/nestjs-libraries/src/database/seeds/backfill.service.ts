@@ -14,6 +14,7 @@ import { extname } from 'node:path';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import {
   generatedPosterUrlFromMetadata,
+  STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   storedFileStorageIdentityKeys,
 } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import {
@@ -2107,43 +2108,78 @@ export class BackfillService {
   }
 
   /**
-   * Persist canonical storage-object identity keys for every existing File row
-   * (path + thumbnail) so refused save-media cleanup can use the bounded,
-   * indexed reference lookup. New rows are populated by FileRepository.
-   * Processes empty arrays only; a canonicalization failure writes a global
-   * unresolved marker so cleanup fails closed across shared storage.
+   * Reconcile canonical storage-object identity keys for every File row (path,
+   * thumbnail and metadata.generatedPosterUrl) so refused save-media cleanup
+   * can use the bounded, indexed reference lookup. New rows are populated by
+   * FileRepository. Rows missing the current schema marker include legacy rows
+   * whose nonempty path/thumbnail-only keys predate poster identities, plus
+   * rows written by an older replica during a rolling deploy; a
+   * canonicalization failure writes a global unresolved marker so cleanup fails
+   * closed across shared storage.
    *
-   * Runs outside an interactive transaction: each page read and per-row
-   * compare-and-set updateMany is its own short statement, so partial progress
-   * commits and the next boot resumes from the rows still empty.
+   * Runs outside an interactive transaction on every boot: pages are read with
+   * the partial stale-keys index, and each per-row compare-and-set updateMany
+   * is its own short statement, so partial progress commits and the next boot
+   * resumes from the rows still missing the marker.
    */
   private async backfillFileStorageIdentityKeys(
-    db: Pick<PrismaService, 'file'> = this.prisma,
+    db: Pick<PrismaService, 'file'> &
+      Partial<Pick<PrismaService, '$queryRaw'>> = this.prisma,
   ) {
     const BATCH_SIZE = 500;
+    const marker = Prisma.raw(
+      `ARRAY['${STORAGE_IDENTITY_KEYS_SCHEMA_KEY.replace(/'/g, "''")}']::text[]`,
+    );
     let cursor: string | undefined;
     for (;;) {
-      const rows = await db.file.findMany({
-        where: {
-          storageIdentityKeys: { isEmpty: true },
-          ...(cursor ? { id: { gt: cursor } } : {}),
-        },
-        orderBy: { id: 'asc' },
-        take: BATCH_SIZE,
-        select: {
-          id: true,
-          organizationId: true,
-          path: true,
-          thumbnail: true,
-          metadata: true,
-        },
-      });
+      const rows =
+        typeof db.$queryRaw === 'function'
+          ? await db.$queryRaw<
+              Array<{
+                id: string;
+                organizationId: string;
+                path: string;
+                thumbnail: string | null;
+                metadata: Prisma.JsonValue | null;
+              }>
+            >`
+              SELECT "id", "organizationId", "path", "thumbnail", "metadata"
+              FROM "File"
+              WHERE NOT ("storageIdentityKeys" @> ${marker})
+              ${cursor ? Prisma.sql`AND "id" > ${cursor}` : Prisma.empty}
+              ORDER BY "id" ASC
+              LIMIT ${BATCH_SIZE}
+            `
+          : await db.file.findMany({
+              where: {
+                NOT: {
+                  storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
+                },
+                ...(cursor ? { id: { gt: cursor } } : {}),
+              },
+              orderBy: { id: 'asc' },
+              take: BATCH_SIZE,
+              select: {
+                id: true,
+                organizationId: true,
+                path: true,
+                thumbnail: true,
+                metadata: true,
+              },
+            });
       if (!rows.length) break;
       for (const row of rows) {
         // updateMany: a row deleted between the read and the write must not
-        // throw P2025 and roll the whole step back on every boot.
+        // throw P2025 and roll the whole step back on every boot. The marker
+        // predicate keeps the write a compare-and-set if another pass or a
+        // concurrent replica already refreshed the row.
         await db.file.updateMany({
-          where: { id: row.id, storageIdentityKeys: { isEmpty: true } },
+          where: {
+            id: row.id,
+            NOT: {
+              storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
+            },
+          },
           data: {
             storageIdentityKeys: storedFileStorageIdentityKeys(
               row.organizationId,

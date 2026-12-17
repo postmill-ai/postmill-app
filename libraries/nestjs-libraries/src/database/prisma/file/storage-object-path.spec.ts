@@ -75,11 +75,27 @@ describe('storage-object-path — canonical identities', () => {
     );
     expect(keys).toEqual(
       expect.arrayContaining([
+        'storage-identity:v2',
         'path:https://app.example.com/uploads/org-1/video.mp4',
         'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
         'flat:poster.jpg',
         'key:2026/01/15/poster.jpg',
       ]),
+    );
+  });
+
+  it('stamps the current identity schema marker even on path-only rows', () => {
+    expect(
+      storedFileStorageIdentityKeys(
+        'org-1',
+        'https://app.example.com/uploads/org-1/export.png',
+        null,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        'storage-identity:v2',
+        'path:https://app.example.com/uploads/org-1/export.png',
+      ])
     );
   });
 
@@ -90,13 +106,13 @@ describe('storage-object-path — canonical identities', () => {
         'https://app.example.com/uploads/org-1/bad%ZZ.png',
         null,
       ),
-    ).toEqual(['unresolved']);
+    ).toEqual(['storage-identity:v2', 'unresolved']);
     expect(
       storedFileStorageIdentityKeys(
         'org-2',
         'https://cdn.example.com/../export.png',
         null,
       ),
-    ).toEqual(['unresolved']);
+    ).toEqual(['storage-identity:v2', 'unresolved']);
   });
 });

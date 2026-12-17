@@ -285,7 +285,7 @@ describe('FileRepository — storage reference tracking', () => {
     expect(model.file.findFirst).not.toHaveBeenCalled();
   });
 
-  it('looks up persisted identities and exact raw path/thumbnail/poster references without paging the table', async () => {
+  it('looks up persisted identities and indexed raw path/thumbnail references without paging or scanning metadata JSON', async () => {
     const { model } = makeRepo();
     const queryRaw = vi.fn().mockResolvedValue([]);
     const repo = new FileRepository(
@@ -340,26 +340,17 @@ describe('FileRepository — storage reference tracking', () => {
               ],
             },
           },
-          {
-            metadata: {
-              path: ['generatedPosterUrl'],
-              equals: 'https://cdn.example.com/uploads/x.png',
-            },
-          },
-          {
-            metadata: {
-              path: ['generatedPosterUrl'],
-              equals: 'https://cdn.example.com/uploads/x.png?v=2',
-            },
-          },
         ],
       },
       select: { id: true },
     });
+    const where = model.file.findFirst.mock.calls[0][0].where;
+    expect(JSON.stringify(where)).not.toContain('generatedPosterUrl');
+    expect(JSON.stringify(where)).not.toContain('metadata');
     expect(model.file.findMany).not.toHaveBeenCalled();
   });
 
-  it('fails closed while any legacy File row has unfilled identity keys', async () => {
+  it('fails closed while any File row lacks the current identity schema marker (including nonempty legacy arrays)', async () => {
     const { model } = makeRepo();
     const queryRaw = vi.fn().mockResolvedValue([{ id: 'legacy-row' }]);
     const repo = new FileRepository(
@@ -1134,6 +1125,33 @@ describe('FileRepository — design metadata backfill', () => {
       where: { id: 'file-1', organizationId: 'org-1', deletedAt: null },
       data: { metadata: { kind: 'design', mode: 'image' } },
     });
+  });
+
+  it('refreshes generated-poster identities atomically when metadata adds or changes them', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({
+      path: 'https://cdn.example.com/org-1/clip.mp4',
+      thumbnail: 'https://cdn.example.com/org-1/thumb.jpg',
+    });
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+
+    await repo.updateFileMetadata('org-1', 'file-1', {
+      generatedPosterUrl: 'https://cdn.example.com/org-1/./2026/01/15/poster.jpg',
+    });
+
+    const data = model.file.updateMany.mock.calls[0][0].data;
+    expect(data.metadata).toEqual({
+      generatedPosterUrl: 'https://cdn.example.com/org-1/./2026/01/15/poster.jpg',
+    });
+    expect(data.storageIdentityKeys).toEqual(
+      expect.arrayContaining([
+        'storage-identity:v2',
+        'path:https://cdn.example.com/org-1/2026/01/15/poster.jpg',
+        'flat:poster.jpg',
+        'path:https://cdn.example.com/org-1/clip.mp4',
+        'path:https://cdn.example.com/org-1/thumb.jpg',
+      ])
+    );
   });
 
   it('changes type and merged metadata in one org-scoped operation', async () => {

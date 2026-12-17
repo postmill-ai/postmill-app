@@ -109,15 +109,21 @@ function makeController(fileRepo: FileRepository, storageService: any) {
 
 /** Minimal in-memory evaluation of FileRepository storage-reference filters. */
 function matchesStorageReferenceWhere(where: any, row: any): boolean {
+  const rowKeys = () =>
+    row.storageIdentityKeys ??
+    storedFileStorageIdentityKeys(
+      row.organizationId ?? 'org-1',
+      row.path,
+      row.thumbnail,
+      generatedPosterUrlFromMetadata(row.metadata),
+    );
   if (where?.storageIdentityKeys?.isEmpty) {
-    const keys = row.storageIdentityKeys ??
-      storedFileStorageIdentityKeys(
-        row.organizationId ?? 'org-1',
-        row.path,
-        row.thumbnail,
-        generatedPosterUrlFromMetadata(row.metadata),
-      );
+    const keys = rowKeys();
     return Array.isArray(keys) && keys.length === 0;
+  }
+  if (where?.NOT?.storageIdentityKeys?.has) {
+    const keys = rowKeys();
+    return !Array.isArray(keys) || !keys.includes(where.NOT.storageIdentityKeys.has);
   }
   return (where?.OR || []).some((clause: any) => {
     if (clause.storageIdentityKeys?.hasSome) {

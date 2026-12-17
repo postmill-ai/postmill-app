@@ -10,6 +10,7 @@ import { stat } from 'fs/promises';
 import { extname, resolve, relative, isAbsolute } from 'path';
 import {
   generatedPosterUrlFromMetadata,
+  STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   storedFileStorageIdentityKeys,
 } from './storage-object-path';
 
@@ -507,10 +508,33 @@ export class FileRepository {
     });
   }
 
-  updateFileMetadata(org: string, id: string, metadata: Record<string, unknown>) {
+  async updateFileMetadata(
+    org: string,
+    id: string,
+    metadata: Record<string, unknown>
+  ) {
+    // Metadata can add or replace `generatedPosterUrl`, so refresh the stored
+    // storage identities in the same write instead of waiting for a follow-up
+    // media-information update (which could fail or race a refusal cleanup).
+    const existing = await this._file.model.file.findFirst({
+      where: { id, organizationId: org, deletedAt: null },
+      select: { path: true, thumbnail: true },
+    });
     return this._file.model.file.updateMany({
       where: { id, organizationId: org, deletedAt: null },
-      data: { metadata: metadata as Prisma.InputJsonValue },
+      data: {
+        metadata: metadata as Prisma.InputJsonValue,
+        ...(existing
+          ? {
+              storageIdentityKeys: storedFileStorageIdentityKeys(
+                org,
+                existing.path,
+                existing.thumbnail,
+                generatedPosterUrlFromMetadata(metadata)
+              ),
+            }
+          : {}),
+      },
     });
   }
 
@@ -601,38 +625,44 @@ export class FileRepository {
    * Bounded, indexed reference lookup for refused save-media cleanup. Matches
    * persisted storage-object identity keys (GIN-indexed; normalized at write
    * time so query/fragment/dot-segment/percent-encoded/alias/flat-key variants
-   * share identities) plus raw path/thumbnail equality (B-tree indexed and
-   * covers rows written before the identity backfill). The exact
-   * metadata.generatedPosterUrl predicate keeps poster protection for legacy
-   * rows whose identity keys predate poster-identity persistence. No
-   * organization or deletedAt filter: custom storage can be shared across
-   * organizations and a trashed row still owns its restore bytes.
+   * share identities for path, thumbnail and generated poster) plus raw
+   * path/thumbnail equality (B-tree indexed). Every arm of the main OR is
+   * indexed, so PostgreSQL can satisfy it with a BitmapOr instead of scanning
+   * the File table. No organization or deletedAt filter: custom storage can be
+   * shared across organizations and a trashed row still owns its restore bytes.
    *
-   * Fails closed while any legacy File row still has an empty identity-key set
+   * Fails closed while any File row lacks the current identity schema marker
    * (for example before the boot backfill finishes, when seed-on-init is
    * disabled, or a row written by an older replica during a rolling deploy):
    * such a row may reference the requested object through an alias the raw
    * path/thumbnail check cannot see, so deletion must wait until it is healed.
-   * The check is a single indexed query against the partial empty-keys index.
+   * The check is a single indexed query against the partial stale-keys index.
    */
   async findStorageReference(candidate: {
     identityKeys: string[];
     rawPaths: string[];
   }) {
-    const unfilled =
+    const marker = Prisma.raw(
+      `ARRAY['${STORAGE_IDENTITY_KEYS_SCHEMA_KEY.replace(/'/g, "''")}']::text[]`,
+    );
+    const stale =
       typeof this._file.$queryRaw === 'function'
         ? await this._file.$queryRaw<Array<{ id: string }>>`
             SELECT "id" FROM "File"
-            WHERE cardinality("storageIdentityKeys") = 0
+            WHERE NOT ("storageIdentityKeys" @> ${marker})
             LIMIT 1
           `
         : await this._file.model.file.findFirst({
-            where: { storageIdentityKeys: { isEmpty: true } },
+            where: {
+              NOT: {
+                storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
+              },
+            },
             select: { id: true },
           });
-    const unfilledRow = Array.isArray(unfilled) ? unfilled[0] : unfilled;
-    if (unfilledRow) {
-      return unfilledRow;
+    const staleRow = Array.isArray(stale) ? stale[0] : stale;
+    if (staleRow) {
+      return staleRow;
     }
 
     const identityKeys = [
@@ -648,10 +678,7 @@ export class FileRepository {
     if (rawPaths.length) {
       or.push(
         { path: { in: rawPaths } },
-        { thumbnail: { in: rawPaths } },
-        ...rawPaths.map((path) => ({
-          metadata: { path: ['generatedPosterUrl'], equals: path },
-        }))
+        { thumbnail: { in: rawPaths } }
       );
     }
     if (!or.length) {

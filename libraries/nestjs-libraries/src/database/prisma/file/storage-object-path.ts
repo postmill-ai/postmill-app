@@ -280,10 +280,20 @@ export function unresolvedStorageIdentityKey(): string {
 }
 
 /**
+ * Version marker persisted inside every current File.storageIdentityKeys array.
+ * Rows without it predate generated-poster identity persistence (including
+ * nonempty path/thumbnail-only arrays written by an older replica during a
+ * rolling deploy), so refused cleanup fails closed and the boot reconciliation
+ * rewrites them with their complete identities before relying on the GIN index.
+ */
+export const STORAGE_IDENTITY_KEYS_SCHEMA_KEY = 'storage-identity:v2';
+
+/**
  * Identity keys persisted on each File row for its path, thumbnail and
- * metadata.generatedPosterUrl. Computed from the stored strings at write time
- * (and backfilled for existing rows) so the refusal-cleanup reference guard is
- * a bounded indexed lookup instead of a scan over every File row.
+ * metadata.generatedPosterUrl, plus the schema marker used to detect stale
+ * rows. Computed from the stored strings at write time (and backfilled for
+ * existing rows) so the refusal-cleanup reference guard is a bounded indexed
+ * lookup instead of a scan over every File row.
  */
 export function generatedPosterUrlFromMetadata(
   metadata: unknown,
@@ -323,7 +333,7 @@ export function storedFileStorageIdentityKeys(
   thumbnail?: string | null,
   generatedPosterUrl?: string | null,
 ): string[] {
-  const keys = new Set<string>();
+  const keys = new Set<string>([STORAGE_IDENTITY_KEYS_SCHEMA_KEY]);
   for (const candidate of [path, thumbnail, generatedPosterUrl]) {
     if (!candidate) continue;
     for (const key of storedStorageIdentityKeys(orgId, candidate)) {
