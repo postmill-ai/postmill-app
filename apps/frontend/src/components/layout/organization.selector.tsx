@@ -176,7 +176,7 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
             <svg
               aria-hidden="true"
               focusable="false"
-              className={user?.tier.current === 'STARTER' ? 'animate-bounce drop-shadow-glow': ''}
+              className={user?.tier?.current === 'STARTER' ? 'animate-bounce drop-shadow-glow': ''}
               width="24"
               height="24"
               viewBox="0 0 26 26"
