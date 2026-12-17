@@ -69,7 +69,9 @@ const MIME_MAP: Record<string, string> = {
 };
 
 export type StorageReferenceLookupResult =
-  | { id: string; matched: true }
+  // Keep the property on both branches: this project compiles with
+  // strictNullChecks off, where boolean-literal union narrowing is unavailable.
+  | { id: string; matched: true; guard?: undefined }
   | {
       id: string;
       matched: false;
