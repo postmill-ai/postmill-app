@@ -1389,10 +1389,10 @@ export class AiMediaService {
    * artifact is not undisclosed. Best-effort: a notification failure must never
    * turn a completed generation into an error.
    *
-   * The artifact URL is deliberately NOT copied into the notice metadata: the
-   * notification row is organization-shared (every member's inbox returns it),
-   * and image adapters may return an inline `data:...;base64,` artifact that
-   * would put a multi-megabyte payload into every org member's inbox. The
+   * The artifact URL is deliberately NOT copied into the notice metadata:
+   * image adapters may return an inline `data:...;base64,` artifact that
+   * would put a multi-megabyte payload into the stored notification row and
+   * any legacy reader that still treats rows as org-shared. The
    * `/media/queue?job=<id>` link and the job row already disclose it.
    */
   private async _notifyAbandonedGeneration(params: {
@@ -1416,6 +1416,7 @@ export class AiMediaService {
           reason: 'abandoned',
         },
         targetUserIds: [params.userId],
+        inAppTargetUserId: params.userId,
         channels: { email: false, push: false, inApp: true, comms: false },
       });
     } catch (err) {
