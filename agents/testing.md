@@ -137,10 +137,11 @@ raise `API_LIMIT` for the run window and restart the backend, or expect 429-casc
 failures. Run: `cd e2e && pnpm test` (aliases: `test:headed`, `test:audit` with
 `playwright.audit.config.ts`, `report`). Never run `e2e/seed-test-data.js` against the
 prod deployment — it deletes the Organization row of every org `test@test.com` belongs
-to; use the `seed:demo` fixtures (Solstice cast) with `E2E_MEMBER_EMAIL` /
-`E2E_FREE_EMAIL` overrides instead. Add an E2E spec only for cross-page user flows that
-unit/integration tests can't cover (auth flows, composer end-to-end, settings CRUD
-round-trips); keep component-level behavior in vitest.
+to; the auth setup defaults to the `seed:demo` fixtures (Solstice cast; `member` signs in
+as `demo-sam@solstice.demo` and `free` as `demo-priya@solstice.demo`), with
+`E2E_MEMBER_EMAIL` / `E2E_FREE_EMAIL` still available as overrides. Add an E2E spec only
+for cross-page user flows that unit/integration tests can't cover (auth flows, composer
+end-to-end, settings CRUD round-trips); keep component-level behavior in vitest.
 
 `36-ui-post-detail.spec.ts` and `playwright.post-detail.config.ts` are the loopback-only,
 network-mocked post-detail acceptance path. The spec skips the default live-deployment project;
