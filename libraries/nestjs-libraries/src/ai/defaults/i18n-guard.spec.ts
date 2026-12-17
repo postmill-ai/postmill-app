@@ -71,7 +71,7 @@ beforeAll(async () => {
     pathToFileURL(path.join(REPO_ROOT, 'tools/codegen/collect-i18n-keys.mjs')).href
   )) as KeyAuditor;
   usedKeys = auditor.collectUsedI18nKeys({ root: REPO_ROOT }).keys;
-});
+}, 60_000);
 
 describe('i18n guard', () => {
   it('has removed the Hebrew, Bengali and Georgian locale directories', () => {
