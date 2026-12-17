@@ -282,6 +282,35 @@ describe('FileRepository — retention purge claim and restore', () => {
     await expect(repo.restoreFile('org-1', 'file-1')).resolves.toBeNull();
   });
 
+  it('claims a manual delete row conditionally before any storage work', async () => {
+    const { repo, model } = makeRepo();
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(repo.claimFileForDeletion('org-1', 'file-1')).resolves.toBe(true);
+
+    expect(model.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'file-1', organizationId: 'org-1', purgeClaimedAt: null },
+      data: { purgeClaimedAt: expect.any(Date) },
+    });
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('treats an existing manual-delete claim as retryable and a missing row as gone', async () => {
+    const claimed = makeRepo();
+    claimed.model.file.updateMany.mockResolvedValue({ count: 0 });
+    claimed.model.file.findFirst.mockResolvedValue({ id: 'file-1' });
+    await expect(claimed.repo.claimFileForDeletion('org-1', 'file-1')).resolves.toBe(true);
+    expect(claimed.model.file.findFirst).toHaveBeenCalledWith({
+      where: { id: 'file-1', organizationId: 'org-1', purgeClaimedAt: { not: null } },
+      select: { id: true },
+    });
+
+    const gone = makeRepo();
+    gone.model.file.updateMany.mockResolvedValue({ count: 0 });
+    gone.model.file.findFirst.mockResolvedValue(null);
+    await expect(gone.repo.claimFileForDeletion('org-1', 'file-1')).resolves.toBe(false);
+  });
+
   it('only hard-deletes an expired row that still holds a purge claim', async () => {
     const { repo, model } = makeRepo();
     model.file.deleteMany.mockResolvedValue({ count: 1 });

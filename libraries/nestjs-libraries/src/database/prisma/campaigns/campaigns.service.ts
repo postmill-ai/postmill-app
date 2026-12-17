@@ -963,8 +963,10 @@ export class CampaignsService {
         }
       }
 
+      // The initial response must use the same public campaign projection as the
+      // idempotent replay paths; never expose internal copy bookkeeping fields.
       return {
-        ...claimedCopy,
+        ...this._publicCampaign(claimedCopy),
         draftsCopiedWithoutMedia,
         draftIdsCopiedWithoutMedia: copiedWithoutMediaIds,
         draftsFailedToCopy,

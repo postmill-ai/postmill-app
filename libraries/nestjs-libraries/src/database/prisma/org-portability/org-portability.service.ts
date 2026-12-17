@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { createHash, randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import {
   createReadStream,
   createWriteStream,
@@ -331,11 +331,14 @@ export class OrgPortabilityService {
         if (!isInngestEnabled()) {
           undispatched += dispatchable.length;
         } else {
-          // Each sweep is a new recovery attempt, so the event id must be unique per dispatch.
+          // This runs inside a durable Inngest step: if the send succeeds but the step checkpoint
+          // is lost, the retried sweep reads the same stale rows. Deriving the event id from the
+          // job and its claim updatedAt makes the repeated send idempotent; a new claim bumps
+          // updatedAt, so a later recovery of that claim still gets a fresh id.
           await inngest.send(dispatchable.map((job) => ({
             name: ORG_PORTABILITY_EXPORT_EVENT,
             data: { jobId: job.id },
-            id: `org-portability-export-recovery-${job.id}-${randomUUID()}`,
+            id: `org-portability-export-recovery-${job.id}-${new Date(job.updatedAt).getTime()}`,
           })));
           dispatched += dispatchable.length;
         }

@@ -111,4 +111,59 @@ describe('createMissingPostFinder', () => {
     expect(runRepo.recordFailed).toHaveBeenCalledTimes(1);
     expect(runRepo.recordComplete).toHaveBeenCalledTimes(1);
   });
+
+  it('attempts every flagged row independently when an early row fails (KAN-2410)', async () => {
+    const rowA = {
+      id: 'post-a',
+      organizationId: 'org-1',
+      integrationName: 'X',
+    };
+    const rowB = {
+      id: 'post-b',
+      organizationId: 'org-2',
+      integrationName: 'Bluesky',
+    };
+    postActivity.recoverStalePublishing.mockResolvedValueOnce([rowA, rowB]);
+
+    let failRowA = true;
+    const notified: string[] = [];
+    postActivity.notifyStalePublishing.mockImplementation(
+      async ([row]: any[]) => {
+        notified.push(row.id);
+        if (row.id === 'post-a' && failRowA) {
+          failRowA = false;
+          throw new Error('cancel send failed');
+        }
+      }
+    );
+
+    const memo = new Map<string, any>();
+    const step = {
+      run: vi.fn(async (name: string, fn: () => any) => {
+        if (memo.has(name)) return memo.get(name);
+        const result = await fn();
+        memo.set(name, result);
+        return result;
+      }),
+      sleep: vi.fn().mockResolvedValue(undefined),
+      sendEvent: vi.fn().mockResolvedValue(undefined),
+      waitForEvent: vi.fn().mockResolvedValue(undefined),
+    };
+
+    await expect(getHandler()({ step })).rejects.toThrow('cancel send failed');
+
+    // The early row failure must not skip the later row's side effects.
+    expect(notified).toEqual(['post-a', 'post-b']);
+    expect(postActivity.notifyStalePublishing).toHaveBeenCalledWith([rowB]);
+    expect(postActivity.searchForMissingThreeHoursPosts).not.toHaveBeenCalled();
+
+    // Replay only retries the failed row; the completed row stays memoized.
+    await getHandler()({ step });
+
+    expect(notified).toEqual(['post-a', 'post-b', 'post-a']);
+    expect(postActivity.recoverStalePublishing).toHaveBeenCalledTimes(1);
+    expect(postActivity.searchForMissingThreeHoursPosts).toHaveBeenCalledTimes(1);
+    expect(runRepo.recordFailed).toHaveBeenCalledTimes(1);
+    expect(runRepo.recordComplete).toHaveBeenCalledTimes(1);
+  });
 });

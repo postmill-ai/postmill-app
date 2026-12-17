@@ -84,4 +84,21 @@ describe('InstagramStandaloneProvider comment APIs', () => {
     expect(urls[0]).toContain('/v20.0/media-1/comments');
     expect(urls[1]).toContain('/v20.0/parent-1/replies');
   });
+
+  it('forwards bounded analytics window options to the shared provider', async () => {
+    const provider = new InstagramStandaloneProvider();
+    const analytics = vi.fn().mockResolvedValue([]);
+    (provider as any).instagramProvider.analytics = analytics;
+
+    await provider.analytics('ig-1', 'tok', 30, undefined, { offsetDays: 30 });
+
+    expect(provider.analyticsMaxWindowDays).toBe(30);
+    expect(analytics).toHaveBeenCalledWith(
+      'ig-1',
+      'tok',
+      30,
+      expect.objectContaining({ instanceUrl: 'graph.instagram.com' }),
+      { offsetDays: 30 }
+    );
+  });
 });

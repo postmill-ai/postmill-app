@@ -40,6 +40,7 @@ const mockRecordUsage = vi.fn();
 const mockImportFromUrl = vi.fn();
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () => ({
+  storagePathForLog: (filePath: string) => filePath,
   FileService: class {
     importFromPath = mockImportFromPath;
     discardUntrackedStorageObject = mockDiscardUntrackedStorageObject;

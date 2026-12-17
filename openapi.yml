@@ -323,6 +323,24 @@ paths:
           schema:
             maxLength: 2048
             type: string
+        - name: code_challenge
+          required: false
+          in: query
+          description: |-
+            Native/mobile PKCE binding: the client supplies an S256 challenge when it
+            requests the authorize link, then proves possession of the verifier at the
+            versioned native exchange endpoint.
+          schema:
+            maxLength: 128
+            pattern: ^[A-Za-z0-9_-]{43,128}$
+            type: string
+        - name: code_challenge_method
+          required: false
+          in: query
+          schema:
+            type: string
+            enum:
+              - S256
       responses:
         "200":
           description: ""
@@ -369,6 +387,20 @@ paths:
   /auth/oauth/{provider}/exists:
     post:
       operationId: AuthController_oauthExists
+      parameters:
+        - name: provider
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Auth
+  /auth/native/v1/oauth/{provider}/exists:
+    post:
+      operationId: AuthController_oauthNativeExists
       parameters:
         - name: provider
           required: true

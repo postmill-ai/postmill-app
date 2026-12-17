@@ -570,7 +570,9 @@ export class FileService {
    * The row is only dropped once every owned object is confirmed gone (deleted
    * now or already absent). A provider outage, auth denial, or unknown failure
    * must leave the row in place so the user can retry — deleting it would
-   * strand the object with no path left to reach it.
+   * strand the object with no path left to reach it. The row is durably claimed
+   * before the first object is removed, so a partial removal cannot be restored
+   * into a live row that points at missing bytes.
    */
   async deleteFile(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
@@ -613,6 +615,7 @@ export class FileService {
         ? await this._storageService.isOrgStoragePath(org, storagePath)
         : true);
 
+    const pathsToRemove: string[] = [];
     for (const storagePath of storagePaths) {
       if (referencedPaths.has(storagePath)) continue;
       if (!(await ownsStoragePath(storagePath))) {
@@ -621,6 +624,18 @@ export class FileService {
         );
         continue;
       }
+      pathsToRemove.push(storagePath);
+    }
+
+    // Persist the claim before touching any object. A failure below leaves the
+    // row claimed and non-restorable (its bytes may be partially gone); the
+    // user can retry DELETE to finish removing the remaining objects and row.
+    const claimed = await this._fileRepository.claimFileForDeletion(org, id);
+    if (!claimed) {
+      throw new HttpException('File not found', 404);
+    }
+
+    for (const storagePath of pathsToRemove) {
       try {
         await adapter.removeFile(storagePath);
       } catch (err) {
