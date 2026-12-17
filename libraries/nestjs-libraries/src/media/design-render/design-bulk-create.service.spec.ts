@@ -766,6 +766,14 @@ describe('DesignBulkCreateService processing', () => {
     expect(batchSaves.length).toBeGreaterThan(0);
     for (const [, data] of batchSaves) {
       expect(data.storageProviderId).toBe('r2-config');
+      expect(data.storageConfigId).toBe('r2-config');
+    }
+    // KAN-2292: the pre-write hosted-cap gate must also know the BYO
+    // destination, otherwise an entitled BYO mount at the hosted cap is refused.
+    const quotaCalls = storageService.assertWithinQuota.mock.calls;
+    expect(quotaCalls.length).toBeGreaterThan(0);
+    for (const [, , configId] of quotaCalls) {
+      expect(configId).toBe('r2-config');
     }
     expect(batchSaves.some(([, data]) => data.name === 'Campaign.zip')).toBe(true);
   });
@@ -1479,8 +1487,8 @@ describe('DesignBulkCreateService artifact cleanup (KAN-1701)', () => {
       }),
     ).rejects.toThrow('Hosted storage limit reached.');
 
-    // No paid bytes land in the bucket at all.
-    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', PNG_BYTES.length);
+    // No paid bytes land in the bucket at all (root/platform folder => null config).
+    expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', PNG_BYTES.length, null);
     expect(localAdapter.writeBuffer).not.toHaveBeenCalled();
     expect(localAdapter.removeFile).not.toHaveBeenCalled();
     expect(fileService.saveGeneratedMedia).not.toHaveBeenCalled();
