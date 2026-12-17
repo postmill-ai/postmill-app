@@ -35,6 +35,11 @@ settings UI lists.
    `makeS3StorageModule({ type, displayName, credentialFields, resolveRegion?, resolveEndpoint?, credentialMap? })`
    from `@postmill-ai/provider-kernel` (`libraries/providers/kernel/src/domains/storage-helpers.ts`);
    11 of 14 providers are this one file.
+   - Add the vendor's default region/endpoint to the shared `resolveS3StorageRegion` /
+     `resolveS3StorageEndpoint` helpers in `storage-helpers.ts` instead of inline closures so the
+     factory, `StorageService`, and the provenance backfill derive the same effective endpoint.
+     `resolveRegion`/`resolveEndpoint` on `makeS3StorageModule` are optional overrides for one-off
+     behavior the shared defaults cannot express.
    - If the vendor names the S3 credential pair differently (Backblaze B2: `keyId`/`applicationKey`),
      declare those names in `credentialFields` and add `credentialMap: { accessKeyId: 'keyId',
      secretAccessKey: 'applicationKey' }` so the factory translates them into the S3 client's

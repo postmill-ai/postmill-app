@@ -53,6 +53,8 @@ export interface S3StorageModuleConfig {
 
 The returned capability lazily constructs `S3StorageBase` on first use (`create()` never throws — required for conformance) and validates required `credentialFields` before constructing. `region`/`bucket`/`endpoint`/`publicUrl` arrive via `ctx.extras` (see DB section); credentials via `ctx.credentials`; outbound HTTP for `uploadSimple` via `ctx.fetch` (SafeFetchPort — never import bare `fetch`).
 
+When `resolveRegion`/`resolveEndpoint` are omitted, the factory applies the shared vendor defaults from `resolveS3StorageRegion` and `resolveS3StorageEndpoint` in `storage-helpers.ts`. Built-in S3-family modules rely on those shared helpers (no per-module closures) so `StorageService` and the provenance backfill (`file-storage-provenance.ts`) resolve the exact same effective endpoint; add any new vendor default there rather than duplicating it in the adapter.
+
 `credentialMap` defaults to the standard `accessKeyId`/`secretAccessKey` pair. Declare it when the vendor names the same credentials differently (Backblaze B2 uses `keyId`/`applicationKey`): the form, required-field validation and encrypted persistence all use the declared names, and the factory translates them into the S3 client's authentication fields when it constructs the adapter. Never make the form submit one set of names while the adapter reads another.
 
 `S3StorageBase.getFileUrl` resolves the public base in this order: explicit `publicUrl`, then path-style `<endpoint>/<bucket>` for a custom endpoint, then the virtual-hosted `<bucket>.s3.<region>.amazonaws.com` URL only for native AWS S3 (`type === 'S3'`). A config that can derive none of these is rejected at construction, so an upload to a custom-endpoint provider never persists a fabricated amazonaws.com reference. Storj's gateway only serves signed reads, so `testConnection` rejects a Storj config without a Public URL (Linksharing or custom domain); existing rows keep reading and deleting. `StorageService.getOrgStoragePublicPrefixes` asks the resolved adapter for its base so save-media validation accepts exactly the URLs the adapter persists — except `LOCAL`, `CLOUDFLARE_R2` and `MEDIALOCKER`, which have no derivable public base (R2 returns a relative path, MediaLocker an async presigned URL) and therefore stay `publicUrl`-only.
@@ -82,10 +84,12 @@ export const exampleStorageModule = makeS3StorageModule({
     { key: 'accessKeyId', label: 'Access Key ID', type: 'password', required: true },
     { key: 'secretAccessKey', label: 'Secret Access Key', type: 'password', required: true },
   ],
-  resolveRegion: (region) => region || 'us-east-1',
-  resolveEndpoint: (region, endpoint) =>
-    endpoint || `https://s3.${region}.example.com`,
 });
+// Add EXAMPLE's vendor region/endpoint defaults to resolveS3StorageRegion /
+// resolveS3StorageEndpoint in kernel storage-helpers.ts so the factory and the
+// provenance backfill share them. resolveRegion/resolveEndpoint overrides on
+// makeS3StorageModule remain available for one-off behavior that the shared
+// defaults cannot express.
 
 exampleStorageModule.metadata = providerMetadata;
 ```
