@@ -1,5 +1,6 @@
 import { Integration } from '@prisma/client';
 import { ChannelSetupDescriptor } from './social-provider';
+import type { SocialCommentDTO } from './social';
 import { randomBytes } from 'node:crypto';
 
 /**
@@ -303,6 +304,29 @@ export class SocialRateLimitError extends Error {
   ) {
     super(message);
     this.name = 'SocialRateLimitError';
+  }
+}
+
+/**
+ * Thrown when a fan-out provider write (for example a Reddit root comment on
+ * multiple subreddits) has already created one or more platform-side results
+ * and a later target failed. The already-created DTOs must be carried on the
+ * error so the caller can persist, dispatch, and record them before surfacing
+ * the partial failure — retrying the whole fan-out would duplicate the writes
+ * that already succeeded.
+ */
+export class SocialCommentPartialError extends Error {
+  readonly retryable = false;
+
+  constructor(
+    public readonly identifier: string,
+    public readonly comments: SocialCommentDTO[],
+    public readonly totalTargets: number,
+    public readonly status: number | undefined,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SocialCommentPartialError';
   }
 }
 

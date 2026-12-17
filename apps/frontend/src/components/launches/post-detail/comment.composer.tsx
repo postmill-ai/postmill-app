@@ -1,7 +1,7 @@
 'use client';
 import { providerErrorFromBody, providerErrorToastText } from '@postmill-ai/frontend/components/ai/provider-error';
 
-import React, { FC, useCallback, useState } from 'react';
+import React, { FC, useCallback, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { SavedRepliesMenu } from '@postmill-ai/frontend/components/comments/saved-replies';
@@ -42,6 +42,20 @@ interface CommentComposerProps {
 // framework internals: interpolating it into the AI rate-limit copy would show
 // the user untranslated exception text instead of the shared notice.
 const THROTTLER_REASON = /^(?:ThrottlerException:\s*)?Too Many Requests$/i;
+
+// `crypto.randomUUID` only exists in a secure context (https or localhost); fall
+// back so reply submission never crashes on a plain-http dev origin. An
+// idempotency key needs uniqueness, not cryptographic strength.
+function makeIdempotencyKey(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    /* fall through to the non-crypto fallback */
+  }
+  return `idem-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
 
 /**
  * Read a reply failure body once and surface its message. Nest wraps thrown
@@ -170,6 +184,11 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<React.ReactNode>('');
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  // Keep one idempotency key while retrying the same message so a retry after a
+  // partial/failed response cannot duplicate a comment already created on the
+  // platform. Editing the message or succeeding starts a fresh attempt.
+  const idempotencyKeyRef = useRef('');
+  const submittedMessageRef = useRef<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiDrafted, setAiDrafted] = useState(false);
   // Summarize prompts the model with the selected comment only. With no
@@ -178,7 +197,12 @@ export const CommentComposer: FC<CommentComposerProps> = ({
   const canSummarize = Boolean(parentCommentText?.trim());
 
   const handleSend = async () => {
-    if (!message.trim() || sending) return;
+    const trimmedMessage = message.trim();
+    if (!trimmedMessage || sending) return;
+    if (submittedMessageRef.current !== trimmedMessage) {
+      submittedMessageRef.current = trimmedMessage;
+      idempotencyKeyRef.current = makeIdempotencyKey();
+    }
     setSending(true);
     setError('');
     setErrorCode(null);
@@ -188,7 +212,8 @@ export const CommentComposer: FC<CommentComposerProps> = ({
         : `/posts/${postId}/social-comments`;
       const res = await fetch(url, {
         method: 'POST',
-        body: JSON.stringify({ message: message.trim() }),
+        headers: { 'X-Idempotency-Key': idempotencyKeyRef.current },
+        body: JSON.stringify({ message: trimmedMessage }),
       });
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -207,6 +232,7 @@ export const CommentComposer: FC<CommentComposerProps> = ({
         throw new Error(body.message || (looksLikeHtml ? '' : text.trim()));
       }
       setMessage('');
+      submittedMessageRef.current = null;
       onSubmitted();
     } catch (err: any) {
       setError(err.message || t('failed_to_send', 'Failed to send reply'));

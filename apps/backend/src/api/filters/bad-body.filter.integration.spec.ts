@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as Sentry from '@sentry/nestjs';
 import { BadBodyError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
+import { SocialRateLimitError } from '@postmill-ai/provider-kernel';
 import { ProviderExceptionFilter } from './provider-exception.filter';
 import { SentryReportFilter } from './sentry-report.filter';
 
@@ -28,6 +29,18 @@ class BadBodyController {
   }
 }
 
+@Controller('/rate-limited')
+class RateLimitedController {
+  @Get()
+  get() {
+    throw new SocialRateLimitError(
+      'reddit',
+      429,
+      'Reddit is rate-limiting requests: you are doing that too much',
+    );
+  }
+}
+
 /**
  * End-to-end filter-chain contract for KAN-899: a provider `BadBodyError`
  * thrown from a route is answered 4xx by the typed ProviderExceptionFilter,
@@ -45,7 +58,7 @@ describe('BadBodyError through the global filter chain', () => {
       httpAdapter: { reply: vi.fn(), isHeadersSent: () => false },
     } as any);
     const testingModule = await Test.createTestingModule({
-      controllers: [BadBodyController],
+      controllers: [BadBodyController, RateLimitedController],
       providers: [
         { provide: APP_FILTER, useValue: backstop },
         { provide: PROVIDER_KERNEL, useValue: { latestActive: vi.fn() } },
@@ -78,5 +91,21 @@ describe('BadBodyError through the global filter chain', () => {
     expect(serialized).not.toContain('access_token');
     expect(serialized).not.toContain('request body');
     expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+
+  it('answers a provider rate limit with 422 and no Sentry capture', async () => {
+    vi.clearAllMocks();
+
+    const response = await fetch(`${baseUrl}/rate-limited`);
+
+    expect(response.status).toBe(422);
+    const body = await response.json();
+    expect(body).toEqual({
+      statusCode: 422,
+      error: 'SocialRateLimitError',
+      message: 'Reddit is rate-limiting requests: you are doing that too much',
+    });
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(Sentry.captureMessage).not.toHaveBeenCalled();
   });
 });

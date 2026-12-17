@@ -5,6 +5,7 @@ import {
   ProviderKernel,
   ContentPackDailyCapError,
   ProviderUpstreamError,
+  SocialRateLimitError,
 } from '@postmill-ai/provider-kernel';
 import * as Sentry from '@sentry/nestjs';
 import { BadBodyError, RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
@@ -220,6 +221,50 @@ describe('ProviderExceptionFilter — retired version → 410', () => {
 
       expect(json.mock.calls[0][0].message).toContain('rejected the request');
       expect(json.mock.calls[0][0].message).not.toContain('Unknown Error');
+    });
+  });
+
+  // A social provider kept throttling after transport retries. This is a
+  // deliberate provider refusal, not an app error: 422 (never 429, which the
+  // frontend treats as Postmill throttling) with no Sentry capture.
+  describe('SocialRateLimitError → 422 response', () => {
+    const filter = () =>
+      new ProviderExceptionFilter({ latestActive: vi.fn() } as unknown as ProviderKernel);
+
+    it('maps a provider rate limit to 422 with a sanitized message and no Sentry capture', () => {
+      (Sentry.captureException as any).mockClear();
+      (Sentry.captureMessage as any).mockClear();
+      const { host, status, json } = makeHost();
+
+      filter().catch(
+        new SocialRateLimitError(
+          'reddit',
+          429,
+          'Reddit is rate-limiting requests: you are doing that too much https://oauth.reddit.com/api/comment?access_token=secret123',
+        ),
+        host,
+      );
+
+      expect(status).toHaveBeenCalledWith(422);
+      expect(json).toHaveBeenCalledTimes(1);
+      const body = json.mock.calls[0][0];
+      expect(body).toMatchObject({
+        statusCode: 422,
+        error: 'SocialRateLimitError',
+      });
+      expect(body.message).toContain('Reddit is rate-limiting requests');
+      expect(body.message).toContain('access_token=[REDACTED]');
+      expect(JSON.stringify(body)).not.toContain('secret123');
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+      expect(Sentry.captureMessage).not.toHaveBeenCalled();
+    });
+
+    it('falls back to a generic rate-limit message when none is supplied', () => {
+      const { host, json } = makeHost();
+
+      filter().catch(new SocialRateLimitError('reddit', 429, ''), host);
+
+      expect(json.mock.calls[0][0].message).toContain('rate-limiting requests');
     });
   });
 
