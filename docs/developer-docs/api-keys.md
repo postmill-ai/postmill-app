@@ -103,8 +103,9 @@ unchanged.
 DELETE /user/api-keys/:id
 ```
 
-Only an active key owned by the caller can be revoked. A key that is already revoked, or that
-does not belong to the caller, returns `404` and nothing is changed.
+Revoking an owned key is idempotent: revoking an already-revoked key succeeds without changing
+it, so a lost-response retry or a concurrent revoke still reaches the desired state. A key that
+does not exist or does not belong to the caller returns `404` and nothing is changed.
 
 Response:
 
