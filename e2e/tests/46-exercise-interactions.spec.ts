@@ -31,8 +31,11 @@ async function modalOpen(page: any): Promise<boolean> {
 }
 
 test('exercise menus, modals and forms on every route', async ({ page, baseURL }) => {
-  // Exercising every opener on every route runs past 10 minutes.
-  test.setTimeout(900_000);
+  // Exercising every opener on every route runs past 10 minutes. KAN-1311
+  // added a focusable "Configure <provider>" row button to each provider list
+  // (matched by OPENER), so settings provider routes now spend their full
+  // opener budget on modal open/dismiss; the 96-route admin sweep takes ~20m.
+  test.setTimeout(45 * 60_000);
   const persona = PERSONA();
   const auditor = new PageAuditor(page).attach();
   const findings: any[] = [];
