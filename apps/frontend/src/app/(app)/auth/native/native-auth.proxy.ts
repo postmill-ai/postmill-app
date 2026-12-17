@@ -8,6 +8,17 @@
  * the authenticated app (success) or back to the form with a readable error.
  */
 
+import {
+  sameOriginPath,
+  RETURN_URL_PARAM,
+} from '@postmill-ai/frontend/lib/return-url';
+import {
+  CONTINUE_PARAM,
+  DEFAULT_CONTINUE_PATH,
+  INVITE_ERROR_PARAM,
+  NATIVE_INVITE_OUTCOME_PATH,
+} from '@postmill-ai/frontend/lib/native-invite-outcome';
+
 export const authBackendBase = (): string =>
   (process.env.BACKEND_INTERNAL_URL || process.env.NEXT_PUBLIC_BACKEND_URL || '').replace(
     /\/+$/,
@@ -93,6 +104,44 @@ export const methodNotAllowed = (): Response =>
     { status: 405, headers: { allow: 'POST' } }
   );
 
+const safeContinueDestination = (
+  form: FormData,
+  request: Request
+): string | null => {
+  const candidates: unknown[] = [form.get(CONTINUE_PARAM)];
+  try {
+    candidates.push(new URL(request.url).searchParams.get(RETURN_URL_PARAM));
+  } catch {
+    /* malformed request URL: the form value is still checked */
+  }
+  const referer = request.headers.get('referer');
+  if (referer) {
+    try {
+      candidates.push(
+        new URL(referer).searchParams.get(RETURN_URL_PARAM)
+      );
+    } catch {
+      /* malformed referer: ignore it */
+    }
+  }
+  const origins = [new URL(request.url).origin];
+  if (process.env.FRONTEND_URL) {
+    try {
+      origins.push(new URL(process.env.FRONTEND_URL).origin);
+    } catch {
+      /* malformed FRONTEND_URL: fall back to the request origin */
+    }
+  }
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || !candidate) continue;
+    for (const origin of origins) {
+      const safe = sameOriginPath(candidate, origin);
+      if (safe) return safe;
+    }
+  }
+  return null;
+};
+
 export interface NativeAuthOptions {
   backendPath: string;
   errorPath: string;
@@ -169,9 +218,32 @@ export async function proxyAuthForm(
     return redirect(errorUrl, cookies);
   }
 
+  const cookies = setCookies(upstream.headers);
+  const payload = await upstream.json().catch(() => null);
+  const inviteError =
+    payload &&
+    typeof payload === 'object' &&
+    !Array.isArray(payload) &&
+    typeof (payload as { inviteError?: unknown }).inviteError === 'string' &&
+    (payload as { inviteError: string }).inviteError
+      ? (payload as { inviteError: string }).inviteError
+      : null;
+  if (inviteError) {
+    // Login succeeded (the auth cookies are relayed) but the invite could not
+    // be joined. Keep the reason and the safe continue destination on a page
+    // that explains what happened instead of dropping both on `/`.
+    const outcomeUrl = new URL(NATIVE_INVITE_OUTCOME_PATH, request.url);
+    outcomeUrl.searchParams.set(INVITE_ERROR_PARAM, inviteError);
+    outcomeUrl.searchParams.set(
+      CONTINUE_PARAM,
+      safeContinueDestination(form, request) ?? DEFAULT_CONTINUE_PATH
+    );
+    return redirect(outcomeUrl, cookies);
+  }
+
   const successUrl = new URL(
     upstream.headers.get('activate') === 'true' ? '/auth/activate' : '/',
     request.url
   );
-  return redirect(successUrl, setCookies(upstream.headers));
+  return redirect(successUrl, cookies);
 }
