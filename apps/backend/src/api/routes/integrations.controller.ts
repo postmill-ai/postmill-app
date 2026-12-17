@@ -573,10 +573,14 @@ export class IntegrationsController {
               batch.updates,
               batch.nextCursor,
               info ?? undefined,
-              // `getClientInformation('telegram', org.id)` above resolves the
-              // platform env bot (token-only app) for the connect poll, which
-              // every unbound Telegram integration shares.
-              null
+              // `getClientInformation('telegram', org.id)` only returns
+              // credentials when it resolved the platform env bot, which every
+              // unbound Telegram integration shares (`providerConfigId: null`).
+              // When it returns undefined, `getBotId` falls back to the warmed
+              // per-org BYO credential, whose bound integrations are not
+              // identifiable here — keep target resolution unscoped rather
+              // than dropping those replies.
+              info ? null : undefined
             ),
         }),
         // Bot identity is best-effort display copy for the connect dialog.
