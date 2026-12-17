@@ -240,7 +240,11 @@ export default function CreatePostPage() {
     );
   }
 
-  if (isLoading || isMediaLoading || (setParam && setsValidating)) {
+  if (
+    isLoading ||
+    (!continueWithoutMedia && isMediaLoading) ||
+    (setParam && setsValidating)
+  ) {
     return <LoadingComponent />;
   }
 

@@ -317,6 +317,34 @@ describe('CreatePostPage', () => {
     ]);
   });
 
+  it('keeps the media-free composer mounted when a background media retry starts', () => {
+    h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
+    stubSWR({
+      data: [{ id: 'int-1' }],
+      mediaError: Object.assign(new Error('failed'), { status: 503 }),
+    });
+
+    const { rerender } = render(<CreatePostPage />);
+    fireEvent.click(screen.getByText('Continue without media'));
+    const seeded = h.composerProps.onlyValues;
+    expect(screen.getByTestId('composer')).toBeTruthy();
+
+    // SWR's bounded retry runs while no media data is cached; the bypassed
+    // lookup must not swap the composer back to the loading view.
+    stubSWR({
+      data: [{ id: 'int-1' }],
+      isMediaLoading: true,
+    });
+    rerender(<CreatePostPage />);
+
+    expect(screen.getByTestId('composer')).toBeTruthy();
+    expect(screen.queryByTestId('loading')).toBeNull();
+    expect(h.composerProps.onlyValues).toBe(seeded);
+    expect(h.composerProps.onlyValues).toEqual([
+      { content: 'hello', id: 'new' },
+    ]);
+  });
+
   it('waits for the media lookup before opening the composer', () => {
     h.params = { content: encodeURIComponent('hello'), image: 'file-1' };
     stubSWR({ data: [{ id: 'int-1' }], isMediaLoading: true });
