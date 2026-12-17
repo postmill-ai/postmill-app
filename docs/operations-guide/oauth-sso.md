@@ -66,7 +66,8 @@ with `POST /auth/native/v1/oauth/:provider/exists` sending `{ code, redirect_uri
 Older native clients that still post `{ code, redirect_uri, state }` to
 `POST /auth/oauth/:provider/exists` without browser fetch metadata continue to work through the
 provider's one-time Redis state claim while they migrate; browser requests on both endpoints
-must still present the `postmill_oauth_state` cookie.
+must still present the `postmill_oauth_state` cookie. A login started with a PKCE challenge always
+requires its `code_verifier`, even if the matching `postmill_oauth_state` cookie is also sent.
 
 ### 2. Configure the provider
 

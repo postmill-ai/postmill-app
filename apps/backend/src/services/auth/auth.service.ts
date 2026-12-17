@@ -1157,47 +1157,46 @@ export class AuthService {
       // binding with its own PKCE verifier, while existing native clients on
       // the legacy endpoint (cookieless, non-browser request) rely on the
       // server-side one-time state claim the provider adapter enforces in
-      // getToken. A state that was started with PKCE may never take the legacy
-      // path, so it cannot downgrade out of its verifier check.
-      if (
-        requiresBrowserBoundOAuthState(provider) &&
-        !oauthStateMatchesCookie(state, stateCookie)
-      ) {
-        if (typeof exchangeOptions?.codeVerifier === 'string') {
+      // getToken. A state that was started with PKCE always requires its
+      // verifier — even when a matching state cookie is presented, since the
+      // cookie value is the public state and cannot substitute for the
+      // client-held verifier.
+      if (requiresBrowserBoundOAuthState(provider)) {
+        const validState =
+          typeof state === 'string' &&
+          state.length > 0 &&
+          state.length <= OAUTH_STATE_MAX_LENGTH;
+        const pkceBound =
+          validState &&
+          (await this.hasNativeOAuthPkce(provider, state as string));
+        if (pkceBound || typeof exchangeOptions?.codeVerifier === 'string') {
           if (
             !(await this.verifyNativeOAuthPkce(
               provider,
               state,
-              exchangeOptions.codeVerifier
+              exchangeOptions?.codeVerifier
             ))
           ) {
             throw new OAuthLoginStateError(
               'Native login verifier is invalid or expired — restart the login'
             );
           }
-        } else if (exchangeOptions?.legacyNative) {
-          if (
-            typeof state !== 'string' ||
-            !state ||
-            state.length > OAUTH_STATE_MAX_LENGTH
-          ) {
+        } else if (!oauthStateMatchesCookie(state, stateCookie)) {
+          if (exchangeOptions?.legacyNative) {
+            if (!validState) {
+              throw new OAuthLoginStateError(
+                'Login state is missing — restart the login'
+              );
+            }
+          } else if (exchangeOptions?.native) {
             throw new OAuthLoginStateError(
-              'Login state is missing — restart the login'
+              'Native login requires a PKCE verifier — restart the login'
+            );
+          } else {
+            throw new OAuthLoginStateError(
+              'Login state is missing or was not issued to this browser — restart the login'
             );
           }
-          if (await this.hasNativeOAuthPkce(provider, state)) {
-            throw new OAuthLoginStateError(
-              'Native login requires its PKCE verifier — restart the login'
-            );
-          }
-        } else if (exchangeOptions?.native) {
-          throw new OAuthLoginStateError(
-            'Native login requires a PKCE verifier — restart the login'
-          );
-        } else {
-          throw new OAuthLoginStateError(
-            'Login state is missing or was not issued to this browser — restart the login'
-          );
         }
       }
       token = await providerInstance.getToken(code, redirectUri, state);
