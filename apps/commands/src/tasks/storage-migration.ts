@@ -23,6 +23,7 @@ import { tmpdir } from 'os';
 import { dirname, isAbsolute, relative, resolve, sep } from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
+import { createBoundedS3RequestHandler } from './bounded-s3-request-handler';
 
 type Mode = 'inventory' | 'copy' | 'verify' | 'copy-back';
 type ManifestEntry = { size: number; sha256: string };
@@ -112,6 +113,7 @@ export class StorageMigration {
       endpoint: config.endpoint,
       forcePathStyle: !!config.endpoint,
       requestChecksumCalculation: 'WHEN_REQUIRED',
+      requestHandler: createBoundedS3RequestHandler(),
       credentials: {
         accessKeyId: config.accessKeyId,
         secretAccessKey: config.secretAccessKey,
