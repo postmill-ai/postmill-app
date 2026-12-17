@@ -117,6 +117,16 @@ const makeStep = () => ({
   waitForEvent: vi.fn(async () => {}),
 });
 
+// Mirrors Inngest's step state boundary: step outputs are JSON-serialized and
+// errors lose custom fields unless they are returned as normal step data.
+const makeSerializingStep = () => ({
+  ...makeStep(),
+  run: vi.fn(async (_id: string, fn: () => any) => {
+    const value = await fn();
+    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  }),
+});
+
 const rootPost = (over: any = {}) => ({
   id: 'post-1',
   organizationId: 'org-1',
@@ -1566,8 +1576,9 @@ describe('runPostPublish handler', () => {
     });
     const handler = getHandler(activity);
 
-    await handler({ step: makeStep(), event: runEvent() });
+    await handler({ step: makeSerializingStep(), event: runEvent() });
 
+    expect(activity.postComment).toHaveBeenCalledTimes(1);
     expect(activity.updatePostSettings).toHaveBeenCalledWith(
       child.id,
       expect.any(String),
@@ -1602,7 +1613,12 @@ describe('runPostPublish handler', () => {
       child.id,
       'ERROR',
       'org-1',
-      partialError,
+      expect.objectContaining({
+        name: 'SocialPostPartialError',
+        message: partialError.message,
+        responses: partialError.responses,
+        totalTargets: 2,
+      }),
       [child]
     );
   });
@@ -1676,6 +1692,152 @@ describe('runPostPublish handler', () => {
       expect.anything()
     );
   });
+
+  it('KAN-2387 — a successful child retry skips root post-loop side effects and first comments', async () => {
+    const rootPublishDate = '2026-07-01T00:00:00.000Z';
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'a,b',
+      releaseURL: 'http://a,http://b',
+      publishDate: rootPublishDate,
+      intervalInDays: 3,
+      settings: JSON.stringify({
+        firstComment: 'Root first comment',
+        firstCommentId: 'FC-ROOT',
+        firstCommentPostedAt: '2026-07-01T00:05:00.000Z',
+        firstCommentOccurrenceDate: rootPublishDate,
+      }),
+      integration: {
+        ...rootPost().integration,
+        providerIdentifier: 'reddit',
+        name: 'Reddit',
+      },
+    });
+    const child = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: '2026-07-03T00:00:00.000Z',
+      delay: 0,
+      settings: JSON.stringify({
+        subreddit: ['a', 'b'],
+        __postmillPartialCommentRetry: {
+          pendingPostId: 'b',
+          completedPostId: 'c1',
+          completedReleaseURL: 'http://reddit/c1',
+          completedCount: 1,
+          totalTargets: 2,
+        },
+      }),
+      integration: root.integration,
+    };
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      postComment: vi.fn(async () => [
+        { id: child.id, postId: 'c2', releaseURL: 'http://reddit/c2' },
+      ]),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({
+      step,
+      event: runEvent({ postId: child.id }),
+    });
+
+    // The retried child comments under the root occurrence timestamp, not the
+    // retry's fresh publishDate.
+    expect(activity.postComment).toHaveBeenCalledWith(
+      'b',
+      undefined,
+      root.integration,
+      [child],
+      rootPublishDate
+    );
+    // Root-level side effects already ran in the original publish run.
+    expect(activity.postFirstComment).not.toHaveBeenCalled();
+    expect(activity.updatePostSettings).not.toHaveBeenCalled();
+    expect(activity.sendWebhooks).not.toHaveBeenCalled();
+    expect(activity.internalPlugs).not.toHaveBeenCalled();
+    expect(activity.globalPlugs).not.toHaveBeenCalled();
+    expect(
+      step.sendEvent.mock.calls.some((c: any[]) =>
+        String(c[0]).startsWith('repeat-post-')
+      )
+    ).toBe(false);
+    // The completed thread still gets its finisher.
+    expect(activity.postThreadFinisher).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['disabled', 'Channel disabled'],
+    ['refreshNeeded', 'Refresh channel needed'],
+  ])(
+    'KAN-2387 — a child retry on a %s channel fails only the child and leaves the root PUBLISHED',
+    async (flag, expectedMessage) => {
+      const root = rootPost({
+        state: 'PUBLISHED',
+        releaseId: 'a,b',
+        releaseURL: 'http://a,http://b',
+        integration: {
+          ...rootPost().integration,
+          providerIdentifier: 'reddit',
+          name: 'Reddit',
+          [flag]: true,
+        },
+      });
+      const child = {
+        id: 'post-2',
+        organizationId: 'org-1',
+        state: 'QUEUE',
+        integrationId: 'int-1',
+        publishDate: new Date(Date.now() - 1000).toISOString(),
+        delay: 0,
+        settings: JSON.stringify({
+          subreddit: ['a', 'b'],
+          __postmillPartialCommentRetry: {
+            pendingPostId: 'b',
+            completedPostId: 'c1',
+            completedReleaseURL: 'http://reddit/c1',
+            completedCount: 1,
+            totalTargets: 2,
+          },
+        }),
+        integration: root.integration,
+      };
+      const activity = makeActivity({
+        getPost: vi.fn(async () => child),
+        getPostsList: vi.fn(async () => [root, child]),
+        isCommentable: vi.fn(async () => true),
+      });
+      const handler = getHandler(activity);
+
+      await handler({
+        step: makeStep(),
+        event: runEvent({ postId: child.id }),
+      });
+
+      const errorCalls = activity.changeState.mock.calls.filter(
+        (c: any[]) => c[1] === 'ERROR'
+      );
+      expect(errorCalls).toEqual([
+        [child.id, 'ERROR', 'org-1', expectedMessage, [child]],
+      ]);
+      expect(activity.notifyChannelError).toHaveBeenCalledWith(
+        root.organizationId,
+        root.integration.name,
+        root.integration.providerIdentifier,
+        flag === 'disabled' ? 'disabled' : 'refresh',
+        child.id
+      );
+      expect(root.state).toBe('PUBLISHED');
+      expect(activity.postComment).not.toHaveBeenCalled();
+      expect(activity.sendWebhooks).not.toHaveBeenCalled();
+    }
+  );
 
   it('KAN-2387 — accumulates completed targets when a retry partially fails again', async () => {
     const root = rootPost({

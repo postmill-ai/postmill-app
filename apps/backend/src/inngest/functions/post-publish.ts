@@ -6,7 +6,11 @@ import {
   BadBodyError,
 } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
-import { SocialProvider, splitReleaseIds } from '@postmill-ai/provider-kernel';
+import {
+  SocialProvider,
+  SocialPostPartialError,
+  splitReleaseIds,
+} from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { capitalize, sortBy } from 'lodash';
@@ -66,6 +70,32 @@ const partialResponsesFromError = (
       typeof err?.totalTargets === 'number' ? err.totalTargets : undefined,
   };
 };
+
+// A partial fan-out failure is caught INSIDE the Inngest step closure and
+// returned as serializable step data. If it were thrown out of step.run,
+// Inngest would treat it as a retriable StepError (retrying the provider
+// fan-out and duplicating the successful targets) and would strip the custom
+// responses/totalTargets fields before the handler catch sees it. The handler
+// reconstructs this local error from the returned step data instead.
+class PartialCommentStepError extends Error {
+  readonly retryable = false;
+
+  constructor(
+    public readonly responses: any[],
+    public readonly totalTargets: number | undefined,
+    public readonly status: number | undefined,
+    message: string
+  ) {
+    super(message);
+    this.name = 'SocialPostPartialError';
+  }
+}
+
+const isPartialCommentError = (
+  err: any
+): err is SocialPostPartialError & { responses: any[] } =>
+  err instanceof SocialPostPartialError ||
+  err?.name === 'SocialPostPartialError';
 
 const releaseIdList = (value: unknown): string[] =>
   value ? splitReleaseIds(String(value)) : [];
@@ -265,9 +295,9 @@ const runPostPublish = (postActivity: PostActivity) =>
       return;
     }
 
-    const currentOccurrenceDate =
+    let currentOccurrenceDate =
       occurrenceDate || (firstPost as any).publishDate;
-    const currentOccurrenceIso = toIsoString(currentOccurrenceDate);
+    let currentOccurrenceIso = toIsoString(currentOccurrenceDate);
     const currentRepeatGeneration =
       repeatGeneration ?? (firstPost as any).repeatGeneration ?? 0;
     const claimed = await step.run('claim-publish', () =>
@@ -296,6 +326,15 @@ const runPostPublish = (postActivity: PostActivity) =>
       return;
     }
 
+    // A retried thread follow-up event targets the failed child (postId !==
+    // root). Channel-level failures must be scoped to that child so the live
+    // root stays PUBLISHED and the child's PUBLISHING claim is released.
+    const retriedChild =
+      !repeat && postId !== postsListBefore[0].id
+        ? postsListBefore.find((candidate: any) => candidate.id === postId)
+        : undefined;
+    const channelTarget = retriedChild ?? postsListBefore[0];
+
     if (post.integration?.refreshNeeded) {
       await step.run('notify-refresh-needed', () =>
         postActivity.notifyChannelError(
@@ -303,16 +342,16 @@ const runPostPublish = (postActivity: PostActivity) =>
           post?.integration?.name ?? '',
           post.integration?.providerIdentifier ?? '',
           'refresh',
-          post.id
+          channelTarget.id
         )
       );
       await step.run('mark-error-refresh-needed', () =>
         postActivity.changeState(
-          postsListBefore[0].id,
+          channelTarget.id,
           'ERROR',
           organizationId,
           'Refresh channel needed',
-          postsListBefore
+          retriedChild ? [retriedChild] : postsListBefore
         )
       );
       return;
@@ -325,19 +364,28 @@ const runPostPublish = (postActivity: PostActivity) =>
           post?.integration?.name ?? '',
           post.integration?.providerIdentifier ?? '',
           'disabled',
-          post.id
+          channelTarget.id
         )
       );
       await step.run('mark-error-disabled', () =>
         postActivity.changeState(
-          postsListBefore[0].id,
+          channelTarget.id,
           'ERROR',
           organizationId,
           'Channel disabled',
-          postsListBefore
+          retriedChild ? [retriedChild] : postsListBefore
         )
       );
       return;
+    }
+
+    // A child retry derives its occurrence identity from the root row, not the
+    // child's fresh retry publishDate.
+    if (retriedChild) {
+      currentOccurrenceDate =
+        postsListBefore[0].publishDate ?? currentOccurrenceDate;
+      currentOccurrenceIso =
+        toIsoString(currentOccurrenceDate) ?? currentOccurrenceIso;
     }
 
     const toComment: boolean =
@@ -354,9 +402,10 @@ const runPostPublish = (postActivity: PostActivity) =>
     // postId). Seed the already-published ancestors' release ids so the resumed
     // child can comment under the same root post / previous comment, and start
     // the loop at the failed row instead of republishing the root.
-    const resumeIndex = !repeat
+    const resumeIndex = retriedChild
       ? postsList.findIndex((candidate: any) => candidate.id === postId)
       : -1;
+    const isResumedChildRetry = !!retriedChild && resumeIndex > 0;
     if (resumeIndex > 0) {
       for (let j = 0; j < resumeIndex; j++) {
         const parent = postsList[j];
@@ -436,15 +485,52 @@ const runPostPublish = (postActivity: PostActivity) =>
               return;
             }
 
-            let result = await step.run('post-comment', () =>
-              postActivity.postComment(
-                attemptedPostId,
-                attemptedLastCommentId,
-                post.integration,
-                [postsList[i]],
-                currentOccurrenceIso
-              )
+            const commentStep = await step.run(
+              'post-comment',
+              async (): Promise<any> => {
+                try {
+                  return {
+                    ok: true as const,
+                    responses: await postActivity.postComment(
+                      attemptedPostId,
+                      attemptedLastCommentId,
+                      post.integration,
+                      [postsList[i]],
+                      currentOccurrenceIso
+                    ),
+                  };
+                } catch (err) {
+                  if (!isPartialCommentError(err)) {
+                    throw err;
+                  }
+                  // Return the partial successes as normal serializable step
+                  // data: throwing here would let Inngest retry the provider
+                  // fan-out and strip these fields from the surfaced error.
+                  return {
+                    ok: false as const,
+                    responses: Array.isArray(err.responses)
+                      ? err.responses
+                      : [],
+                    totalTargets:
+                      typeof err.totalTargets === 'number'
+                        ? err.totalTargets
+                        : undefined,
+                    status:
+                      typeof err.status === 'number' ? err.status : undefined,
+                    message: err.message || 'Partial comment failure',
+                  };
+                }
+              }
             );
+            if (!commentStep?.ok) {
+              throw new PartialCommentStepError(
+                commentStep?.responses ?? [],
+                commentStep?.totalTargets,
+                commentStep?.status,
+                commentStep?.message ?? 'Partial comment failure'
+              );
+            }
+            let result = commentStep.responses;
             // Same deleted-after-claim bail as post-social above.
             if (!result?.length) {
               return;
@@ -739,6 +825,14 @@ const runPostPublish = (postActivity: PostActivity) =>
           )
         );
       }
+    }
+
+    // A resumed child retry only completes the unfinished thread item(s) and
+    // the thread finisher above. Root-level side effects (webhooks, plugs,
+    // recurrence, first comment) already ran in the original publish run and
+    // must not fire a second time.
+    if (isResumedChildRetry) {
+      return;
     }
 
     // First Comment (2F/4.4d) — crash-safe: post the comment in one step, then
