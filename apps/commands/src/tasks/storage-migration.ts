@@ -16,6 +16,7 @@ import {
   readFile,
   readdir,
   rename,
+  rm,
   stat,
   writeFile,
 } from 'fs/promises';
@@ -428,8 +429,20 @@ export class StorageMigration {
       await mkdir(dirname(path), { recursive: true });
       const temporary = `${path}.${process.pid}.tmp`;
       const body = response.Body as AsyncIterable<Uint8Array>;
-      await pipeline(Readable.from(body), createWriteStream(temporary, { mode: 0o600 }));
-      await rename(temporary, path);
+      let renamed = false;
+      try {
+        await pipeline(Readable.from(body), createWriteStream(temporary, { mode: 0o600 }));
+        await rename(temporary, path);
+        renamed = true;
+      } finally {
+        if (!renamed) {
+          await rm(temporary, { force: true }).catch((cleanupError) => {
+            this._logger.warn(
+              `Failed to remove partial copy-back file ${temporary}: ${cleanupError}`,
+            );
+          });
+        }
+      }
       stats.copied++;
       stats.bytes += object.size;
       manifest.files[object.key] = {
