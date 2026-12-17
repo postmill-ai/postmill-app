@@ -42,7 +42,6 @@ const MAX_BULK_CREATE_OUTPUT_BYTES = 1024 * 1024 * 1024;
 const PAYLOAD_TTL_SECONDS = 24 * 60 * 60;
 const LEASE_TTL_SECONDS = 30;
 const LEASE_RENEW_INTERVAL_MS = Math.floor((LEASE_TTL_SECONDS * 1000) / 3);
-const SWEEP_LEASE_WAIT_MS = (LEASE_TTL_SECONDS + 5) * 1000;
 const LEASE_RENEW_SCRIPT =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end";
 const payloadKey = (jobId: string) => `design-bulk:payload:${jobId}`;
@@ -513,11 +512,11 @@ export class DesignBulkCreateService extends DesignBulkService {
 
   private async _acquireLease(
     jobId: string,
-    waitMs = 0,
+    waitMs: number | null = 0,
   ): Promise<{ key: string; token: string } | null> {
     const key = leaseKey(jobId);
     const token = randomUUID();
-    const deadline = Date.now() + waitMs;
+    const deadline = waitMs === null ? Number.POSITIVE_INFINITY : Date.now() + waitMs;
     for (;;) {
       const acquired = await ioRedis.set(key, token, 'EX', LEASE_TTL_SECONDS, 'NX');
       if (acquired) return { key, token };
@@ -565,6 +564,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         );
         return Number(renewed) === 1;
       }
+      if ((await ioRedis.get(lease.key)) !== lease.token) return false;
       const renewed = await ioRedis.set(
         lease.key,
         lease.token,
@@ -621,9 +621,11 @@ export class DesignBulkCreateService extends DesignBulkService {
    * Serialize one artifact mutation with the sweep's rollback. The lease is
    * acquired before re-checking `processing`, so once the sweep claims
    * processing -> failed no runner write can land after the rollback snapshot.
-   * While the write is in flight the owner renews the lease; if ownership is
-   * still lost (for example a stalled renewal), the just-written artifact is
-   * rolled back before cancelling so it cannot outlive the sweep's snapshot.
+   * While the write is in flight the owner renews the lease; after it finishes
+   * the runner re-checks both lease ownership and that the job is still
+   * processing. If either was lost (a stalled renewal or a sweep-declared
+   * failure while the lease stayed renewed), the just-written artifact is rolled
+   * back before cancelling so it cannot outlive the sweep's snapshot.
    */
   private async _withJobLease<T>(
     orgId: string,
@@ -648,12 +650,21 @@ export class DesignBulkCreateService extends DesignBulkService {
       }, LEASE_RENEW_INTERVAL_MS);
       renewTimer.unref?.();
       const result = await write();
-      if (!(await this._ownsLease(lease))) {
+      let ownsWrite = false;
+      try {
+        ownsWrite = (await this._ownsLease(lease))
+          && (await this._touchProcessing(orgId, jobId));
+      } catch {
+        ownsWrite = false;
+      }
+      if (!ownsWrite) {
         this._logger.warn(
-          `Bulk Create ${jobId}: lost the artifact lease before a write completed; discarding the write`,
+          `Bulk Create ${jobId}: lost the artifact lease or job ownership before a write completed; discarding the write`,
         );
         await abandon?.(result);
-        throw new BulkCreateCancelledError('Bulk Create lost its artifact lease');
+        throw new BulkCreateCancelledError(
+          'Bulk Create lost its artifact lease or job ownership'
+        );
       }
       return result;
     } finally {
@@ -1468,7 +1479,11 @@ export class DesignBulkCreateService extends DesignBulkService {
     );
     if (!claimed) return false;
 
-    const lease = await this._acquireLease(job.id, SWEEP_LEASE_WAIT_MS);
+    // Wait for a renewed in-flight write lease instead of giving up on a fixed
+    // timeout: the runner re-checks `processing` after its write, discards the
+    // late artifact and releases promptly, so this sweep still owns the rollback
+    // and the single failure notice.
+    const lease = await this._acquireLease(job.id, null);
     if (!lease) {
       this._logger.warn(
         `Bulk Create ${job.id}: could not acquire the rollback lease; leaving artifacts for inspection`

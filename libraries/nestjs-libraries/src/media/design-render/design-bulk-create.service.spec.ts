@@ -1344,10 +1344,10 @@ describe('DesignBulkCreateService processing', () => {
 
     await service.processBulkCreate('job-1');
 
-    // The sweep owns rollback and failure notice after claiming failed; the
-    // losing runner returns without resurrecting the row or sending a notice.
+    // The post-write processing check sees the sweep's failed claim and discards
+    // the just-written ZIP; the sweep owns the remaining rollback and notice.
     expect(artifactId).toBeDefined();
-    expect(fileService.deleteFile).not.toHaveBeenCalled();
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', artifactId);
     expect(designService.deleteDesign).not.toHaveBeenCalled();
     expect(notificationService.notify).not.toHaveBeenCalled();
     expect(job.status).toBe('failed');
@@ -1749,9 +1749,11 @@ describe('DesignBulkCreateService stuck-job recovery (KAN-2172)', () => {
     const { service, aiSettings, designService, fileService, notificationService, job } = makeService();
     seedPayload([{ name: 'Only', image: 'https://cdn.example.test/a.png' }]);
     const save = fileService.saveGeneratedMedia.getMockImplementation()!;
+    let artifactId: string | undefined;
     fileService.saveGeneratedMedia.mockImplementation(async (org: string, data: any) => {
       const created = await save(org, data);
       if (data.name === 'Campaign.zip') {
+        artifactId = created.id;
         job.status = 'failed';
         job.error = 'Export exceeded its wall-clock budget with no live runner';
       }
@@ -1762,7 +1764,9 @@ describe('DesignBulkCreateService stuck-job recovery (KAN-2172)', () => {
 
     expect(job.status).toBe('failed');
     expect(job.error).toBe('Export exceeded its wall-clock budget with no live runner');
-    expect(aiSettings.claimMediaJobStatus.mock.calls.some(([, , , to]) => to === 'completed')).toBe(true);
+    expect(aiSettings.claimMediaJobStatus.mock.calls.some(([, , , to]) => to === 'completed')).toBe(false);
+    expect(artifactId).toBeDefined();
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', artifactId);
     expect(notificationService.notify).not.toHaveBeenCalled();
     expect(designService.deleteDesign).not.toHaveBeenCalled();
     expect(fileService.deleteFolder).not.toHaveBeenCalled();
@@ -1933,6 +1937,74 @@ describe('DesignBulkCreateService lease renewal (KAN-2362)', () => {
     expect(events.indexOf('snapshot')).toBeGreaterThan(events.indexOf('zip-end'));
     expect(events.indexOf('delete-design')).toBeGreaterThan(events.indexOf('snapshot'));
     expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', zipId);
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps waiting past the sweep lease window while renewal is active and rolls back after the late write', async () => {
+    vi.useFakeTimers();
+    const { service, designService, fileService, notificationService, job } = makeService();
+    seedPayload([{ name: 'Only', image: 'https://cdn.example.test/a.png' }]);
+    designService.getBatch.mockResolvedValue({
+      id: 'batch-1', name: 'Launch', designs: [{ id: 'design-1' }] as any[],
+    });
+    const events: string[] = [];
+    const savedIds: string[] = [];
+    let zipId = '';
+    let releaseZip!: () => void;
+    const zipGate = new Promise<void>((resolve) => { releaseZip = resolve; });
+    let enteredZip!: () => void;
+    const zipEntered = new Promise<void>((resolve) => { enteredZip = resolve; });
+    const save = fileService.saveGeneratedMedia.getMockImplementation()!;
+    fileService.saveGeneratedMedia.mockImplementation(async (org: string, data: any) => {
+      if (data.name === 'Campaign.zip') {
+        events.push('zip-start');
+        enteredZip();
+        await zipGate;
+      }
+      const created = await save(org, data);
+      savedIds.push(created.id);
+      if (data.name === 'Campaign.zip') {
+        zipId = created.id;
+        events.push('zip-end');
+      }
+      return created;
+    });
+    fileService.getFilesByJobId.mockImplementation(async () =>
+      savedIds.map((id) => ({ id }))
+    );
+    designService.getBatchByJobId.mockImplementation(async () => {
+      events.push('snapshot');
+      return { id: 'batch-1', name: 'Launch' };
+    });
+    designService.deleteDesign.mockImplementation(async () => { events.push('delete-design'); });
+    notificationService.notify.mockImplementation(async () => { events.push('notify'); });
+
+    const processing = service.processBulkCreate('job-1');
+    await zipEntered;
+    const sweep = service.failStuckBulkCreate({
+      id: 'job-1', organizationId: 'org-1', userId: 'user-1', folderId: 'batch-folder',
+    }, 'sweep owns failed');
+    let sweepSettled = false;
+    void sweep.then(() => { sweepSettled = true; }, () => { sweepSettled = true; });
+    // Renewal keeps the lease alive well past the old fixed 35-second wait.
+    await vi.advanceTimersByTimeAsync(36_000);
+
+    expect(job.status).toBe('failed');
+    expect(sweepSettled).toBe(false);
+    expect(events).toEqual(['zip-start']);
+    expect(fileService.deleteFile).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+
+    releaseZip();
+    await vi.advanceTimersByTimeAsync(500);
+    const [won] = await Promise.all([sweep, processing]);
+
+    expect(won).toBe(true);
+    expect(zipId).not.toBe('');
+    expect(events).toContain('snapshot');
+    expect(events).toContain('delete-design');
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', zipId);
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
     expect(notificationService.notify).toHaveBeenCalledTimes(1);
   });
 
