@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -23,6 +24,9 @@ export class OAuthController {
 
   @Get('/authorize')
   async authorize(@Query() query: AuthorizeOAuthQueryDto) {
+    if (query.state !== undefined && typeof query.state !== 'string') {
+      throw new BadRequestException('Invalid state');
+    }
     const app = await this._oauthService.validateAuthorizationRequest(
       query.client_id,
       query.redirect_uri,

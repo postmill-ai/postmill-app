@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { HttpException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
 import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum';
 import { DesignImportValidationPipe } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
@@ -92,6 +92,22 @@ describe('FederationController install-template', () => {
     await expect(
       controller.installTemplate('Bearer posf_abc', { originalname: 't.pdesign' } as any)
     ).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('FederationController authorize query state', () => {
+  it('rejects an array state query parameter before validating the request', () => {
+    const federationService = { validateAuthorizeRequest: vi.fn() };
+    const controller = new FederationController(federationService as any);
+
+    expect(() =>
+      controller.authorize({
+        redirect_uri: 'https://client.example/callback',
+        response_type: 'code',
+        state: ['a', 'b'],
+      } as any)
+    ).toThrow(BadRequestException);
+    expect(federationService.validateAuthorizeRequest).not.toHaveBeenCalled();
   });
 });
 
