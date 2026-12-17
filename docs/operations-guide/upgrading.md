@@ -509,7 +509,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   `STORAGE_PROVIDER=local`). Hosted-storage quota is enforced before generated artifacts and
   synchronous voiceovers are written, and a BYO storage waiver applies only to files written into
   that connected bucket. See [Storage Setup](./storage.md).
-- **Session invalidation.** Logout now revokes only the current device's session. Password reset
+- **Session invalidation.** Logout revokes all of the user's sessions; while a super-admin is
+  impersonating another user, logout revokes only the administrator's current session (all of the
+  administrator's sessions if the current one cannot be identified) and never touches the
+  impersonated user's sessions. Password reset
   revokes every session, and password change keeps only the identified current session. Purpose-scoped
   reset/activation tokens can no longer act as login sessions, and OAuth refresh tokens without an
   expiry are rejected.
