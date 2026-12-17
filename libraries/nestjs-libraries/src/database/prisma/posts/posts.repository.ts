@@ -1172,19 +1172,24 @@ export class PostsRepository {
       }));
     }
 
-    // Flag one row at a time and report only rows this pass actually moved.
-    // A live run can write PUBLISHED between the read and the write; that row
-    // must not be sent `post/cancel` (it would kill the run's publish tail).
-    const flagged: StalePublishingFlag[] = [];
-    for (const row of flagRows) {
-      const { count } = await this._post.model.post.updateMany({
-        where: staleWhere([row.id]),
-        data: { state: 'ERROR', error: STALE_PUBLISHING_REVIEW_MESSAGE },
-      });
-      if (count === 1) {
-        flagged.push(row);
-      }
+    // Flag every eligible row in one atomic statement and report only rows this
+    // pass actually moved. A live run can write PUBLISHED between the read and
+    // the write; that row must not be sent `post/cancel` (it would kill the
+    // run's publish tail). A single batch update also means a mid-batch write
+    // failure cannot commit only a subset of the flags: the retried Inngest
+    // recovery step still sees every row in PUBLISHING and reports all of them
+    // for cancel/review-notice side effects.
+    if (!flagRows.length) {
+      return { reset, flagged: [] };
     }
+
+    const updated = await this._post.model.post.updateManyAndReturn({
+      where: staleWhere(flagRows.map((row) => row.id)),
+      data: { state: 'ERROR', error: STALE_PUBLISHING_REVIEW_MESSAGE },
+      select: { id: true },
+    });
+    const updatedIds = new Set(updated.map((row) => row.id));
+    const flagged = flagRows.filter((row) => updatedIds.has(row.id));
 
     return { reset, flagged };
   }

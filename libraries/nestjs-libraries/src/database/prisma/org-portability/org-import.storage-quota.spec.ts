@@ -35,7 +35,10 @@ const manifest = {
   },
 };
 
-const makeService = (withHostedStorageQuota: any) => {
+const makeService = (
+  withHostedStorageQuota: any,
+  assertHostedStorageQuotaInTransaction?: any,
+) => {
   const adapter = {
     writeFileStream: vi.fn(async (sourcePath: string) => `${sourcePath}.staged`),
     removeFile: vi.fn(async () => undefined),
@@ -44,7 +47,11 @@ const makeService = (withHostedStorageQuota: any) => {
   const service = new OrgImportService(
     {} as any,
     repository as any,
-    { withHostedStorageQuota, getLocalAdapterForOrg: async () => adapter } as any,
+    {
+      withHostedStorageQuota,
+      assertHostedStorageQuotaInTransaction,
+      getLocalAdapterForOrg: async () => adapter,
+    } as any,
     {} as any,
     {} as any,
     {} as any,
@@ -106,6 +113,45 @@ describe('OrgImportService hosted storage quota', () => {
       (service as any)._stageAssets('job-1', extraction, 'org-1', [], {}),
     ).rejects.toThrow('quota lock unavailable');
     expect(adapter.writeFileStream).not.toHaveBeenCalled();
+  });
+
+  it('rechecks under the transaction lock instead of using the pre-staging check', async () => {
+    const withHostedStorageQuota = vi.fn(async (_org: string, _bytes: number, write: () => Promise<void>) => write());
+    const assertHostedStorageQuotaInTransaction = vi.fn(async () => {
+      throw new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402,
+      );
+    });
+    const { service } = makeService(withHostedStorageQuota, assertHostedStorageQuotaInTransaction);
+    const tx = { marker: 'tx' } as any;
+
+    let error: unknown;
+    try {
+      await (service as any)._assertArchiveWithinQuota('org-1', manifest, tx);
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect((error as HttpException).getStatus()).toBe(402);
+    expect((error as HttpException).message).toBe(
+      'This organization import needs 16 B of storage, which exceeds the hosted storage limit. Buy a storage add-on or upgrade your plan, then start the import again.',
+    );
+    expect(assertHostedStorageQuotaInTransaction).toHaveBeenCalledWith(tx, 'org-1', 16);
+    expect(withHostedStorageQuota).not.toHaveBeenCalled();
+  });
+
+  it('accepts the commit-time recheck when usage plus incoming bytes fit', async () => {
+    const withHostedStorageQuota = vi.fn(async (_org: string, _bytes: number, write: () => Promise<void>) => write());
+    const assertHostedStorageQuotaInTransaction = vi.fn(async () => undefined);
+    const { service } = makeService(withHostedStorageQuota, assertHostedStorageQuotaInTransaction);
+    const tx = { marker: 'tx' } as any;
+
+    await expect(
+      (service as any)._assertArchiveWithinQuota('org-1', manifest, tx),
+    ).resolves.toBeUndefined();
+    expect(assertHostedStorageQuotaInTransaction).toHaveBeenCalledWith(tx, 'org-1', 16);
   });
 
   it('counts duplicate content per archive entry when the archive is within the cap', async () => {

@@ -1,7 +1,9 @@
 import {
+  AnalyticsWindowOptions,
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS,
   PostDetails,
   PostResponse,
   SocialProvider,
@@ -45,6 +47,7 @@ export class InstagramStandaloneProvider
     'instagram_business_manage_insights',
   ];
     override maxConcurrentJob = 200; // Instagram standalone has stricter limits
+  analyticsMaxWindowDays = INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS;
   dto = InstagramDto;
   private readonly logger = new Logger(InstagramStandaloneProvider.name);
 
@@ -328,12 +331,19 @@ export class InstagramStandaloneProvider
     );
   }
 
-  async analytics(id: string, accessToken: string, date: number, clientInformation?: ClientInformation) {
+  async analytics(
+    id: string,
+    accessToken: string,
+    date: number,
+    clientInformation?: ClientInformation,
+    options?: AnalyticsWindowOptions
+  ) {
     return this.instagramProvider.analytics(
       id,
       accessToken,
       date,
-      { ...clientInformation, instanceUrl: 'graph.instagram.com' }
+      { ...clientInformation, instanceUrl: 'graph.instagram.com' },
+      options
     );
   }
 

@@ -13,7 +13,7 @@ import { getBillingMonthStart } from '@postmill-ai/nestjs-libraries/database/pri
 const mockTx = {
   organization: { findUnique: vi.fn() },
   credits: { aggregate: vi.fn() },
-  aIMediaJob: { count: vi.fn(), create: vi.fn() },
+  aIMediaJob: { count: vi.fn(), create: vi.fn(), findUnique: vi.fn() },
   $queryRaw: vi.fn().mockResolvedValue([]),
 };
 
@@ -993,6 +993,7 @@ describe('AiSettingsRepository', () => {
       mockTx.credits.aggregate.mockResolvedValue({ _sum: { credits: 0 } });
       mockTx.aIMediaJob.count.mockResolvedValue(0);
       mockTx.aIMediaJob.create.mockResolvedValue({ id: 'job-1' });
+      mockTx.aIMediaJob.findUnique.mockResolvedValue(null);
     });
 
     it('re-reads credits and in-flight jobs under the org lock, then inserts the job', async () => {
@@ -1114,6 +1115,77 @@ describe('AiSettingsRepository', () => {
       );
     });
 
+    it('returns an existing org-scoped job for an idempotency key before admission below the cap', async () => {
+      const existing = { id: 'job-existing', ...data, idempotencyKey: 'attempt-1' };
+      mockTx.aIMediaJob.findUnique.mockResolvedValue(existing);
+
+      const result = await repository.createMediaJobWithinVideoExportLimit({
+        ...data,
+        idempotencyKey: 'attempt-1',
+      });
+
+      expect(result).toEqual(existing);
+      expect(mockTx.aIMediaJob.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_idempotencyKey: {
+            organizationId: 'org-1',
+            idempotencyKey: 'attempt-1',
+          },
+        },
+      });
+      expect(mockTx.credits.aggregate).not.toHaveBeenCalled();
+      expect(mockTx.aIMediaJob.count).not.toHaveBeenCalled();
+      expect(mockTx.aIMediaJob.create).not.toHaveBeenCalled();
+    });
+
+    it('replays the existing job at the cap instead of returning 402', async () => {
+      const existing = { id: 'job-existing', ...data, idempotencyKey: 'attempt-1' };
+      mockTx.aIMediaJob.findUnique.mockResolvedValue(existing);
+      mockTx.credits.aggregate.mockResolvedValue({ _sum: { credits: 14 } });
+      mockTx.aIMediaJob.count.mockResolvedValue(1);
+
+      const result = await repository.createMediaJobWithinVideoExportLimit({
+        ...data,
+        idempotencyKey: 'attempt-1',
+      });
+
+      expect(result).toEqual(existing);
+      expect(mockTx.aIMediaJob.create).not.toHaveBeenCalled();
+    });
+
+    it('resolves a P2002 unique-key race to the existing org-scoped job', async () => {
+      const existing = { id: 'job-existing', ...data, idempotencyKey: 'attempt-1' };
+      mockTx.aIMediaJob.findUnique.mockResolvedValue(null);
+      mockTx.aIMediaJob.create.mockRejectedValue({ code: 'P2002' });
+      mockMediaJob.findUnique.mockResolvedValue(existing);
+
+      const result = await repository.createMediaJobWithinVideoExportLimit({
+        ...data,
+        idempotencyKey: 'attempt-1',
+      });
+
+      expect(result).toEqual(existing);
+      expect(mockMediaJob.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_idempotencyKey: {
+            organizationId: 'org-1',
+            idempotencyKey: 'attempt-1',
+          },
+        },
+      });
+    });
+
+    it('rethrows P2002 when no job exists for the idempotency key', async () => {
+      const error = { code: 'P2002' };
+      mockTx.aIMediaJob.findUnique.mockResolvedValue(null);
+      mockTx.aIMediaJob.create.mockRejectedValue(error);
+      mockMediaJob.findUnique.mockResolvedValue(null);
+
+      await expect(
+        repository.createMediaJobWithinVideoExportLimit({ ...data, idempotencyKey: 'attempt-1' })
+      ).rejects.toBe(error);
+    });
+
     it('creates directly without a lock when billing is disabled', async () => {
       delete process.env.STRIPE_PUBLISHABLE_KEY;
       mockMediaJob.create.mockResolvedValue({ id: 'job-direct' });
@@ -1122,6 +1194,32 @@ describe('AiSettingsRepository', () => {
 
       expect(result).toEqual({ id: 'job-direct' });
       expect(mockMediaJob.create).toHaveBeenCalledWith({ data });
+      expect(mockTx.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('replays an existing idempotency-key job with billing disabled', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      const existing = { id: 'job-existing', ...data, idempotencyKey: 'attempt-1' };
+      mockMediaJob.create.mockRejectedValue({ code: 'P2002' });
+      mockMediaJob.findUnique.mockResolvedValue(existing);
+
+      const result = await repository.createMediaJobWithinVideoExportLimit({
+        ...data,
+        idempotencyKey: 'attempt-1',
+      });
+
+      expect(result).toEqual(existing);
+      expect(mockMediaJob.create).toHaveBeenCalledWith({
+        data: { ...data, idempotencyKey: 'attempt-1' },
+      });
+      expect(mockMediaJob.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_idempotencyKey: {
+            organizationId: 'org-1',
+            idempotencyKey: 'attempt-1',
+          },
+        },
+      });
       expect(mockTx.$queryRaw).not.toHaveBeenCalled();
     });
   });

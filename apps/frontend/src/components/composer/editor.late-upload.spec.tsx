@@ -178,6 +178,23 @@ describe('composer upload completion after leaving the composer', () => {
     expect(h.fetch).not.toHaveBeenCalled();
   });
 
+  it('attaches a completed upload after a rejected validation releases the freeze', () => {
+    seedGlobalDraft();
+    renderEditor();
+    useLaunchStore.getState().setSubmissionPending(true);
+    // A pre-send validation rejection clears the freeze (KAN-2382).
+    useLaunchStore.getState().setSubmissionPending(false);
+
+    const uploaded = [{ id: 'media-a', name: 'a.png' }];
+    act(() => {
+      h.uploaderOptions!.onUploadSuccess(uploaded);
+    });
+
+    expect(useLaunchStore.getState().global[0].media).toEqual(uploaded);
+    expect(h.toaster.show).not.toHaveBeenCalled();
+    expect(h.fetch).not.toHaveBeenCalled();
+  });
+
   it('surfaces a completed upload as saved to Files once the payload is frozen', async () => {
     seedGlobalDraft();
     renderEditor();

@@ -26,7 +26,7 @@ import {
   mergeEffectiveLimits,
   SubscriptionLimitColumns,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
-import { PlanInterface } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { PlanInterface, pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import {
   parseTimelineDesignTarget,
@@ -396,6 +396,12 @@ export class DashboardService {
     const createdAt = subscription?.createdAt || org.createdAt;
     const totalMonthPast = Math.abs(dayjs(createdAt).diff(dayjs(), 'month'));
     const checkFrom = dayjs(createdAt).add(totalMonthPast, 'month');
+    // The controller passes the live/entitled subscription (null once lapsed),
+    // so this matches the hosted-quota meter: provider-backed bytes only stay
+    // excluded while the current plan carries the BYO-storage entitlement.
+    const plan =
+      pricing[subscription?.subscriptionTier || 'STARTER'] ?? pricing['STARTER'];
+    const byoEntitled = !!plan.byo_storage;
 
     const [
       postsThisCycle,
@@ -410,7 +416,7 @@ export class DashboardService {
       this._postsService.countPostsFromDay(org.id, checkFrom.toDate()),
       this._integrationService.getIntegrationsList(org.id),
       this._organizationService.getTeam(org.id),
-      this._fileRepository.getStorageBytes(org.id),
+      this._fileRepository.getStorageBytes(org.id, { byoEntitled }),
       this._subscriptionService.getCreditsFrom(
         org.id,
         checkFrom,

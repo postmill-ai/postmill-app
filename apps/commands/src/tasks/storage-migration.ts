@@ -16,6 +16,7 @@ import {
   readFile,
   readdir,
   rename,
+  rm,
   stat,
   writeFile,
 } from 'fs/promises';
@@ -23,6 +24,7 @@ import { tmpdir } from 'os';
 import { dirname, isAbsolute, relative, resolve, sep } from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
+import { createBoundedS3RequestHandler } from './bounded-s3-request-handler';
 
 type Mode = 'inventory' | 'copy' | 'verify' | 'copy-back';
 type ManifestEntry = { size: number; sha256: string };
@@ -112,6 +114,7 @@ export class StorageMigration {
       endpoint: config.endpoint,
       forcePathStyle: !!config.endpoint,
       requestChecksumCalculation: 'WHEN_REQUIRED',
+      requestHandler: createBoundedS3RequestHandler(),
       credentials: {
         accessKeyId: config.accessKeyId,
         secretAccessKey: config.secretAccessKey,
@@ -428,8 +431,20 @@ export class StorageMigration {
       await mkdir(dirname(path), { recursive: true });
       const temporary = `${path}.${process.pid}.tmp`;
       const body = response.Body as AsyncIterable<Uint8Array>;
-      await pipeline(Readable.from(body), createWriteStream(temporary, { mode: 0o600 }));
-      await rename(temporary, path);
+      let renamed = false;
+      try {
+        await pipeline(Readable.from(body), createWriteStream(temporary, { mode: 0o600 }));
+        await rename(temporary, path);
+        renamed = true;
+      } finally {
+        if (!renamed) {
+          await rm(temporary, { force: true }).catch((cleanupError) => {
+            this._logger.warn(
+              `Failed to remove partial copy-back file ${temporary}: ${cleanupError}`,
+            );
+          });
+        }
+      }
       stats.copied++;
       stats.bytes += object.size;
       manifest.files[object.key] = {

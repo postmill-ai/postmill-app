@@ -1231,6 +1231,7 @@ describe('StorageService — migration destination quota (KAN-1176)', () => {
 
     expect(mockFileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', {
       excludeFileId: 'm1',
+      byoEntitled: false,
     });
     expect(res.migrated).toBe(1);
     expect(res.failed).toBe(0);

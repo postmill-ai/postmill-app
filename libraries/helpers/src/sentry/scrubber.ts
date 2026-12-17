@@ -42,6 +42,7 @@ const HANDSHAKE_BODY_ROUTES = [
   /^\/integrations\/social(?:-connect)?\/[^/]+(?:\/connect)?\/?$/,
   /^\/integrations\/(?:public\/)?provider\/[^/]+\/connect\/?$/,
   /^\/auth\/oauth(?:-mobile-callback)?(?:\/[^/]+(?:\/exists)?)?\/?$/,
+  /^\/auth\/native\/v1\/oauth\/[^/]+\/exists\/?$/,
   /^\/oauth\/[^/]+\/?$/,
   /^\/settings\/comms\/oauth\/[^/]+\/callback\/?$/,
   /^\/settings\/shortlinks\/config\/[^/]+\/oauth\/callback\/?$/,
