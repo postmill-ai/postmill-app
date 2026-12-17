@@ -426,7 +426,12 @@ export class RolesService {
   /**
    * Resolves the acting member's effective permission set for an org —
    * the single resolution path shared by `OrgRbacGuard` and `GET /settings/roles/me`.
-   * Returns null when the user is not an enabled member or has no role assigned.
+   * Returns null when the user is not an enabled member.
+   *
+   * Legacy roleless memberships (enabled row with roleId: null) keep the
+   * pre-RBAC `member` behaviour by resolving to the seeded system Member role.
+   * A membership with a dangling roleId or a missing system Member template
+   * still fails closed.
    */
   async getEffectivePermissions(
     orgId: string,
@@ -436,14 +441,23 @@ export class RolesService {
       orgId,
       userId,
     );
-    if (!membership || !membership.roleRef) {
+    if (!membership) {
+      return null;
+    }
+
+    const role =
+      membership.roleRef ??
+      (membership.roleId == null
+        ? await this._repository.getSystemRoleByKey('member')
+        : null);
+    if (!role) {
       return null;
     }
 
     return {
-      role: membership.roleRef.key,
-      isSystem: membership.roleRef.isSystem,
-      permissions: membership.roleRef.permissions.map(
+      role: role.key,
+      isSystem: role.isSystem,
+      permissions: role.permissions.map(
         (rp) => `${rp.permission.resource}:${rp.permission.action}`,
       ),
     };

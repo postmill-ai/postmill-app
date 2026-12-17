@@ -5,7 +5,10 @@ import {
   POSTABLE_MEDIA_EXTENSIONS,
   POSTABLE_MEDIA_MIME_TYPES,
   UPLOAD_MIME_EXTENSIONS,
+  URL_IMPORT_MEDIA_EXTENSIONS,
+  URL_IMPORT_MEDIA_MIME_TYPES,
   hasPostableMediaExtension,
+  hasUrlImportMediaExtension,
   uploadMaxBytesFor,
 } from '@postmill-ai/helpers/upload-limits.client';
 import {
@@ -169,18 +172,45 @@ describe('shared upload/post media allowlist', () => {
     expect(validatePostMediaPath('https://example.com/file.pdf')).toBe(false);
   });
 
-  it('accepts TIFF extensions for legacy URL imports but not post attachments', () => {
-    for (const extension of ['tif', 'tiff', 'TIF']) {
+  it('preserves AVIF, BMP, and TIFF for legacy URL imports while staying upload-allowed', () => {
+    expect(URL_IMPORT_MEDIA_MIME_TYPES.has('image/avif')).toBe(true);
+    expect(URL_IMPORT_MEDIA_MIME_TYPES.has('image/bmp')).toBe(true);
+    expect(URL_IMPORT_MEDIA_MIME_TYPES.has('image/tiff')).toBe(true);
+    for (const mimetype of URL_IMPORT_MEDIA_MIME_TYPES) {
+      expect(UPLOAD_ALLOWED_MIME_TYPES.has(mimetype), mimetype).toBe(true);
+    }
+    for (const mimetype of POSTABLE_MEDIA_MIME_TYPES) {
+      expect(URL_IMPORT_MEDIA_MIME_TYPES.has(mimetype), mimetype).toBe(true);
+    }
+    expect(new Set(URL_IMPORT_MEDIA_EXTENSIONS)).toEqual(
+      new Set([
+        ...POSTABLE_MEDIA_EXTENSIONS,
+        ...UPLOAD_MIME_EXTENSIONS['image/avif'],
+        ...UPLOAD_MIME_EXTENSIONS['image/bmp'],
+        ...UPLOAD_MIME_EXTENSIONS['image/tiff'],
+      ]),
+    );
+    for (const extension of URL_IMPORT_MEDIA_EXTENSIONS) {
+      expect(
+        hasUrlImportMediaExtension(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(true);
       expect(
         validateUrlImportPath(`https://example.com/file.${extension}`),
         extension,
       ).toBe(true);
+    }
+    for (const extension of ['tif', 'tiff']) {
       expect(
         validatePostMediaPath(`https://example.com/file.${extension}`),
         extension,
       ).toBe(false);
     }
     for (const extension of ['webm', 'mov', 'pdf', 'exe']) {
+      expect(
+        hasUrlImportMediaExtension(`https://example.com/file.${extension}`),
+        extension,
+      ).toBe(false);
       expect(
         validateUrlImportPath(`https://example.com/file.${extension}`),
         extension,

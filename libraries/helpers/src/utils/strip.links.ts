@@ -1,14 +1,23 @@
 // Shared by the composer's link detection, the short-linking service, and the
 // post-publish text sanitizers so they all recognize the same destinations.
 //
-// The pattern deliberately stops at whitespace, quotes and the punctuation that
-// separates adjacent text (`,` `;` `!`), then trims the punctuation that belongs
-// to the surrounding sentence. That keeps balanced parentheses inside a URL
-// (Wikipedia-style links) while leaving an unbalanced closing bracket, full
-// stop, etc. in the text. It is also ReDoS-safe: the only quantifier is a single
-// greedy character class, and trimming is a linear scan of the matched
-// candidate.
+// The default pattern deliberately stops at whitespace, quotes and the
+// punctuation that separates adjacent text (`,` `;` `!`), then trims the
+// punctuation that belongs to the surrounding sentence. That keeps balanced
+// parentheses inside a URL (Wikipedia-style links) while leaving an unbalanced
+// closing bracket, full stop, etc. in the text. It is also ReDoS-safe: the only
+// quantifier is a single greedy character class, and trimming is a linear scan
+// of the matched candidate.
 export const linkRegex = () => /https?:\/\/[^\s<>"',;!]+/g;
+
+// Short-link providers must receive the complete destination URL: `,`, `;` and
+// `!` are valid inside paths and query strings (for example `?ids=1,2`). Keep
+// them in the candidate unless they immediately introduce another `http(s)://`
+// URL, in which case they still separate two adjacent links. Every alternative
+// consumes one character (or one separator plus a lookahead), so matching stays
+// linear and ReDoS-safe.
+export const permissiveLinkRegex = () =>
+  /https?:\/\/(?:[^\s<>"',;!]|[,;!](?!https?:\/\/))+/g;
 
 const TRAILING_URL_PUNCTUATION = /[)\]}>.,;:!?'"<]$/;
 
@@ -44,20 +53,39 @@ const trimTrailingUrlPunctuation = (url: string) => {
   return url.slice(0, end);
 };
 
+const extractWith = (text: string | null | undefined, regex: RegExp) =>
+  ((text || '').match(regex) ?? []).map(trimTrailingUrlPunctuation);
+
+const replaceWith = (
+  text: string,
+  regex: RegExp,
+  replacer: (url: string) => string
+) =>
+  text.replace(regex, (matchedUrl) => {
+    const url = trimTrailingUrlPunctuation(matchedUrl);
+    return `${replacer(url)}${matchedUrl.slice(url.length)}`;
+  });
+
 export function extractLinks(text?: string | null): string[] {
-  return ((text || '').match(linkRegex()) ?? []).map(
-    trimTrailingUrlPunctuation
-  );
+  return extractWith(text, linkRegex());
+}
+
+export function extractPermissiveLinks(text?: string | null): string[] {
+  return extractWith(text, permissiveLinkRegex());
 }
 
 export function replaceLinks(
   text: string,
   replacer: (url: string) => string
 ): string {
-  return text.replace(linkRegex(), (matchedUrl) => {
-    const url = trimTrailingUrlPunctuation(matchedUrl);
-    return `${replacer(url)}${matchedUrl.slice(url.length)}`;
-  });
+  return replaceWith(text, linkRegex(), replacer);
+}
+
+export function replacePermissiveLinks(
+  text: string,
+  replacer: (url: string) => string
+): string {
+  return replaceWith(text, permissiveLinkRegex(), replacer);
 }
 
 export function hasLinks(text?: string | null): boolean {

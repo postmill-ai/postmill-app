@@ -5,10 +5,10 @@ import {
 } from 'class-validator';
 import {
   hasPostableMediaExtension,
+  hasUrlImportMediaExtension,
   POSTABLE_MEDIA_EXTENSIONS,
-  UPLOAD_MIME_EXTENSIONS,
+  URL_IMPORT_MEDIA_EXTENSIONS,
 } from '../upload-limits.client';
-import { hasExtension } from './has.extension';
 
 @ValidatorConstraint({ name: 'checkValidExtension', async: false })
 export class ValidUrlExtension implements ValidatorConstraintInterface {
@@ -27,24 +27,16 @@ export class ValidUrlExtension implements ValidatorConstraintInterface {
   }
 }
 
-const URL_IMPORT_EXTENSIONS = [
-  ...POSTABLE_MEDIA_EXTENSIONS,
-  ...UPLOAD_MIME_EXTENSIONS['image/tiff'],
-] as const;
-
 @ValidatorConstraint({ name: 'checkValidUrlImportExtension', async: false })
 export class ValidUrlImportExtension implements ValidatorConstraintInterface {
   validate(text: string, args: ValidationArguments) {
-    // Legacy URL imports also accept TIFF (converted to PNG by the import
-    // handlers), while post attachments remain limited to postable media.
-    return (
-      hasPostableMediaExtension(text) ||
-      hasExtension(text, ...UPLOAD_MIME_EXTENSIONS['image/tiff'])
-    );
+    // Legacy URL imports keep accepting AVIF/BMP/TIFF even though posts cannot
+    // attach them; every other format follows the URL-import allowlist.
+    return hasUrlImportMediaExtension(text);
   }
 
   defaultMessage(args: ValidationArguments) {
-    return `File must have a valid extension: ${URL_IMPORT_EXTENSIONS.map(
+    return `File must have a valid extension: ${URL_IMPORT_MEDIA_EXTENSIONS.map(
       (extension) => `.${extension}`,
     ).join(', ')}`;
   }

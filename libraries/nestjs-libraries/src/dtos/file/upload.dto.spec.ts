@@ -83,7 +83,7 @@ describe('UploadSimpleBodyDto preventSave', () => {
 
 describe('UploadDto URL import validation', () => {
   // Mirror the global ValidationPipe so this proves the legacy public
-  // /upload-from-url body reaches the controller for TIFF URLs.
+  // /upload-from-url body reaches the controller for AVIF/BMP/TIFF URLs.
   const pipe = new ValidationPipe({
     whitelist: true,
     forbidNonWhitelisted: true,
@@ -99,6 +99,8 @@ describe('UploadDto URL import validation', () => {
     'image.png',
     'image.gif',
     'image.webp',
+    'image.avif',
+    'cover.BMP',
     'scan.tif',
     'scan.TIFF',
     'clip.mp4',

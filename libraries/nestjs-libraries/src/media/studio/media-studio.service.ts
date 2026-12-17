@@ -42,6 +42,10 @@ interface StudioJobFile {
 // jobs could run a dozen multi-hundred-MB downloads at once and OOM a 2 GB-heap backend.
 const LISTJOBS_DRIVE_CONCURRENCY = 3;
 
+// Bounded retry for transient spend-ledger failures. If every attempt fails,
+// the admission lease is kept as a backstop instead of being released (KAN-2360).
+const SPEND_RECORD_ATTEMPTS = 3;
+
 export interface StudioGenerateParams {
   operation: 'video' | 'image' | 'audio';
   model?: string;
@@ -251,6 +255,9 @@ export class MediaStudioService {
     // already decided to keep the charge). A later failure must not reverse a
     // charge for work the provider actually completed.
     let preserveCharge = false;
+    // Set when the provider accepted the run but its spend-log row could not be
+    // written: keep the reservation lease in place as a backstop (KAN-2360).
+    let preserveReservation = false;
 
     try {
       const job = await this._lifecycle.createPendingJob({
@@ -277,7 +284,7 @@ export class MediaStudioService {
       // later fails or times out (KAN-1549), so an accepted-then-failed run nets
       // to zero while a rejected submission stays uncharged.
       const chargeAcceptedRun = async () => {
-        await this._chargeStudioRun({
+        const recorded = await this._chargeStudioRun({
           orgId,
           userId,
           jobId: job.id,
@@ -286,6 +293,7 @@ export class MediaStudioService {
           costUsd: estimatedUsd,
           reservationId,
         });
+        if (!recorded) preserveReservation = true;
       };
 
       try {
@@ -381,15 +389,18 @@ export class MediaStudioService {
       }
     } finally {
       // Settled reservations are gone already; this releases only the pre-call
-      // lease when admission succeeded but the job/provider call did not.
-      if (reservationId) await this._budget.releaseReservation(reservationId);
+      // lease when admission succeeded but the job/provider call did not. A
+      // failed spend-log write keeps the lease as a backstop (KAN-2360).
+      if (reservationId && !preserveReservation) {
+        await this._budget.releaseReservation(reservationId);
+      }
     }
   }
 
   // Charge one accepted studio generation. The deterministic, job-keyed id is
   // also the reversal lookup key; write AIMediaJob.costUsd only after the charge
   // row exists so a ledger failure cannot be reversed into free headroom the org
-  // never spent (KAN-1549).
+  // never spent (KAN-1549). Returns whether the spend row was recorded.
   private async _chargeStudioRun(params: {
     orgId: string;
     userId: string;
@@ -398,28 +409,48 @@ export class MediaStudioService {
     model: string;
     costUsd: number;
     reservationId?: string;
-  }): Promise<void> {
+  }): Promise<boolean> {
+    let recorded = false;
+    for (let attempt = 1; attempt <= SPEND_RECORD_ATTEMPTS; attempt++) {
+      try {
+        await this._budget.recordSpend({
+          id: `media-charge-${params.jobId}`,
+          scope: 'media',
+          organizationId: params.orgId,
+          userId: params.userId || undefined,
+          provider: params.provider,
+          model: params.model,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: params.costUsd,
+          reservationId: params.reservationId,
+        });
+        recorded = true;
+        break;
+      } catch (err) {
+        // The deterministic charge row already exists (e.g. an earlier attempt
+        // committed before returning an error): the spend is recorded.
+        if ((err as { code?: string })?.code === 'P2002') {
+          recorded = true;
+          break;
+        }
+        this._logger.warn(
+          `Studio spend recording failed for org ${params.orgId} (${params.provider}) (attempt ${attempt}/${SPEND_RECORD_ATTEMPTS}): ${(err as Error)?.message}`,
+        );
+      }
+    }
+    if (!recorded) return false;
+
     try {
-      await this._budget.recordSpend({
-        id: `media-charge-${params.jobId}`,
-        scope: 'media',
-        organizationId: params.orgId,
-        userId: params.userId || undefined,
-        provider: params.provider,
-        model: params.model,
-        inputTokens: 0,
-        outputTokens: 0,
-        costUsd: params.costUsd,
-        reservationId: params.reservationId,
-      });
       await this._aiSettings.updateMediaJob(params.orgId, params.jobId, {
         costUsd: params.costUsd,
       });
     } catch (err) {
       this._logger.warn(
-        `Studio spend recording failed for org ${params.orgId} (${params.provider}): ${(err as Error)?.message}`,
+        `Studio job cost write failed (non-fatal) job=${params.jobId} (${params.provider}): ${(err as Error)?.message}`,
       );
     }
+    return true;
   }
 
   // Lists recent jobs for the render queue. Drives completion on read so the queue

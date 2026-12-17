@@ -5,7 +5,10 @@ import {
   ValidUrlImportExtension,
   ValidUrlPath,
 } from './valid.url.path';
-import { POSTABLE_MEDIA_EXTENSIONS } from '../upload-limits.client';
+import {
+  POSTABLE_MEDIA_EXTENSIONS,
+  URL_IMPORT_MEDIA_EXTENSIONS,
+} from '../upload-limits.client';
 
 const validator = new ValidUrlPath();
 const validate = (value: unknown) =>
@@ -122,9 +125,12 @@ describe('ValidUrlImportExtension', () => {
     'https://example.com/image.jpeg',
     'https://example.com/image.gif',
     'https://example.com/image.webp?x=1',
-    'https://example.com/clip.mp4',
+    'https://example.com/image.avif',
+    'https://example.com/cover.BMP',
     'https://example.com/scan.tif',
     'https://example.com/SCAN.TIFF',
+    'https://example.com/clip.mp4',
+    'https://example.com/CLIP.MP4',
   ])('accepts %s', (path) => {
     expect(validateUrlImportExtension(path)).toBe(true);
   });
@@ -143,10 +149,13 @@ describe('ValidUrlImportExtension', () => {
     expect(validateUrlImportExtension(path)).toBe(false);
   });
 
-  it('mentions the TIFF extensions in its error message', () => {
+  it('derives the error message from the URL-import extension list', () => {
     const message = new ValidUrlImportExtension().defaultMessage(
       {} as ValidationArguments,
     );
+    for (const extension of URL_IMPORT_MEDIA_EXTENSIONS) {
+      expect(message).toContain(`.${extension}`);
+    }
     expect(message).toContain('.tif');
     expect(message).toContain('.tiff');
   });

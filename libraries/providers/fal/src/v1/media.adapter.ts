@@ -76,6 +76,13 @@ const FAL_ASPECT_RATIO_VIDEO_MODELS = new Set([
   'fal-ai/pika/v2.2/text-to-video',
 ]);
 
+// Single source-aware default-model selection for generation and orientation
+// reporting: a model-less request carrying a source must run image-to-video.
+function resolveVideoModel(options?: MediaGenerateOptions): string {
+  const source = resolveSourceUrl(options, ['image_url']);
+  return options?.model || (source ? DEFAULT_IMAGE_TO_VIDEO_MODEL : DEFAULT_VIDEO_MODEL);
+}
+
 function normalizeVideoInput(
   model: string,
   input: MediaGenerateOptions['input'],
@@ -257,8 +264,7 @@ export class FalAdapter implements MediaProviderAdapter {
     // fal models read the native `image_url` (normalizeVideoInput folds it into
     // model-specific fields such as Kling 2.6's `start_image_url`).
     const source = resolveSourceUrl(options, ['image_url']);
-    const model =
-      options?.model || (source ? DEFAULT_IMAGE_TO_VIDEO_MODEL : DEFAULT_VIDEO_MODEL);
+    const model = resolveVideoModel(options);
     return this._submitQueue(model, prompt, {
       ...options,
       input: source ? { ...options?.input, image_url: source } : options?.input,
@@ -268,7 +274,7 @@ export class FalAdapter implements MediaProviderAdapter {
   // Only the text-to-video models in the allowlist declare aspect_ratio; every
   // other model (including all image-to-video ids) ignores it.
   videoOrientationApplies(options: MediaGenerateOptions): boolean {
-    return FAL_ASPECT_RATIO_VIDEO_MODELS.has(options?.model || DEFAULT_VIDEO_MODEL);
+    return FAL_ASPECT_RATIO_VIDEO_MODELS.has(resolveVideoModel(options));
   }
 
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
