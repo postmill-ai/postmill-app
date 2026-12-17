@@ -9094,5 +9094,7 @@
   "designer_blend_lighter_color": "Hellere Farbe",
   "generator_media_load_failed_title": "Generierte Medien konnten nicht geladen werden",
   "generator_media_load_failed_description": "Die Bilder dieses Beitrags konnten nicht geladen werden. Versuche es erneut oder fahre ohne sie fort.",
-  "continue_without_media": "Ohne Medien fortfahren"
+  "continue_without_media": "Ohne Medien fortfahren",
+  "billing_manager_required_title": "Nur ein Eigentümer oder Abrechnungsmanager kann ein Abonnement abschließen",
+  "billing_manager_required_description": "Bitte einen Eigentümer oder Abrechnungsmanager in diesem Workspace, den Plan zu ändern."
 }
