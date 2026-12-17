@@ -983,12 +983,23 @@ const MaskedLeaf: FC<{
     <MaskedLayer
       element={element}
       mask={stencil}
-      cacheKey={`${element.maskSrc ?? ''}:${leafGeometryKey(element)}:${geometryNonce ?? 0}`}
+      cacheKey={maskedLeafCacheKey(element, geometryNonce)}
     >
       {children}
     </MaskedLayer>
   );
 };
+
+/**
+ * A fill's appearance as a cache-key fragment: solid `fill`, shape/text
+ * `fillGradient`, and fill-layer `fillStyle` all change the pixels a cached
+ * leaf paints. Any fill-only edit (including an editor-only gradient preview)
+ * must turn this over, while an unchanged layer keeps the same value.
+ */
+export const fillAppearanceCacheKey = (
+  el: Pick<DesignerElement, 'fill' | 'fillGradient' | 'fillStyle'>
+): string =>
+  JSON.stringify([el.fill ?? null, el.fillGradient ?? null, el.fillStyle ?? null]);
 
 /**
  * One layer's geometry, media crop, and fill appearance as a cache-key fragment.
@@ -1006,7 +1017,29 @@ const leafGeometryKey = (el: DesignerElement): string =>
   `${el.x},${el.y},${el.width},${el.height},${el.rotation ?? 0}` +
   `,${el.flipX ? 1 : 0},${el.flipY ? 1 : 0}` +
   (isBitmapLayer(el) ? `:${mediaPaintKey(el)}` : '') +
-  `:fill-${JSON.stringify([el.fill ?? null, el.fillGradient ?? null, el.fillStyle ?? null])}`;
+  `:fill-${fillAppearanceCacheKey(el)}`;
+
+/**
+ * The MaskedLayer cache key for a leaf. It folds the same leaf key as every
+ * other wrapper, so a fill-only edit invalidates a masked layer as well.
+ */
+export const maskedLeafCacheKey = (
+  element: DesignerElement,
+  geometryGen?: string | number
+): string =>
+  `${element.maskSrc ?? ''}:${leafGeometryKey(element)}:${geometryGen ?? 0}`;
+
+/**
+ * The LayerGroup cache key for a group's visible leaves. Fill changes on any
+ * grouped leaf turn the group's cached composite over; unchanged groups keep
+ * their buffer.
+ */
+export const groupScopeCacheKey = (
+  childCount: number,
+  leaves: DesignerElement[],
+  geometryGen?: string | number
+): string =>
+  `${childCount}:${leaves.map(leafGeometryKey).join(',')}:${geometryGen ?? 0}`;
 
 /**
  * The StyledLayer cache key for a leaf.
@@ -1805,7 +1838,7 @@ export const CanvasElements: FC<ElementsProps> = ({
                   // A cached group freezes its composite too: the key tracks
                   // the geometry of every visible leaf inside it, so a dragged
                   // member's group re-rasterises with it — and only that group.
-                  cacheKey={`${node.children.length}:${leaves.map(leafGeometryKey).join(',')}:${geometryNonce ?? 0}`}
+                  cacheKey={groupScopeCacheKey(node.children.length, leaves, geometryNonce)}
                 >
                   {renderNodes(node.children)}
                 </LayerGroup>
