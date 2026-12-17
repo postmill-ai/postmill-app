@@ -80,6 +80,21 @@ export type StorageReferenceLookupResult =
       guard: 'stale-identity' | 'unresolved-identity';
     };
 
+export type StorageReferenceGuardReason =
+  | 'stale-identity'
+  | 'unresolved-identity';
+
+export interface ReferencedStoragePathsResult {
+  /** Candidate paths confirmed to be referenced by another File row. */
+  referencedPaths: Set<string>;
+  /**
+   * Set when any candidate lookup hit a conservative identity guard instead of
+   * a confirmed match. The lookup is inconclusive: callers must retain the
+   * File row (unclaimed and undeleted) and retry once the guard is healed.
+   */
+  guard: { fileId: string; reason: StorageReferenceGuardReason } | null;
+}
+
 const IMAGE_EXTS = new Set(['.jpg','.jpeg','.png','.gif','.webp','.avif','.bmp','.tif','.tiff']);
 const VIDEO_EXTS = new Set(['.mp4','.webm','.mov','.avi','.mkv']);
 
@@ -827,25 +842,33 @@ export class FileRepository {
   }
 
   /**
-   * Of `storagePaths`, return the ones still referenced by another File row as
-   * its primary path, thumbnail, or `metadata.generatedPosterUrl` — live or
-   * trashed, in any organization, through any path spelling or persisted
-   * storage-object identity alias. Only `excludeFileId` (the row being removed)
-   * is excluded. Uses the same global canonical storage-reference guard as
-   * refused-save cleanup, so unindexed/legacy rows fail closed until the
-   * identity backfill catches up and shared-bucket bytes are never unlinked.
+   * Of `storagePaths`, return the ones confirmed to still be referenced by
+   * another File row as its primary path, thumbnail, or
+   * `metadata.generatedPosterUrl` — live or trashed, in any organization,
+   * through any path spelling or persisted storage-object identity alias. Only
+   * `excludeFileId` (the row being removed) is excluded.
+   *
+   * Uses the same global canonical storage-reference guard as refused-save
+   * cleanup. A conservative guard (`matched: false`) is NOT a confirmed
+   * reference: it is returned separately in `guard` so callers retain the row
+   * unclaimed/undeleted until the identity backfill/reconciliation heals the
+   * guard, rather than treating the guard as a reference and then dropping the
+   * row while its bytes remain.
    */
   async findReferencedStoragePaths(
     org: string,
     excludeFileId: string,
     storagePaths: string[]
-  ): Promise<Set<string>> {
+  ): Promise<ReferencedStoragePathsResult> {
     const candidates = [
       ...new Set(storagePaths.filter((path): path is string => !!path)),
     ];
-    if (!candidates.length) return new Set();
+    if (!candidates.length) {
+      return { referencedPaths: new Set(), guard: null };
+    }
 
-    const referenced = new Set<string>();
+    const referencedPaths = new Set<string>();
+    let guard: ReferencedStoragePathsResult['guard'] = null;
     for (const storagePath of candidates) {
       const variants = storagePathVariants(storagePath);
       const identityKeys = new Set<string>([unresolvedStorageIdentityKey()]);
@@ -861,11 +884,19 @@ export class FileRepository {
         rawPaths: [...new Set([...variants, storagePath])],
         excludeFileId,
       });
-      if (match) {
-        referenced.add(storagePath);
+      if (!match) continue;
+      if (match.matched) {
+        referencedPaths.add(storagePath);
+        continue;
+      }
+      if (!guard) {
+        guard = {
+          fileId: match.id,
+          reason: 'guard' in match ? match.guard : 'stale-identity',
+        };
       }
     }
-    return referenced;
+    return { referencedPaths, guard };
   }
 
   /**

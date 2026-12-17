@@ -646,7 +646,7 @@ describe('FileService — trashed file lifecycle', () => {
     expect(adapter.removeFile).not.toHaveBeenCalledWith('/uploads/org/generated.jpg');
   });
 
-  it('fails closed and keeps objects while a legacy identity row is unbackfilled', async () => {
+  it('rejects with a retryable error and retains the unclaimed row on a stale-identity guard', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockResolvedValue({
       id: 'file-image-1',
@@ -668,11 +668,47 @@ describe('FileService — trashed file lifecycle', () => {
       isOrgStoragePath: vi.fn().mockResolvedValue(true),
     } as any);
 
-    await expect(service.deleteFile('org-1', 'file-image-1')).resolves.toEqual({
-      id: 'file-image-1',
+    await expect(service.deleteFile('org-1', 'file-image-1')).rejects.toMatchObject({
+      status: 503,
+      message: 'Could not delete the stored file. Please try again later.',
     });
     expect(adapter.removeFile).not.toHaveBeenCalled();
-    expect(model.file.delete).toHaveBeenCalled();
+    expect(model.file.updateMany).not.toHaveBeenCalled();
+    expect(model.file.delete).not.toHaveBeenCalled();
+  });
+
+  it('rejects with a retryable error and retains the unclaimed row on an unresolved-identity guard', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-image-1',
+      folderId: null,
+      path: '/uploads/org/image.png',
+      thumbnail: null,
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-image-1' });
+    model.file.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.NOT) return null;
+      if (args?.where?.storageIdentityKeys?.has === 'unresolved') {
+        return { id: 'unresolved-row' };
+      }
+      return null;
+    });
+    const adapter = { removeFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter, configId: null }),
+      resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-image-1')).rejects.toMatchObject({
+      status: 503,
+      message: 'Could not delete the stored file. Please try again later.',
+    });
+    expect(adapter.removeFile).not.toHaveBeenCalled();
+    expect(model.file.updateMany).not.toHaveBeenCalled();
+    expect(model.file.delete).not.toHaveBeenCalled();
   });
 
   it('preserves a primary path still referenced by a trashed File row that can be restored', async () => {
@@ -1192,6 +1228,63 @@ describe('FileService — retention hard-purge', () => {
     expect(removeFile).toHaveBeenCalledWith('/uploads/org/thumb.jpg');
     expect(removeFile).not.toHaveBeenCalledWith('/uploads/org/generated.jpg');
     expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the row unclaimed and undeleted during retention purge on a stale-identity guard', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.deletedAt) return { id: 'still-trashed' };
+      if (args?.where?.NOT) return { id: 'legacy-row' };
+      return null;
+    });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/image.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(model.file.updateMany).not.toHaveBeenCalled();
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps the row unclaimed and undeleted during retention purge on an unresolved-identity guard', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { service, model } = makePurgeService(removeFile);
+    model.file.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.deletedAt) return { id: 'still-trashed' };
+      if (args?.where?.NOT) return null;
+      if (args?.where?.storageIdentityKeys?.has === 'unresolved') {
+        return { id: 'unresolved-row' };
+      }
+      return null;
+    });
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f1',
+          organizationId: 'org-1',
+          folderId: null,
+          path: '/uploads/org/image.png',
+          thumbnail: null,
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
+    expect(removeFile).not.toHaveBeenCalled();
+    expect(model.file.updateMany).not.toHaveBeenCalled();
+    expect(model.file.deleteMany).not.toHaveBeenCalled();
   });
 
   it('keeps the row when thumbnail removal fails during retention purge', async () => {

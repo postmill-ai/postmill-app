@@ -413,7 +413,9 @@ export class FileService {
    * in any organization — including trashed rows that can be restored, path /
    * identity aliases, and generated posters — are preserved. The reference
    * guard is global and fails closed while legacy identity rows are pending
-   * backfill. This is the lifecycle endpoint for trash emptying.
+   * backfill: a conservative guard throws a retryable 503 and retains the row
+   * unclaimed/undeleted so its bytes stay tracked until reconciliation heals.
+   * This is the lifecycle endpoint for trash emptying.
    *
    * The row is only dropped once every owned object is confirmed gone (deleted
    * now or already absent). A provider outage, auth denial, or unknown failure
@@ -445,11 +447,21 @@ export class FileService {
       storagePaths.add(generatedPosterUrl);
     }
 
-    const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+    const referenceScan = await this._fileRepository.findReferencedStoragePaths(
       org,
       id,
       [...storagePaths]
     );
+    if (referenceScan.guard) {
+      this._logger?.warn?.(
+        `Could not delete file ${id}: storage reference guard (${referenceScan.guard.reason}) from file ${referenceScan.guard.fileId} is unresolved; keeping the row for retry`
+      );
+      throw new HttpException(
+        'Could not delete the stored file. Please try again later.',
+        503
+      );
+    }
+    const referencedPaths = referenceScan.referencedPaths;
 
     // Defence in depth: never let a stored row point the adapter at another
     // org's object, even if the row was created before save-media validated
@@ -512,10 +524,12 @@ export class FileService {
    * organization — including trashed rows that can be restored, path/identity
    * aliases, and generated posters — are preserved through the same global
    * canonical reference guard as `deleteFile`, which fails closed while legacy
-   * identity rows are pending backfill. The purge follows the same rule as
-   * `deleteFile`: only a confirmed-absent object lets the row go; any other
-   * object-delete failure keeps the row (and its path/folder/org) so the next
-   * sweep can retry rather than leaking an unreferenced object.
+   * identity rows are pending backfill: a guard keeps the row unclaimed for
+   * the next sweep instead of dropping it and orphaning its bytes. The purge
+   * follows the same rule as `deleteFile`: only a confirmed-absent object lets
+   * the row go; any other object-delete failure keeps the row (and its
+   * path/folder/org) so the next sweep can retry rather than leaking an
+   * unreferenced object.
    *
    * Returns the number of rows actually hard-deleted.
    */
@@ -582,11 +596,18 @@ export class FileService {
             storagePaths.add(generatedPosterUrl);
           }
 
-          const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+          const referenceScan = await this._fileRepository.findReferencedStoragePaths(
             file.organizationId,
             file.id,
             [...storagePaths]
           );
+          if (referenceScan.guard) {
+            this._logger.warn(
+              `Retention: keeping file ${file.id} while storage reference guard (${referenceScan.guard.reason}) from file ${referenceScan.guard.fileId} is unresolved; retrying next sweep`
+            );
+            continue;
+          }
+          const referencedPaths = referenceScan.referencedPaths;
 
           const { adapter, configId } = await adapterFor(file);
           // Match deleteFile's defence in depth: a shared base adapter can reach

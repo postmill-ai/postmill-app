@@ -1699,13 +1699,16 @@ describe('FileRepository — referenced storage paths', () => {
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(null);
 
-    const referenced = await repo.findReferencedStoragePaths(
+    const referenceScan = await repo.findReferencedStoragePaths(
       'org-1',
       'file-1',
       [aliased, poster, aliased]
     );
 
-    expect(referenced).toEqual(new Set([aliased]));
+    expect(referenceScan).toEqual({
+      referencedPaths: new Set([aliased]),
+      guard: null,
+    });
     expect(model.file.findMany).not.toHaveBeenCalled();
     expect(model.file.findFirst).toHaveBeenCalledTimes(3);
     const firstWhere = model.file.findFirst.mock.calls[0][0].where;
@@ -1748,7 +1751,7 @@ describe('FileRepository — referenced storage paths', () => {
     );
   });
 
-  it('fails closed and protects every candidate while legacy identity rows remain unbackfilled', async () => {
+  it('reports a stale-identity guard instead of treating unbackfilled legacy rows as confirmed references', async () => {
     const { model } = makeRepo();
     model.file.findFirst.mockResolvedValue(null);
     const queryRaw = vi.fn().mockResolvedValue([{ id: 'legacy-row' }]);
@@ -1757,17 +1760,37 @@ describe('FileRepository — referenced storage paths', () => {
       { model } as any
     );
 
-    const referenced = await repo.findReferencedStoragePaths(
+    const referenceScan = await repo.findReferencedStoragePaths(
       'org-1',
       'file-1',
       ['/uploads/org/a.png', '/uploads/org/b.png']
     );
 
-    expect(referenced).toEqual(
-      new Set(['/uploads/org/a.png', '/uploads/org/b.png'])
-    );
+    expect(referenceScan).toEqual({
+      referencedPaths: new Set(),
+      guard: { fileId: 'legacy-row', reason: 'stale-identity' },
+    });
     expect(queryRaw).toHaveBeenCalledTimes(2);
     expect(model.file.findFirst).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports an unresolved-identity guard instead of treating unresolved rows as confirmed references', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'unresolved-row' });
+
+    const referenceScan = await repo.findReferencedStoragePaths(
+      'org-1',
+      'file-1',
+      ['/uploads/org/a.png']
+    );
+
+    expect(referenceScan).toEqual({
+      referencedPaths: new Set(),
+      guard: { fileId: 'unresolved-row', reason: 'unresolved-identity' },
+    });
   });
 
   it('excludes the row being deleted from both the legacy check and reference lookup', async () => {
@@ -1776,13 +1799,16 @@ describe('FileRepository — referenced storage paths', () => {
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(null);
 
-    const referenced = await repo.findReferencedStoragePaths(
+    const referenceScan = await repo.findReferencedStoragePaths(
       'org-1',
       'file-1',
       ['/uploads/org/a.png']
     );
 
-    expect(referenced).toEqual(new Set());
+    expect(referenceScan).toEqual({
+      referencedPaths: new Set(),
+      guard: null,
+    });
     expect(model.file.findFirst).toHaveBeenNthCalledWith(1, {
       where: {
         id: { not: 'file-1' },
@@ -1811,9 +1837,10 @@ describe('FileRepository — referenced storage paths', () => {
   it('returns an empty set without querying when there are no candidate paths', async () => {
     const { repo, model } = makeRepo();
 
-    await expect(repo.findReferencedStoragePaths('org-1', 'file-1', [])).resolves.toEqual(
-      new Set()
-    );
+    await expect(repo.findReferencedStoragePaths('org-1', 'file-1', [])).resolves.toEqual({
+      referencedPaths: new Set(),
+      guard: null,
+    });
     expect(model.file.findFirst).not.toHaveBeenCalled();
   });
 });
