@@ -20,6 +20,7 @@ import { VideoRenderService } from '@postmill-ai/nestjs-libraries/media/design-r
 import { renderWorkDir } from '@postmill-ai/nestjs-libraries/media/design-render/render-job-spec';
 import * as fs from 'fs';
 import { presentMediaMetadata } from '@postmill-ai/nestjs-libraries/media/video-artifact';
+import { redactErrorForTelemetry } from '@postmill-ai/helpers/utils/url-redaction';
 
 const BASE = 'https://api.replicate.com/v1';
 
@@ -465,6 +466,25 @@ export class ReplicateRunnerService {
     }
   }
 
+  // Mirror the job's cost after the provider has accepted the run. A failed
+  // cost-row write is non-fatal (the spend ledger charge is already best-effort
+  // and the job/provider reference are persisted) so it must never reject an
+  // accepted run and trigger a second paid submission. Keep the warning sanitized.
+  private async _recordMediaJobCost(
+    orgId: string,
+    jobId: string,
+    costUsd: number,
+    modelId: string,
+  ): Promise<void> {
+    try {
+      await this._aiSettings.updateMediaJob(orgId, jobId, { costUsd });
+    } catch (err) {
+      this._logger.warn(
+        `Replicate job cost write failed (non-fatal) job=${jobId} model=${modelId}: ${redactErrorForTelemetry(err, 500)}`,
+      );
+    }
+  }
+
   private async _withCredit<T>(
     _orgId: string,
     _creditType: string | undefined,
@@ -561,7 +581,7 @@ export class ReplicateRunnerService {
             `media-charge-${job.id}`,
           )
         ) {
-          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
+          await this._recordMediaJobCost(orgId, job.id, costUsd, params.modelId);
         }
 
         return { status: 'pending', kind: 'image', jobId: job.id };
@@ -643,6 +663,11 @@ export class ReplicateRunnerService {
           throw new Error(errorMsg);
         }
 
+        // Persist the provider reference immediately after acceptance, BEFORE the
+        // charge/cost writes: a later cost-row failure is non-fatal, and the
+        // accepted job must remain pollable under the returned local id.
+        await this._lifecycle.attachProviderJob(job.id, pred.id, orgId);
+
         // The provider has accepted the submission — only now charge. The
         // job-keyed charge id is what the reversal path looks up; writing
         // costUsd only after the row exists means a later failure cannot credit
@@ -657,10 +682,8 @@ export class ReplicateRunnerService {
             `media-charge-${job.id}`,
           )
         ) {
-          await this._aiSettings.updateMediaJob(orgId, job.id, { costUsd });
+          await this._recordMediaJobCost(orgId, job.id, costUsd, params.modelId);
         }
-
-        await this._lifecycle.attachProviderJob(job.id, pred.id, orgId);
 
         return { jobId: job.id };
       } finally {
