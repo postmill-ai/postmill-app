@@ -389,9 +389,9 @@ describe('FileRepository — storage reference tracking', () => {
           '',
         ],
       }),
-    ).resolves.toEqual({ id: 'trashed-file' });
+    ).resolves.toEqual({ id: 'trashed-file', matched: true });
 
-    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(queryRaw).not.toHaveBeenCalled();
     expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
         OR: [
@@ -400,7 +400,6 @@ describe('FileRepository — storage reference tracking', () => {
               hasSome: [
                 'path:https://cdn.example.com/uploads/x.png',
                 'flat:x.png',
-                'unresolved',
               ],
             },
           },
@@ -441,6 +440,7 @@ describe('FileRepository — storage reference tracking', () => {
 
   it('fails closed while any File row lacks the current identity schema marker (including nonempty legacy arrays)', async () => {
     const { model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
     const queryRaw = vi.fn().mockResolvedValue([{ id: 'legacy-row' }]);
     const repo = new FileRepository(
       { model, $queryRaw: queryRaw } as any,
@@ -452,13 +452,47 @@ describe('FileRepository — storage reference tracking', () => {
         identityKeys: ['path:https://cdn.example.com/uploads/x.png'],
         rawPaths: ['https://cdn.example.com/uploads/x.png'],
       }),
-    ).resolves.toEqual({ id: 'legacy-row' });
+    ).resolves.toEqual({
+      id: 'legacy-row',
+      matched: false,
+      guard: 'stale-identity',
+    });
 
-    expect(model.file.findFirst).not.toHaveBeenCalled();
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed while any File row carries the global unresolved identity key', async () => {
+    const { model } = makeRepo();
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const repo = new FileRepository(
+      { model, $queryRaw: queryRaw } as any,
+      { model } as any
+    );
+    model.file.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'unresolved-row' });
+
+    await expect(
+      repo.findStorageReference({
+        identityKeys: ['path:https://cdn.example.com/uploads/x.png', 'unresolved'],
+        rawPaths: ['https://cdn.example.com/uploads/x.png'],
+      }),
+    ).resolves.toEqual({
+      id: 'unresolved-row',
+      matched: false,
+      guard: 'unresolved-identity',
+    });
+
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(2, {
+      where: { storageIdentityKeys: { has: 'unresolved' } },
+      select: { id: true },
+    });
   });
 
   it('returns null without a reference query when there are no candidates', async () => {
     const { model } = makeRepo();
+    model.file.findFirst.mockResolvedValue(null);
     const queryRaw = vi.fn().mockResolvedValue([]);
     const repo = new FileRepository(
       { model, $queryRaw: queryRaw } as any,
@@ -470,7 +504,10 @@ describe('FileRepository — storage reference tracking', () => {
     ).resolves.toBeNull();
 
     expect(queryRaw).toHaveBeenCalledTimes(1);
-    expect(model.file.findFirst).not.toHaveBeenCalled();
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: { storageIdentityKeys: { has: 'unresolved' } },
+      select: { id: true },
+    });
   });
 
   it('persists generated poster identities so refusal cleanup matches alias variants', async () => {
@@ -504,9 +541,7 @@ describe('FileRepository — storage reference tracking', () => {
 
   it('checks persisted identity keys plus raw path, thumbnail, and generated poster candidates', async () => {
     const { repo, model } = makeRepo();
-    model.file.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: 'file-1' });
+    model.file.findFirst.mockResolvedValueOnce({ id: 'file-1' });
 
     await expect(
       repo.findStorageReference({
@@ -517,22 +552,15 @@ describe('FileRepository — storage reference tracking', () => {
           '',
         ],
       })
-    ).resolves.toEqual({ id: 'file-1' });
+    ).resolves.toEqual({ id: 'file-1', matched: true });
 
+    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
     expect(model.file.findFirst).toHaveBeenNthCalledWith(1, {
-      where: {
-        NOT: {
-          storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
-        },
-      },
-      select: { id: true },
-    });
-    expect(model.file.findFirst).toHaveBeenNthCalledWith(2, {
       where: {
         OR: [
           {
             storageIdentityKeys: {
-              hasSome: ['path:https://app.example.com/result.png', 'unresolved'],
+              hasSome: ['path:https://app.example.com/result.png'],
             },
           },
           { path: { in: ['https://app.example.com/result.png'] } },
@@ -551,16 +579,29 @@ describe('FileRepository — storage reference tracking', () => {
 
   it('fails closed while any File row still has unfilled identity keys', async () => {
     const { repo, model } = makeRepo();
-    model.file.findFirst.mockResolvedValueOnce({ id: 'legacy-row' });
+    model.file.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'legacy-row' });
 
     await expect(
       repo.findStorageReference({
         identityKeys: ['path:https://app.example.com/result.png'],
         rawPaths: ['https://app.example.com/result.png'],
       })
-    ).resolves.toEqual({ id: 'legacy-row' });
+    ).resolves.toEqual({
+      id: 'legacy-row',
+      matched: false,
+      guard: 'stale-identity',
+    });
 
-    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(2, {
+      where: {
+        NOT: {
+          storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
+        },
+      },
+      select: { id: true },
+    });
   });
 });
 

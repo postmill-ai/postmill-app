@@ -126,6 +126,10 @@ function matchesStorageReferenceWhere(where: any, row: any): boolean {
     const keys = rowKeys();
     return !Array.isArray(keys) || !keys.includes(where.NOT.storageIdentityKeys.has);
   }
+  if (where?.storageIdentityKeys?.has) {
+    const keys = rowKeys();
+    return Array.isArray(keys) && keys.includes(where.storageIdentityKeys.has);
+  }
   return (where?.OR || []).some((clause: any) => {
     if (clause.storageIdentityKeys?.hasSome) {
       const keys = row.storageIdentityKeys ??
