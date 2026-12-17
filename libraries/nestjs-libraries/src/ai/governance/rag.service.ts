@@ -1617,9 +1617,12 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
   // Used for shutdown and recovery: put the item back at the head of the queue
   // without consuming an attempt. Failure handling uses _scheduleRetry instead.
+  // Push before removing from processing: if the process dies or Redis fails in
+  // between, recovery may requeue a duplicate, but the job is never in neither
+  // list. Duplicates are safe because jobs are versioned/idempotent.
   private async _requeue(item: string): Promise<void> {
-    await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
     await this._workerRedis.lpush(this._QUEUE_KEY, item);
+    await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
   }
 
   private _sourceLabel(item: string | RagQueueJob | undefined): string {

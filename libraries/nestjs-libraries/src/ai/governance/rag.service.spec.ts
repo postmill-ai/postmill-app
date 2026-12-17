@@ -2119,12 +2119,39 @@ describe('RagService', () => {
 
       expect(ioRedis.lrem).toHaveBeenCalledWith((service as any)._PROCESSING_KEY, 1, job);
       expect(ioRedis.lpush).toHaveBeenCalledWith(QUEUE_KEY, job);
+      expect(vi.mocked(ioRedis.lpush).mock.invocationCallOrder.at(-1)!).toBeLessThan(
+        vi.mocked(ioRedis.lrem).mock.invocationCallOrder.at(-1)!,
+      );
       expect(redisList).toContain(job);
       expect(ioRedis.quit).toHaveBeenCalled();
 
       // The detached job settles after shutdown without losing the requeued item.
       release();
       await new Promise((r) => setTimeout(r, 5));
+    });
+
+    it('keeps the requeued item in the queue when removing the processing copy fails', async () => {
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const processingKey = (service as any)._PROCESSING_KEY;
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'requeue-lrem-fails',
+        chunks: ['requeue chunk.'],
+        contentHash: 'requeue-hash',
+        indexVersion: '8',
+      });
+      (redisListFor(processingKey, true) ?? []).unshift(job);
+      vi.mocked(ioRedis.lrem).mockRejectedValueOnce(new Error('redis connection lost'));
+
+      await expect((service as any)._requeue(job)).rejects.toThrow('redis connection lost');
+
+      expect(redisList).toEqual([job]);
+      expect(redisListFor(processingKey)).toEqual([job]);
+      expect(vi.mocked(ioRedis.lpush).mock.invocationCallOrder.at(-1)!).toBeLessThan(
+        vi.mocked(ioRedis.lrem).mock.invocationCallOrder.at(-1)!,
+      );
     });
   });
 
