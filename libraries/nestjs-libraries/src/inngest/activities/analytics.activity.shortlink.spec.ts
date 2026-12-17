@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { createHostDate } from '@postmill-ai/helpers/testing/host-timezone';
 
 dayjs.extend(utc);
 
@@ -637,18 +638,25 @@ describe('AnalyticsActivity — short-link snapshots', () => {
     // Pinning the clock keeps these tests independent of when they run; the
     // 90-day window crosses the DST transition, where subtracting hours in
     // local time used to land on a different calendar day than subtracting
-    // calendar days.
+    // calendar days. Simulating the Los Angeles host zone matters on UTC CI,
+    // where a local-time dayjs() cutoff otherwise matches the UTC one.
     const pinnedNow = new Date('2026-11-02T07:30:00.000Z');
     const expectedCutoff = (days: number) =>
       dayjs.utc(pinnedNow).subtract(days * 24, 'hour').startOf('day').toDate();
 
     beforeEach(() => {
+      // Pin both the fake-timer clock and the real Date constructor captured by
+      // createHostDate, so HostDate's no-argument constructor sees pinnedNow.
+      vi.spyOn(Date, 'now').mockReturnValue(pinnedNow.getTime());
       vi.useFakeTimers();
       vi.setSystemTime(pinnedNow);
+      vi.stubGlobal('Date', createHostDate('America/Los_Angeles'));
     });
 
     afterEach(() => {
+      vi.unstubAllGlobals();
       vi.useRealTimers();
+      vi.restoreAllMocks();
     });
 
     it('prunes snapshots older than the default 90-day retention', async () => {
