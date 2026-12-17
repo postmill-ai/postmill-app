@@ -9,6 +9,7 @@ import {
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
 import net from 'node:net';
+import type { Socket } from 'node:net';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { randomBytes } from 'crypto';
 import { createReadStream, statSync } from 'fs';
@@ -534,19 +535,228 @@ const S3_CONNECTION_TIMEOUT_MS = 10_000;
 const S3_REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
 const S3_SOCKET_TIMEOUT_MS = 60 * 1000;
 
-function ssrfSafeRequestHandler(lookup: SsrfSafeLookup) {
-  const agentOptions = {
-    keepAlive: true,
-    maxSockets: 50,
-    lookup,
-  };
-  return new NodeHttpHandler({
-    httpAgent: new HttpAgent(agentOptions),
-    httpsAgent: new HttpsAgent(agentOptions),
-    connectionTimeout: S3_CONNECTION_TIMEOUT_MS,
-    requestTimeout: S3_REQUEST_TIMEOUT_MS,
-    socketTimeout: S3_SOCKET_TIMEOUT_MS,
+export interface SsrfSafeS3TimeoutOptions {
+  connectionTimeout?: number;
+  requestTimeout?: number;
+  socketTimeout?: number;
+}
+
+type S3HandlerRequest = Parameters<NodeHttpHandler['handle']>[0];
+type S3HandlerOptions = NonNullable<Parameters<NodeHttpHandler['handle']>[1]>;
+type S3HandlerResult = Awaited<ReturnType<NodeHttpHandler['handle']>>;
+type S3AbortSignal = {
+  aborted?: boolean;
+  reason?: unknown;
+  addEventListener?: (
+    type: 'abort',
+    listener: () => void,
+    options?: { once?: boolean },
+  ) => void;
+  removeEventListener?: (type: 'abort', listener: () => void) => void;
+};
+type S3ResponseBody = Readable & {
+  socket?: Socket;
+  readableEnded?: boolean;
+  destroyed?: boolean;
+};
+
+function createS3TimeoutError(message: string): Error {
+  return Object.assign(new Error(message), {
+    name: 'TimeoutError',
+    code: 'ETIMEDOUT',
   });
+}
+
+function createS3AbortError(reason: unknown): Error {
+  const error = new Error('Request aborted');
+  error.name = 'AbortError';
+  if (reason !== undefined) (error as Error & { cause?: unknown }).cause = reason;
+  return error;
+}
+
+/**
+ * `NodeHttpHandler` only warns on `requestTimeout` unless
+ * `throwOnRequestTimeout` is set, and it clears every timeout timer as soon as
+ * response headers arrive. That leaves two hang windows for an S3/R2 request:
+ * a server that trickles forever bypasses the overall request cap, and a
+ * response body that stalls after fast headers is never bounded by
+ * `socketTimeout`. This handler keeps the DNS-pinned agents and connection
+ * timeout, makes `requestTimeout` abort, and adds guards that stay active for
+ * the full request/response-body lifetime.
+ */
+export class SsrfSafeS3HttpHandler extends NodeHttpHandler {
+  private readonly requestTimeoutMs: number;
+  private readonly socketTimeoutMs: number;
+
+  constructor(lookup: SsrfSafeLookup, overrides: SsrfSafeS3TimeoutOptions = {}) {
+    const connectionTimeout =
+      overrides.connectionTimeout ?? S3_CONNECTION_TIMEOUT_MS;
+    const requestTimeout = overrides.requestTimeout ?? S3_REQUEST_TIMEOUT_MS;
+    const socketTimeout = overrides.socketTimeout ?? S3_SOCKET_TIMEOUT_MS;
+    const agentOptions = {
+      keepAlive: true,
+      maxSockets: 50,
+      lookup,
+    };
+    super({
+      httpAgent: new HttpAgent(agentOptions),
+      httpsAgent: new HttpsAgent(agentOptions),
+      connectionTimeout,
+      requestTimeout,
+      socketTimeout,
+      throwOnRequestTimeout: true,
+    });
+    this.requestTimeoutMs = requestTimeout;
+    this.socketTimeoutMs = socketTimeout;
+  }
+
+  override async handle(
+    request: S3HandlerRequest,
+    options: S3HandlerOptions = {},
+  ): Promise<S3HandlerResult> {
+    const requestTimeoutMs = options.requestTimeout ?? this.requestTimeoutMs;
+    const socketTimeoutMs = this.socketTimeoutMs;
+    const externalAbort = options.abortSignal as S3AbortSignal | undefined;
+    const controller = new AbortController();
+    let timedOut = false;
+    let timeoutError: Error | undefined;
+    let responseBody: S3ResponseBody | undefined;
+    let stopBodyGuard: (() => void) | undefined;
+    let overallTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const onExternalAbort = () => {
+      const error = createS3AbortError(externalAbort?.reason);
+      if (responseBody && !responseBody.destroyed) responseBody.destroy(error);
+      controller.abort(externalAbort?.reason);
+    };
+
+    const clearRequestTimers = () => {
+      if (overallTimer) {
+        clearTimeout(overallTimer);
+        overallTimer = undefined;
+      }
+      externalAbort?.removeEventListener?.('abort', onExternalAbort);
+    };
+
+    const stopGuards = () => {
+      const stop = stopBodyGuard;
+      stopBodyGuard = undefined;
+      stop?.();
+      clearRequestTimers();
+    };
+
+    if (externalAbort) {
+      if (externalAbort.aborted) controller.abort(externalAbort.reason);
+      else externalAbort.addEventListener?.('abort', onExternalAbort, { once: true });
+    }
+
+    if (requestTimeoutMs > 0) {
+      overallTimer = setTimeout(() => {
+        timedOut = true;
+        timeoutError = createS3TimeoutError(
+          `SSRF-safe S3 request exceeded the configured ${requestTimeoutMs} ms requestTimeout.`,
+        );
+        if (responseBody && !responseBody.destroyed) {
+          responseBody.destroy(timeoutError);
+        }
+        // Pre-response, this aborts the request through the abortSignal that
+        // `super.handle` observes; post-response the body guard owns the error.
+        controller.abort(timeoutError);
+      }, requestTimeoutMs);
+      overallTimer.unref?.();
+    }
+
+    try {
+      const result = await super.handle(request, {
+        ...options,
+        abortSignal: controller.signal,
+      });
+      if (timedOut && timeoutError) {
+        const body = result.response.body as unknown as S3ResponseBody | undefined;
+        if (body && !body.destroyed) body.destroy(timeoutError);
+        throw timeoutError;
+      }
+      const body = result.response.body as unknown as S3ResponseBody | undefined;
+      if (body && typeof body.on === 'function') {
+        responseBody = body;
+        stopBodyGuard = this.guardResponseBody(body, socketTimeoutMs, () => {
+          stopBodyGuard = undefined;
+          clearRequestTimers();
+        });
+      } else {
+        clearRequestTimers();
+      }
+      return result;
+    } catch (err) {
+      stopGuards();
+      if (timedOut && timeoutError) throw timeoutError;
+      throw err;
+    }
+  }
+
+  private guardResponseBody(
+    body: S3ResponseBody,
+    socketTimeoutMs: number,
+    onDone: () => void,
+  ): () => void {
+    const socket = body.socket;
+    // Cancel any NodeHttpHandler socket timeout (or its deferred registration)
+    // so this guard is the single inactivity timer for the response body.
+    if (socket && !socket.destroyed) socket.setTimeout(0);
+
+    let finished = false;
+    let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const scheduleInactivity = () => {
+      if (finished || !(socketTimeoutMs > 0)) return;
+      if (inactivityTimer) clearTimeout(inactivityTimer);
+      inactivityTimer = setTimeout(() => {
+        inactivityTimer = undefined;
+        const error = createS3TimeoutError(
+          `SSRF-safe S3 response socket timed out after ${socketTimeoutMs} ms of inactivity.`,
+        );
+        if (!body.destroyed) body.destroy(error);
+        else finish();
+      }, socketTimeoutMs);
+      inactivityTimer.unref?.();
+    };
+
+    function onActivity() {
+      scheduleInactivity();
+    }
+
+    function finish() {
+      if (finished) return;
+      finished = true;
+      if (inactivityTimer) {
+        clearTimeout(inactivityTimer);
+        inactivityTimer = undefined;
+      }
+      body.removeListener('end', finish);
+      body.removeListener('close', finish);
+      body.removeListener('error', finish);
+      socket?.removeListener('data', onActivity);
+      socket?.removeListener('drain', onActivity);
+      socket?.removeListener('close', finish);
+      if (socket && !socket.destroyed) socket.setTimeout(0);
+      onDone();
+    }
+
+    body.on('end', finish);
+    body.on('close', finish);
+    body.on('error', finish);
+    socket?.on('data', onActivity);
+    socket?.on('drain', onActivity);
+    socket?.on('close', finish);
+    if (body.readableEnded || body.destroyed) finish();
+    else scheduleInactivity();
+
+    return finish;
+  }
+}
+
+function ssrfSafeRequestHandler(lookup: SsrfSafeLookup) {
+  return new SsrfSafeS3HttpHandler(lookup);
 }
 
 /**
