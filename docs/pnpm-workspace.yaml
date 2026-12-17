@@ -4,6 +4,20 @@ overrides:
   # vite ^5.4.14; override it onto the patched 6.4.x line (same major line its
   # @vitejs/plugin-vue peer already accepts).
   'vite@>=4.0.0 <6.4.6': '>=6.4.6 <7'
+  # nanoid <3.3.18: high — non-secure generators loop indefinitely on negative
+  # size (GHSA-28wg-ghj8-5hjv) and custom generators loop on size zero
+  # (GHSA-2v37-7h3g-55p8), pulled by vitepress > postcss.
+  'nanoid@<3.3.18': '>=3.3.18 <4'
+  # postcss <=8.5.17: high — path traversal in previous-source-map auto-loading
+  # (GHSA-r28c-9q8g-f849), pulled by vitepress.
+  'postcss@<=8.5.17': '>=8.5.18 <9'
+  # source-map-js >=1.0.0 <1.2.2: high — event-loop DoS via indexed source-map
+  # section offsets (GHSA-68fv-2mgg-jv7q), pulled by vue > @vue/compiler-sfc.
+  'source-map-js@>=1.0.0 <1.2.2': '>=1.2.2 <2'
+  # vue <3.5.42: high — @vue/server-renderer XSS via missing CR in its
+  # attribute-name blacklist (GHSA-g2v6-rqmx-r4w6). Bump vue and its locked
+  # @vue/* peer packages together onto the patched 3.5.x line.
+  'vue@<3.5.42': '>=3.5.42 <4'
 
 allowBuilds:
   esbuild: false
