@@ -155,8 +155,23 @@ describe('NotificationService', () => {
         if (hooks?.beforePersist) {
           await hooks.beforePersist(current, mockTransactionClient);
         }
+        // Mirror NotificationPreferenceService's patch merge so afterCommit
+        // receives the true post-save opt-outs, not the pre-save snapshot.
+        const categories = { ...current.categories };
+        for (const [cat, incoming] of Object.entries(
+          body.categories ?? {}
+        )) {
+          categories[cat] = {
+            ...(categories[cat] ?? {}),
+            ...(incoming as Record<string, boolean>),
+          };
+        }
         const saved = {
           ...current,
+          masters: body.masters
+            ? { ...current.masters, ...body.masters }
+            : current.masters,
+          categories,
           digestFrequency: body.digestFrequency ?? current.digestFrequency,
         };
         if (hooks?.afterCommit) await hooks.afterCommit(current, saved);
@@ -1712,23 +1727,60 @@ describe('NotificationService', () => {
       expect(mockDeleteByDeliveryId.mock.calls).toEqual([['d-1'], ['d-2']]);
     });
 
-    it('discards the queue instead of flushing when the email master is off', async () => {
+    it('discards the queue when the email master is turned off in the same instant switch', async () => {
       mockGetPreferences.mockResolvedValue({
         ...defaultPreferenceData,
-        masters: { email: false, push: true, inApp: true },
         digestFrequency: 'daily',
       });
       mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
 
       const result = await service.updatePreferences('user-1', {
         digestFrequency: 'instant',
+        masters: { email: false },
       });
 
       expect(result.digestFrequency).toBe('instant');
+      expect(result.masters.email).toBe(false);
       expect(mockDeleteForUserAcrossOrganizations).toHaveBeenCalledWith('user-1');
       expect(mockClaimPendingForUser).not.toHaveBeenCalled();
       expect(emailService.sendEmailSync).not.toHaveBeenCalled();
       expect(mockUpdatePreferences).toHaveBeenCalled();
+    });
+
+    it('withholds a category email opt-out saved in the same instant switch', async () => {
+      mockGetPreferences.mockResolvedValue({
+        ...defaultPreferenceData,
+        categories: {
+          ...defaultPreferenceData.categories,
+          comments: { email: true, push: false, inApp: true },
+          analytics: { email: true, push: false, inApp: true },
+        },
+        digestFrequency: 'daily',
+      });
+      mockGetOrganizationIdsForUser.mockResolvedValue(['org-1']);
+      mockClaimPendingForUser
+        .mockResolvedValueOnce([
+          queuedRow({ id: 'q-comment', title: 'Comment', message: 'C', category: 'comments' }),
+          queuedRow({ id: 'q-analytics', title: 'Analytics', message: 'A', category: 'analytics' }),
+        ])
+        .mockResolvedValueOnce([]);
+
+      await service.updatePreferences('user-1', {
+        digestFrequency: 'instant',
+        categories: { comments: { email: false } },
+      });
+
+      expect(emailService.sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(emailService.sendEmailSync).toHaveBeenCalledWith(
+        'a@b.com',
+        '[Postmill] Daily digest',
+        '<p><strong>Analytics</strong><br/>A</p>',
+        undefined,
+        undefined,
+        'digest_delivery_d-1'
+      );
+      expect(mockMarkDeliveryEnqueued).toHaveBeenCalledWith('d-1');
+      expect(mockDeleteByDeliveryId).toHaveBeenCalledWith('d-1');
     });
   });
 });

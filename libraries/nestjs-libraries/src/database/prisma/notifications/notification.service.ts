@@ -175,14 +175,22 @@ export class NotificationService {
             );
           }
         },
-        afterCommit: async (before) => {
+        afterCommit: async (before, saved) => {
           committed = true;
           if (
             body.digestFrequency === 'instant' &&
             (before.digestFrequency === 'daily' ||
               before.digestFrequency === 'weekly')
           ) {
-            await this._flushPendingDigests(userId, before);
+            // Gate the flush on the committed preferences: an opt-out saved in
+            // the same request must withhold/discard queued digest email. Keep
+            // the previous cadence for the subject line, matching when the
+            // queued rows were scheduled.
+            await this._flushPendingDigests(
+              userId,
+              saved,
+              before.digestFrequency
+            );
           }
         },
       });
@@ -250,7 +258,8 @@ export class NotificationService {
 
   private async _flushPendingDigests(
     userId: string,
-    preferences: NotificationPreferenceData
+    preferences: NotificationPreferenceData,
+    cadence: DigestFrequency = preferences.digestFrequency
   ): Promise<void> {
     // Same discard as DigestActivity.sendOneDigest: a disabled email master
     // means the user no longer receives digest mail, so pending rows must not
@@ -264,7 +273,7 @@ export class NotificationService {
     if (!email) return;
 
     const subject = `[Postmill] ${
-      preferences.digestFrequency === 'weekly' ? 'Weekly' : 'Daily'
+      cadence === 'weekly' ? 'Weekly' : 'Daily'
     } digest`;
     const organizationIds = await this._digestService.getOrganizationIdsForUser(userId);
     for (const organizationId of organizationIds) {
