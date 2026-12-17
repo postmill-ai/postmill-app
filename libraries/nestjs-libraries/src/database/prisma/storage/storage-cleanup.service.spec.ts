@@ -430,7 +430,9 @@ describe('StorageCleanupService', () => {
     });
     const storage = makeStorage();
     const fileRepository = makeFileRepository({
-      findStorageReference: vi.fn().mockResolvedValue({ id: 'org-b-file' }),
+      findStorageReference: vi
+        .fn()
+        .mockResolvedValue({ id: 'org-b-file', matched: true }),
     });
     const service = makeService(repository, storage, fileRepository);
 
@@ -472,6 +474,40 @@ describe('StorageCleanupService', () => {
       expect.any(Date),
     );
   });
+
+  it.each([
+    ['stale-identity', 'stale-identity'],
+    ['unresolved-identity', 'unresolved-identity'],
+  ] as const)(
+    'keeps the task queued without deleting bytes when the lookup only trips the %s guard',
+    async (_label, guard) => {
+      const repository = makeRepository({
+        findOrganizationTasks: vi
+          .fn()
+          .mockResolvedValue([task('t1', '/uploads/org-b/shared.png')]),
+      });
+      const storage = makeStorage();
+      const fileRepository = makeFileRepository({
+        findStorageReference: vi.fn().mockResolvedValue({
+          id: 'guard-row',
+          matched: false,
+          guard,
+        }),
+      });
+      const service = makeService(repository, storage, fileRepository);
+
+      const result = await service.processOrganizationTasks('org-1');
+
+      expect(result).toEqual({ removed: 0, pending: 1 });
+      expect(storage.removeObjectForSnapshot).not.toHaveBeenCalled();
+      expect(repository.deleteTask).not.toHaveBeenCalled();
+      expect(repository.markFailed).toHaveBeenCalledWith(
+        't1',
+        expect.stringContaining(guard),
+        expect.any(Date),
+      );
+    }
+  );
 
   it('caps retry backoff past the daily sweep interval', async () => {
     const repository = makeRepository({

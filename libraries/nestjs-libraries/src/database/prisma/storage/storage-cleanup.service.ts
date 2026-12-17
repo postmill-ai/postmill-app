@@ -357,7 +357,17 @@ export class StorageCleanupService {
       identityKeys: [...identityKeys],
       rawPaths: [...rawPaths],
     });
-    return Boolean(referenced);
+    if (!referenced) return false;
+    if (!referenced.matched) {
+      // A stale identity marker or an uncanonicalizable File row anywhere is a
+      // conservative guard, not proof that this object is still referenced.
+      // Keep the durable task queued so bytes are deleted once reconciliation
+      // heals the guard instead of permanently dropping the erasure work.
+      throw new Error(
+        `storage reference lookup guarded by ${referenced.guard} row; retrying after identity reconciliation`
+      );
+    }
+    return true;
   }
 
   private _snapshotForTarget(
