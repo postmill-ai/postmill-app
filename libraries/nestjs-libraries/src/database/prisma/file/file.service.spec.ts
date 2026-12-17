@@ -14,10 +14,6 @@ import {
 } from './storage-object-path';
 import { CappedStreamError } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { FileRepository } from './file.repository';
-import {
-  generatedPosterUrlFromMetadata,
-  storedFileStorageIdentityKeys,
-} from './storage-object-path';
 import { buildPostmillFile, buildPostmillManifest } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
