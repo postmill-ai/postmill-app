@@ -173,6 +173,34 @@ describe('DeepgramService budget admission and spend (KAN-1634)', () => {
     expect(budget.recordSpend).not.toHaveBeenCalled();
     expect(budget.releaseReservation).toHaveBeenCalledWith('res-dg-3');
   });
+
+  it('retries a transient spend-log failure and still releases after the charge lands', async () => {
+    const { service, fileService, budget } = makeService();
+    readyFile(fileService);
+    budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-dg-4' });
+    budget.recordSpend
+      .mockRejectedValueOnce(new Error('ledger connection reset'))
+      .mockResolvedValueOnce(undefined);
+
+    const result = await service.transcribe('org-1', { fileId: 'f1' });
+
+    expect(result.text).toBe('hello world');
+    expect(budget.recordSpend).toHaveBeenCalledTimes(2);
+    expect(budget.releaseReservation).toHaveBeenCalledWith('res-dg-4');
+  });
+
+  it('keeps the admission lease as a backstop when spend recording keeps failing', async () => {
+    const { service, fileService, budget } = makeService();
+    readyFile(fileService);
+    budget.checkBudget.mockResolvedValue({ allowed: true, reservationId: 'res-dg-5' });
+    budget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+    const result = await service.transcribe('org-1', { fileId: 'f1' });
+
+    expect(result.text).toBe('hello world');
+    expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+    expect(budget.releaseReservation).not.toHaveBeenCalled();
+  });
 });
 
 describe('DeepgramService saved transcript cost (KAN-1634)', () => {

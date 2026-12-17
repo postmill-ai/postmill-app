@@ -3747,4 +3747,111 @@ describe('AiMediaService', () => {
       expect(result).toBe('https://cdn.example.com/image.png');
     });
   });
+
+  describe('media spend recording failures (KAN-2396)', () => {
+    it('retries a transient spend-log failure on an accepted image run', async () => {
+      const adapter = makeAdapter('openai', { image: true });
+      const { service } = setup([adapter]);
+      mockCheckBudget.mockResolvedValue({ allowed: true, reservationId: 'lease-img' });
+      mockRecordSpend
+        .mockRejectedValueOnce(new Error('ledger connection reset'))
+        .mockResolvedValueOnce(undefined);
+
+      const result = await service.generateImage('a cat', { orgId: 'org-1' });
+
+      expect(result).toBe('https://provider.example.com/openai.png');
+      expect(mockRecordSpend).toHaveBeenCalledTimes(2);
+      expect(mockReleaseReservation).toHaveBeenCalledWith('lease-img');
+    });
+
+    it('keeps the reservation lease when an accepted image run cannot record spend', async () => {
+      const adapter = makeAdapter('openai', { image: true });
+      const { service } = setup([adapter]);
+      mockCheckBudget.mockResolvedValue({ allowed: true, reservationId: 'lease-img-fail' });
+      mockRecordSpend
+        .mockRejectedValueOnce(new Error('ledger down'))
+        .mockRejectedValueOnce(new Error('ledger down'))
+        .mockRejectedValueOnce(new Error('ledger down'));
+
+      const result = await service.generateImage('a cat', { orgId: 'org-1' });
+
+      expect(result).toBe('https://provider.example.com/openai.png');
+      expect(mockRecordSpend).toHaveBeenCalledTimes(3);
+      expect(mockReleaseReservation).not.toHaveBeenCalled();
+      expect(mockCreateMediaJob.mock.calls[0][0].costUsd).toBeUndefined();
+    });
+
+    it('keeps the reservation lease when an accepted async video run cannot record spend', async () => {
+      const adapter = makeAdapter('luma', { video: true });
+      const { service, lifecycle } = setup([adapter]);
+      mockCheckBudget.mockResolvedValue({ allowed: true, reservationId: 'lease-video-fail' });
+      mockRecordSpend
+        .mockRejectedValueOnce(new Error('ledger down'))
+        .mockRejectedValueOnce(new Error('ledger down'))
+        .mockRejectedValueOnce(new Error('ledger down'));
+
+      const result = await service.generateVideo('a sunset', { orgId: 'org-1' });
+
+      expect(result).toBe('tracked-job-1');
+      expect(mockRecordSpend).toHaveBeenCalledTimes(3);
+      expect(lifecycle.attachProviderJob).toHaveBeenCalledWith('tracked-job-1', 'luma-job-1', 'org-1');
+      expect(mockUpdateMediaJob).not.toHaveBeenCalled();
+      expect(mockReleaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('keeps the reservation lease when an accepted TTS run cannot record spend', async () => {
+      const adapter = makeAdapter('elevenlabs', { tts: true }, {
+        textToSpeech: vi.fn().mockResolvedValue(Buffer.from('audio-bytes')),
+      });
+      const { service } = setup([adapter]);
+      mockCheckBudget.mockResolvedValue({ allowed: true, reservationId: 'lease-tts-fail' });
+      mockRecordSpend
+        .mockRejectedValueOnce(new Error('ledger down'))
+        .mockRejectedValueOnce(new Error('ledger down'))
+        .mockRejectedValueOnce(new Error('ledger down'));
+
+      const result = await service.textToSpeech('hello', { orgId: 'org-1' });
+
+      expect(result.toString()).toBe('audio-bytes');
+      expect(mockRecordSpend).toHaveBeenCalledTimes(3);
+      expect(mockReleaseReservation).not.toHaveBeenCalled();
+      expect(mockCreateMediaJob.mock.calls[0][0].costUsd).toBeUndefined();
+    });
+
+    it('keeps the reservation lease when an accepted STT run cannot record spend', async () => {
+      const adapter = makeAdapter('openai', { stt: true }, {
+        speechToText: vi.fn().mockResolvedValue('hello world'),
+      });
+      const { service } = setup([adapter]);
+      mockCheckBudget.mockResolvedValue({ allowed: true, reservationId: 'lease-stt-fail' });
+      mockRecordSpend
+        .mockRejectedValueOnce(new Error('ledger down'))
+        .mockRejectedValueOnce(new Error('ledger down'))
+        .mockRejectedValueOnce(new Error('ledger down'));
+
+      const result = await service.speechToText(Buffer.from('audio'), { orgId: 'org-1' });
+
+      expect(result).toBe('hello world');
+      expect(mockRecordSpend).toHaveBeenCalledTimes(3);
+      expect(mockReleaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('keeps the reservation lease when an accepted image edit cannot record spend', async () => {
+      const adapter = makeAdapter('replicate', { upscale: true }, {
+        upscaleImage: vi.fn().mockResolvedValue('https://x/upscaled.png'),
+      });
+      const { service } = setup([adapter]);
+      mockCheckBudget.mockResolvedValue({ allowed: true, reservationId: 'lease-edit-fail' });
+      mockRecordSpend
+        .mockRejectedValueOnce(new Error('ledger down'))
+        .mockRejectedValueOnce(new Error('ledger down'))
+        .mockRejectedValueOnce(new Error('ledger down'));
+
+      const result = await service.upscaleImage('https://x/low.png', { orgId: 'org-1' });
+
+      expect(result).toBe('https://x/upscaled.png');
+      expect(mockRecordSpend).toHaveBeenCalledTimes(3);
+      expect(mockReleaseReservation).not.toHaveBeenCalled();
+    });
+  });
 });
