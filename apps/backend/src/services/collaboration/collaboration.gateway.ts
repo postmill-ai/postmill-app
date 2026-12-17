@@ -32,8 +32,11 @@ const REAUTHZ_INTERVAL_MS = 60_000;
 
 // A client may push its full document while authentication is still running.
 // Cap that pre-auth buffer so an unauthenticated peer cannot make the server
-// hold an unbounded amount of memory; crossing the cap closes the socket.
-const MAX_PENDING_BYTES = 4 * 1024 * 1024;
+// hold an unbounded amount of memory; crossing the cap closes the socket. The
+// cap must match the supported document/frame limit: any state the client can
+// legally hold fits in one full-state frame on reconnect, so a smaller buffer
+// would close supported designs with a permanent 1009 during delayed auth.
+const MAX_PENDING_BYTES = MAX_DOCUMENT_BYTES;
 
 const rawDataBytes = (data: RawData): number => {
   if (Array.isArray(data)) {
