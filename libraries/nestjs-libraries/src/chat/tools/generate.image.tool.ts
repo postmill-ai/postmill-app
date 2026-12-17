@@ -69,6 +69,7 @@ export class GenerateImageTool implements AgentToolInterface {
         let written:
           | { adapter: { removeFile(path: string): Promise<void> }; path: string }
           | undefined;
+        let stage: 'download' | 'save' = 'download';
         try {
           const res = await safeFetch(imageUrl);
           if (!res.ok) throw new Error(`Image download failed (${res.status})`);
@@ -87,6 +88,7 @@ export class GenerateImageTool implements AgentToolInterface {
           const ct = res.headers.get('content-type')?.split(';')[0] || 'image/png';
           const ext = ct === 'image/jpeg' ? 'jpg' : ct === 'image/webp' ? 'webp' : 'png';
 
+          stage = 'save';
           const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
           // Admit against the real byte count BEFORE the object is written.
           // saveFile cannot be the first check: it ran after this write, and a
@@ -114,7 +116,17 @@ export class GenerateImageTool implements AgentToolInterface {
               );
             });
           }
-          await this._notifyPaidLoss(org.id, context, err);
+          const overQuota =
+            err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+          await this._notifyPaidLoss(
+            org.id,
+            context,
+            overQuota
+              ? 'storage-quota'
+              : stage === 'download'
+                ? 'download-failed'
+                : 'save-failed'
+          );
           throw err;
         }
       },
@@ -126,7 +138,11 @@ export class GenerateImageTool implements AgentToolInterface {
    * record so the loss is visible and retry guidance is clear. Best-effort:
    * never mask the original failure.
    */
-  private async _notifyPaidLoss(orgId: string, context: any, err: unknown) {
+  private async _notifyPaidLoss(
+    orgId: string,
+    context: any,
+    reason: 'storage-quota' | 'download-failed' | 'save-failed'
+  ) {
     let userId: string | undefined;
     try {
       userId = parseUser(context)?.id;
@@ -136,27 +152,12 @@ export class GenerateImageTool implements AgentToolInterface {
     }
     if (!userId) return;
 
-    const overQuota =
-      err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
     try {
-      await this._notificationService.notify({
+      await this._notificationService.notifyGeneratedImageNotSaved(
         orgId,
-        category: 'media',
-        title: overQuota
-          ? 'Generated image not saved — storage is full'
-          : 'Generated image not saved',
-        message: overQuota
-          ? 'Your image was generated and billed, but it could not be saved because this organization has reached its hosted storage limit. Free up space or buy more storage, then generate again.'
-          : 'Your image was generated and billed, but saving it to Files failed, so nothing was kept. Generate again when storage is available.',
-        link: overQuota ? '/billing' : '/files',
-        metadata: {
-          reason: overQuota ? 'storage-quota' : 'save-failed',
-          requestedBy: userId,
-          source: 'chat-generate-image',
-        },
-        channels: { email: false, push: false, inApp: true, comms: false },
-        targetUserIds: [userId],
-      });
+        userId,
+        reason
+      );
     } catch (notifyErr) {
       this._logger.warn(
         `Generated image loss notification failed: ${(notifyErr as Error).message}`,
