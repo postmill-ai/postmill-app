@@ -1067,6 +1067,53 @@ describe('AiSettingsRepository', () => {
       );
     });
 
+    it('anchors a cancelAt-lapsed subscription on the organization createdAt', async () => {
+      const organizationCreatedAt = new Date('2026-01-01T00:00:00.000Z');
+      mockTx.organization.findUnique.mockResolvedValue({
+        createdAt: organizationCreatedAt,
+        subscription: {
+          subscriptionTier: 'STARTER',
+          extraVideoExports: 0,
+          createdAt: new Date('2026-06-15T00:00:00.000Z'),
+          cancelAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+        },
+      });
+
+      await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(mockTx.credits.aggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdAt: { gte: getBillingMonthStart(organizationCreatedAt).toDate() },
+          }),
+        })
+      );
+    });
+
+    it('keeps the subscription anchor while cancelAt is within the 24h slack', async () => {
+      const subscriptionCreatedAt = new Date('2026-06-15T00:00:00.000Z');
+      const organizationCreatedAt = new Date('2026-01-01T00:00:00.000Z');
+      mockTx.organization.findUnique.mockResolvedValue({
+        createdAt: organizationCreatedAt,
+        subscription: {
+          subscriptionTier: 'STARTER',
+          extraVideoExports: 0,
+          createdAt: subscriptionCreatedAt,
+          cancelAt: new Date(Date.now() - 60 * 60 * 1000),
+        },
+      });
+
+      await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(mockTx.credits.aggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdAt: { gte: getBillingMonthStart(subscriptionCreatedAt).toDate() },
+          }),
+        })
+      );
+    });
+
     it('creates directly without a lock when billing is disabled', async () => {
       delete process.env.STRIPE_PUBLISHABLE_KEY;
       mockMediaJob.create.mockResolvedValue({ id: 'job-direct' });
