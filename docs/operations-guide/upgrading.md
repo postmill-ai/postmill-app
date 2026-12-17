@@ -113,7 +113,7 @@ may still serve and write traffic. v2.0.0 stages notification recipient delivery
 intact, so v1.7.x replicas continue to see new notifications as unread and v2.0.0 readers keep
 v1.7.x-written notifications visible and unread. No full old-writer drain is required before
 applying the migration; once old replicas are gone, restart a v2.0.0 replica (or let the next
-deploy boot) so the boot reconciliation materializes delivery rows for any rows written during
+deploy boot) so the boot reconciliation materializes delivery rows for legacy rows written during
 the transition. It is idempotent and safe to run on every boot. See
 `agents/notifications.md` § Recipient-scoped in-app state.
 

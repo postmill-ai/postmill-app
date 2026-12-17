@@ -144,7 +144,7 @@ marker table, so v1.7.x replicas still count new notifications as unread and kee
 New readers keep base-written notifications (including rows written during the transition)
 visible and unread through legacy-compatible predicates; per-recipient deletes on legacy rows
 stage a delivery tombstone rather than a legacy read marker. A repeatable boot reconciliation
-materializes delivery rows for any legacy notifications and flips their `recipientScoped` flag; it
+materializes delivery rows for legacy notifications (`recipientScoped = false`) and flips their `recipientScoped` flag; it
 runs on every backend start, so after old replicas are drained a restart of a v2.0.0 replica (or
 the next deploy) reconciles the transition rows before any can remain permanently legacy-shaped.
 See `agents/notifications.md` § Recipient-scoped in-app state for the full compatibility matrix.

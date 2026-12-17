@@ -108,19 +108,24 @@ rolling deployment safe:
   from other members and without writing a `NotificationRead` row (so a base
   reader still counts a head-deleted legacy row as unread rather than read).
 - `BackfillService` runs a repeatable boot reconciliation
-  (`backfillNotificationDeliveries`): for every `Notifications` row with
-  `recipientScoped = false` or no delivery rows, it materializes one
-  `NotificationDelivery` per current org member (or just `targetUserId` for a
-  targeted row), copying existing legacy read/delete markers, then flips
-  `recipientScoped = true`. It is idempotent (`skipDuplicates`) and pages in
-  batches so transition rows old replicas wrote after the previous boot are
-  healed on the next boot. No full old-writer drain is required before the
-  migration; draining old replicas and restarting a head replica (or any later
-  deploy) runs the reconciliation after they are gone.
-- Org import forces imported `Notifications.recipientScoped = false` and imports
-  only real legacy read/delete markers (not unread placeholders), so archives
-  from either shape remain visible to the destination owner with unrowed
-  notifications unread through the legacy fallback.
+  (`backfillNotificationDeliveries`): for every legacy `Notifications` row with
+  `recipientScoped = false`, it materializes one `NotificationDelivery` per
+  current org member (or just `targetUserId` for a targeted row, skipping a
+  missing addressee whose `User` row was deleted), copying existing legacy
+  read/delete markers, then flips `recipientScoped = true`. Scoped rows are never
+  re-expanded, so a scoped notification whose delivery rows were all removed
+  (for example by a deleted user cascade) stays hidden. It is idempotent
+  (`skipDuplicates`) and pages in batches so transition rows old replicas wrote
+  after the previous boot are healed on the next boot. No full old-writer drain
+  is required before the migration; draining old replicas and restarting a head
+  replica (or any later deploy) runs the reconciliation after they are gone.
+- Org export includes the `notificationDelivery` relation domain and org import
+  preserves `Notifications.recipientScoped` plus `NotificationDelivery` rows
+  (collapsed onto the destination owner, preserving `readAt` and `deletedAt`)
+  alongside real legacy read/delete markers (not unread placeholders), so scoped
+  notifications and head-deleted tombstones round-trip. Older archives without
+  `NotificationDelivery` still import as legacy unrowed notifications visible
+  and unread to the destination owner through the legacy fallback.
 
 Convenience senders already on the service — use them when they fit instead of raw
 `notify`: `notifyPostPublishFailure`, `notifyPostPublishOutcomeUnknown` (neutral review

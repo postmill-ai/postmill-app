@@ -304,6 +304,20 @@ describe('OrgPortabilityRepository template-store artifacts', () => {
     }));
   });
 
+  it('exports notification delivery rows through the notification relation', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      notificationDelivery: { findMany },
+    } as any);
+
+    await repository.relatedBatch('notificationDelivery', 'org-1');
+
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { notification: { organizationId: 'org-1' } },
+      orderBy: { id: 'asc' },
+    }));
+  });
+
   it('omits usage events whose File is excluded from the archive', async () => {
     const findMany = vi.fn(async () => []);
     const repository = new OrgPortabilityRepository({

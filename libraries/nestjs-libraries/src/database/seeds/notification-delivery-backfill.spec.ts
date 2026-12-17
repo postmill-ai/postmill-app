@@ -12,6 +12,7 @@ const makeDb = () => {
   const notifications: NotificationRow[] = [];
   const deliveries: any[] = [];
   const memberships: { organizationId: string; userId: string }[] = [];
+  const users: { id: string }[] = [];
   const legacyReads: {
     notificationId: string;
     userId: string;
@@ -21,6 +22,12 @@ const makeDb = () => {
 
   const matchNotification = (row: NotificationRow, where: any) => {
     if (where.id?.gt && row.id <= where.id.gt) return false;
+    if (
+      where.recipientScoped !== undefined &&
+      row.recipientScoped !== where.recipientScoped
+    ) {
+      return false;
+    }
     if (!where.OR) return true;
     return where.OR.some((clause: any) => {
       if (clause.recipientScoped !== undefined) {
@@ -58,6 +65,11 @@ const makeDb = () => {
         memberships.filter((m) => where.organizationId.in.includes(m.organizationId))
       ),
     },
+    user: {
+      findMany: vi.fn(async ({ where }: any) =>
+        users.filter((user) => where.id.in.includes(user.id))
+      ),
+    },
     notificationRead: {
       findMany: vi.fn(async ({ where }: any) =>
         legacyReads.filter((r) => where.notificationId.in.includes(r.notificationId))
@@ -84,12 +96,12 @@ const makeDb = () => {
       }),
     },
   };
-  return { db, notifications, deliveries, memberships, legacyReads };
+  return { db, notifications, deliveries, memberships, users, legacyReads };
 };
 
 describe('BackfillService — notification delivery reconciliation', () => {
   it('materializes legacy rows, preserves read/delete state, and is repeatable', async () => {
-    const { db, notifications, deliveries, memberships, legacyReads } = makeDb();
+    const { db, notifications, deliveries, memberships, users, legacyReads } = makeDb();
     const service = new BackfillService({} as never, {} as never);
     const run = () => (service as any).backfillNotificationDeliveries(db as any);
 
@@ -97,6 +109,7 @@ describe('BackfillService — notification delivery reconciliation', () => {
       { organizationId: 'org-1', userId: 'u1' },
       { organizationId: 'org-1', userId: 'u2' }
     );
+    users.push({ id: 'u1' }, { id: 'u2' });
     notifications.push(
       {
         id: 'n-org',
@@ -145,11 +158,12 @@ describe('BackfillService — notification delivery reconciliation', () => {
   });
 
   it('reconciles rows written by an old replica after an earlier reconciliation', async () => {
-    const { db, notifications, deliveries, memberships } = makeDb();
+    const { db, notifications, deliveries, memberships, users } = makeDb();
     const service = new BackfillService({} as never, {} as never);
     const run = () => (service as any).backfillNotificationDeliveries(db as any);
 
     memberships.push({ organizationId: 'org-1', userId: 'u1' });
+    users.push({ id: 'u1' });
     notifications.push({
       id: 'n1',
       organizationId: 'org-1',
@@ -177,5 +191,66 @@ describe('BackfillService — notification delivery reconciliation', () => {
       ['n2', 'u1'],
     ]);
     expect(notifications.find((n) => n.id === 'n2')?.recipientScoped).toBe(true);
+  });
+
+  it('never re-expands a recipient-scoped row whose deliveries were all removed', async () => {
+    const { db, notifications, deliveries, memberships, users } = makeDb();
+    const service = new BackfillService({} as never, {} as never);
+    const run = () => (service as any).backfillNotificationDeliveries(db as any);
+
+    memberships.push(
+      { organizationId: 'org-1', userId: 'u1' },
+      { organizationId: 'org-1', userId: 'u2' }
+    );
+    users.push({ id: 'u1' }, { id: 'u2' });
+    // A scoped admin notice whose sole recipient was deleted (delivery cascade).
+    notifications.push({
+      id: 'n-scoped',
+      organizationId: 'org-1',
+      targetUserId: null,
+      recipientScoped: true,
+    });
+
+    await run();
+
+    expect(deliveries).toEqual([]);
+    expect(db.notificationDelivery.createMany).not.toHaveBeenCalled();
+    expect(notifications[0].recipientScoped).toBe(true);
+  });
+
+  it('skips a deleted target user and still reconciles the rest of the batch', async () => {
+    const { db, notifications, deliveries, memberships, users } = makeDb();
+    const service = new BackfillService({} as never, {} as never);
+    const run = () => (service as any).backfillNotificationDeliveries(db as any);
+
+    memberships.push({ organizationId: 'org-1', userId: 'u1' });
+    users.push({ id: 'u1' });
+    notifications.push(
+      {
+        id: 'n-stale-target',
+        organizationId: 'org-1',
+        targetUserId: 'deleted-user',
+        recipientScoped: false,
+      },
+      {
+        id: 'n-normal',
+        organizationId: 'org-1',
+        targetUserId: null,
+        recipientScoped: false,
+      }
+    );
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(deliveries.map((d) => [d.notificationId, d.userId])).toEqual([
+      ['n-normal', 'u1'],
+    ]);
+    expect(notifications.every((n) => n.recipientScoped)).toBe(true);
+    // The stale targeted row stops matching the legacy predicate on later boots.
+    db.notifications.findMany.mockClear();
+    db.notificationDelivery.createMany.mockClear();
+    await run();
+    expect(db.notifications.findMany).toHaveBeenCalledTimes(1);
+    expect(db.notificationDelivery.createMany).not.toHaveBeenCalled();
   });
 });

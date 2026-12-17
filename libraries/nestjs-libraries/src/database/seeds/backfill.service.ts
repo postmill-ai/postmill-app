@@ -2164,11 +2164,14 @@ export class BackfillService {
    * visibility: org-wide rows go to every current organization member, targeted
    * rows only to their addressee. Existing legacy NotificationRead markers
    * (readAt and per-user deletedAt) are copied into the delivery row so read and
-   * delete state survives. Rows that already have any delivery row are skipped
-   * (unless they still need the flag set), making every boot a cheap no-op
-   * after convergence. Runs outside an interactive transaction: each page is
-   * independent and createMany(skipDuplicates) + updateMany make partial
-   * progress safe to resume.
+   * delete state survives. Only legacy rows are selected: a recipientScoped row
+   * is never expanded again (one whose deliveries were all cascade-deleted
+   * stays hidden), and a stale targetUserId whose User row no longer exists is
+   * skipped while the row is still flipped so it stops matching on later boots.
+   * This makes every boot a cheap no-op after convergence. Runs outside an
+   * interactive transaction: each page is independent and
+   * createMany(skipDuplicates) + updateMany make partial progress safe to
+   * resume.
    */
   private async backfillNotificationDeliveries(
     db: Pick<
@@ -2177,6 +2180,7 @@ export class BackfillService {
       | 'userOrganization'
       | 'notificationRead'
       | 'notificationDelivery'
+      | 'user'
     > = this.prisma,
   ) {
     const BATCH_SIZE = 200;
@@ -2184,10 +2188,7 @@ export class BackfillService {
     for (;;) {
       const rows = await db.notifications.findMany({
         where: {
-          OR: [
-            { recipientScoped: false },
-            { deliveries: { none: {} } },
-          ],
+          recipientScoped: false,
           ...(cursor ? { id: { gt: cursor } } : {}),
         },
         orderBy: { id: 'asc' },
@@ -2235,6 +2236,37 @@ export class BackfillService {
         });
       }
 
+      const candidateUserIdsByRow = new Map<string, string[]>();
+      const candidateUserIds = new Set<string>();
+      for (const row of rows) {
+        const userIds = [
+          ...new Set(
+            row.targetUserId
+              ? [row.targetUserId]
+              : membersByOrg.get(row.organizationId) ?? []
+          ),
+        ];
+        candidateUserIdsByRow.set(row.id, userIds);
+        for (const userId of userIds) candidateUserIds.add(userId);
+      }
+      // targetUserId is a plain scalar (no foreign key), so a deleted member can
+      // still be referenced by a legacy row. Skip missing users: inserting a
+      // delivery for one would violate NotificationDelivery_userId_fkey and
+      // abort the whole batch on every boot.
+      const existingUserIds = new Set(
+        memberships.map((membership) => membership.userId)
+      );
+      if (candidateUserIds.size > 0) {
+        const userDelegate = (db as Partial<Pick<PrismaService, 'user'>>).user;
+        if (userDelegate?.findMany) {
+          const existingUsers = await userDelegate.findMany({
+            where: { id: { in: [...candidateUserIds] } },
+            select: { id: true },
+          });
+          for (const user of existingUsers) existingUserIds.add(user.id);
+        }
+      }
+
       const deliveries: {
         notificationId: string;
         userId: string;
@@ -2242,10 +2274,8 @@ export class BackfillService {
         deletedAt: Date | null;
       }[] = [];
       for (const row of rows) {
-        const userIds = row.targetUserId
-          ? [row.targetUserId]
-          : membersByOrg.get(row.organizationId) ?? [];
-        for (const userId of new Set(userIds)) {
+        for (const userId of candidateUserIdsByRow.get(row.id) ?? []) {
+          if (!existingUserIds.has(userId)) continue;
           const legacy = readByKey.get(`${row.id}:${userId}`);
           deliveries.push({
             notificationId: row.id,

@@ -325,6 +325,7 @@ export class OrgPortabilityRepository {
     const relation = {
       postCommentRead: { post: { organizationId: orgId } },
       notificationRead: { notification: { organizationId: orgId } },
+      notificationDelivery: { notification: { organizationId: orgId } },
     }[model];
     if (!relation) throw new Error(`Unsupported portability relation ${model}`);
     return (this._prisma as any)[model].findMany({

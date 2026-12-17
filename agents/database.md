@@ -126,7 +126,8 @@ last one-time step. The `notification deliveries` reconciliation
 (`backfillNotificationDeliveries`) follows the same loop: old replicas during a rolling deploy
 insert `Notifications` rows with `recipientScoped = false` and no `NotificationDelivery` rows,
 head reads keep those rows visible/unread through legacy compatibility, and each boot
-materializes deliveries and flips the flag without duplicating rows. `tools/db` is for
+materializes deliveries for those legacy rows only and flips the flag without duplicating rows
+(scoped rows are never re-expanded, and deleted target users are skipped). `tools/db` is for
 operator-invoked one-shots that a runbook names.
 
 ## Rollback
