@@ -145,10 +145,12 @@ slot:
   `isSubscriptionLive`, so a `cancelAt` past its slack also falls back to STARTER.
 - Charged video renders take the **video_exports** lock (`ai-settings.repository.ts`
   `createMediaJobWithinVideoExportLimit`) and recount recorded credits + in-flight jobs
-  before inserting the pending `AIMediaJob`. That pending row is the reservation. The
-  credit-window anchor uses the same `isSubscriptionLive` liveness rule as the guard, so a
-  soft-deleted, grace-lapsed, or cancelAt-lapsed subscription falls back to the org's
-  `createdAt`.
+  before inserting the pending `AIMediaJob`. That pending row is the reservation. An
+  org-scoped idempotency-key replay returns the existing job inside that same locked
+  admission before the cap check (and catches a `P2002` race as the non-video path does),
+  so a retried committed export is never refused with 402/500. The credit-window anchor
+  uses the same `isSubscriptionLive` liveness rule as the guard, so a soft-deleted,
+  grace-lapsed, or cancelAt-lapsed subscription falls back to the org's `createdAt`.
 
 Every admission path throws the shared `QuotaExceededException` (HTTP 402, body `{section, action}`)
 when the re-check loses, so the client contract matches the guard. Billing-disabled
