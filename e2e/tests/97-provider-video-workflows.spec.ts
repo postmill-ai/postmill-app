@@ -147,6 +147,7 @@ class ProviderWorkflowMocks {
           email: 'qa@example.test',
           orgId: 'e2e-org',
           role: 'owner',
+          tier: 'TEAM',
           isSuperAdmin: true,
           activated: true,
           setupCompleted: true,
@@ -162,11 +163,19 @@ class ProviderWorkflowMocks {
         await json(route, [{ id: 'e2e-org', name: 'E2E Org', users: [{ disabled: false }] }]);
         return;
       }
+      if (method === 'POST' && pathname === '/user/preferred-language') {
+        await json(route, { ok: true });
+        return;
+      }
+      if (method === 'POST' && /^\/files\/[^/]+\/usage$/.test(pathname)) {
+        await json(route, { ok: true });
+        return;
+      }
       if (method === 'GET' && ['/announcements', '/notifications', '/brands', '/integrations/list'].includes(pathname)) {
         await json(route, []);
         return;
       }
-      if (method === 'GET' && ['/settings/media/config', '/settings/ai/config', '/media/fonts'].includes(pathname)) {
+      if (method === 'GET' && ['/settings/media/config', '/settings/ai/config', '/media/fonts', '/files/limits'].includes(pathname)) {
         await json(route, pathname === '/media/fonts' ? [] : {});
         return;
       }
