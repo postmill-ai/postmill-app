@@ -1,6 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { StorageCleanupRepository } from './storage-cleanup.repository';
+import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import {
+  canonicalizeStoredStorageObjectPath,
+  storageObjectIdentityKeys,
+  unresolvedStorageIdentityKey,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import { isStorageObjectAlreadyAbsent } from './storage-object-absence';
 import { StorageObjectSnapshot, StorageService } from './storage.service';
 
@@ -116,6 +122,7 @@ export class StorageCleanupService {
   constructor(
     private readonly _repository: StorageCleanupRepository,
     private readonly _storage: StorageService,
+    private readonly _fileRepository: FileRepository,
   ) {}
 
   /**
@@ -285,6 +292,13 @@ export class StorageCleanupService {
 
   private async _removeTask(task: PendingTask): Promise<boolean> {
     try {
+      if (await this._isReferencedByAnotherRow(task)) {
+        await this._repository.deleteTask(task.id);
+        this._logger.log(
+          `Storage cleanup ${task.id} (${task.path}) completed without deleting bytes: another File row still references the object`,
+        );
+        return true;
+      }
       await this._storage.removeObjectForSnapshot(
         snapshotOfTask(task),
         task.path,
@@ -310,6 +324,40 @@ export class StorageCleanupService {
       );
       return false;
     }
+  }
+
+  /**
+   * Shared custom-bucket public URLs mean two organizations can mount the same
+   * object path, while another row can also own the same bytes as its
+   * thumbnail or generated poster. The File index stores canonical identity
+   * keys for all three references across every organization, so resolve the
+   * task path to the same identities and fail closed (keep the task queued) if
+   * the lookup itself errors.
+   */
+  private async _isReferencedByAnotherRow(task: PendingTask): Promise<boolean> {
+    const canonicalPath = canonicalizeStoredStorageObjectPath(task.path);
+    const identityKeys = new Set<string>([
+      ...storageObjectIdentityKeys(task.path, [], task.organizationId, {
+        flatKey: true,
+        resolveDotSegments: true,
+        includeAllSuffixes: true,
+      }),
+      unresolvedStorageIdentityKey(),
+    ]);
+    if (canonicalPath) {
+      identityKeys.add(`path:${canonicalPath}`);
+    }
+
+    const rawPaths = new Set<string>([task.path]);
+    if (canonicalPath) {
+      rawPaths.add(canonicalPath);
+    }
+
+    const referenced = await this._fileRepository.findStorageReference({
+      identityKeys: [...identityKeys],
+      rawPaths: [...rawPaths],
+    });
+    return Boolean(referenced);
   }
 
   private _snapshotForTarget(
