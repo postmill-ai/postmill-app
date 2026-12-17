@@ -1086,6 +1086,47 @@ describe('FileService — rendered video posters', () => {
   });
 });
 
+describe('FileService — save attempt identity', () => {
+  it('forwards the org-scoped save attempt lookup to the repository', async () => {
+    const { fileRepo, model } = makeRepo();
+    const committed = {
+      id: 'file-1',
+      path: 'https://byo.example.com/copies/asset.png',
+    };
+    model.file.findFirst.mockResolvedValue(committed);
+    const service = makeService(fileRepo);
+
+    await expect(
+      service.findBySaveAttemptKey('org-1', 'attempt-1'),
+    ).resolves.toEqual(committed);
+    expect(model.file.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-1', saveAttemptKey: 'attempt-1' },
+      }),
+    );
+  });
+
+  it('persists the save attempt key through saveFile', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+    const service = makeService(fileRepo);
+
+    await service.saveFile(
+      'org-1',
+      'asset.png',
+      'https://byo.example.com/copies/asset.png',
+      'asset.png',
+      undefined,
+      4,
+      { saveAttemptKey: 'attempt-1' },
+    );
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.saveAttemptKey).toBe('attempt-1');
+    expect(data.metadata.saveAttemptKey).toBeUndefined();
+  });
+});
+
 describe('FileService — cloud fileSize persistence', () => {
   it('persists the supplied fileSize for a cloud URL path', async () => {
     const { fileRepo, model } = makeRepo();

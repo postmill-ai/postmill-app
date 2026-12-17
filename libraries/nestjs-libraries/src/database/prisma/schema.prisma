@@ -243,6 +243,10 @@ model File {
   alt                String?
   thumbnailTimestamp Int?
   folderId           String?
+  // Client-generated save-attempt identity for idempotent save-media retries
+  // and lost-response reconciliation. Null for uploads and older rows; unique
+  // per organization when present (PostgreSQL allows multiple NULLs).
+  saveAttemptKey     String?
   // StorageProviderConfig holding the stored bytes; null = platform base storage.
   // This is the File's own provenance, independent of where `folderId` points —
   // folder ancestry may detach or be re-parented, the bytes do not move with it.
@@ -272,6 +276,7 @@ model File {
   @@index([organizationId, lastUsedAt])
   @@index([organizationId, usageCount])
   @@index([storageProviderId])
+  @@unique([organizationId, saveAttemptKey])
 }
 
 model FileUsageEvent {

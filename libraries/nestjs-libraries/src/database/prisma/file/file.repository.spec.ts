@@ -328,6 +328,48 @@ describe('FileRepository — storage reference tracking', () => {
   });
 });
 
+describe('FileRepository — save attempt identity', () => {
+  it('persists saveAttemptKey on the row rather than inside metadata', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1',
+      'asset.png',
+      'https://cdn.example.com/asset.png',
+      'asset.png',
+      undefined,
+      1000,
+      { saveAttemptKey: 'attempt-1' },
+    );
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.saveAttemptKey).toBe('attempt-1');
+    expect(data.metadata.saveAttemptKey).toBeUndefined();
+  });
+
+  it('looks up the committed row by organization and saveAttemptKey', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'file-1' });
+
+    await repo.findBySaveAttemptKey('org-1', 'attempt-1');
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1', saveAttemptKey: 'attempt-1' },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        originalName: true,
+        path: true,
+        thumbnail: true,
+        alt: true,
+        folderId: true,
+      },
+    });
+  });
+});
+
 describe('FileRepository — metadata storage', () => {
   it('stores metadata as a JSON object, not a string', async () => {
     const { repo, model } = makeRepo();

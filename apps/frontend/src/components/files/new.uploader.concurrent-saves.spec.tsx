@@ -628,6 +628,7 @@ describe('useUppyUploader overlapping batches', () => {
       name: 'retried.png',
       originalName: 'retried.png',
       path: 'https://cdn.test/retried.png',
+      saveAttemptKey: expect.any(String),
     });
     // The save-media request is still in flight, so the lock stays held.
     expect(h.locked).toBe(true);
