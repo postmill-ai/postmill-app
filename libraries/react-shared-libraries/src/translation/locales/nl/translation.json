@@ -1031,6 +1031,7 @@
   "billing_current_plan": "Huidig abonnement",
   "billing_downgrade_on": "Downgrade op {{date}}",
   "billing_downgrade_at_renewal": "Je huidige plan blijft actief tot het einde van de factureringsperiode. Kanalen, teamleden en andere items boven de nieuwe limieten worden dan verwijderd.",
+  "billing_upgrade_at_renewal_short": "Upgrade bij verlenging",
   "billing_downgrade_at_renewal_short": "Downgrade bij verlenging",
   "billing_downgrade_scheduled": "Je plan wijzigt aan het einde van de huidige factureringsperiode",
   "billing_downgrade_change_period": "Downgrades behouden je huidige factureringsperiode. Wijzig de periode nadat de downgrade ingaat.",
@@ -8662,6 +8663,7 @@
   "unscheduled": "Niet ingepland",
   "untitled_design": "Naamloos ontwerp",
   "update_password": "Wachtwoord bijwerken",
+  "upgrade_deferred_hint": "Je nieuwe abonnement gaat in op je volgende factuurdatum.",
   "upgrade_charge_hint": "Je wordt vandaag het naar rato berekende verschil in rekening gebracht.",
   "upload_attachment": "Bijlage uploaden",
   "upload_csv": "CSV uploaden",
@@ -9089,5 +9091,8 @@
   "designer_blend_subtract": "Aftrekken",
   "designer_blend_divide": "Delen",
   "designer_blend_darker_color": "Donkerdere kleur",
-  "designer_blend_lighter_color": "Lichtere kleur"
+  "designer_blend_lighter_color": "Lichtere kleur",
+  "generator_media_load_failed_title": "Gegenereerde media konden niet worden geladen",
+  "generator_media_load_failed_description": "De afbeeldingen bij dit bericht konden niet worden geladen. Probeer het opnieuw of ga verder zonder afbeeldingen.",
+  "continue_without_media": "Doorgaan zonder media"
 }

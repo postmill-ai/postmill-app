@@ -1031,6 +1031,7 @@
   "billing_current_plan": "Gói hiện tại",
   "billing_downgrade_on": "Hạ cấp vào {{date}}",
   "billing_downgrade_at_renewal": "Gói hiện tại của bạn vẫn hoạt động cho đến cuối kỳ thanh toán. Các kênh, thành viên nhóm và các mục khác vượt quá giới hạn mới sẽ bị xóa vào lúc đó.",
+  "billing_upgrade_at_renewal_short": "Nâng cấp khi gia hạn",
   "billing_downgrade_at_renewal_short": "Hạ cấp khi gia hạn",
   "billing_downgrade_scheduled": "Gói của bạn sẽ thay đổi vào cuối kỳ thanh toán hiện tại",
   "billing_downgrade_change_period": "Hạ cấp giữ nguyên kỳ thanh toán hiện tại. Hãy đổi kỳ thanh toán sau khi việc hạ cấp có hiệu lực.",
@@ -8662,6 +8663,7 @@
   "unscheduled": "Chưa lên lịch",
   "untitled_design": "Thiết kế chưa có tên",
   "update_password": "Cập nhật mật khẩu",
+  "upgrade_deferred_hint": "Gói mới của bạn bắt đầu vào ngày thanh toán tiếp theo.",
   "upgrade_charge_hint": "Hôm nay bạn sẽ bị tính phần chênh lệch theo tỷ lệ.",
   "upload_attachment": "Tải tệp đính kèm lên",
   "upload_csv": "Tải CSV lên",
@@ -9089,5 +9091,8 @@
   "designer_blend_subtract": "Trừ",
   "designer_blend_divide": "Chia",
   "designer_blend_darker_color": "Màu tối hơn",
-  "designer_blend_lighter_color": "Màu sáng hơn"
+  "designer_blend_lighter_color": "Màu sáng hơn",
+  "generator_media_load_failed_title": "Không thể tải nội dung đa phương tiện đã tạo",
+  "generator_media_load_failed_description": "Không thể tải ảnh đính kèm trong bài đăng này. Hãy thử lại hoặc tiếp tục mà không có chúng.",
+  "continue_without_media": "Tiếp tục không có phương tiện"
 }

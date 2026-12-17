@@ -292,7 +292,7 @@ export interface ISocialMediaComments {
     message: string,
     integration: Integration,
     clientInformation?: ClientInformation
-  ): Promise<SocialCommentDTO>;
+  ): Promise<SocialCommentDTO | SocialCommentDTO[]>;
 
   replyToComment?(
     id: string,

@@ -3179,6 +3179,55 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
     expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
   });
 
+  it('selects endpoint and repairs rows moved to/from a custom-endpoint S3 provider', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    const tx = makeTx();
+    tx.storageProviderConfig.findMany.mockResolvedValue([
+      {
+        id: 'byo-1',
+        organizationId: 'org-1',
+        type: 'S3_COMPATIBLE',
+        publicUrl: null,
+        bucket: 'media',
+        region: 'us-east-1',
+        endpoint: 'https://minio.example.com',
+      },
+    ] as any);
+    tx.file.findMany
+      .mockResolvedValueOnce([
+        // Generated on platform, then moved to the custom-endpoint bucket.
+        {
+          id: 'a',
+          organizationId: 'org-1',
+          path: 'https://minio.example.com/media/org-1/video.mp4',
+          storageProviderId: null,
+        },
+        // Generated on the custom endpoint, then moved back to platform storage.
+        {
+          id: 'b',
+          organizationId: 'org-1',
+          path: 'https://app.example.com/uploads/org-1/moved.png',
+          storageProviderId: 'byo-1',
+        },
+      ] as any)
+      .mockResolvedValueOnce([]);
+
+    await (makeService(tx) as any).backfillFileStorageProvenance(tx);
+
+    expect(tx.storageProviderConfig.findMany).toHaveBeenCalledWith({
+      select: expect.objectContaining({ endpoint: true }),
+    });
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'a', storageProviderId: null },
+      data: { storageProviderId: 'byo-1' },
+    });
+    expect(tx.file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'b', storageProviderId: 'byo-1' },
+      data: { storageProviderId: null },
+    });
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
+  });
+
   it('continues past a vanished row when writing provenance', async () => {
     process.env.FRONTEND_URL = 'https://app.example.com';
     const tx = makeTx();
@@ -3281,5 +3330,85 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
       (call) => call[0]?.select?.storageProviderId,
     );
     expect(provenanceCall?.[0]?.where).not.toHaveProperty('deletedAt');
+  });
+});
+
+describe('BackfillService — storage identity key reconciliation (KAN-2307)', () => {
+  it('refreshes nonempty path/thumbnail-only rows with generated-poster identities and the schema marker', async () => {
+    const queryRaw = vi
+      .fn()
+      .mockResolvedValueOnce([
+        {
+          id: 'legacy-poster-row',
+          organizationId: 'org-1',
+          path: 'https://app.example.com/uploads/org-1/video.mp4',
+          thumbnail: 'https://app.example.com/uploads/org-1/%2e/2026/01/15/thumb.jpg',
+          metadata: {
+            generatedPosterUrl:
+              'https://app.example.com/uploads/org-1/2026/01/15/./poster.jpg',
+          },
+        },
+      ]);
+    const file = { updateMany: vi.fn().mockResolvedValue({ count: 1 }) };
+    const db = { file, $queryRaw: queryRaw };
+
+    await (new BackfillService({} as never) as any).backfillFileStorageIdentityKeys(db);
+
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'legacy-poster-row',
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v2' } },
+      },
+      data: {
+        storageIdentityKeys: expect.arrayContaining([
+          'storage-identity:v2',
+          'path:https://app.example.com/uploads/org-1/video.mp4',
+          'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
+          'flat:poster.jpg',
+          'key:2026/01/15/poster.jpg',
+          'path:https://app.example.com/uploads/org-1/2026/01/15/thumb.jpg',
+        ]),
+      },
+    });
+  });
+
+  it('pages every row missing the marker in the Prisma fallback path', async () => {
+    const file = {
+      findMany: vi
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            id: 'empty-row',
+            organizationId: 'org-1',
+            path: 'https://app.example.com/uploads/org-1/empty.png',
+            thumbnail: null,
+            metadata: null,
+          },
+        ]),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    };
+    const db = { file };
+
+    await (new BackfillService({} as never) as any).backfillFileStorageIdentityKeys(db);
+
+    expect(file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          NOT: { storageIdentityKeys: { has: 'storage-identity:v2' } },
+        },
+        orderBy: { id: 'asc' },
+      }),
+    );
+    expect(file.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          storageIdentityKeys: expect.arrayContaining([
+            'storage-identity:v2',
+            'path:https://app.example.com/uploads/org-1/empty.png',
+          ]),
+        },
+      }),
+    );
   });
 });

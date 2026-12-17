@@ -108,8 +108,12 @@ testing create a business and a personal sandbox account under **Sandbox → Acc
 `PAYPAL_ENV=sandbox`.
 
 What differs from Stripe: refund amounts are not reported per transaction by PayPal's subscription API, so the invoice list marks refunded transactions without an amount. PayPal has no customer portal (the buyer manages the agreement at
-paypal.com), no proration preview (PayPal prorates plan revisions itself), no coupons, and no
-add-on packs. Cancelling is immediate at PayPal, so Postmill keeps the subscription active until
+paypal.com), no proration preview (PayPal does not prorate plan revisions; an approved revision
+takes effect at the next billing cycle, and Postmill keeps the paid tier and billing period until
+that renewal payment succeeds, then applies the approved tier and period together). Until the
+customer approves a revision in PayPal, Postmill stores the requested target only as an
+approval-pending marker: abandoning the approval page leaves the current plan and billing period
+unchanged. No coupons and no add-on packs. Cancelling is immediate at PayPal, so Postmill keeps the subscription active until
 the paid-through date and a daily job (`payments-expire-canceled`) downgrades it after that; a
 cancelled PayPal subscription cannot be resumed — the customer subscribes again. PayPal webhooks
 can lag the approval redirect by a minute or two; the post-checkout page reconciles from the
@@ -329,8 +333,9 @@ unpaid.
 ### Terminal cancellation
 
 `customer.subscription.deleted` downgrades the org to `STARTER` and prunes excess channels/team
-members. The `Subscription` row is **hard-deleted** (`subscription.repository.ts:70-76`, via
-`deleteMany`); the `deletedAt` column exists but is not used for cancellation.
+members. The `Subscription` row is **hard-deleted** (`deleteSubscriptionByCustomerId` in
+`subscription.repository.ts`, via `deleteMany`); the `deletedAt` column exists but is not used for
+cancellation.
 
 ### Plan changes
 
@@ -415,4 +420,4 @@ Every billing mutation requires the `billing:manage` RBAC permission. Billing-st
 - [Settings](../user-guide/settings.md) — the Team & Roles tab where the `billing:manage` permission is granted
 - [Subscription & Billing](../user-guide/subscription-and-billing.md) — end-user guide to plans, add-ons, and the `/billing` UI
 
-> Verified against v1.7.0
+> Verified against v2.0.0

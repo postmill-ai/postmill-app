@@ -455,6 +455,16 @@ describe('MainBillingComponent pending downgrade', () => {
     expect(screen.getByRole('button', { name: 'Current Plan' })).toBeTruthy();
   });
 
+  it('labels a pending higher plan as a renewal upgrade', () => {
+    render(
+      <MainBillingComponent
+        sub={{ ...subscription(), subscriptionTier: 'PRO', pendingTier: 'TEAM' }}
+      />
+    );
+
+    expect(screen.getByText('Upgrade at renewal')).toBeTruthy();
+  });
+
   it('does not announce a downgrade when the subscription is already scheduled to cancel', () => {
     render(
       <MainBillingComponent

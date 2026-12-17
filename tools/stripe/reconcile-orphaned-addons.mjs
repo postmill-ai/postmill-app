@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * One-off operator tool: reconcile Stripe add-on subscriptions orphaned before
- * v1.7.0.
+ * v2.0.0.
  *
- * v1.7.0 cancels an organization's add-on subscriptions when its base
+ * v2.0.0 cancels an organization's add-on subscriptions when its base
  * subscription ends. Orgs whose base ended before that change can still have
  * live add-ons that keep billing. This tool lists live Postmill add-on
  * subscriptions (`metadata.service: postmill` with `metadata.addon`) whose
@@ -36,7 +36,7 @@ import {
 const STRIPE_API_VERSION = '2025-09-30.clover';
 
 function printUsage() {
-  console.log(`Reconcile Stripe add-on subscriptions orphaned before v1.7.0.
+  console.log(`Reconcile Stripe add-on subscriptions orphaned before v2.0.0.
 
 Lists live Postmill add-on subscriptions (\`metadata.service: postmill\` with
 \`metadata.addon\`) whose customer has no live base subscription. Dry run by

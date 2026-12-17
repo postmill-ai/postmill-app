@@ -16,6 +16,7 @@ import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 
 export type BillingTier = 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY';
+export type BillingPeriod = 'MONTHLY' | 'YEARLY';
 
 @Injectable()
 export class SubscriptionService {
@@ -139,18 +140,24 @@ export class SubscriptionService {
   async modifySubscriptionByOrg(
     organizationId: string,
     totalChannels: number,
-    billing: BillingTier
+    billing: BillingTier,
+    period?: BillingPeriod
   ) {
     if (!organizationId) {
       return false;
     }
 
     await this._pruneToPlanLimits(organizationId, totalChannels, billing);
-    // Persist the applied tier + channel cap. _pruneToPlanLimits only disables excess
+    // Persist the applied tier + channel cap (and period for an approved revision
+    // that changed the billing cycle). _pruneToPlanLimits only disables excess
     // resources; without this the Subscription row keeps its old subscriptionTier and every
     // tier-keyed gate (campaigns/api/mcp/brand_kits/analytics/storage) would still grant the
     // pre-change tier — e.g. a scheduled downgrade would never actually take effect.
-    await this._subscriptionRepository.applyTier(organizationId, billing, totalChannels);
+    if (period) {
+      await this._subscriptionRepository.applyTier(organizationId, billing, totalChannels, period);
+    } else {
+      await this._subscriptionRepository.applyTier(organizationId, billing, totalChannels);
+    }
     return true;
   }
 
@@ -323,12 +330,30 @@ export class SubscriptionService {
     );
   }
 
-  async setPendingTier(organizationId: string, tier: BillingTier) {
-    return this._subscriptionRepository.setPendingTier(organizationId, tier);
+  async setPendingTier(
+    organizationId: string,
+    tier: BillingTier | null,
+    period: BillingPeriod | null = null
+  ) {
+    return period === null
+      ? this._subscriptionRepository.setPendingTier(organizationId, tier)
+      : this._subscriptionRepository.setPendingTier(organizationId, tier, period);
   }
 
   async clearPendingTier(organizationId: string) {
     return this._subscriptionRepository.clearPendingTier(organizationId);
+  }
+
+  async setPendingApproval(
+    organizationId: string,
+    tier: BillingTier,
+    period: BillingPeriod
+  ) {
+    return this._subscriptionRepository.setPendingApproval(organizationId, tier, period);
+  }
+
+  async clearPendingApproval(organizationId: string) {
+    return this._subscriptionRepository.clearPendingApproval(organizationId);
   }
 
   setCancelAt(organizationId: string, cancelAt: Date | null) {

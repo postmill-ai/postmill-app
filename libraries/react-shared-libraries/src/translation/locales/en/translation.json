@@ -8669,6 +8669,8 @@
   "untitled_design": "Untitled design",
   "update_password": "Update Password",
   "upgrade_charge_hint": "You'll be charged the prorated difference today.",
+  "upgrade_deferred_hint": "Your new plan starts at your next billing date.",
+  "billing_upgrade_at_renewal_short": "Upgrade at renewal",
   "upload_attachment": "Upload attachment",
   "upload_csv": "Upload CSV",
   "upload_custom_thumbnail": "Upload custom thumbnail",
@@ -9089,5 +9091,8 @@
   "designer_blend_subtract": "Subtract",
   "designer_blend_divide": "Divide",
   "designer_blend_darker_color": "Darker Color",
-  "designer_blend_lighter_color": "Lighter Color"
+  "designer_blend_lighter_color": "Lighter Color",
+  "generator_media_load_failed_title": "Couldn't load generated media",
+  "generator_media_load_failed_description": "The images attached to this post couldn't be loaded. Retry, or continue without them.",
+  "continue_without_media": "Continue without media"
 }

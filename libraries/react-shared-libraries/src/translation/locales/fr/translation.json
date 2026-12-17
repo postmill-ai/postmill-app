@@ -1034,6 +1034,7 @@
   "billing_current_plan": "Forfait actuel",
   "billing_downgrade_on": "Rétrogradation le {{date}}",
   "billing_downgrade_at_renewal": "Votre plan actuel reste actif jusqu'à la fin de la période de facturation. Les canaux, membres d'équipe et autres éléments dépassant les nouvelles limites seront alors supprimés.",
+  "billing_upgrade_at_renewal_short": "Mise à niveau au renouvellement",
   "billing_downgrade_at_renewal_short": "Rétrogradation au renouvellement",
   "billing_downgrade_scheduled": "Votre plan changera à la fin de la période de facturation actuelle",
   "billing_downgrade_change_period": "Les rétrogradations conservent votre période de facturation actuelle. Changez de période après l'application de la rétrogradation.",
@@ -8669,6 +8670,7 @@
   "unscheduled": "Non planifié",
   "untitled_design": "Design sans titre",
   "update_password": "Mettre à jour le mot de passe",
+  "upgrade_deferred_hint": "Votre nouveau plan commence à votre prochaine date de facturation.",
   "upgrade_charge_hint": "La différence au prorata vous sera facturée aujourd'hui.",
   "upload_attachment": "Téléverser une pièce jointe",
   "upload_csv": "Téléverser un CSV",
@@ -9097,5 +9099,8 @@
   "designer_blend_subtract": "Soustraire",
   "designer_blend_divide": "Diviser",
   "designer_blend_darker_color": "Couleur plus sombre",
-  "designer_blend_lighter_color": "Couleur plus claire"
+  "designer_blend_lighter_color": "Couleur plus claire",
+  "generator_media_load_failed_title": "Impossible de charger les médias générés",
+  "generator_media_load_failed_description": "Les images associées à cette publication n'ont pas pu être chargées. Réessayez ou continuez sans elles.",
+  "continue_without_media": "Continuer sans médias"
 }

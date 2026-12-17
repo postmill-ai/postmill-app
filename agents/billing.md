@@ -167,9 +167,10 @@ manual or lifetime grant (`provider: 'manual'`) clears it in
 `subscription.past_due` that engages dunning also clears the org's separate trial marker
 (`Organization.isTrailing`): a trial whose first charge failed is over, so
 `GET /billing/is-trial-finished` reports `{ finished: true }` for the whole grace window instead
-of leaving the finish-trial dialog polling. While that grace window is still open the response
-also carries `paymentFailed: true`, so the dialog reports the failed charge instead of telling
-the customer they were charged. The
+of leaving the finish-trial dialog polling. Any surviving grace marker also carries
+`paymentFailed: true` — including after its timestamp lapses, because only a verified recovery
+or manual grant clears the failure state — so the dialog reports the failed charge instead of
+turning an unpaid trial into a charge. The
 Public API v1 credentials (`PublicAuthMiddleware`: OAuth tokens and API keys) use the same liveness
 rule, so an unrevoked key/token cannot outlive the paid entitlement there and returns `401`. The
 MCP routes resolve credentials themselves and apply the same liveness rule (`checkMcpAccess` in
@@ -179,12 +180,16 @@ such subscription (skip), while a lookup/verification outage must reject so `han
 answers 500, records no `PaymentEvent`, and the vendor's redelivery re-runs the transition.
 Adapters must never translate an outage into `null`.
 
-**Deferred downgrade:** `Subscription.pendingTier` is set by a vendor downgrade and applied at
-the renewal `payment.succeeded`. A manual or lifetime grant (`provider: 'manual'`) clears it in
-the same `SubscriptionRepository.createOrUpdateSubscription` write that rebinds the plan, so a
-grant on an org whose old vendor row still had a scheduled downgrade drops the stale
-"Switches to {tier}" banner and does not apply that tier at renewal. Vendor upserts never touch
-it — `PaymentsService.applyEvent` sets it after the upsert.
+**Deferred changes:** `Subscription.pendingTier` (and `pendingPeriod` when the billing cycle
+changes too) is an **approved** change applied at the renewal `payment.succeeded`; a deferred
+downgrade sets the tier, while a PayPal revised plan is promoted here only from its verified
+approval snapshot (`subscription.updated`). `Subscription.pendingApprovalTier` /
+`pendingApprovalPeriod` hold a PayPal revise request that is still waiting for the customer's
+approval: an abandoned approval stays out of `pendingTier` and is never applied at renewal.
+Manual/lifetime grants and re-binds clear every pending/approval marker in
+`SubscriptionRepository.createOrUpdateSubscription` / `applyEvent`, so a grant on an org whose old
+vendor row still had a scheduled change drops the stale banner and applies nothing at renewal.
+Vendor upserts never touch the markers — `PaymentsService.applyEvent` sets them after the upsert.
 The storage quota applies the shared `isSubscriptionLive` rule (lapsed grace, soft-delete, or more
 than 24h past `cancelAt`) before merging add-ons and overrides, so the generation pre-flight
 refuses at the same tier boundary as the STORAGE billing policy.
@@ -206,7 +211,7 @@ super-admin branch to the billing path.
 
 | Model | Key fields |
 |---|---|
-| `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `trialEndsAt?`, `currentPeriodEnd?` (provider-normalized reminder schedule), `scheduleCheckedAt?` (last backfill sweep touch; rows checked within 24h are skipped so stuck rows can't starve the capped query), `expiryCheckedAt?` (last expiry-sweep touch; the capped sweep orders never-checked rows first, then oldest-checked, so persistently stuck rows can't starve newer expired rows), `staleStripeCheckedAt?` (last stale-Stripe sample touch so the capped observability sample rotates), `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` (deferred downgrade), `deletedAt?` |
+| `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `trialEndsAt?`, `currentPeriodEnd?` (provider-normalized reminder schedule), `scheduleCheckedAt?` (last backfill sweep touch; rows checked within 24h are skipped so stuck rows can't starve the capped query), `expiryCheckedAt?` (last expiry-sweep touch; the capped sweep orders never-checked rows first, then oldest-checked, so persistently stuck rows can't starve newer expired rows), `staleStripeCheckedAt?` (last stale-Stripe sample touch so the capped observability sample rotates), `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` + `pendingPeriod?` (approved deferred change), `pendingApprovalTier?` + `pendingApprovalPeriod?` (PayPal revise awaiting approval), `deletedAt?` |
 | `Organization` (billing columns) | `paymentId?` — the vendor customer/account ref (Stripe customer id, PayPal subscription id, Apple originalTransactionId, Google purchaseToken; operator grants use the org-unique `manual:<orgId>`); `paymentProvider?` — which provider issued it |
 | `SubscriptionTier` (enum) | `STARTER`, `PRO`, `TEAM`, `AGENCY` |
 | `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt`, `leaseUntil?` (webhook processing lease: a future timestamp means in flight, `null` means done). Webhooks claim their id with a lease **before** side effects: a completed event is acknowledged; a duplicate that finds an unexpired lease answers a retryable 409 and runs nothing; an expired lease is taken over atomically; success clears the lease; a failed apply releases the claim so redelivery retries. Upcoming reminders claim with a null (done) lease |
@@ -221,7 +226,7 @@ super-admin branch to the billing path.
 | `…/subscriptions/subscription.service.ts` | `SubscriptionService`, `BillingTier` | `createOrUpdateSubscription`, `modifySubscription(ByOrg)`, `setPendingTier`/`clearPendingTier`, `updateAddonQuantities`, `_pruneToPlanLimits` (downgrade teardown), `getCreditsFrom`, `recordCredit(orgOrId, 'video_export', jobId?)` |
 | `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency claims: `claim` (reminders, terminal) and `claimForProcessing` (webhook lease → `claimed`/`in_progress`/`done`, with expired-lease takeover), `completeProcessing`, conditional `release`; plus grace reads (scoped by `paymentId` + `paymentProvider`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
 | `libraries/nestjs-libraries/src/services/codes.service.ts` | `CodesService` | Lifetime-code minting: `mintLifetimeCodes(count)` creates a random seed, encrypts each `<seed>:<index>` with `AuthService.fixedEncryption`, and returns the `v2:` codes; `generateCodes(encryptedSeed, count)` is the lower-level batch helper. Never returns or logs the seed. |
-| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + `pendingTier` apply, add-on sync), `handleWebhook` (verify → lease claim → apply → complete; 409 while another delivery holds the lease, expired-lease takeover, release on failure), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `grantSubscription` (operator plan grant: cancels a live vendor subscription before rebinding to `manual`, then records a `billing.subscription.granted` audit row), `verifyNativePurchase`, `expireCanceledSubscriptions` |
+| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + approved pending tier/period apply, add-on sync), `handleWebhook` (verify → lease claim → apply → complete; 409 while another delivery holds the lease, expired-lease takeover, release on failure), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `grantSubscription` (operator plan grant: cancels a live vendor subscription before rebinding to `manual`, then records a `billing.subscription.granted` audit row), `verifyNativePurchase`, `expireCanceledSubscriptions` |
 | `libraries/nestjs-libraries/src/payments/billing-cancellation.service.ts` | `BillingCancellationService` | Cancel-first orchestration for the HTTP surface: persists optional feedback and sends the operator notice best-effort after cancellation; resume has no cancellation side effects. Also handles feedback-only email-link submissions |
 | `libraries/nestjs-libraries/src/payments/payments-config.service.ts` | `PaymentsConfigService` | Env-table wrapper + kernel resolution; boot log of the configured providers and the resolved `PAYMENTS_PROVIDER` |
 | `libraries/providers/stripe/src/v1/payments.adapter.ts` | `StripePaymentsAdapter` (`payments/stripe@v1`) | Every Stripe API call: webhook verification + event translation, catalog get-or-create, embedded/hosted checkout, plan change, cancel, discounts, portal, add-ons, charges, refunds, the `$1` card check |
@@ -343,17 +348,21 @@ super-admin branch to the billing path.
 - **Undoing a pending downgrade is vendor-first:** `POST /billing/change-plan` with the
   current tier triggers `direction: 'undo'` when `pendingTier` is set. The adapter restores the
   current tier's price with no proration and deletes its pending marker; only then does the
-  orchestrator clear `Subscription.pendingTier`. A PayPal approval redirect clears it as well
-  (PayPal snapshots never carry a pending tier, so nothing could clear it after approval); a
-  portal response keeps it. Undo never changes a scheduled cancellation.
+  orchestrator clear `Subscription.pendingTier`. A PayPal approval redirect is not approval yet:
+  it records the undo as `pendingApprovalTier`/`pendingApprovalPeriod` and keeps `pendingTier`
+  until the verified approval snapshot restores the paid plan (clearing both markers); a portal
+  or pending response keeps it. Undo never changes a scheduled cancellation.
 - Plan-limit semantics live in exactly two places: `pricing.ts` (numbers) and
   `permissions.service.ts` (enforcement). Frontend plan copy derives from these — do not
   hardcode limits in components.
-- **Pending-tier commits are vendor-first and retryable:** on `payment.succeeded`,
-  `PaymentsService` calls `commitPendingTier` before applying and clearing the local
-  `pendingTier`. A vendor failure therefore leaves the marker in place so webhook redelivery
-  finishes the transition; the Stripe adapter unsets `metadata.pendingTier` on commit so a
-  later snapshot cannot resurrect the committed downgrade.
+- **Pending-change commits are vendor-first and retryable:** on `payment.succeeded`,
+  `PaymentsService` calls `commitPendingTier` (when a tier is pending) before applying and
+  clearing the local `pendingTier`/`pendingPeriod`; `modifySubscriptionByOrg` persists the
+  approved tier, channel cap and billing period together. A vendor failure therefore leaves the
+  marker in place so webhook redelivery finishes the transition; the Stripe adapter unsets
+  `metadata.pendingTier` on commit so a later snapshot cannot resurrect the committed downgrade.
+  A PayPal approval snapshot keeps the paid tier and period until this renewal payment, and an
+  unapproved/abandoned `pendingApprovalTier` is ignored by `payment.succeeded`.
 - Metered actions must record credits **after** confirmed completion (see the
   `video_export` charge in `MediaJobsActivity.processRenderJob` — a plain insert, never
   wrapped in an interactive transaction that a long render would outlive).
@@ -370,10 +379,13 @@ super-admin branch to the billing path.
   and the result is returned. It must not fall through to the next provider — that would
   discard the result and charge the org again for the same request.
 - **Media async jobs are charged only after the provider accepts the submission.**
-  `AiMediaService._startAsyncJob` creates the pending job, submits to the provider, and
-  only then charges the cost ledger/budget and writes `AIMediaJob.costUsd`. A rejected
-  candidate is failed without charging, so each fallback attempt cannot debit the org for
-  work the provider did not accept — and an all-failed run has zero net spend.
+  `AiMediaService._startAsyncJob` creates the pending job, submits to the provider,
+  attaches the provider job reference, and only then charges the cost ledger/budget and
+  writes `AIMediaJob.costUsd`. The cost-row mirror is best-effort: a failure is logged with
+  a sanitized warning and the accepted tracked job is still returned, so it stays pollable
+  and never needs a second paid submission. A rejected candidate is failed without
+  charging, so each fallback attempt cannot debit the org for work the provider did not
+  accept — and an all-failed run has zero net spend.
 - **Reverse async media spend when the accepted job fails or times out.**
   `MediaJobLifecycleService.failJob` posts a compensating negative `AISpendLog` row
   (`BudgetService.creditSpend`) for an accepted job that never produced an artifact.
@@ -387,9 +399,10 @@ super-admin branch to the billing path.
   the work.
 - **Video edit jobs follow the same submit-then-charge order.**
   `AiMediaService.upscaleVideo` / `removeVideoBackground` create the pending `AIMediaJob`
-  before calling the provider and charge only after the provider accepts. A failure writing
-  the job row or attaching the provider reference is terminal for that request — it never
-  falls through and submits (and charges) a second provider.
+  before calling the provider, attach the provider reference immediately after acceptance,
+  and then charge and best-effort write `AIMediaJob.costUsd`. A failure creating the job
+  or attaching the provider reference is terminal for that request — it never falls
+  through and submits (and charges) a second provider.
 - **Every descriptor studio is budget-gated and charged like the other media paths.**
   `ReplicateRunnerService` admits every sync/async run through
   `BudgetService.checkBudget('media', org, 'replicate')` before touching the provider, so an
@@ -398,9 +411,11 @@ super-admin branch to the billing path.
   (async) or returns a result (sync), writing the charge under `media-charge-<jobId>` for
   jobs that can later fail and be reversed. Models outside the price table fall back to the
   media facade's conservative per-operation estimate, so an unpriced community model still
-  reserves and records spend. `AIMediaJob.costUsd` is written only after that spend row
-  exists, so a rejected submission stays uncharged and the reversal path leaves the ledger
-  untouched. The generic descriptor-driven studio route
+  reserves and records spend. Async runs attach the provider prediction reference before the
+  charge/cost writes, and `AIMediaJob.costUsd` is written best-effort only after that spend
+  row exists — a failed cost-row mirror is logged with a sanitized warning without rejecting
+  the accepted run, so a rejected submission stays uncharged and the reversal path leaves the
+  ledger untouched. The generic descriptor-driven studio route
   (`POST /media/studio/:provider/generate` → `MediaStudioService.generate`) applies the same
   admission/charge/reversal contract to **every** provider studio (Replicate, Runway, Luma,
   MiniMax, Kling, …): Replicate uses its exact price table, the rest use the media facade's
@@ -456,7 +471,7 @@ super-admin branch to the billing path.
 - **Manual grants address the org by id, never by a shared customer ref.** An operator can
   grant several orgs, so `addSubscription` binds `manual:<orgId>` and
   `createOrUpdateSubscription` hands the known `org` id to `modifySubscription`; pruning
-  then targets that id. The `20261212120000_manual_org_customer_ids` migration rewrites
+  then targets that id. The `20261212120007_manual_org_customer_ids` migration rewrites
   pre-existing manual `paymentId` values (which held the granting user's id) to the same
   org-unique form.
 - **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity.
@@ -470,10 +485,14 @@ super-admin branch to the billing path.
 - **Every existing-subscription plan selection is rank-aware** — both
   `POST /billing/subscribe` (the `/billing` page) and `POST /billing/change-plan`
   (Settings) defer lower tiers through `pendingTier` to the renewal payment; only
-  upgrades (and same-tier monthly↔yearly switches) take the immediate, prorated path.
-  `POST /billing/prorate` quotes nothing for a downgrade. A deferred downgrade keeps
-  the current billing period, so `/billing/subscribe` refuses a simultaneous period
-  change with a 400 until the downgrade lands. On `/billing/subscribe` a past-due
+  upgrades (and same-tier monthly↔yearly switches) take the immediate, prorated path on
+  providers that can apply them. PayPal revisions (upgrade, downgrade and period changes) are
+  approval-gated: the adapter redirects to PayPal and the orchestrator stores only
+  `pendingApprovalTier`/`pendingApprovalPeriod`; the verified approval snapshot promotes that
+  target to `pendingTier`/`pendingPeriod` while keeping the paid tier and period until the next
+  `payment.succeeded`. `POST /billing/prorate` quotes nothing for a downgrade. A deferred
+  downgrade keeps the current billing period, so `/billing/subscribe` refuses a simultaneous
+  period change with a 400 until the downgrade lands. On `/billing/subscribe` a past-due
   subscription keeps the upgrade path, so the vendor answers with its payment-update
   portal instead of failing the downgrade.
 - **A scheduled cancellation freezes add-ons.** While `Subscription.cancelAt` is set the UI hides

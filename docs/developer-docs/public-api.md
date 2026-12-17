@@ -353,4 +353,4 @@ Common status codes:
 - `410` — Requested provider version has been retired.
 - `429` — Rate limit exceeded.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

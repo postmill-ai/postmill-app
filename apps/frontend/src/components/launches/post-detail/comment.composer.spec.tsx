@@ -196,7 +196,11 @@ describe('CommentComposer', () => {
     screen.getByText('Send').click();
     expect(mockFetchFn).toHaveBeenCalledWith(
       '/posts/post-1/social-comments',
-      { method: 'POST', body: JSON.stringify({ message: 'Hello world' }) }
+      {
+        method: 'POST',
+        headers: { 'X-Idempotency-Key': expect.any(String) },
+        body: JSON.stringify({ message: 'Hello world' }),
+      }
     );
   });
 
@@ -209,8 +213,55 @@ describe('CommentComposer', () => {
     screen.getByText('Send').click();
     expect(mockFetchFn).toHaveBeenCalledWith(
       '/posts/post-1/social-comments/c1/reply',
-      { method: 'POST', body: JSON.stringify({ message: 'Reply text' }) }
+      {
+        method: 'POST',
+        headers: { 'X-Idempotency-Key': expect.any(String) },
+        body: JSON.stringify({ message: 'Reply text' }),
+      }
     );
+  });
+
+  it('reuses the idempotency key when retrying the same message and rotates it for a changed message', async () => {
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () => Promise.resolve('Error'),
+    });
+    render(<CommentComposer {...defaultProps} />);
+    typeMessage('Hello');
+    await act(async () => {
+      screen.getByText('Send').click();
+    });
+    await vi.waitFor(() => {
+      expect(screen.getByText('Error')).toBeTruthy();
+    });
+
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () => Promise.resolve('Error'),
+    });
+    await act(async () => {
+      screen.getByText('Send').click();
+    });
+    expect(mockFetchFn).toHaveBeenCalledTimes(2);
+    const firstKey =
+      mockFetchFn.mock.calls[0][1].headers['X-Idempotency-Key'];
+    const retryKey =
+      mockFetchFn.mock.calls[1][1].headers['X-Idempotency-Key'];
+    expect(firstKey).toBeTruthy();
+    expect(retryKey).toBe(firstKey);
+
+    typeMessage('Hello again');
+    mockFetchFn.mockResolvedValueOnce({
+      ok: false,
+      text: () => Promise.resolve('Error'),
+    });
+    await act(async () => {
+      screen.getByText('Send').click();
+    });
+    expect(mockFetchFn).toHaveBeenCalledTimes(3);
+    const changedKey =
+      mockFetchFn.mock.calls[2][1].headers['X-Idempotency-Key'];
+    expect(changedKey).not.toBe(firstKey);
   });
 
   it('shows error message on API failure with response text', async () => {

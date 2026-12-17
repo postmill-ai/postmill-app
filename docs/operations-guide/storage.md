@@ -31,7 +31,7 @@ Each storage provider mount is a row in the `StorageProviderConfig` table:
 | `defaultFolderId` | Folder-level routing: uploads to this folder use this provider |
 | `accountFingerprint` | SHA-256 of the distinguishing credentials (provider type + access-key ID). Unique per org — the same account cannot be added twice. |
 
-> `StorageProviderConfig` rows represent BYO mounts. The operator-selected platform base is env-driven and does not create tenant credential rows.
+> `StorageProviderConfig` rows represent BYO mounts. The operator-selected platform base is env-driven and does not create tenant credential rows; `LOCAL` is the built-in platform row, and per-organization `LOCAL` mounts cannot be created or mounted.
 
 ### Per-org quota
 
@@ -166,9 +166,9 @@ scoped/bucket-level keys.
 
 Wasabi, DigitalOcean Spaces, Hetzner, Storj, Scaleway, Vultr, Linode, and the generic
 **S3-compatible** type use the same access key + secret, bucket, and endpoint fields as the
-providers above. MediaLocker has its own credential form and, like R2, requires a Public URL (CDN
-or public bucket base) for its connection test to pass. All are configured per-org in Settings →
-Storage. If a provider's adapter rejects the submitted config, the save is rolled back and answers
+providers above. Storj, like R2, requires a **Public URL** (the bucket's public base URL) before its
+connection test passes. MediaLocker has its own credential form and also requires a Public URL (CDN
+or public bucket base). All are configured per-org in Settings → Storage. If a provider's adapter rejects the submitted config, the save is rolled back and answers
 HTTP 400 with the provider's message.
 
 ## Per-org storage management
@@ -284,4 +284,4 @@ size-capped. `LOCAL` storage is same-origin and needs no CORS.
 - [Requirements](./requirements.md) — object storage options
 - [Designer](../developer-docs/designer.md) — editor architecture & endpoints
 
-> Verified against v1.7.0
+> Verified against v2.0.0

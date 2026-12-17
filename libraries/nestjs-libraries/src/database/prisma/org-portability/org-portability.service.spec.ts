@@ -206,6 +206,32 @@ describe('OrgPortabilityService export', () => {
     expect(adapter.readFileStream).toHaveBeenCalledTimes(2);
   });
 
+  it('writes notification delivery rows into their relation domain', async () => {
+    const { service, repository, job } = makeService();
+    repository.relatedBatch.mockImplementation(async (model: string) => {
+      if (model !== 'notificationDelivery') return [];
+      return [{
+        id: 'delivery-1',
+        notificationId: 'notification-1',
+        userId: 'member-1',
+        readAt: null,
+        deletedAt: '2026-01-03T00:00:00.000Z',
+      }];
+    });
+
+    await service.processExport(job.id);
+
+    const entries = unzipSync(readFileSync(job.spoolPath));
+    const manifest = JSON.parse(strFromU8(entries['manifest.json']));
+    expect(manifest.counts.notificationDelivery).toBe(1);
+    expect(JSON.parse(strFromU8(entries['domains/notificationDelivery.ndjson']))).toMatchObject({
+      id: 'delivery-1',
+      notificationId: 'notification-1',
+      userId: 'member-1',
+      deletedAt: '2026-01-03T00:00:00.000Z',
+    });
+  });
+
   it('builds the File domain and asset inventory from one files snapshot', async () => {
     const { service, repository, adapter, job } = makeService();
     const snapshot = [{

@@ -1034,6 +1034,7 @@
   "billing_current_plan": "Plano atual",
   "billing_downgrade_on": "Downgrade em {{date}}",
   "billing_downgrade_at_renewal": "O seu plano atual permanece ativo até ao fim do período de faturação. Canais, membros da equipa e outros itens acima dos novos limites serão removidos nessa altura.",
+  "billing_upgrade_at_renewal_short": "Upgrade na renovação",
   "billing_downgrade_at_renewal_short": "Downgrade na renovação",
   "billing_downgrade_scheduled": "O seu plano será alterado no fim do período de faturação atual",
   "billing_downgrade_change_period": "Os downgrades mantêm o período de faturação atual. Altere o período depois de o downgrade entrar em vigor.",
@@ -8669,6 +8670,7 @@
   "unscheduled": "Não agendado",
   "untitled_design": "Design sem título",
   "update_password": "Atualizar senha",
+  "upgrade_deferred_hint": "Seu novo plano começa na próxima data de cobrança.",
   "upgrade_charge_hint": "Você será cobrado hoje pela diferença proporcional.",
   "upload_attachment": "Enviar anexo",
   "upload_csv": "Enviar CSV",
@@ -9097,5 +9099,8 @@
   "designer_blend_subtract": "Subtrair",
   "designer_blend_divide": "Dividir",
   "designer_blend_darker_color": "Cor mais escura",
-  "designer_blend_lighter_color": "Cor mais clara"
+  "designer_blend_lighter_color": "Cor mais clara",
+  "generator_media_load_failed_title": "Não foi possível carregar as mídias geradas",
+  "generator_media_load_failed_description": "Não foi possível carregar as imagens anexadas a esta publicação. Tente novamente ou continue sem elas.",
+  "continue_without_media": "Continuar sem mídia"
 }

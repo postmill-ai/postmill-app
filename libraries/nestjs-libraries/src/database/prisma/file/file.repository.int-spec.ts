@@ -11,6 +11,11 @@ import {
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { FileRepository } from './file.repository';
+import {
+  storedFileStorageIdentityKeys,
+  storedStorageIdentityKeys,
+} from './storage-object-path';
+import { BackfillService } from '@postmill-ai/nestjs-libraries/database/seeds/backfill.service';
 
 describe('FileRepository working-asset visibility (integration)', () => {
   it('hides working rows from ordinary queries without breaking owned references or tenant isolation', async () => {
@@ -405,6 +410,96 @@ describe('FileRepository TIFF uploads (integration)', () => {
         process.env.UPLOAD_DIRECTORY = previousUploadDirectory;
       }
       await rm(dir, { recursive: true, force: true });
+      await prisma.organization.deleteMany({ where: { id: org } });
+      await prisma.$disconnect();
+    }
+  });
+});
+
+describe('FileRepository refusal reference lookup (integration)', () => {
+  it('fails closed on stale nonempty keys, reconciles poster identities, then finds the legacy poster through indexed names', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const org = `file-reference-org-${suffix}`;
+    const legacyId = `legacy-poster-${suffix}`;
+    const currentId = `current-row-${suffix}`;
+    const video = `https://app.example.com/uploads/${org}/video.mp4`;
+    const canonicalPoster = `https://app.example.com/uploads/${org}/2026/01/15/poster.jpg`;
+    const aliasedPoster = `https://app.example.com/uploads/${org}/2026/01/15/./poster.jpg`;
+
+    try {
+      await prisma.organization.create({ data: { id: org, name: 'File reference org' } });
+      await prisma.file.createMany({
+        data: [
+          {
+            id: legacyId,
+            organizationId: org,
+            name: 'video.mp4',
+            path: video,
+            metadata: { generatedPosterUrl: aliasedPoster },
+            // Previous release shape: nonempty path identities without the
+            // current schema marker or generated-poster identities.
+            storageIdentityKeys: storedStorageIdentityKeys(org, video),
+          },
+          {
+            id: currentId,
+            organizationId: org,
+            name: 'current.png',
+            path: `https://app.example.com/uploads/${org}/current.png`,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              org,
+              `https://app.example.com/uploads/${org}/current.png`,
+              null,
+            ),
+          },
+        ],
+      });
+
+      const candidate = {
+        identityKeys: [
+          `path:${canonicalPoster}`,
+          'flat:poster.jpg',
+          'key:2026/01/15/poster.jpg',
+        ],
+        rawPaths: [canonicalPoster],
+      };
+
+      // The stale nonempty array fails closed before the main indexed lookup.
+      await expect(repository.findStorageReference(candidate)).resolves.toEqual({
+        id: legacyId,
+      });
+
+      await (new BackfillService({} as never) as any).backfillFileStorageIdentityKeys(
+        prisma,
+      );
+
+      const reconciled = await prisma.file.findUnique({
+        where: { id: legacyId },
+        select: { storageIdentityKeys: true },
+      });
+      expect(reconciled?.storageIdentityKeys).toEqual(
+        expect.arrayContaining([
+          'storage-identity:v2',
+          `path:${canonicalPoster}`,
+          'flat:poster.jpg',
+        ]),
+      );
+
+      await expect(repository.findStorageReference(candidate)).resolves.toEqual({
+        id: legacyId,
+      });
+      await expect(
+        repository.findStorageReference({
+          identityKeys: [`path:https://app.example.com/uploads/${org}/missing.png`],
+          rawPaths: [`https://app.example.com/uploads/${org}/missing.png`],
+        }),
+      ).resolves.toBeNull();
+    } finally {
       await prisma.organization.deleteMany({ where: { id: org } });
       await prisma.$disconnect();
     }

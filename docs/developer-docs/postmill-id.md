@@ -164,4 +164,4 @@ new one. The JWKS publishes a single key with no overlap window, so rotation
 invalidates outstanding `id_token`s immediately (they expire within an hour
 anyway).
 
-> Verified against v1.7.0
+> Verified against v2.0.0

@@ -419,4 +419,4 @@ Existing users can still log in. Otherwise, create new users through the Teams s
 - [Platform Channel Apps](./platform-channel-apps.md) — the shared channel-OAuth apps the Facebook/X/LinkedIn/Google logins dual-use
 - [Security](./security.md) — OAuth 2.0 / PKCE hardening, open-redirect allowlisting
 
-> Verified against v1.7.0
+> Verified against v2.0.0

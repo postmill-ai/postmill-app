@@ -1037,6 +1037,7 @@
   "billing_current_plan": "Текущий план",
   "billing_downgrade_on": "Понижение плана {{date}}",
   "billing_downgrade_at_renewal": "Текущий план остаётся активным до конца расчётного периода. Каналы, участники команды и другие элементы сверх новых лимитов будут удалены в это время.",
+  "billing_upgrade_at_renewal_short": "Повышение при продлении",
   "billing_downgrade_at_renewal_short": "Понижение при продлении",
   "billing_downgrade_scheduled": "План изменится в конце текущего расчётного периода",
   "billing_downgrade_change_period": "При понижении плана сохраняется текущий расчётный период. Смените период после вступления понижения в силу.",
@@ -8828,6 +8829,7 @@
   "unscheduled": "Без расписания",
   "untitled_design": "Дизайн без названия",
   "update_password": "Обновить пароль",
+  "upgrade_deferred_hint": "Новый план начнёт действовать в следующую дату списания.",
   "upgrade_charge_hint": "Сегодня с вас спишут пропорциональную разницу.",
   "upload_attachment": "Загрузить вложение",
   "upload_csv": "Загрузить CSV",
@@ -9261,5 +9263,8 @@
   "designer_blend_subtract": "Вычитание",
   "designer_blend_divide": "Разделение",
   "designer_blend_darker_color": "Темнее",
-  "designer_blend_lighter_color": "Светлее"
+  "designer_blend_lighter_color": "Светлее",
+  "generator_media_load_failed_title": "Не удалось загрузить созданные медиафайлы",
+  "generator_media_load_failed_description": "Не удалось загрузить изображения, прикреплённые к этой публикации. Повторите попытку или продолжите без них.",
+  "continue_without_media": "Продолжить без медиа"
 }

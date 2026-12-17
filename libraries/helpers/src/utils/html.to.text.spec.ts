@@ -83,10 +83,59 @@ describe('htmlToText', () => {
 
   it('strips nested/split tag fragments to a fixpoint', () => {
     // A single-pass strip would turn "<scr<b>ipt>" into "<script>".
-    expect(htmlToText('a<scr<b>ipt>alert(1)</scr</b>ipt>b')).not.toContain(
-      '<script>'
+    expect(htmlToText('a<scr<b>ipt>alert(1)</scr</b>ipt>b')).toBe('ab');
+    expect(htmlToText('<<i>b</i>>x')).toBe('x');
+  });
+
+  it('removes nested and split script tags completely', () => {
+    expect(
+      htmlToText('<script>one<script>two</script>three</script><p>ok</p>')
+    ).toBe('ok');
+    expect(
+      htmlToText('a<scr<script></script>ipt>alert(1)</script>b')
+    ).toBe('ab');
+  });
+
+  it('removes uppercase script tags and script tags with attributes', () => {
+    expect(
+      htmlToText('before<SCRIPT type="text/javascript">alert(1)</SCRIPT>after')
+    ).toBe('beforeafter');
+    expect(htmlToText('<Style media="all">p{color:red}</Style>ok')).toBe('ok');
+  });
+
+  it('does not leave tag-like sequences for unterminated script tags', () => {
+    const result = htmlToText('<p>ok</p><script>alert(1)');
+    expect(result).toBe('ok\nalert(1)');
+    expect(result).not.toContain('<');
+    expect(htmlToText('safe<script')).toBe('safescript');
+  });
+
+  it('keeps normal text, emoji image alt text, and line breaks unchanged', () => {
+    expect(htmlToText('plain text')).toBe('plain text');
+    expect(
+      htmlToText('hi <img src="x.png" alt=":)" class="emoji"> there')
+    ).toBe('hi :) there');
+    expect(htmlToText('one<br>two<br />three')).toBe('one\ntwo\nthree');
+  });
+
+  it('drops tag openers that only appear after entity decoding', () => {
+    expect(htmlToText('&lt;script&gt;alert(1)&lt;/script&gt;')).not.toContain(
+      '<'
     );
-    expect(htmlToText('<<i>b</i>>x')).toBe('b>x');
+  });
+
+  it('handles 100 KB of adversarial markup without quadratic blow-up', () => {
+    const inputs = [
+      '<'.repeat(100_000),
+      '<script'.repeat(14_000),
+      '<script>'.repeat(11_000),
+      '<a>'.repeat(25_000),
+    ];
+    const start = performance.now();
+    for (const input of inputs) {
+      expect(htmlToText(input)).not.toContain('<');
+    }
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 
   it('decodes all named and numeric entities after stripping tags', () => {

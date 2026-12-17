@@ -120,12 +120,15 @@ describe('SubscriptionRepository.createOrUpdateSubscription manual-grant markers
     expect(upsert.mock.calls[0][0].update.gracePeriodEnd).toBeNull();
   });
 
-  it('clears a stale pendingTier on a manual grant', async () => {
+  it('clears stale pending tier, period and approval markers on a manual grant', async () => {
     const { repo, upsert } = makeRepo();
 
     await grant(repo, 'manual');
 
     expect(upsert.mock.calls[0][0].update.pendingTier).toBeNull();
+    expect(upsert.mock.calls[0][0].update.pendingPeriod).toBeNull();
+    expect(upsert.mock.calls[0][0].update.pendingApprovalTier).toBeNull();
+    expect(upsert.mock.calls[0][0].update.pendingApprovalPeriod).toBeNull();
   });
 
   it('leaves vendor-event grace handling to PaymentsService.applyEvent', async () => {

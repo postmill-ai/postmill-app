@@ -237,6 +237,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-added',
       },
     ]);
@@ -262,6 +263,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
       },
     ]);
   });
@@ -280,6 +282,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-current',
       },
     ]);
@@ -309,6 +312,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
       },
     ]);
   });
@@ -334,6 +338,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
       },
     ]);
   });
@@ -359,6 +364,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-1',
       },
     ]);
@@ -384,12 +390,14 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-a',
       },
       {
         name: 'b.png',
         originalName: 'b.png',
         path: 'https://cdn.test/b.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-b',
       },
     ]);

@@ -286,11 +286,51 @@ describe('parseSvgDocument', () => {
     </svg>`).shapes;
     expect(commented.fill).toBe('#ff0000');
 
+    const [bangClosed] = parseSvgDocument(`<svg>
+      <style><!-- .a{fill:#ff0000} --!></style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(bangClosed.fill).toBe('#ff0000');
+
     const [cdata] = parseSvgDocument(`<svg>
       <style><![CDATA[ .a{fill:#00ff00} ]]></style>
       <rect class="a" width="10" height="10"/>
     </svg>`).shapes;
     expect(cdata.fill).toBe('#00ff00');
+  });
+
+  it('does not let a --!> comment end leak a commented-out <style>', () => {
+    const [shape] = parseSvgDocument(`<svg>
+      <!-- <style>.a{fill:#ff0000}</style> --!>
+      <style>.a{fill:#00ff00}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(shape.fill).toBe('#00ff00');
+
+    // The tokenizer must also treat --!> as ending the comment, so the shape
+    // after it is still imported.
+    const shapes = parseSvgDocument(`<svg>
+      <!-- <rect width="9" height="9"/> --!>
+      <rect width="5" height="5"/>
+    </svg>`).shapes;
+    expect(shapes).toHaveLength(1);
+    expect(pathBounds(shapes[0].nodes)).toEqual({ minX: 0, minY: 0, maxX: 5, maxY: 5 });
+  });
+
+  it('removes nested and split comment markers until none remain', () => {
+    // A single replace pass can remove a marker and leave another marker
+    // behind when the input markers overlap or are split.
+    const [nested] = parseSvgDocument(`<svg>
+      <style><!--<!-- .a{fill:#ff0000} -->--></style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(nested.fill).toBe('#ff0000');
+
+    const [splitMarker] = parseSvgDocument(`<svg>
+      <style><<!--!--.a{fill:#ff0000}</style>
+      <rect class="a" width="10" height="10"/>
+    </svg>`).shapes;
+    expect(splitMarker.fill).toBe('#ff0000');
   });
 
   it('lets an own attribute outrank inherited group paint', () => {
@@ -486,6 +526,18 @@ describe('parseSvgDocument', () => {
     expect(svg.length).toBeGreaterThanOrEqual(40_000);
     const started = performance.now();
     expect(parseSvgDocument(svg).shapes).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
+  it('scans a comment-heavy 40k-character document in linear time', () => {
+    // Searching for each comment terminator independently rescans to EOF when
+    // one form is absent, which is quadratic across thousands of comments.
+    const comments = `${'<!--c-->'.repeat(5_000)}<rect width="5" height="5"/>`;
+    const svg = `<svg viewBox="0 0 10 10">${comments}</svg>`;
+    expect(comments.length).toBeGreaterThanOrEqual(40_000);
+    const started = performance.now();
+    const result = parseSvgDocument(svg);
+    expect(result.shapes).toHaveLength(1);
     expect(performance.now() - started).toBeLessThan(50);
   });
 

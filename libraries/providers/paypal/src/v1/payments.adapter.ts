@@ -88,8 +88,10 @@ class PaypalApiError extends Error {
  * - No period-end cancel (`periodEndCancel: false`): cancelling is immediate
  *   at PayPal; the adapter returns the next billing time as `cancelAt` and the
  *   orchestrator keeps access until then.
- * - No portal, no proration preview (PayPal prorates plan revisions itself),
- *   no promo codes, no add-ons in v1.
+ * - No portal and no proration preview: PayPal does not prorate plan
+ *   revisions, and an approved revision takes effect at the next cycle. The
+ *   orchestrator records the target as pending and keeps the paid tier until
+ *   the next `payment.succeeded`. No promo codes, no add-ons in v1.
  * - Webhook verification is PayPal's own `verify-webhook-signature` API — the
  *   only outbound URLs are PayPal's, never the attacker-influenced `cert_url`.
  * - Webhooks can lag the approval redirect by minutes; `pullSubscription`
@@ -404,11 +406,13 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     if (approve) {
       return { kind: 'redirect', url: approve };
     }
-    // PayPal applies a revision at the next cycle; a downgrade therefore stays
-    // pending until the renewal payment lands.
-    return request.direction === 'downgrade'
-      ? { kind: 'pending', tier: request.plan.tier }
-      : { kind: 'applied' };
+    // PayPal applies a revision at the next cycle for upgrades and downgrades
+    // alike (revisions are not prorated). Keep both pending until the renewal
+    // payment lands; an undo restores the current tier, so it has nothing left
+    // to apply at renewal.
+    return request.direction === 'undo'
+      ? { kind: 'applied' }
+      : { kind: 'pending', tier: request.plan.tier };
   }
 
   async setCancelAtPeriodEnd(customerRef: string, cancel: boolean | 'toggle') {

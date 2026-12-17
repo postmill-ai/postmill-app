@@ -260,6 +260,7 @@ describe('useUppyUploader folder fallback notice', () => {
         name: 'photo.png',
         originalName: 'photo.png',
         path: 'https://cdn.test/photo.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-1',
       },
     ]);

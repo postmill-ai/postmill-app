@@ -57,7 +57,7 @@ Every optional feature is a **flag with a method behind it**:
 | Flag | Method(s) | When `false` |
 |---|---|---|
 | `portal` | `manageUrl` | "Manage billing" is hidden |
-| `proration` | `previewProration` | plan change quotes 0 |
+| `proration` | `previewProration` | plan change quotes 0 and no charge-today copy |
 | `addons` | `upsertAddon`, `cancelAddon`, `cancelAddons`, `listAddonQuantities` | add-on packs hidden |
 | `refunds` | `refund` | refunds return 400 |
 | `chargesHistory` | `listCharges` | invoice list empty |
@@ -172,4 +172,4 @@ that a row appears in the payment-event ledger (`StripeEvent` table — it now s
 provider). An organization is bound to the provider it subscribed through; switching providers is
 cancel + resubscribe.
 
-> Verified against v1.7.0
+> Verified against v2.0.0

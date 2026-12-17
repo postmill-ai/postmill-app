@@ -201,7 +201,13 @@ export class SubscriptionRepository {
             // Manual grants clear stale dunning and deferred-downgrade markers;
             // vendor events retain their own handling in PaymentsService.applyEvent.
             ...(provider === MANUAL_PROVIDER_ID
-              ? { gracePeriodEnd: null, pendingTier: null }
+              ? {
+                  gracePeriodEnd: null,
+                  pendingTier: null,
+                  pendingPeriod: null,
+                  pendingApprovalTier: null,
+                  pendingApprovalPeriod: null,
+                }
               : {}),
             ...(schedule?.providerSubscriptionRef
               ? { providerSubscriptionRef: schedule.providerSubscriptionRef }
@@ -340,18 +346,37 @@ export class SubscriptionRepository {
 
   setPendingTier(
     organizationId: string,
-    tier: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY'
+    tier: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY' | null,
+    period: string | null = null
   ) {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
-      data: { pendingTier: tier },
+      data: { pendingTier: tier, pendingPeriod: period },
     });
   }
 
   clearPendingTier(organizationId: string) {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
-      data: { pendingTier: null },
+      data: { pendingTier: null, pendingPeriod: null },
+    });
+  }
+
+  setPendingApproval(
+    organizationId: string,
+    tier: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY',
+    period: string
+  ) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { pendingApprovalTier: tier, pendingApprovalPeriod: period },
+    });
+  }
+
+  clearPendingApproval(organizationId: string) {
+    return this._subscription.model.subscription.updateMany({
+      where: { organizationId, deletedAt: null },
+      data: { pendingApprovalTier: null, pendingApprovalPeriod: null },
     });
   }
 
@@ -519,11 +544,16 @@ export class SubscriptionRepository {
   applyTier(
     organizationId: string,
     tier: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY',
-    totalChannels: number
+    totalChannels: number,
+    period?: string
   ) {
     return this._subscription.model.subscription.updateMany({
       where: { organizationId, deletedAt: null },
-      data: { subscriptionTier: tier, totalChannels },
+      data: {
+        subscriptionTier: tier,
+        totalChannels,
+        ...(period ? { period } : {}),
+      },
     });
   }
 

@@ -36,7 +36,7 @@ import {
   SocialCommentDTO,
   SocialCommentUpdate,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
-import { splitReleaseIds } from '@postmill-ai/provider-kernel';
+import { redactError, SocialCommentPartialError, splitReleaseIds } from '@postmill-ai/provider-kernel';
 import { createHash } from 'crypto';
 import { Post, Integration, SocialComment } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
@@ -192,17 +192,34 @@ export class SocialCommentsService {
   private async _withIdempotency<T>(
     orgId: string,
     key: string | undefined,
-    dispatch: (onOutboundWritten: (result: T) => Promise<void>) => Promise<T>,
+    dispatch: (
+      onOutboundWritten: (
+        result: T,
+        meta?: { results?: T[]; partialError?: string }
+      ) => Promise<void>
+    ) => Promise<T>,
   ): Promise<T | { duplicate: true }> {
     if (!(await this._claimIdempotencyKey(orgId, key))) {
       // A retry after the outward write succeeded gets the original response
       // instead of a bare `duplicate` so the client can resolve its card.
-      return (await this._readIdempotencyReceipt<T>(orgId, key)) ?? { duplicate: true };
+      const receipt = await this._readIdempotencyReceipt<T>(orgId, key);
+      if (!receipt) {
+        return { duplicate: true };
+      }
+      // A partial fan-out/failed persistence receipt must keep surfacing the
+      // partial failure rather than pretending the retry completed cleanly.
+      if (receipt.partialError) {
+        throw new UnprocessableEntityException(receipt.partialError);
+      }
+      return receipt.result;
     }
     let outboundWritten = false;
-    const onOutboundWritten = async (result: T) => {
+    const onOutboundWritten = async (
+      result: T,
+      meta?: { results?: T[]; partialError?: string }
+    ) => {
       outboundWritten = true;
-      await this._recordIdempotencyReceipt(orgId, key, result);
+      await this._recordIdempotencyReceipt(orgId, key, result, meta);
     };
     try {
       return await dispatch(onOutboundWritten);
@@ -257,12 +274,24 @@ export class SocialCommentsService {
     orgId: string,
     key: string | undefined,
     result: T,
+    meta?: { results?: T[]; partialError?: string },
   ) {
     if (!key) return;
+    const receipt: {
+      result: T;
+      results?: T[];
+      partialError?: string;
+    } = { result };
+    if (meta?.results?.length) {
+      receipt.results = meta.results;
+    }
+    if (meta?.partialError) {
+      receipt.partialError = meta.partialError;
+    }
     try {
       await ioRedis.set(
         `idem:${orgId}:${key}`,
-        JSON.stringify({ result }),
+        JSON.stringify(receipt),
         'EX',
         86400
       );
@@ -275,14 +304,27 @@ export class SocialCommentsService {
   private async _readIdempotencyReceipt<T>(
     orgId: string,
     key: string | undefined,
-  ): Promise<T | undefined> {
+  ): Promise<{ result: T; results?: T[]; partialError?: string } | undefined> {
     if (!key) return undefined;
     try {
       const stored = await ioRedis.get(`idem:${orgId}:${key}`);
       // The claim marker is '1'; only a JSON receipt is replayable.
       if (!stored || !stored.startsWith('{')) return undefined;
-      const parsed = JSON.parse(stored) as { result?: T };
-      return parsed?.result;
+      const parsed = JSON.parse(stored) as {
+        result?: T;
+        results?: T[];
+        partialError?: string;
+      };
+      if (!parsed || typeof parsed !== 'object' || parsed.result === undefined) {
+        return undefined;
+      }
+      return {
+        result: parsed.result,
+        ...(Array.isArray(parsed.results) ? { results: parsed.results } : {}),
+        ...(typeof parsed.partialError === 'string' && parsed.partialError
+          ? { partialError: parsed.partialError }
+          : {}),
+      };
     } catch {
       return undefined;
     }
@@ -1973,7 +2015,7 @@ Return valid JSON matching the requested schema.`,
     return { unreadCount: count };
   }
 
-  async replyToPost(orgId: string, userId: string, postId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO) => Promise<void>): Promise<SocialCommentDTO> {
+  async replyToPost(orgId: string, userId: string, postId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO, meta?: { results?: SocialCommentDTO[]; partialError?: string }) => Promise<void>): Promise<SocialCommentDTO> {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post || !post.releaseId || post.releaseId === 'missing') {
       throw new BadRequestException('Post not found or missing release ID');
@@ -2005,60 +2047,133 @@ Return valid JSON matching the requested schema.`,
       // published post id as the reply target (valid on platforms whose reply
       // endpoint accepts the post itself).
       const targetId = this._commentTargetId(post);
-      const result = await this._runWithChannelEgress(
-        post.integration,
-        () =>
-          provider.createComment
-            ? provider.createComment(
-                targetId,
-                token,
-                post.releaseId,
-                message,
-                post.integration,
-                clientInformation,
-              )
-            : provider.replyToComment!(
-                targetId,
-                token,
-                post.releaseId,
-                post.releaseId,
-                message,
-                post.integration,
-                clientInformation,
-                JSON.parse(post.settings || '{}'),
-              )
-      );
+      let results: SocialCommentDTO[];
+      let partialFailure: string | undefined;
+      try {
+        const providerResult = await this._runWithChannelEgress(
+          post.integration,
+          () =>
+            provider.createComment
+              ? provider.createComment(
+                  targetId,
+                  token,
+                  post.releaseId,
+                  message,
+                  post.integration,
+                  clientInformation,
+                )
+              : provider.replyToComment!(
+                  targetId,
+                  token,
+                  post.releaseId,
+                  post.releaseId,
+                  message,
+                  post.integration,
+                  clientInformation,
+                  JSON.parse(post.settings || '{}'),
+                )
+        );
+        results = Array.isArray(providerResult)
+          ? providerResult
+          : [providerResult];
+      } catch (err: unknown) {
+        // A fan-out that created some comments before a later target failed
+        // still carries the created DTOs so they are persisted and recorded.
+        if (err instanceof SocialCommentPartialError) {
+          results = err.comments;
+          partialFailure = err.message;
+        } else {
+          throw err;
+        }
+      }
 
-      // See replyToComment: a fabricated empty-id DTO means the provider call
-      // failed; surface it rather than persisting a bogus comment.
-      if (!result?.platformCommentId) {
+      // A root-comment provider may fan a compound release id out to multiple
+      // platform targets; keep every created comment instead of only the first.
+      const created = results.filter(
+        (result): result is SocialCommentDTO => !!result?.platformCommentId
+      );
+      const hasMissingId = results.some((result) => !result?.platformCommentId);
+
+      if (!created.length) {
+        if (partialFailure) {
+          throw new UnprocessableEntityException(partialFailure);
+        }
+        // A single empty-id DTO is how several providers report a swallowed
+        // failure, and a response without an id cannot confirm a public reply
+        // exists. Keep the neutral failed-reply message instead of claiming
+        // the reply was posted.
         throw new BadRequestException('Failed to post reply — please try again');
       }
 
+      if (hasMissingId && !partialFailure) {
+        partialFailure =
+          `The reply was posted to ${created.length} of ${results.length} targets, ` +
+          'but one result was missing its comment id. Check the post before trying again.';
+      }
+      if (partialFailure) {
+        partialFailure = redactError(partialFailure, 500);
+      }
+
+      const [result] = created;
+      const outboundMeta = (partialError?: string) => {
+        if (created.length === 1 && !partialError) {
+          return undefined;
+        }
+        return {
+          results: created,
+          ...(partialError ? { partialError } : {}),
+        };
+      };
+
       // See replyToComment: the outward write is done, so a same-key retry must
-      // replay this receipt rather than publish a duplicate.
-      await onOutboundWritten?.(result);
+      // replay this receipt rather than publish a duplicate. Record every
+      // created target before local persistence can fail partway through.
+      await onOutboundWritten?.(result, outboundMeta(partialFailure));
 
-      await this._socialCommentsRepository.upsertComment({
-        organizationId: orgId,
-        postId,
-        integrationId: post.integrationId,
-        platformCommentId: result.platformCommentId,
-        parentPlatformCommentId: undefined,
-        authorId: result.author.id,
-        authorName: result.author.name,
-        authorUsername: result.author.username,
-        authorPicture: result.author.picture,
-        content: result.content,
-        likeCount: result.likeCount,
-        replyCount: result.replyCount,
-        likedByMe: result.likedByMe,
-        isOwn: true,
-        platformCreatedAt: result.createdAt ? new Date(result.createdAt) : undefined,
-        raw: result.raw ? JSON.stringify(result.raw) : undefined,
-      });
+      try {
+        for (const createdComment of created) {
+          await this._socialCommentsRepository.upsertComment({
+            organizationId: orgId,
+            postId,
+            integrationId: post.integrationId,
+            platformCommentId: createdComment.platformCommentId,
+            parentPlatformCommentId: undefined,
+            authorId: createdComment.author.id,
+            authorName: createdComment.author.name,
+            authorUsername: createdComment.author.username,
+            authorPicture: createdComment.author.picture,
+            content: createdComment.content,
+            likeCount: createdComment.likeCount,
+            replyCount: createdComment.replyCount,
+            likedByMe: createdComment.likedByMe,
+            isOwn: true,
+            platformCreatedAt: createdComment.createdAt
+              ? new Date(createdComment.createdAt)
+              : undefined,
+            raw: createdComment.raw ? JSON.stringify(createdComment.raw) : undefined,
+          });
 
-      await this._dispatchCommentReply(orgId, postId, result);
+          await this._dispatchCommentReply(orgId, postId, createdComment);
+        }
+      } catch (persistErr: unknown) {
+        // The outward writes succeeded, so keep the claim and make the stored
+        // receipt expose the partial local failure on a same-key retry.
+        const persistenceMessage =
+          'The reply was posted, but saving it locally failed partway through. Refresh the post before trying again.';
+        const receiptError = partialFailure
+          ? `${partialFailure} Saving the reply locally also failed.`
+          : persistenceMessage;
+        // Preserve the established single-reply KAN-1155 receipt; only a
+        // multi-target fan-out needs the extra partial-failure marker.
+        if (created.length > 1 || partialFailure) {
+          await onOutboundWritten?.(result, outboundMeta(receiptError));
+        }
+        throw persistErr;
+      }
+
+      if (partialFailure) {
+        throw new UnprocessableEntityException(partialFailure);
+      }
 
       return result;
     } catch (err: unknown) {

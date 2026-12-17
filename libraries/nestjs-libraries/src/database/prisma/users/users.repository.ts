@@ -1,4 +1,7 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
 import { Provider } from '@prisma/client';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
@@ -11,7 +14,8 @@ export class UsersRepository {
     private _user: PrismaRepository<'user'>,
     private _session: PrismaRepository<'session'>,
     private _profile: PrismaRepository<'userProfile'>,
-    private _userOrganization: PrismaRepository<'userOrganization'>
+    private _userOrganization: PrismaRepository<'userOrganization'>,
+    private _transaction: PrismaTransaction
   ) {}
 
   getActiveOwnerMemberships() {
@@ -246,6 +250,39 @@ export class UsersRepository {
       data: {
         password: AuthService.hashPassword(password),
       },
+    });
+  }
+
+  // Password reset must consume the token's bound password hash atomically:
+  // two concurrent redemptions both pass the pre-update fingerprint check, but
+  // only the request whose conditional update matches the old hash may write
+  // the password or revoke sessions. Ordinary authenticated password changes
+  // stay on updatePassword above.
+  async resetPasswordWithToken(
+    id: string,
+    currentPasswordHash: string,
+    password: string
+  ): Promise<boolean> {
+    const nextPasswordHash = AuthService.hashPassword(password);
+    return this._transaction.model.$transaction(async (tx) => {
+      const { count } = await tx.user.updateMany({
+        where: {
+          id,
+          providerName: Provider.LOCAL,
+          password: currentPasswordHash,
+        },
+        data: {
+          password: nextPasswordHash,
+        },
+      });
+      if (count !== 1) {
+        return false;
+      }
+      await tx.session.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      return true;
     });
   }
 

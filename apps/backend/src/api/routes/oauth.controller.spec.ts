@@ -80,6 +80,22 @@ describe('OAuthController.token', () => {
   });
 });
 
+describe('OAuthController.authorize', () => {
+  it('rejects an array state query parameter before validating the client', async () => {
+    const oauthService = { validateAuthorizationRequest: vi.fn() };
+    const controller = new OAuthController(oauthService as any);
+
+    await expect(
+      controller.authorize({
+        client_id: 'client-1',
+        response_type: 'code',
+        state: ['a', 'b'],
+      } as any)
+    ).rejects.toMatchObject({ status: 400 });
+    expect(oauthService.validateAuthorizationRequest).not.toHaveBeenCalled();
+  });
+});
+
 describe('TokenExchangeDto', () => {
   const pipe = new ValidationPipe({
     transform: true,

@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { extname, join } from 'path';
 import sharp from 'sharp';
 import { FileRepository, mimeFromStoredFile } from './file.repository';
+import { STORAGE_IDENTITY_KEYS_SCHEMA_KEY } from './storage-object-path';
 import { convertTiffToPng } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -285,46 +286,244 @@ describe('FileRepository — storage reference tracking', () => {
     expect(model.file.findFirst).not.toHaveBeenCalled();
   });
 
-  it('finds persisted storage references under any owned public prefix', async () => {
-    const { repo, model } = makeRepo();
-    model.file.findMany.mockResolvedValue([]);
+  it('looks up persisted identities plus raw path/thumbnail and legacy generated-poster references without paging', async () => {
+    const { model } = makeRepo();
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const repo = new FileRepository(
+      { model, $queryRaw: queryRaw } as any,
+      { model } as any
+    );
+    model.file.findFirst.mockResolvedValue({ id: 'trashed-file' });
 
-    await repo.findStorageReferencesByPrefixes([
-      'https://app.example.com/uploads/org-1/',
-      'https://cdn.example.com/org-1/',
-      'https://app.example.com/uploads/org-1/',
-    ]);
+    await expect(
+      repo.findStorageReference({
+        identityKeys: [
+          'path:https://cdn.example.com/uploads/x.png',
+          'flat:x.png',
+          'unresolved',
+          'flat:x.png',
+        ],
+        rawPaths: [
+          'https://cdn.example.com/uploads/x.png',
+          'https://cdn.example.com/uploads/x.png?v=2',
+          'https://cdn.example.com/uploads/x.png',
+          '',
+        ],
+      }),
+    ).resolves.toEqual({ id: 'trashed-file' });
 
-    expect(model.file.findMany).toHaveBeenCalledWith({
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(model.file.findFirst).toHaveBeenCalledWith({
       where: {
         OR: [
-          { path: { startsWith: 'https://app.example.com/uploads/org-1/' } },
-          { path: { startsWith: 'https://cdn.example.com/org-1/' } },
-          { thumbnail: { startsWith: 'https://app.example.com/uploads/org-1/' } },
-          { thumbnail: { startsWith: 'https://cdn.example.com/org-1/' } },
           {
-            metadata: {
-              path: ['generatedPosterUrl'],
-              string_starts_with: 'https://app.example.com/uploads/org-1/',
+            storageIdentityKeys: {
+              hasSome: [
+                'path:https://cdn.example.com/uploads/x.png',
+                'flat:x.png',
+                'unresolved',
+              ],
+            },
+          },
+          {
+            path: {
+              in: [
+                'https://cdn.example.com/uploads/x.png',
+                'https://cdn.example.com/uploads/x.png?v=2',
+              ],
+            },
+          },
+          {
+            thumbnail: {
+              in: [
+                'https://cdn.example.com/uploads/x.png',
+                'https://cdn.example.com/uploads/x.png?v=2',
+              ],
             },
           },
           {
             metadata: {
               path: ['generatedPosterUrl'],
-              string_starts_with: 'https://cdn.example.com/org-1/',
+              equals: 'https://cdn.example.com/uploads/x.png',
+            },
+          },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              equals: 'https://cdn.example.com/uploads/x.png?v=2',
             },
           },
         ],
       },
-      select: { id: true, path: true, thumbnail: true, metadata: true },
+      select: { id: true },
+    });
+    expect(model.file.findMany).not.toHaveBeenCalled();
+  });
+
+  it('fails closed while any File row lacks the current identity schema marker (including nonempty legacy arrays)', async () => {
+    const { model } = makeRepo();
+    const queryRaw = vi.fn().mockResolvedValue([{ id: 'legacy-row' }]);
+    const repo = new FileRepository(
+      { model, $queryRaw: queryRaw } as any,
+      { model } as any
+    );
+
+    await expect(
+      repo.findStorageReference({
+        identityKeys: ['path:https://cdn.example.com/uploads/x.png'],
+        rawPaths: ['https://cdn.example.com/uploads/x.png'],
+      }),
+    ).resolves.toEqual({ id: 'legacy-row' });
+
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('returns null without a reference query when there are no candidates', async () => {
+    const { model } = makeRepo();
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const repo = new FileRepository(
+      { model, $queryRaw: queryRaw } as any,
+      { model } as any
+    );
+
+    await expect(
+      repo.findStorageReference({ identityKeys: [], rawPaths: [] }),
+    ).resolves.toBeNull();
+
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('persists generated poster identities so refusal cleanup matches alias variants', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({
+      path: 'https://cdn.example.com/org-1/clip.mp4',
+      thumbnail: null,
+      metadata: {
+        generatedPosterUrl:
+          'https://cdn.example.com/org-1/2026/01/15/./poster.jpg',
+      },
+    });
+    model.file.update.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveMediaInformation('org-1', {
+      id: 'file-1',
+      alt: '',
+      thumbnail: undefined,
+      thumbnailTimestamp: 0,
+    } as any);
+
+    const keys = model.file.update.mock.calls[0][0].data.storageIdentityKeys;
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        'path:https://cdn.example.com/org-1/clip.mp4',
+        'path:https://cdn.example.com/org-1/2026/01/15/poster.jpg',
+        'flat:poster.jpg',
+      ])
+    );
+  });
+
+  it('checks persisted identity keys plus raw path, thumbnail, and generated poster candidates', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'file-1' });
+
+    await expect(
+      repo.findStorageReference({
+        identityKeys: ['path:https://app.example.com/result.png', 'unresolved', ''],
+        rawPaths: [
+          'https://app.example.com/result.png',
+          'https://app.example.com/result.png',
+          '',
+        ],
+      })
+    ).resolves.toEqual({ id: 'file-1' });
+
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(1, {
+      where: {
+        NOT: {
+          storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
+        },
+      },
+      select: { id: true },
+    });
+    expect(model.file.findFirst).toHaveBeenNthCalledWith(2, {
+      where: {
+        OR: [
+          {
+            storageIdentityKeys: {
+              hasSome: ['path:https://app.example.com/result.png', 'unresolved'],
+            },
+          },
+          { path: { in: ['https://app.example.com/result.png'] } },
+          { thumbnail: { in: ['https://app.example.com/result.png'] } },
+          {
+            metadata: {
+              path: ['generatedPosterUrl'],
+              equals: 'https://app.example.com/result.png',
+            },
+          },
+        ],
+      },
+      select: { id: true },
     });
   });
 
-  it('skips the prefix scan when no public prefixes are supplied', async () => {
+  it('fails closed while any File row still has unfilled identity keys', async () => {
     const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValueOnce({ id: 'legacy-row' });
 
-    await expect(repo.findStorageReferencesByPrefixes([])).resolves.toEqual([]);
-    expect(model.file.findMany).not.toHaveBeenCalled();
+    await expect(
+      repo.findStorageReference({
+        identityKeys: ['path:https://app.example.com/result.png'],
+        rawPaths: ['https://app.example.com/result.png'],
+      })
+    ).resolves.toEqual({ id: 'legacy-row' });
+
+    expect(model.file.findFirst).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('FileRepository — save attempt identity', () => {
+  it('persists saveAttemptKey on the row rather than inside metadata', async () => {
+    const { repo, model } = makeRepo();
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1',
+      'asset.png',
+      'https://cdn.example.com/asset.png',
+      'asset.png',
+      undefined,
+      1000,
+      { saveAttemptKey: 'attempt-1' },
+    );
+
+    const data = model.file.create.mock.calls[0][0].data;
+    expect(data.saveAttemptKey).toBe('attempt-1');
+    expect(data.metadata.saveAttemptKey).toBeUndefined();
+  });
+
+  it('looks up the committed row by organization and saveAttemptKey', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({ id: 'file-1' });
+
+    await repo.findBySaveAttemptKey('org-1', 'attempt-1');
+
+    expect(model.file.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1', saveAttemptKey: 'attempt-1' },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        originalName: true,
+        path: true,
+        thumbnail: true,
+        alt: true,
+        folderId: true,
+      },
+    });
   });
 });
 
@@ -1039,6 +1238,33 @@ describe('FileRepository — design metadata backfill', () => {
       where: { id: 'file-1', organizationId: 'org-1', deletedAt: null },
       data: { metadata: { kind: 'design', mode: 'image' } },
     });
+  });
+
+  it('refreshes generated-poster identities atomically when metadata adds or changes them', async () => {
+    const { repo, model } = makeRepo();
+    model.file.findFirst.mockResolvedValue({
+      path: 'https://cdn.example.com/org-1/clip.mp4',
+      thumbnail: 'https://cdn.example.com/org-1/thumb.jpg',
+    });
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+
+    await repo.updateFileMetadata('org-1', 'file-1', {
+      generatedPosterUrl: 'https://cdn.example.com/org-1/./2026/01/15/poster.jpg',
+    });
+
+    const data = model.file.updateMany.mock.calls[0][0].data;
+    expect(data.metadata).toEqual({
+      generatedPosterUrl: 'https://cdn.example.com/org-1/./2026/01/15/poster.jpg',
+    });
+    expect(data.storageIdentityKeys).toEqual(
+      expect.arrayContaining([
+        'storage-identity:v2',
+        'path:https://cdn.example.com/org-1/2026/01/15/poster.jpg',
+        'flat:poster.jpg',
+        'path:https://cdn.example.com/org-1/clip.mp4',
+        'path:https://cdn.example.com/org-1/thumb.jpg',
+      ])
+    );
   });
 
   it('changes type and merged metadata in one org-scoped operation', async () => {

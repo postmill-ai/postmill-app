@@ -13,6 +13,7 @@ describe('UsersRepository activation password replacement', () => {
       { model: { session: {} } } as any,
       { model: { userProfile: {} } } as any,
       { model: { userOrganization: {} } } as any,
+      {} as any
     );
   });
 

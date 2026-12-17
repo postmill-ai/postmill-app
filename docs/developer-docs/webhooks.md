@@ -214,7 +214,7 @@ The batched digest path emits a different flat shape. `batchSize` counts comment
 
 ### HMAC signing
 
-**Signing is not universal.** Only three deliveries are signed with an HMAC-SHA256 `X-Postmill-Signature` header (formatted `sha256=<hex>`): **`post.published`** (`post.activity.ts:742-746`), the **test-ping**, and **`/webhooks/send`**. The `post.failed`, comment and analytics events dispatched through `WebhooksService.dispatchEvent` are sent with **only** a `Content-Type` header and carry **no signature** (`webhooks.service.ts:65-68`) — receivers of those events cannot verify a signature.
+**Signing is not universal.** Only three deliveries are signed with an HMAC-SHA256 `X-Postmill-Signature` header (formatted `sha256=<hex>`): **`post.published`** (`webhookSignature` in `post.activity.ts:974-990`), the **test-ping**, and **`/webhooks/send`**. The `post.failed`, comment and analytics events dispatched through `WebhooksService.dispatchEvent` are sent with **only** a `Content-Type` header and carry **no signature** (`webhooks.service.ts:65-68`) — receivers of those events cannot verify a signature.
 
 For the signed deliveries, the signature is computed over the **exact serialized JSON body** using a **deployment-wide secret** — `WEBHOOK_SIGNING_SECRET`. When that env var is unset, the secret falls back to `JWT_SECRET`, so signing is always available for the paths that use it.
 
@@ -243,4 +243,4 @@ The secret is deployment-wide, not per-webhook. (The management UI once showed a
 | `OUTBOUND_HTTP_TIMEOUT_MS` | `30000` | Default `safeFetch` timeout |
 | `SSRF_ALLOWED_PRIVATE_CIDRS` | — | Opt-in allowlist of private CIDRs for self-hosted internal targets |
 
-> Verified against v1.7.0
+> Verified against v2.0.0

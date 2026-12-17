@@ -4263,6 +4263,24 @@ paths:
                 type: object
       tags:
         - Files
+  /files/save-attempt/{saveAttemptKey}:
+    get:
+      operationId: FilesController_findSavedByAttemptKey
+      parameters:
+        - name: saveAttemptKey
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ""
+      summary: |-
+        Authenticated org-scoped reconciliation lookup for a save attempt. Returns
+        the exact committed row (or null) regardless of whether a cross-provider
+        copy or canonicalization changed the stored path.
+      tags:
+        - Files
   /files/{id}:
     delete:
       operationId: FilesController_deleteFile
@@ -11683,7 +11701,7 @@ paths:
 info:
   title: Postmill API
   description: OpenAPI description of the Postmill backend (NestJS). Generated from the controllers — do not hand-edit; run `pnpm run openapi:generate`.
-  version: 1.7.0
+  version: 2.0.0
   contact: {}
 tags: []
 servers: []
@@ -13516,6 +13534,10 @@ components:
           maxLength: 255
         folderId:
           type: string
+        saveAttemptKey:
+          type: string
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
       required:
         - name
         - path

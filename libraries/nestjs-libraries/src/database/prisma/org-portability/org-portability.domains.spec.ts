@@ -23,4 +23,8 @@ describe('organization portability domains', () => {
     expect(orgPortabilityDomainNames()).not.toContain('TemplateStorePairing');
     expect(ORG_PORTABILITY_IGNORED_LEGACY_DOMAINS).toContain('TemplateStorePairing');
   });
+
+  it('round-trips per-recipient notification delivery state', () => {
+    expect(orgPortabilityDomainNames()).toContain('notificationDelivery');
+  });
 });

@@ -1034,6 +1034,7 @@
   "billing_current_plan": "Plan actual",
   "billing_downgrade_on": "Cambio a un plan inferior el {{date}}",
   "billing_downgrade_at_renewal": "Tu plan actual permanece activo hasta el final del período de facturación. Los canales, miembros del equipo y otros elementos que superen los nuevos límites se eliminarán entonces.",
+  "billing_upgrade_at_renewal_short": "Cambio a plan superior al renovar",
   "billing_downgrade_at_renewal_short": "Cambio a plan inferior al renovar",
   "billing_downgrade_scheduled": "Tu plan cambiará al final del período de facturación actual",
   "billing_downgrade_change_period": "Los cambios a un plan inferior mantienen tu período de facturación actual. Cambia el período después de que el cambio se aplique.",
@@ -8669,6 +8670,7 @@
   "unscheduled": "Sin programar",
   "untitled_design": "Diseño sin título",
   "update_password": "Actualizar contraseña",
+  "upgrade_deferred_hint": "Tu nuevo plan comienza en tu próxima fecha de facturación.",
   "upgrade_charge_hint": "Hoy se te cobrará la diferencia prorrateada.",
   "upload_attachment": "Subir archivo adjunto",
   "upload_csv": "Subir CSV",
@@ -9097,5 +9099,8 @@
   "designer_blend_subtract": "Restar",
   "designer_blend_divide": "Dividir",
   "designer_blend_darker_color": "Color más oscuro",
-  "designer_blend_lighter_color": "Color más claro"
+  "designer_blend_lighter_color": "Color más claro",
+  "generator_media_load_failed_title": "No se pudieron cargar los medios generados",
+  "generator_media_load_failed_description": "No se pudieron cargar las imágenes adjuntas a esta publicación. Vuelve a intentarlo o continúa sin ellas.",
+  "continue_without_media": "Continuar sin medios"
 }

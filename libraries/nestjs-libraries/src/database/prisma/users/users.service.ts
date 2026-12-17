@@ -61,6 +61,18 @@ export class UsersService {
     return this._usersRepository.updatePassword(id, password);
   }
 
+  resetPasswordWithToken(
+    id: string,
+    currentPasswordHash: string,
+    password: string
+  ) {
+    return this._usersRepository.resetPasswordWithToken(
+      id,
+      currentPasswordHash,
+      password
+    );
+  }
+
   getPersonal(userId: string) {
     return this._usersRepository.getPersonal(userId);
   }

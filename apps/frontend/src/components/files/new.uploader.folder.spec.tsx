@@ -233,6 +233,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-1',
       },
     ]);
@@ -258,6 +259,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
       },
     ]);
   });
@@ -286,6 +288,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
       },
     ]);
   });
@@ -304,6 +307,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-1',
       },
     ]);
@@ -328,6 +332,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-1',
       },
     ]);
@@ -354,6 +359,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-1',
       },
     ]);
@@ -380,6 +386,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
       },
     ]);
   });
@@ -419,6 +426,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-1',
       },
     ]);
@@ -443,6 +451,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-1',
       },
     ]);
@@ -471,6 +480,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
         folderId: 'folder-1',
       },
     ]);
@@ -500,6 +510,7 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         name: 'a.png',
         originalName: 'a.png',
         path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
       },
     ]);
   });

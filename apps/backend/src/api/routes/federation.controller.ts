@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -71,6 +72,9 @@ export class FederationController {
     summary: 'Validate a federation authorize request (consent screen metadata)',
   })
   authorize(@Query() query: AuthorizeFederationQueryDto) {
+    if (query.state !== undefined && typeof query.state !== 'string') {
+      throw new BadRequestException('Invalid state');
+    }
     this._federationService.validateAuthorizeRequest(query.redirect_uri);
 
     return {

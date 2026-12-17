@@ -1031,6 +1031,7 @@
   "billing_current_plan": "현재 요금제",
   "billing_downgrade_on": "{{date}}에 다운그레이드",
   "billing_downgrade_at_renewal": "현재 플랜은 결제 기간이 끝날 때까지 유지됩니다. 새 한도를 초과하는 채널, 팀원 및 기타 항목은 그때 제거됩니다.",
+  "billing_upgrade_at_renewal_short": "갱신 시 업그레이드",
   "billing_downgrade_at_renewal_short": "갱신 시 다운그레이드",
   "billing_downgrade_scheduled": "현재 결제 기간이 끝나면 플랜이 변경됩니다",
   "billing_downgrade_change_period": "다운그레이드는 현재 결제 기간을 유지합니다. 다운그레이드가 적용된 후 결제 기간을 변경하세요.",
@@ -8662,6 +8663,7 @@
   "unscheduled": "예약 안 됨",
   "untitled_design": "제목 없는 디자인",
   "update_password": "비밀번호 업데이트",
+  "upgrade_deferred_hint": "새 플랜은 다음 결제일에 시작됩니다.",
   "upgrade_charge_hint": "오늘 일할 계산된 차액이 청구됩니다.",
   "upload_attachment": "첨부 파일 업로드",
   "upload_csv": "CSV 업로드",
@@ -9089,5 +9091,8 @@
   "designer_blend_subtract": "빼기",
   "designer_blend_divide": "나누기",
   "designer_blend_darker_color": "더 어두운 색",
-  "designer_blend_lighter_color": "더 밝은 색"
+  "designer_blend_lighter_color": "더 밝은 색",
+  "generator_media_load_failed_title": "생성된 미디어를 불러오지 못했습니다",
+  "generator_media_load_failed_description": "이 게시물에 첨부된 이미지를 불러오지 못했습니다. 다시 시도하거나 이미지 없이 계속하세요.",
+  "continue_without_media": "미디어 없이 계속"
 }
