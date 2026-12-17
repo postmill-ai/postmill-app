@@ -1065,6 +1065,41 @@ describe('CampaignsService', () => {
     expect(ps.setDraftPending).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['with an idempotency key', 'retry-key'],
+    ['without an idempotency key', undefined],
+  ])(
+    'strips copy idempotency bookkeeping from the initial copy response %s',
+    async (_label, idempotencyKey) => {
+      const created = {
+        id: 'copy-1',
+        organizationId: 'org1',
+        name: 'Source (Copy)',
+        copyIdempotencyKey: idempotencyKey ? 'stored-fingerprint' : null,
+        copyCompletedAt: null,
+      };
+      const { service } = makeService({
+        campaignsRepository: {
+          create: vi.fn().mockResolvedValue(created),
+        },
+      });
+
+      const result = await service.copy('src', 'org1', 'u2', {}, idempotencyKey);
+
+      expect(result).toMatchObject({
+        id: 'copy-1',
+        organizationId: 'org1',
+        name: 'Source (Copy)',
+        draftsCopiedWithoutMedia: 0,
+        draftIdsCopiedWithoutMedia: [],
+        draftsFailedToCopy: 0,
+        draftIdsFailedToCopy: [],
+      });
+      expect(result).not.toHaveProperty('copyIdempotencyKey');
+      expect(result).not.toHaveProperty('copyCompletedAt');
+    }
+  );
+
   it('replays an already-completed copy for the same idempotency key', async () => {
     const existing = {
       id: 'copy-1',

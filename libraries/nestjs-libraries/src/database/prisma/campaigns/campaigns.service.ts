@@ -800,8 +800,10 @@ export class CampaignsService {
       await this._campaignsRepository.markCopyCompleted(copy.id, organizationId);
     }
 
+    // The initial response must use the same public campaign projection as the
+    // idempotent replay paths; never expose internal copy bookkeeping fields.
     return {
-      ...copy,
+      ...this._publicCampaign(copy),
       draftsCopiedWithoutMedia,
       draftIdsCopiedWithoutMedia: [...draftIdsCopiedWithoutMedia],
       draftsFailedToCopy,
