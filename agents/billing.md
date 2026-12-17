@@ -399,9 +399,11 @@ super-admin branch to the billing path.
   (async) or returns a result (sync), writing the charge under `media-charge-<jobId>` for
   jobs that can later fail and be reversed. Models outside the price table fall back to the
   media facade's conservative per-operation estimate, so an unpriced community model still
-  reserves and records spend. `AIMediaJob.costUsd` is written only after that spend row
-  exists, so a rejected submission stays uncharged and the reversal path leaves the ledger
-  untouched. The generic descriptor-driven studio route
+  reserves and records spend. Async runs attach the provider prediction reference before the
+  charge/cost writes, and `AIMediaJob.costUsd` is written best-effort only after that spend
+  row exists — a failed cost-row mirror is logged with a sanitized warning without rejecting
+  the accepted run, so a rejected submission stays uncharged and the reversal path leaves the
+  ledger untouched. The generic descriptor-driven studio route
   (`POST /media/studio/:provider/generate` → `MediaStudioService.generate`) applies the same
   admission/charge/reversal contract to **every** provider studio (Replicate, Runway, Luma,
   MiniMax, Kling, …): Replicate uses its exact price table, the rest use the media facade's

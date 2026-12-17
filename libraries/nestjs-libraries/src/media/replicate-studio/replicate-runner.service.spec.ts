@@ -292,6 +292,27 @@ describe('ReplicateRunnerService', () => {
       });
     });
 
+    it('still returns the tracked job when the post-acceptance cost update fails', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({
+          id: 'pred-1',
+          status: 'starting',
+        }),
+      );
+      mockAiSettings.updateMediaJob.mockRejectedValueOnce(new Error('db down'));
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(result).toMatchObject({ status: 'pending', kind: 'image', jobId: 'job-1' });
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.025,
+      });
+    });
+
     it('resolves fileId inputs to public https URLs', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({
@@ -424,6 +445,34 @@ describe('ReplicateRunnerService', () => {
         costUsd: 0.025,
       });
       expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('attaches the provider prediction and returns the tracked job when the cost update fails', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-2', status: 'starting' }),
+      );
+      const warn = vi.spyOn((runner as any)._logger, 'warn').mockImplementation(() => undefined);
+      mockAiSettings.updateMediaJob.mockRejectedValueOnce(
+        new Error('db down at https://db.example.com/cost?token=secret'),
+      );
+
+      const result = await runner.runAsync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(result).toEqual({ jobId: 'job-1' });
+      expect(mockLifecycle.attachProviderJob).toHaveBeenCalledWith('job-1', 'pred-2', 'org1');
+      expect(mockLifecycle.attachProviderJob.mock.invocationCallOrder[0]).toBeLessThan(
+        mockBudget.recordSpend.mock.invocationCallOrder[0],
+      );
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.025,
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Replicate job cost write failed'));
+      expect(warn.mock.calls[0][0]).not.toContain('token=secret');
+      warn.mockRestore();
     });
 
     it('reserves and records the media facade audio default for an unpriced model', async () => {
