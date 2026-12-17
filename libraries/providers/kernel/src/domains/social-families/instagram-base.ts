@@ -24,6 +24,7 @@ import { Rules } from '../social-rules-decorator';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Logger } from '@nestjs/common';
 import { isMetaGraphTokenError } from '../meta-graph-errors';
+import { redactError } from '../media-guards';
 
 /** Maximum number of status checks while waiting for a single media upload to finish. */
 export const INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS = 60;
@@ -1078,7 +1079,9 @@ export class InstagramProvider
     try {
       const { data } = await (
         await this.fetch(
-          `https://${graphHost}/v21.0/${id}/insights?metric=follower_count,reach&access_token=${accessToken}&period=day&since=${since}&until=${until}`
+          `https://${graphHost}/v21.0/${id}/insights?metric=follower_count,reach&access_token=${accessToken}&period=day&since=${since}&until=${until}`,
+          {},
+          `instagram analytics series (${id})`
         )
       ).json();
 
@@ -1097,7 +1100,7 @@ export class InstagramProvider
       if (isRefreshTokenError(err)) throw err;
       this.logger.warn('Instagram analytics series request failed', {
         integrationId: id,
-        error: (err as Error)?.message,
+        error: redactError((err as Error)?.message ?? '', 240),
       });
       return analytics;
     }
@@ -1117,7 +1120,9 @@ export class InstagramProvider
           await this.fetch(
             `https://${graphHost}/v21.0/${id}/insights?metric_type=total_value&metric=likes,views,comments,shares,saves,replies&access_token=${accessToken}&period=day&since=${cursor
               .startOf('day')
-              .unix()}&until=${cursor.endOf('day').unix()}`
+              .unix()}&until=${cursor.endOf('day').unix()}`,
+            {},
+            `instagram analytics daily (${id}) ${cursor.format('YYYY-MM-DD')}`
           )
         ).json();
 
@@ -1139,7 +1144,7 @@ export class InstagramProvider
         this.logger.warn('Instagram analytics daily request failed', {
           integrationId: id,
           day: cursor.format('YYYY-MM-DD'),
-          error: (err as Error)?.message,
+          error: redactError((err as Error)?.message ?? '', 240),
         });
         break;
       }

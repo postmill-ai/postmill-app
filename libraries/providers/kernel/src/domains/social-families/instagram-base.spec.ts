@@ -466,6 +466,77 @@ describe('InstagramProvider', () => {
       ).rejects.toBeInstanceOf(ports.RefreshTokenError);
     });
 
+    it('redacts the access token from analytics timeout warnings', async () => {
+      const warn = vi
+        .spyOn((provider as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+      const undiciFetch = vi.fn(async () => {
+        const err = new Error('aborted');
+        err.name = 'TimeoutError';
+        throw err;
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const result = await provider.analytics('igId', 'SECRET_TOKEN___user', 1);
+
+      expect(result).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        'Instagram analytics series request failed',
+        expect.objectContaining({ integrationId: 'igId' })
+      );
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('SECRET_TOKEN');
+      expect(logged).not.toContain('access_token');
+      warn.mockRestore();
+    });
+
+    it('redacts URL credentials from the analytics series failure warning', async () => {
+      const warn = vi
+        .spyOn((provider as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+      const undiciFetch = vi.fn(async (url: string) => {
+        throw new Error(`transport failed: ${url}`);
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.analytics('igId', 'SECRET_TOKEN___user', 1);
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('SECRET_TOKEN');
+      expect(logged).toContain('[REDACTED]');
+      warn.mockRestore();
+    });
+
+    it('redacts URL credentials from the analytics daily failure warning', async () => {
+      const warn = vi
+        .spyOn((provider as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('metric=follower_count,reach')) {
+          return jsonResponse({
+            data: [
+              {
+                name: 'follower_count',
+                values: [{ value: 10, end_time: '2026-01-02T00:00:00+0000' }],
+              },
+            ],
+          });
+        }
+        throw new Error(`transport failed: ${url}`);
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const result = await provider.analytics('igId', 'SECRET_TOKEN___user', 1);
+
+      expect(result.find((entry) => entry.label === 'Follower Count')).toBeDefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('SECRET_TOKEN');
+      expect(logged).toContain('[REDACTED]');
+      warn.mockRestore();
+    });
+
     it('routes pages() calls through this.fetch()', async () => {
       const undiciFetch = vi.fn(async (url: string) => {
         const u = url as string;
