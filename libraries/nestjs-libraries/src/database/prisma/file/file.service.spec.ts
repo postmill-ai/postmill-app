@@ -84,6 +84,7 @@ function makeServiceMocks(
     normalizeStorageProviderId: vi.fn().mockImplementation((_org: string, id: string | null) => Promise.resolve(id ?? null)),
     getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([]),
     resolveAdapterForPathWithConfigId: vi.fn().mockResolvedValue(null),
+    resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(new Map()),
     isOrgStoragePath: vi.fn().mockResolvedValue(true),
     assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
     assertFolderProviderBinding: vi.fn().mockResolvedValue({}),
@@ -334,6 +335,119 @@ describe('FileService — trashed file lifecycle', () => {
     expect(adapter.removeFile).toHaveBeenCalledTimes(2);
     expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video.mp4');
     expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
+  });
+
+  it('removes a moved file thumbnail and generated poster from the source provider on permanent delete', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-moved-1',
+      folderId: null,
+      path: 'https://byo.example.com/org-1/video.mp4',
+      thumbnail: '/uploads/org-1/video-thumb.jpg',
+      metadata: { generatedPosterUrl: '/uploads/org-1/video-poster.jpg' },
+      storageProviderId: 'byo-1',
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-moved-1' });
+    model.file.findMany.mockResolvedValue([]);
+    const byoAdapter = {
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      type: 'S3',
+    };
+    const baseAdapter = {
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      type: 'LOCAL',
+    };
+    const resolveAdapterForFile = vi
+      .fn()
+      .mockImplementation(async (file: { storageProviderId?: string | null }) =>
+        file.storageProviderId
+          ? { adapter: byoAdapter, configId: file.storageProviderId }
+          : { adapter: baseAdapter, configId: null }
+      );
+    const resolveStorageConfigIdsForPaths = vi
+      .fn()
+      .mockResolvedValue(
+        new Map<string, string | null>([
+          ['/uploads/org-1/video-thumb.jpg', null],
+          ['/uploads/org-1/video-poster.jpg', null],
+        ])
+      );
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      resolveStorageConfigIdsForPaths,
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-moved-1')).resolves.toEqual({
+      id: 'file-moved-1',
+    });
+
+    expect(byoAdapter.removeFile).toHaveBeenCalledTimes(1);
+    expect(byoAdapter.removeFile).toHaveBeenCalledWith(
+      'https://byo.example.com/org-1/video.mp4'
+    );
+    expect(baseAdapter.removeFile).toHaveBeenCalledTimes(2);
+    expect(baseAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/video-thumb.jpg');
+    expect(baseAdapter.removeFile).toHaveBeenCalledWith('/uploads/org-1/video-poster.jpg');
+    expect(byoAdapter.removeFile).not.toHaveBeenCalledWith('/uploads/org-1/video-thumb.jpg');
+    expect(model.file.delete).toHaveBeenCalled();
+  });
+
+  it('removes moved-to-platform thumbnails and posters from the old BYO provider instead of failing', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'file-moved-2',
+      folderId: null,
+      path: 'https://postmill.example.com/org-1/video.mp4',
+      thumbnail: 'https://byo.example.com/thumb.jpg',
+      metadata: { generatedPosterUrl: 'https://byo.example.com/poster.jpg' },
+      storageProviderId: null,
+      deletedAt: new Date('2026-01-01'),
+    });
+    model.file.delete.mockResolvedValue({ id: 'file-moved-2' });
+    model.file.findMany.mockResolvedValue([]);
+    const baseAdapter = {
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      type: 'S3',
+    };
+    const byoAdapter = {
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      type: 'S3',
+    };
+    const resolveAdapterForFile = vi
+      .fn()
+      .mockImplementation(async (file: { storageProviderId?: string | null }) =>
+        file.storageProviderId
+          ? { adapter: byoAdapter, configId: file.storageProviderId }
+          : { adapter: baseAdapter, configId: null }
+      );
+    const resolveStorageConfigIdsForPaths = vi
+      .fn()
+      .mockResolvedValue(
+        new Map<string, string | null>([
+          ['https://byo.example.com/thumb.jpg', 'byo-1'],
+          ['https://byo.example.com/poster.jpg', 'byo-1'],
+        ])
+      );
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      resolveStorageConfigIdsForPaths,
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.deleteFile('org-1', 'file-moved-2')).resolves.toEqual({
+      id: 'file-moved-2',
+    });
+
+    expect(baseAdapter.removeFile).toHaveBeenCalledTimes(1);
+    expect(baseAdapter.removeFile).toHaveBeenCalledWith(
+      'https://postmill.example.com/org-1/video.mp4'
+    );
+    expect(byoAdapter.removeFile).toHaveBeenCalledTimes(2);
+    expect(byoAdapter.removeFile).toHaveBeenCalledWith('https://byo.example.com/thumb.jpg');
+    expect(byoAdapter.removeFile).toHaveBeenCalledWith('https://byo.example.com/poster.jpg');
+    expect(model.file.delete).toHaveBeenCalled();
   });
 
   it('removes a path stored as both path and thumbnail only once', async () => {
@@ -1165,6 +1279,123 @@ describe('FileService — retention hard-purge', () => {
     expect(removeFile).toHaveBeenCalledWith('/uploads/org/video-thumb.jpg');
     expect(removeFile).toHaveBeenCalledWith('/uploads/org/generated.jpg');
     expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes moved thumbnails and posters to the provider that holds them during retention purge', async () => {
+    const byoRemove = vi.fn().mockResolvedValue(undefined);
+    const baseRemove = vi.fn().mockResolvedValue(undefined);
+    const byoAdapter = { removeFile: byoRemove, type: 'S3' };
+    const baseAdapter = { removeFile: baseRemove, type: 'LOCAL' };
+    const resolveAdapterForFile = vi
+      .fn()
+      .mockImplementation(async (file: { storageProviderId?: string | null }) =>
+        file.storageProviderId
+          ? { adapter: byoAdapter, configId: file.storageProviderId }
+          : { adapter: baseAdapter, configId: null }
+      );
+    const resolveStorageConfigIdsForPaths = vi
+      .fn()
+      .mockImplementation(async (_org: string, paths: string[]) => {
+        const result = new Map<string, string | null>();
+        for (const path of paths) {
+          if (path.startsWith('/uploads/org-1/')) result.set(path, null);
+          if (path.startsWith('https://byo.example.com/')) result.set(path, 'byo-1');
+        }
+        return result;
+      });
+    const { fileRepo, model } = makeRepo();
+    mockPurgeFindFirst(model);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f-byo-primary',
+          organizationId: 'org-1',
+          folderId: null,
+          storageProviderId: 'byo-1',
+          path: 'https://byo.example.com/org-1/video.mp4',
+          thumbnail: '/uploads/org-1/thumb.jpg',
+          metadata: { generatedPosterUrl: '/uploads/org-1/poster.jpg' },
+        },
+        {
+          id: 'f-base-primary',
+          organizationId: 'org-1',
+          folderId: null,
+          storageProviderId: null,
+          path: 'https://app.postmill.ai/uploads/org-1/video2.mp4',
+          thumbnail: 'https://byo.example.com/thumb2.jpg',
+          metadata: { generatedPosterUrl: 'https://byo.example.com/poster2.jpg' },
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile,
+      resolveStorageConfigIdsForPaths,
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(2);
+
+    expect(byoRemove).toHaveBeenCalledWith('https://byo.example.com/org-1/video.mp4');
+    expect(byoRemove).toHaveBeenCalledWith('https://byo.example.com/thumb2.jpg');
+    expect(byoRemove).toHaveBeenCalledWith('https://byo.example.com/poster2.jpg');
+    expect(baseRemove).toHaveBeenCalledWith('/uploads/org-1/thumb.jpg');
+    expect(baseRemove).toHaveBeenCalledWith('/uploads/org-1/poster.jpg');
+    expect(baseRemove).toHaveBeenCalledWith('https://app.postmill.ai/uploads/org-1/video2.mp4');
+    expect(byoRemove).not.toHaveBeenCalledWith('/uploads/org-1/thumb.jpg');
+    expect(baseRemove).not.toHaveBeenCalledWith('https://byo.example.com/thumb2.jpg');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps affected rows for retry when secondary owner resolution fails during retention purge', async () => {
+    const removeFile = vi.fn().mockResolvedValue(undefined);
+    const { fileRepo, model } = makeRepo();
+    mockPurgeFindFirst(model);
+    model.file.findMany
+      .mockResolvedValueOnce([
+        {
+          id: 'f-with-thumb',
+          organizationId: 'org-1',
+          folderId: null,
+          storageProviderId: null,
+          path: '/uploads/org-1/video.mp4',
+          thumbnail: '/uploads/org-1/thumb.jpg',
+        },
+        {
+          id: 'f-plain',
+          organizationId: 'org-2',
+          folderId: null,
+          storageProviderId: null,
+          path: 'plain.png',
+        },
+      ])
+      .mockResolvedValue([]);
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+    const resolveStorageConfigIdsForPaths = vi
+      .fn()
+      .mockRejectedValue(new Error('config lookup unavailable'));
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: { removeFile, type: 'LOCAL' },
+        configId: null,
+      }),
+      resolveStorageConfigIdsForPaths,
+      isOrgStoragePath: vi.fn().mockResolvedValue(true),
+    } as any);
+
+    await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+    expect(removeFile).not.toHaveBeenCalledWith('/uploads/org-1/video.mp4');
+    expect(removeFile).toHaveBeenCalledWith('plain.png');
+    expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+    expect(model.file.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'f-plain',
+        organizationId: 'org-2',
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
+      },
+    });
   });
 
   it('preserves objects referenced as path or thumbnail by another File row during retention purge', async () => {

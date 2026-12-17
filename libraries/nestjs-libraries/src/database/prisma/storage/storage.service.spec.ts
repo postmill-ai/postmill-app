@@ -2627,6 +2627,34 @@ describe('StorageService — operator-selected S3 base', () => {
     ).resolves.toBeNull();
   });
 
+  it('resolves owner config ids for multiple stored object paths and omits unmatched paths', async () => {
+    const cloud = {
+      ...localConfig,
+      id: 'r2-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-bucket',
+      region: 'auto',
+      publicUrl: 'https://cdn.byo.example',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([cloud]),
+    });
+    const service = makeStorageService(repo);
+
+    const resolved = await service.resolveStorageConfigIdsForPaths('org-1', [
+      'https://cdn.byo.example/org-1/thumb.png',
+      'https://app.postmill.ai/uploads/org-1/thumb.png',
+      'https://evil.example.com/org-1/secret.png',
+      'org-1/bare-key.png',
+    ]);
+
+    expect([...resolved.entries()]).toEqual([
+      ['https://cdn.byo.example/org-1/thumb.png', 'r2-1'],
+      ['https://app.postmill.ai/uploads/org-1/thumb.png', null],
+    ]);
+    expect(repo.findByOrg).toHaveBeenCalledTimes(1);
+  });
+
   it('resolves a provider mount root for fallback saves', async () => {
     const repo = makeRepo({
       findMountFolder: vi.fn().mockResolvedValue({ id: 'mount-root-1' }),
