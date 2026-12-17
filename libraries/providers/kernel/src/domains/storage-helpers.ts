@@ -526,6 +526,14 @@ export async function storedArtifactFile(filePath: string, contentType?: string)
  * `lookup` is the host's DNS-pinned SSRF check (`ssrfSafeDispatcher`'s lookup),
  * closing the DNS-rebinding window the save-time URL validation leaves open.
  */
+const S3_CONNECTION_TIMEOUT_MS = 10_000;
+// NodeHttpHandler leaves requestTimeout and socketTimeout disabled (0) by
+// default, so an accepted-but-stalled object-store request could hang forever.
+// Bound both the overall request and socket inactivity while leaving room for
+// large streamed uploads/downloads that keep making progress.
+const S3_REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
+const S3_SOCKET_TIMEOUT_MS = 60 * 1000;
+
 function ssrfSafeRequestHandler(lookup: SsrfSafeLookup) {
   const agentOptions = {
     keepAlive: true,
@@ -535,7 +543,9 @@ function ssrfSafeRequestHandler(lookup: SsrfSafeLookup) {
   return new NodeHttpHandler({
     httpAgent: new HttpAgent(agentOptions),
     httpsAgent: new HttpsAgent(agentOptions),
-    connectionTimeout: 10_000,
+    connectionTimeout: S3_CONNECTION_TIMEOUT_MS,
+    requestTimeout: S3_REQUEST_TIMEOUT_MS,
+    socketTimeout: S3_SOCKET_TIMEOUT_MS,
   });
 }
 

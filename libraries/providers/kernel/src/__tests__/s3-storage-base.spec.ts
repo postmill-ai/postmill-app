@@ -370,6 +370,20 @@ describe('S3StorageBase', () => {
       expect((await config.httpAgentProvider()).options.lookup).toBe(safeLookup);
     });
 
+    it('sets finite request and socket timeouts on the SSRF-safe S3 transport', async () => {
+      s3ClientConfigs.length = 0;
+      make('us-east-1', 'bucket', 'https://minio.example.com', undefined, safeLookup);
+
+      const handler = s3ClientConfigs[0].requestHandler;
+      expect(handler).toBeDefined();
+      const config = await (handler as any).configProvider;
+      expect(config.connectionTimeout).toBe(10_000);
+      expect(config.requestTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.requestTimeout)).toBe(true);
+      expect(config.socketTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.socketTimeout)).toBe(true);
+    });
+
     it('rejects a blocked literal-IP endpoint before issuing an SDK request', () => {
       s3ClientConfigs.length = 0;
       expect(() =>
