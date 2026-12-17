@@ -1718,6 +1718,9 @@ export class DemoSeeder {
       { id: `${DEMO_ID_PREFIX}${short}-ntf-10`, type: 'streak', title: '14-day streak!', content: 'You have published every weekday for two weeks straight. 🔥', hoursAgo: 4, read: true },
     ];
     for (const n of items) {
+      const readAt = n.read
+        ? dayjs().subtract(n.hoursAgo, 'hour').toDate()
+        : null;
       await this._prisma.notifications.upsert({
         where: { id: n.id },
         create: {
@@ -1727,14 +1730,15 @@ export class DemoSeeder {
           title: n.title,
           content: n.content,
           metadata: { demoSeed: true },
+          recipientScoped: true,
           createdAt: dayjs().subtract(n.hoursAgo, 'hour').toDate(),
         },
         update: {},
       });
-      // Every demo notification is delivered to its reader; read ones also
-      // carry readAt. Unread rows must exist too, or they are invisible now
-      // that in-app listing is recipient-scoped.
-      await this._prisma.notificationRead.upsert({
+      // Every demo notification has a delivery row for its reader; read ones
+      // also carry readAt. Unread rows must exist too, or they are invisible
+      // now that in-app listing is recipient-scoped.
+      await this._prisma.notificationDelivery.upsert({
         where: {
           notificationId_userId: {
             notificationId: n.id,
@@ -1744,9 +1748,7 @@ export class DemoSeeder {
         create: {
           notificationId: n.id,
           userId: mainUserId,
-          readAt: n.read
-            ? dayjs().subtract(n.hoursAgo, 'hour').toDate()
-            : null,
+          readAt,
         },
         update: {},
       });

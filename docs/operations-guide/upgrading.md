@@ -107,6 +107,16 @@ If a release includes destructive changes (column/table drops, in-place renames)
 CHANGELOG carefully, take a backup, and follow the expand-contract path documented in
 [Database](../developer-docs/database.md).
 
+**Mixed-version / rolling deploys.** Migrations run on the first new replica while old replicas
+may still serve and write traffic. v2.0.0 stages notification recipient delivery in the new
+`NotificationDelivery` table while keeping the legacy `NotificationRead` read-marker contract
+intact, so v1.7.x replicas continue to see new notifications as unread and v2.0.0 readers keep
+v1.7.x-written notifications visible and unread. No full old-writer drain is required before
+applying the migration; once old replicas are gone, restart a v2.0.0 replica (or let the next
+deploy boot) so the boot reconciliation materializes delivery rows for any rows written during
+the transition. It is idempotent and safe to run on every boot. See
+`agents/notifications.md` § Recipient-scoped in-app state.
+
 ### 6. Set new env vars
 
 Check the CHANGELOG for any new env vars required by the release. Add them to your `.env` file,

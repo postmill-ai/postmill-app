@@ -44,7 +44,7 @@ const maps = {
 } as any;
 
 describe('OrgImportService notification delivery rows', () => {
-  it('collapses duplicate recipient rows and delivers unrowed notifications to the owner', async () => {
+  it('collapses read markers onto the owner and leaves unrowed notifications unread via legacy visibility', async () => {
     vi.mocked(readOrgDomainRows).mockImplementation(async (_extraction, domain) => {
       if (domain === 'notificationRead') {
         return [
@@ -65,14 +65,8 @@ describe('OrgImportService notification delivery rows', () => {
 
     expect(notificationReadRows.map((row) => [row.notificationId, row.userId])).toEqual([
       ['n1', 'dest-owner'],
-      ['n2', 'dest-owner'],
-      ['n3', 'dest-owner'],
     ]);
     expect(notificationReadRows[0].readAt).toEqual(new Date('2026-01-01T00:00:00.000Z'));
-    expect(notificationReadRows[1].readAt).toBeUndefined();
-    expect(notificationReadRows[2].readAt).toBeUndefined();
-    expect(
-      new Set(notificationReadRows.map((row) => `${row.notificationId}:${row.userId}`)).size,
-    ).toBe(3);
+    expect(notificationReadRows[0].deletedAt).toBeUndefined();
   });
 });

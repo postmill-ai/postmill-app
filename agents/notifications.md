@@ -55,8 +55,8 @@ Fan-out mechanics (`notify`, :105-194):
    categories[category][ch]` (`_channelEnabled`, :92-103); `override: true` short-
    circuits to enabled; an unknown/legacy category gates on the master only.
 4. In-app: ONE shared `Notification` row created only if ≥1 in-app recipient,
-   with one `NotificationRead` delivery row per recipient (:160-171; see
-   "Recipient-scoped in-app state"). When `inAppTargetUserId` survived the
+   with one `NotificationDelivery` delivery row per recipient and
+   `recipientScoped = true` (:160-171; see "Recipient-scoped in-app state"). When `inAppTargetUserId` survived the
    fan-out filters, `Notifications.targetUserId` is also stored so the row is
    addressed only to that member; it is never stored for a filtered-out target.
    Email: immediate or digest-routed. Push: per-user FCM send.
@@ -73,16 +73,54 @@ Fan-out mechanics (`notify`, :105-194):
 
 ### Recipient-scoped in-app state
 
-`NotificationRead` is the per-user delivery boundary, not just a read marker:
+`NotificationDelivery` is the per-user delivery boundary, not just a read marker:
 `notify()` inserts one row for every `inAppUserIds` entry (after target and
-preference gating) with `readAt = NULL`. `readAt` is set only by that recipient's
+preference gating) with `readAt = NULL`, and stamps the `Notifications` row
+`recipientScoped = true`. `readAt` is set only by that recipient's
 mark-read/read-all call, and `deletedAt` is that recipient's own soft delete.
-List, paginated list and unread-count queries require a live delivery row for the
-current user, so targeted alerts (e.g. owner-only quota warnings) and alerts a
-member opted out of never appear in another member's bell. Deleting a notification
-never hides it for other recipients. The public API's organization-wide
-`/notifications` list deliberately ignores per-user delivery state — its API key
-is the authorization boundary.
+List, paginated list and unread-count queries require a live delivery row for a
+`recipientScoped` row, so targeted alerts (e.g. owner-only quota warnings) and
+alerts a member opted out of never appear in another member's bell. Deleting a
+notification never hides it for other recipients. The public API's
+organization-wide `/notifications` list deliberately ignores per-user delivery
+state — its API key is the authorization boundary.
+
+**Staged mixed-version compatibility (KAN-2308).** v2.0.0 deploys over v1.7.0
+replicas that only know `Notifications` and `NotificationRead`, and base
+`getUnreadCount` treats *any* `NotificationRead` row as "read". To keep a
+rolling deployment safe:
+
+- `NotificationRead` remains the legacy read-marker table. Its `readAt` stays
+  `NOT NULL DEFAULT CURRENT_TIMESTAMP` so base Prisma clients read every row
+  cleanly, and the migration does not backfill unread rows into it. Base writers
+  create `Notifications` with `recipientScoped = false` (the column default).
+- Head writers create `NotificationDelivery` rows and never create unread
+  `NotificationRead` rows on create, so base readers still count new
+  notifications as unread (`reads.none`) and see their list entries. Head
+  mark-read/read-all also upserts the legacy `NotificationRead` marker, so base
+  readers observe read state written by head replicas; head reads honor a legacy
+  `NotificationRead.readAt` written by a base replica too.
+- Head readers accept both shapes: `recipientScoped` rows require the caller's
+  live `NotificationDelivery` row, while legacy rows (`recipientScoped = false`,
+  including rows an old writer creates during the transition) keep pre-fix
+  org-wide visibility and unread state. Head deletes on both legacy and scoped
+  rows use a `NotificationDelivery.deletedAt` tombstone without hiding the row
+  from other members and without writing a `NotificationRead` row (so a base
+  reader still counts a head-deleted legacy row as unread rather than read).
+- `BackfillService` runs a repeatable boot reconciliation
+  (`backfillNotificationDeliveries`): for every `Notifications` row with
+  `recipientScoped = false` or no delivery rows, it materializes one
+  `NotificationDelivery` per current org member (or just `targetUserId` for a
+  targeted row), copying existing legacy read/delete markers, then flips
+  `recipientScoped = true`. It is idempotent (`skipDuplicates`) and pages in
+  batches so transition rows old replicas wrote after the previous boot are
+  healed on the next boot. No full old-writer drain is required before the
+  migration; draining old replicas and restarting a head replica (or any later
+  deploy) runs the reconciliation after they are gone.
+- Org import forces imported `Notifications.recipientScoped = false` and imports
+  only real legacy read/delete markers (not unread placeholders), so archives
+  from either shape remain visible to the destination owner with unrowed
+  notifications unread through the legacy fallback.
 
 Convenience senders already on the service — use them when they fit instead of raw
 `notify`: `notifyPostPublishFailure`, `notifyPostPublishOutcomeUnknown` (neutral review

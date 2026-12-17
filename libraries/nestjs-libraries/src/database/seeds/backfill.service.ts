@@ -349,6 +349,16 @@ export class BackfillService {
       'file storage identity keys',
       () => this.backfillFileStorageIdentityKeys(),
     );
+    // Recipient-scoped in-app delivery is staged in NotificationDelivery so
+    // base replicas do not treat unread delivery rows as read. Rows written by
+    // base replicas during a rolling deploy (recipientScoped false / no
+    // delivery rows) stay readable through legacy compatibility; this
+    // reconciliation materializes their delivery rows and preserves legacy read
+    // state. Repeatable every boot so transition rows cannot stay permanent.
+    await this._runReconciliationStepOutsideTransaction(
+      'notification deliveries',
+      () => this.backfillNotificationDeliveries(),
+    );
     await this._runStep(
       'org AI budget caps',
       (tx) => this.migrateOrgBudgetCaps(tx),
@@ -2142,6 +2152,123 @@ export class BackfillService {
           },
         });
       }
+      if (rows.length < BATCH_SIZE) break;
+      cursor = rows[rows.length - 1].id;
+    }
+  }
+
+  /**
+   * Materialize staged per-recipient NotificationDelivery rows for legacy /
+   * transition Notifications rows (base writers leave recipientScoped false,
+   * and pre-upgrade rows have no delivery table rows). Keeps the pre-fix
+   * visibility: org-wide rows go to every current organization member, targeted
+   * rows only to their addressee. Existing legacy NotificationRead markers
+   * (readAt and per-user deletedAt) are copied into the delivery row so read and
+   * delete state survives. Rows that already have any delivery row are skipped
+   * (unless they still need the flag set), making every boot a cheap no-op
+   * after convergence. Runs outside an interactive transaction: each page is
+   * independent and createMany(skipDuplicates) + updateMany make partial
+   * progress safe to resume.
+   */
+  private async backfillNotificationDeliveries(
+    db: Pick<
+      PrismaService,
+      | 'notifications'
+      | 'userOrganization'
+      | 'notificationRead'
+      | 'notificationDelivery'
+    > = this.prisma,
+  ) {
+    const BATCH_SIZE = 200;
+    let cursor: string | undefined;
+    for (;;) {
+      const rows = await db.notifications.findMany({
+        where: {
+          OR: [
+            { recipientScoped: false },
+            { deliveries: { none: {} } },
+          ],
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        orderBy: { id: 'asc' },
+        take: BATCH_SIZE,
+        select: {
+          id: true,
+          organizationId: true,
+          targetUserId: true,
+        },
+      });
+      if (!rows.length) break;
+
+      const ids = rows.map((row) => row.id);
+      const orgIds = [...new Set(rows.map((row) => row.organizationId))];
+      const [memberships, legacyReads] = await Promise.all([
+        db.userOrganization.findMany({
+          where: { organizationId: { in: orgIds } },
+          select: { organizationId: true, userId: true },
+        }),
+        db.notificationRead.findMany({
+          where: { notificationId: { in: ids } },
+          select: {
+            notificationId: true,
+            userId: true,
+            readAt: true,
+            deletedAt: true,
+          },
+        }),
+      ]);
+
+      const membersByOrg = new Map<string, string[]>();
+      for (const membership of memberships) {
+        const list = membersByOrg.get(membership.organizationId) ?? [];
+        list.push(membership.userId);
+        membersByOrg.set(membership.organizationId, list);
+      }
+      const readByKey = new Map<
+        string,
+        { readAt: Date | null; deletedAt: Date | null }
+      >();
+      for (const read of legacyReads) {
+        readByKey.set(`${read.notificationId}:${read.userId}`, {
+          readAt: read.readAt ?? null,
+          deletedAt: read.deletedAt ?? null,
+        });
+      }
+
+      const deliveries: {
+        notificationId: string;
+        userId: string;
+        readAt: Date | null;
+        deletedAt: Date | null;
+      }[] = [];
+      for (const row of rows) {
+        const userIds = row.targetUserId
+          ? [row.targetUserId]
+          : membersByOrg.get(row.organizationId) ?? [];
+        for (const userId of new Set(userIds)) {
+          const legacy = readByKey.get(`${row.id}:${userId}`);
+          deliveries.push({
+            notificationId: row.id,
+            userId,
+            readAt: legacy?.readAt ?? null,
+            deletedAt: legacy?.deletedAt ?? null,
+          });
+        }
+      }
+
+      if (deliveries.length > 0) {
+        await db.notificationDelivery.createMany({
+          data: deliveries,
+          skipDuplicates: true,
+        });
+      }
+      // Flip the flag only after the delivery rows are in place so a crash
+      // between the two writes leaves the row matched by the next boot.
+      await db.notifications.updateMany({
+        where: { id: { in: ids } },
+        data: { recipientScoped: true },
+      });
+
       if (rows.length < BATCH_SIZE) break;
       cursor = rows[rows.length - 1].id;
     }
