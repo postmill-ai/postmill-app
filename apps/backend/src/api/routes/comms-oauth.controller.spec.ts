@@ -81,3 +81,20 @@ describe('CommsOauthController', () => {
     expect(res.send).not.toHaveBeenCalled();
   });
 });
+
+describe('CommsOauthController OpenAPI query contract', () => {
+  const parameters: Array<{ name: string; required?: boolean }> =
+    Reflect.getMetadata(
+      'swagger/apiParameters',
+      CommsOauthController.prototype.slackCallback,
+    ) ?? [];
+
+  it.each(['code', 'error'])(
+    'declares %s as an optional query parameter',
+    (name) => {
+      const parameter = parameters.find((entry) => entry.name === name);
+      expect(parameter).toBeDefined();
+      expect(parameter?.required).toBe(false);
+    },
+  );
+});

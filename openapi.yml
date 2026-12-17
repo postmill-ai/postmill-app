@@ -915,13 +915,15 @@ paths:
       operationId: CommsOauthController_slackCallback
       parameters:
         - name: code
-          required: true
+          required: false
           in: query
+          description: Authorization code returned by Slack on approval.
           schema:
             type: string
         - name: error
-          required: true
+          required: false
           in: query
+          description: Error returned by Slack when access is denied.
           schema:
             type: string
         - name: state

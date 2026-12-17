@@ -24,11 +24,21 @@ export class CommsOauthController {
 
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   @Get('/slack/callback')
+  @ApiQuery({
+    name: 'code',
+    required: false,
+    description: 'Authorization code returned by Slack on approval.',
+  })
   @ApiQuery({ name: 'state', type: String, required: false })
+  @ApiQuery({
+    name: 'error',
+    required: false,
+    description: 'Error returned by Slack when access is denied.',
+  })
   async slackCallback(
-    @Query('code') code: string,
+    @Query('code') code: string | undefined,
     @Query('state') state: string | string[] | undefined,
-    @Query('error') error: string,
+    @Query('error') error: string | undefined,
     @Res() res: Response,
   ) {
     const settingsUrl = (params: string) =>
