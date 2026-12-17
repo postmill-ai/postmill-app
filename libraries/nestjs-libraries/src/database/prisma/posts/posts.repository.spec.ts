@@ -251,8 +251,14 @@ describe('PostsRepository', () => {
         },
       ]);
       const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const updateManyAndReturn = vi.fn().mockResolvedValue([
+        { id: 'attempted' },
+        { id: 'unstamped' },
+      ]);
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
-      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+      (repository as any)._post = {
+        model: { post: { findMany, updateMany, updateManyAndReturn } },
+      };
 
       const result = await repository.recoverStalePublishing();
 
@@ -275,14 +281,14 @@ describe('PostsRepository', () => {
         updateMany.mock.calls.some(([call]) => call.data.state === 'PUBLISHED')
       ).toBe(false);
 
-      const flagged = updateMany.mock.calls.filter(
-        ([call]) => call.data.state === 'ERROR'
-      );
-      expect(flagged.map(([call]) => call.where.id.in[0])).toEqual([
-        'attempted',
-        'unstamped',
-      ]);
-      expect(flagged[0][0].data.error).toContain('Publish outcome unknown');
+      expect(updateManyAndReturn).toHaveBeenCalledTimes(1);
+      const flagged = updateManyAndReturn.mock.calls[0][0];
+      expect(flagged.where.id.in).toEqual(['attempted', 'unstamped']);
+      expect(flagged.data).toEqual({
+        state: 'ERROR',
+        error: expect.stringContaining('Publish outcome unknown'),
+      });
+      expect(flagged.select).toEqual({ id: true });
     });
 
     it('reports only rows whose flag write actually won the race', async () => {
@@ -304,12 +310,13 @@ describe('PostsRepository', () => {
         },
       ]);
       // A live run completed the first row before the flag write.
-      const updateMany = vi
+      const updateManyAndReturn = vi
         .fn()
-        .mockResolvedValueOnce({ count: 0 })
-        .mockResolvedValueOnce({ count: 1 });
+        .mockResolvedValue([{ id: 'still-publishing' }]);
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
-      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+      (repository as any)._post = {
+        model: { post: { findMany, updateManyAndReturn } },
+      };
 
       const result = await repository.recoverStalePublishing();
 
@@ -321,6 +328,44 @@ describe('PostsRepository', () => {
           integrationName: 'X',
         },
       ]);
+    });
+
+    it('reports every flagged row on retry after the batch flag write fails', async () => {
+      const claimedAt = dayjs.utc().subtract(4, 'hour').toDate();
+      const staleRows = ['row-a', 'row-b'].map((id) => ({
+        id,
+        organizationId: 'org-1',
+        publishClaimedAt: claimedAt,
+        publishAttemptedAt: claimedAt,
+        integration: { name: 'X' },
+      }));
+      const findMany = vi.fn().mockResolvedValue(staleRows);
+      // KAN-2404: the single batch update either commits all flags or none.
+      // When it throws, both rows remain PUBLISHING for the retried step.
+      const updateManyAndReturn = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('database update failed'))
+        .mockResolvedValueOnce([{ id: 'row-a' }, { id: 'row-b' }]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = {
+        model: { post: { findMany, updateManyAndReturn } },
+      };
+
+      await expect(repository.recoverStalePublishing()).rejects.toThrow(
+        'database update failed'
+      );
+
+      const retry = await repository.recoverStalePublishing();
+
+      expect(retry.flagged).toEqual([
+        { id: 'row-a', organizationId: 'org-1', integrationName: 'X' },
+        { id: 'row-b', organizationId: 'org-1', integrationName: 'X' },
+      ]);
+      expect(updateManyAndReturn).toHaveBeenCalledTimes(2);
+      for (const [call] of updateManyAndReturn.mock.calls) {
+        expect(call.where.id.in).toEqual(['row-a', 'row-b']);
+        expect(call.where.state).toBe('PUBLISHING');
+      }
     });
 
     it('measures staleness from the claim, keeping only the 2-day publish-date floor', async () => {
