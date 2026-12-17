@@ -1022,6 +1022,49 @@ export class StorageService {
   }
 
   /**
+   * Take the per-org hosted-storage quota lock inside a caller-owned
+   * transaction. Callers that stage bytes before opening their row-insert
+   * transaction (organization import) lock at the start of that transaction so
+   * their lock order matches `withHostedStorageQuota`: quota lock first, then
+   * any row/FK locks their writes need. Unmetered orgs skip the lock entirely.
+   */
+  async lockHostedStorageQuotaInTransaction(
+    tx: Prisma.TransactionClient,
+    orgId: string,
+    configId?: string | null
+  ): Promise<void> {
+    const capBytes = await this.#hostedStorageCap(orgId, configId);
+    if (capBytes === null) {
+      return;
+    }
+    await this._fileRepository.lockOrgQuota(tx, orgId);
+  }
+
+  /**
+   * Re-run the authoritative hosted-storage quota check inside a caller-owned
+   * transaction. Re-acquires the same per-org advisory lock (re-entrant when
+   * the caller already locked at transaction start) and reads usage through
+   * `tx`, so callers that stage bytes outside the DB transaction cannot commit
+   * their File rows over the cap.
+   */
+  async assertHostedStorageQuotaInTransaction(
+    tx: Prisma.TransactionClient,
+    orgId: string,
+    incomingBytes: number,
+    configId?: string | null
+  ): Promise<void> {
+    const capBytes = await this.#hostedStorageCap(orgId, configId);
+    if (capBytes === null) {
+      return;
+    }
+    await this._fileRepository.lockOrgQuota(tx, orgId);
+    const used = await this._fileRepository.getStorageBytes(orgId, tx);
+    if (used + incomingBytes > capBytes) {
+      throw this.#hostedQuotaError();
+    }
+  }
+
+  /**
    * Non-throwing sibling of `assertWithinQuota` for callers deciding whether
    * billable work is worth starting: a generated image whose import can only
    * be refused wastes the provider spend.

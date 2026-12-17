@@ -155,6 +155,18 @@ export class FileRepository {
   ) {}
 
   /**
+   * Take the transaction-scoped per-org storage quota lock on a caller-owned
+   * transaction. Callers that stage bytes outside the transaction (organization
+   * import) use this to hold the same lock until their quota-consuming rows
+   * commit; the lock auto-releases when the transaction ends.
+   */
+  async lockOrgQuota(tx: Prisma.TransactionClient, org: string): Promise<void> {
+    // Two-key form keeps quota locks in their own namespace. hashtext gives
+    // each org a stable int4 key with no lock-table rows to manage.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('postmill:storage-quota'), hashtext(${org}))`;
+  }
+
+  /**
    * Serialise a quota check-and-insert across every backend instance.
    *
    * The hosted quota check reads committed usage and the insert happens later,
@@ -172,9 +184,7 @@ export class FileRepository {
   ): Promise<T> {
     return this._transaction.model.$transaction(
       async (tx) => {
-        // Two-key form keeps quota locks in their own namespace. hashtext gives
-        // each org a stable int4 key with no lock-table rows to manage.
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('postmill:storage-quota'), hashtext(${org}))`;
+        await this.lockOrgQuota(tx, org);
         return fn(tx);
       },
       // A queued upload waits for the lock holder; allow a large-file insert
