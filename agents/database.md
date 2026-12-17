@@ -122,7 +122,13 @@ an old shape: for example `skool legacy cookie rows` re-encrypts the pre-v1.7 si
 cookie rows (or flags them `refreshNeeded`, keeping the stored value, when they cannot be verified).
 Register that step **after** `legacy secret re-encryption`, because a pre-v1.0 AES-CBC cookie is not
 a signed JWT and must be rewritten by the legacy step first. Keep `legacy secret re-encryption` the
-last one-time step. `tools/db` is for operator-invoked one-shots that a runbook names.
+last one-time step. The `notification deliveries` reconciliation
+(`backfillNotificationDeliveries`) follows the same loop: old replicas during a rolling deploy
+insert `Notifications` rows with `recipientScoped = false` and no `NotificationDelivery` rows,
+head reads keep those rows visible/unread through legacy compatibility, and each boot
+materializes deliveries for those legacy rows only and flips the flag without duplicating rows
+(scoped rows are never re-expanded, and deleted target users are skipped). `tools/db` is for
+operator-invoked one-shots that a runbook names.
 
 ## Rollback
 

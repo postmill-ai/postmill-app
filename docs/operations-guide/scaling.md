@@ -137,6 +137,18 @@ release's migrations (a Kubernetes `startupProbe`). With several replicas, roll 
 and scale up once it is healthy. Prisma lets only one replica apply migrations; the others exit when
 their advisory-lock wait times out and are restarted.
 
+Rolling upgrades are supported across v1.7.x and v2.0.0 without draining old writers first. The
+v2.0.0 notification recipient delivery is staged: new replicas write per-recipient rows to the
+additive `NotificationDelivery` table and never write unread rows to the legacy `NotificationRead`
+marker table, so v1.7.x replicas still count new notifications as unread and keep rendering them.
+New readers keep base-written notifications (including rows written during the transition)
+visible and unread through legacy-compatible predicates; per-recipient deletes on legacy rows
+stage a delivery tombstone rather than a legacy read marker. A repeatable boot reconciliation
+materializes delivery rows for legacy notifications (`recipientScoped = false`) and flips their `recipientScoped` flag; it
+runs on every backend start, so after old replicas are drained a restart of a v2.0.0 replica (or
+the next deploy) reconciles the transition rows before any can remain permanently legacy-shaped.
+See `agents/notifications.md` § Recipient-scoped in-app state for the full compatibility matrix.
+
 ## Graceful shutdown
 
 On `SIGTERM`/`SIGINT` the backend stops accepting HTTP work, closes idle keep-alive and

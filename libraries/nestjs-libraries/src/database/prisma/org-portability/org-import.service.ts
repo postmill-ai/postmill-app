@@ -1232,41 +1232,80 @@ export class OrgImportService {
     for (let offset = 0; offset < commentReads.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'postCommentRead', commentReads.slice(offset, offset + INSERT_BATCH_SIZE));
     }
-    // Every archive member maps to the destination owner, so several members'
-    // delivery rows for one notification collapse onto the same
-    // (notificationId, userId) unique key. Keep the first one.
-    const seenNotificationReads = new Set<string>();
-    const notificationReads = (await readOrgDomainRows(extraction, 'notificationRead'))
-      .map((source) => ({
-        id: randomUUID(),
-        notificationId: maps.ids.Notifications.get(source.notificationId),
-        userId: maps.users.get(source.userId) || maps.ownerId,
-        readAt: source.readAt ? new Date(source.readAt) : undefined,
-        deletedAt: source.deletedAt ? new Date(source.deletedAt) : undefined,
-      }))
-      .filter((row) => {
-        const key = `${row.notificationId}:${row.userId}`;
-        if (seenNotificationReads.has(key)) return false;
-        seenNotificationReads.add(key);
-        return true;
-      });
-    // Archives exported before recipient-scoped delivery only carry rows for
-    // members who had read a notification. Deliver every remaining imported
-    // notification to the destination owner, unread, as the migration does
-    // for existing members.
-    for (const notificationId of maps.ids.Notifications.values()) {
-      if (seenNotificationReads.has(`${notificationId}:${maps.ownerId}`)) continue;
-      seenNotificationReads.add(`${notificationId}:${maps.ownerId}`);
-      notificationReads.push({
-        id: randomUUID(),
-        notificationId,
-        userId: maps.ownerId,
-        readAt: undefined,
-        deletedAt: undefined,
-      });
+    // NotificationRead is the legacy read/tombstone table (readAt is NOT NULL).
+    // Legacy imported Notifications have recipientScoped=false, so a notification
+    // with no read row for the destination owner is visible and unread through
+    // the legacy fallback. Every archive member maps to the destination owner:
+    // collapse rows onto that key, prefer a real read/deleted marker over an
+    // unread placeholder, and skip placeholders entirely.
+    const collapsedNotificationReads = new Map<string, {
+      id: string;
+      notificationId: string | undefined;
+      userId: string;
+      readAt: Date | undefined;
+      deletedAt: Date | undefined;
+    }>();
+    for (const source of await readOrgDomainRows(extraction, 'notificationRead')) {
+      const readAt = source.readAt ? new Date(source.readAt) : undefined;
+      const deletedAt = source.deletedAt ? new Date(source.deletedAt) : undefined;
+      if (!readAt && !deletedAt) continue;
+      const notificationId = maps.ids.Notifications.get(source.notificationId);
+      const userId = maps.users.get(source.userId) || maps.ownerId;
+      const key = `${notificationId}:${userId}`;
+      const existing = collapsedNotificationReads.get(key);
+      if (!existing) {
+        collapsedNotificationReads.set(key, {
+          id: randomUUID(),
+          notificationId,
+          userId,
+          readAt,
+          deletedAt,
+        });
+        continue;
+      }
+      if (!existing.readAt && readAt) existing.readAt = readAt;
+      if (!existing.deletedAt && deletedAt) existing.deletedAt = deletedAt;
     }
+    const notificationReads = [...collapsedNotificationReads.values()];
     for (let offset = 0; offset < notificationReads.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'notificationRead', notificationReads.slice(offset, offset + INSERT_BATCH_SIZE));
+    }
+    // NotificationDelivery carries recipient scoping plus per-user read/delete
+    // state for head-written notifications; older archives omit this domain.
+    // Every archive member maps to the destination owner: collapse rows onto
+    // that key, keep a notification visible if any delivered recipient kept it
+    // live, and preserve a tombstone when every recipient deleted it.
+    const collapsedNotificationDeliveries = new Map<string, {
+      id: string;
+      notificationId: string;
+      userId: string;
+      readAt: Date | undefined;
+      deletedAt: Date | undefined;
+    }>();
+    for (const source of await readOrgDomainRows(extraction, 'notificationDelivery')) {
+      const notificationId = maps.ids.Notifications.get(source.notificationId);
+      if (!notificationId) continue;
+      const userId = maps.users.get(source.userId) || maps.ownerId;
+      const readAt = source.readAt ? new Date(source.readAt) : undefined;
+      const deletedAt = source.deletedAt ? new Date(source.deletedAt) : undefined;
+      const key = `${notificationId}:${userId}`;
+      const existing = collapsedNotificationDeliveries.get(key);
+      if (!existing) {
+        collapsedNotificationDeliveries.set(key, {
+          id: randomUUID(),
+          notificationId,
+          userId,
+          readAt,
+          deletedAt,
+        });
+        continue;
+      }
+      if (existing.deletedAt && !deletedAt) existing.deletedAt = undefined;
+      if (!existing.readAt && readAt) existing.readAt = readAt;
+    }
+    const notificationDeliveries = [...collapsedNotificationDeliveries.values()];
+    for (let offset = 0; offset < notificationDeliveries.length; offset += INSERT_BATCH_SIZE) {
+      await this._repository.createManyModel(tx, 'notificationDelivery', notificationDeliveries.slice(offset, offset + INSERT_BATCH_SIZE));
     }
     const webhooks = new Map<string, string[]>();
     for (const source of await readOrgDomainRows(extraction, 'integrationWebhooks')) {
