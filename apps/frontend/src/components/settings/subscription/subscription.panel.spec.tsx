@@ -20,6 +20,7 @@ const {
     checkoutMode: 'embedded',
     manageUrl: null as string | null,
     pendingTier: null as string | null,
+    proration: true,
     usage: null as any,
   },
   mockTranslations: {} as Record<string, string>,
@@ -63,7 +64,7 @@ vi.mock('@postmill-ai/frontend/components/layout/set.timezone', () => ({
 vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
   useBillingConfig: () => ({
     data: { org: { checkoutMode: mockState.checkoutMode, manageUrl: mockState.manageUrl, capabilities: {
-      periodEndCancel: true, planChange: true, addons: mockState.addons,
+      periodEndCancel: true, planChange: true, proration: mockState.proration, addons: mockState.addons,
     } } },
   }),
 }));
@@ -82,6 +83,7 @@ beforeEach(() => {
   mockState.checkoutMode = 'embedded';
   mockState.manageUrl = null;
   mockState.pendingTier = null;
+  mockState.proration = true;
   mockRefresh.mockResolvedValue([{ pendingTier: null }, undefined]);
   mockState.usage = null;
   for (const key of Object.keys(mockTranslations)) delete mockTranslations[key];
@@ -316,6 +318,32 @@ describe('SubscriptionPanel pending downgrade undo', () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('Failed to undo pending change', 'warning'));
     expect(mockToast).not.toHaveBeenCalledWith('Pending change cleared', 'success');
+  });
+});
+
+describe('SubscriptionPanel plan change copy', () => {
+  const selectUpgrade = () => {
+    fireEvent.click(screen.getByRole('button', { name: /AGENCY/ }));
+  };
+
+  it('shows the prorated-charge hint when the provider prorates upgrades', () => {
+    mockState.proration = true;
+    render(<SubscriptionPanel />);
+
+    selectUpgrade();
+
+    expect(screen.getByText("You'll be charged the prorated difference today.")).toBeTruthy();
+  });
+
+  it('does not promise an immediate prorated charge when the provider does not prorate', () => {
+    mockState.provider = 'paypal';
+    mockState.proration = false;
+    render(<SubscriptionPanel />);
+
+    selectUpgrade();
+
+    expect(screen.queryByText("You'll be charged the prorated difference today.")).toBeNull();
+    expect(screen.getByText('Your new plan starts at your next billing date.')).toBeTruthy();
   });
 });
 

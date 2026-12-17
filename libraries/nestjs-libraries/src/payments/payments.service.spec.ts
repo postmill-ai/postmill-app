@@ -1848,7 +1848,8 @@ describe('web checkout + plan changes', () => {
     expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
     capability.changePlan.mockResolvedValue({ kind: 'redirect', url: 'https://approve' });
     expect(await service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)).toEqual({ url: 'https://approve' });
-    expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+    expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'PRO');
+    expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
   });
 
   it('an upgrade from a manual grant starts a new checkout instead of an in-place change', async () => {
@@ -1982,6 +1983,120 @@ describe('web checkout + plan changes', () => {
     capability.createCheckout.mockResolvedValue({ kind: 'redirect', url: 'https://approve' });
     expect(await service.startCheckout('embedded', undefined, 'org-1', 'user-1', { billing: 'PRO', period: 'YEARLY' } as any, false)).toEqual({ url: 'https://approve' });
     expect(capability.createCheckout).toHaveBeenCalledWith(expect.objectContaining({ mode: 'hosted', customerRef: null }));
+  });
+
+  describe('PayPal approval revisions stay pending until the next-cycle payment', () => {
+    const paypalCap = () =>
+      fakeCapability({
+        name: 'paypal',
+        capabilities: {
+          ...fakeCapability().capabilities,
+          checkoutMode: 'hosted',
+          proration: false,
+          periodEndCancel: false,
+        },
+      });
+    const paypalOrg = { paymentProvider: 'paypal', paymentId: 'I-ABC' };
+
+    it('persists an upgrade target when the revision awaits approval', async () => {
+      const { service, capability, subscriptionService } = build(paypalCap(), paypalOrg);
+      subscriptionService.getSubscription.mockResolvedValue({
+        subscriptionTier: 'PRO',
+        period: 'MONTHLY',
+        isLifetime: false,
+      });
+      capability.changePlan.mockResolvedValue({ kind: 'redirect', url: 'https://paypal.com/approve' });
+
+      expect(await service.changePlan('org-1', 'user-1', 'TEAM')).toEqual({
+        url: 'https://paypal.com/approve',
+      });
+      expect(capability.changePlan).toHaveBeenCalledWith(
+        expect.objectContaining({ direction: 'upgrade', currentTier: 'PRO', period: 'MONTHLY' }),
+      );
+      expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'TEAM');
+      expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+    });
+
+    it('persists a downgrade target when the revision awaits approval', async () => {
+      const { service, capability, subscriptionService } = build(paypalCap(), paypalOrg);
+      subscriptionService.getSubscription.mockResolvedValue({
+        subscriptionTier: 'TEAM',
+        period: 'MONTHLY',
+        isLifetime: false,
+      });
+      capability.changePlan.mockResolvedValue({ kind: 'redirect', url: 'https://paypal.com/approve' });
+
+      expect(await service.changePlan('org-1', 'user-1', 'PRO')).toEqual({
+        url: 'https://paypal.com/approve',
+      });
+      expect(capability.changePlan).toHaveBeenCalledWith(
+        expect.objectContaining({ direction: 'downgrade', currentTier: 'TEAM' }),
+      );
+      expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', 'PRO');
+      expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: 'downgrade', current: 'TEAM' as const, target: 'PRO' as const },
+      { label: 'upgrade', current: 'PRO' as const, target: 'TEAM' as const },
+    ])(
+      'an approval-before-payment $label snapshot keeps the paid tier until payment.succeeded',
+      async ({ current, target }) => {
+        const { service, subscriptionService, capability } = build(paypalCap(), paypalOrg);
+        subscriptionService.getSubscription.mockResolvedValue({
+          subscriptionTier: current,
+          pendingTier: target,
+          period: 'YEARLY',
+          provider: 'paypal',
+          providerSubscriptionRef: 'I-ABC',
+          cancelAt: null,
+        });
+
+        await service.applyEvent('paypal', {
+          type: 'subscription.updated',
+          customerRef: 'I-ABC',
+          state: state({
+            tier: target,
+            period: 'MONTHLY',
+            providerSubscriptionRef: 'I-ABC',
+            identifier: 'uid-1',
+          }),
+        });
+        expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledWith(
+          false,
+          'uid-1',
+          'I-ABC',
+          pricing[current].channel,
+          current,
+          'YEARLY',
+          null,
+          undefined,
+          'org-1',
+          'paypal',
+          expect.objectContaining({ providerSubscriptionRef: 'I-ABC' }),
+        );
+        expect(subscriptionService.setPendingTier).toHaveBeenCalledWith('org-1', target);
+        expect(subscriptionService.clearPendingTier).not.toHaveBeenCalled();
+
+        // The renewal payment is what applies the approved target.
+        await service.applyEvent('paypal', {
+          type: 'payment.succeeded',
+          customerRef: 'I-ABC',
+          amountCents: 2900,
+          currency: 'usd',
+          isAddon: false,
+          providerSubscriptionRef: 'I-ABC',
+          subscriptionStatus: 'active',
+        });
+        expect(capability.commitPendingTier).toHaveBeenCalledWith('I-ABC', target, 'I-ABC');
+        expect(subscriptionService.modifySubscriptionByOrg).toHaveBeenCalledWith(
+          'org-1',
+          pricing[target].channel,
+          target,
+        );
+        expect(subscriptionService.clearPendingTier).toHaveBeenCalledWith('org-1');
+      },
+    );
   });
 
   it('proration preview for an org with no customer is free and does not create one', async () => {

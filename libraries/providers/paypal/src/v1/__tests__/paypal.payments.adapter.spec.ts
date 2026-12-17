@@ -149,7 +149,7 @@ describe('catalog + checkout', () => {
 });
 
 describe('plan change + cancel', () => {
-  it('revise with an approval link redirects; a downgrade without one stays pending', async () => {
+  it('revise with an approval link redirects; any non-undo revision without one stays pending', async () => {
     f.routes.set('GET /v1/catalogs/products', () => ({ body: { products: [{ id: 'PROD-1', name: 'Postmill STARTER' }] } }));
     f.routes.set('GET /v1/billing/plans', () => ({ body: { plans: [{ id: 'P-S', name: 'Postmill STARTER MONTHLY 29.00 USD' }] } }));
     f.routes.set('POST /v1/billing/subscriptions/I-ABC/revise', () => ({ body: { links: [{ rel: 'approve', href: 'https://paypal.com/revise' }] } }));
@@ -157,7 +157,7 @@ describe('plan change + cancel', () => {
     expect(await adapter.changePlan(req)).toEqual({ kind: 'redirect', url: 'https://paypal.com/revise' });
     f.routes.set('POST /v1/billing/subscriptions/I-ABC/revise', () => ({ body: { links: [] } }));
     expect(await adapter.changePlan(req)).toEqual({ kind: 'pending', tier: 'STARTER' });
-    expect(await adapter.changePlan({ ...req, direction: 'upgrade' })).toEqual({ kind: 'applied' });
+    expect(await adapter.changePlan({ ...req, direction: 'upgrade' })).toEqual({ kind: 'pending', tier: 'STARTER' });
     f.routes.set('GET /v1/catalogs/products', () => ({ body: { products: [{ id: 'PROD-P', name: 'Postmill PRO' }] } }));
     f.routes.set('GET /v1/billing/plans', () => ({ body: { plans: [{ id: 'P-P', name: 'Postmill PRO MONTHLY 29.00 USD' }] } }));
     expect(await adapter.changePlan({ ...req, plan: PLAN, direction: 'undo' })).toEqual({ kind: 'applied' });

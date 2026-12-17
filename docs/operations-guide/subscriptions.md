@@ -108,8 +108,9 @@ testing create a business and a personal sandbox account under **Sandbox → Acc
 `PAYPAL_ENV=sandbox`.
 
 What differs from Stripe: refund amounts are not reported per transaction by PayPal's subscription API, so the invoice list marks refunded transactions without an amount. PayPal has no customer portal (the buyer manages the agreement at
-paypal.com), no proration preview (PayPal prorates plan revisions itself), no coupons, and no
-add-on packs. Cancelling is immediate at PayPal, so Postmill keeps the subscription active until
+paypal.com), no proration preview (PayPal does not prorate plan revisions; an approved revision
+takes effect at the next billing cycle, and Postmill keeps the paid tier and records the target as
+pending until that renewal payment succeeds), no coupons, and no add-on packs. Cancelling is immediate at PayPal, so Postmill keeps the subscription active until
 the paid-through date and a daily job (`payments-expire-canceled`) downgrades it after that; a
 cancelled PayPal subscription cannot be resumed — the customer subscribes again. PayPal webhooks
 can lag the approval redirect by a minute or two; the post-checkout page reconciles from the

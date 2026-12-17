@@ -690,10 +690,16 @@ export const MainBillingComponent: FC<{
             {subscription?.pendingTier === name.toUpperCase() &&
               !subscription.cancelAt && (
                 <div className="text-[12px] font-[500] text-amber-500">
-                  {t(
-                    'billing_downgrade_at_renewal_short',
-                    'Downgrade at renewal'
-                  )}
+                  {tierRank(subscription.pendingTier) >
+                  tierRank(subscription.subscriptionTier)
+                    ? t(
+                        'billing_upgrade_at_renewal_short',
+                        'Upgrade at renewal'
+                      )
+                    : t(
+                        'billing_downgrade_at_renewal_short',
+                        'Downgrade at renewal'
+                      )}
                 </div>
               )}
             <div className="text-[38px] flex gap-[2px] items-center">

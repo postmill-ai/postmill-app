@@ -355,6 +355,17 @@ export const SubscriptionPanel: React.FC = () => {
         window.location.href = body.portal;
         return;
       }
+      if (body.pendingTier) {
+        toaster.show(
+          t(
+            'billing_downgrade_scheduled',
+            'Your plan will change at the end of the current billing period'
+          )
+        );
+        setSelectedTier(null);
+        refreshSubscriptionData();
+        return;
+      }
       toaster.show(t('plan_updated', 'Plan updated'), 'success');
       setSelectedTier(null);
       refreshSubscriptionData();
@@ -585,21 +596,30 @@ export const SubscriptionPanel: React.FC = () => {
   const selectedRank = selectedTier ? tierRank(selectedTier) : -1;
   const currentRank = tierRank(currentTier);
 
+  const canProrate = can('proration');
+
   const changeActionLabel =
     selectedTier == null || selectedTier === currentTier
       ? t('select_a_plan', 'Select a plan')
       : selectedRank > currentRank
-        ? t('upgrade_now', 'Upgrade now')
+        ? canProrate
+          ? t('upgrade_now', 'Upgrade now')
+          : t('upgrade', 'Upgrade')
         : t('downgrade_plan', 'Downgrade plan');
 
   const changeHint =
     selectedTier == null || selectedTier === currentTier
       ? ''
       : selectedRank > currentRank
-        ? t(
-            'upgrade_charge_hint',
-            "You'll be charged the prorated difference today."
-          )
+        ? canProrate
+          ? t(
+              'upgrade_charge_hint',
+              "You'll be charged the prorated difference today."
+            )
+          : t(
+              'upgrade_deferred_hint',
+              'Your new plan starts at your next billing date.'
+            )
         : t(
             'downgrade_date_hint',
             'Downgrade takes effect {{date}}.',
