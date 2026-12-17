@@ -692,7 +692,11 @@ describe('AnalyticsActivity — short-link snapshots', () => {
         expect(before.toISOString()).toBe('2026-11-01T00:00:00.000Z');
         expect(before.getTime()).toBe(expectedCutoff(0.5).getTime());
       } finally {
-        process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        if (prev === undefined) {
+          delete process.env.ANALYTICS_POST_RETENTION_DAYS;
+        } else {
+          process.env.ANALYTICS_POST_RETENTION_DAYS = prev;
+        }
       }
     });
 
