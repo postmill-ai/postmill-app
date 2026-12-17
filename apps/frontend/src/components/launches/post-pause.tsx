@@ -292,15 +292,18 @@ export const HeldPostsHeaderAction: FC = () => {
   const openedForDeepLink = useRef(false);
 
   const heldPosts = pauseStatus?.missedPosts;
-  const canManage =
-    !permissions.isResolved || permissions.hasPermission('posts', 'manage');
+  // Rescheduling calls PUT /posts/:id/date, which requires posts:update (not
+  // posts:manage). Gating the whole held list on manage locked out members
+  // who can reschedule a post from the calendar.
+  const canReschedule =
+    !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const deepLink = search.get('held') === '1';
 
   useEffect(() => {
     if (
       !deepLink ||
       openedForDeepLink.current ||
-      !canManage ||
+      !canReschedule ||
       !heldPosts?.length
     ) {
       return;
@@ -308,9 +311,9 @@ export const HeldPostsHeaderAction: FC = () => {
     openedForDeepLink.current = true;
     openMissed(heldPosts, 'held');
     router.replace(pathname, { scroll: false });
-  }, [canManage, deepLink, heldPosts, openMissed, pathname, router]);
+  }, [canReschedule, deepLink, heldPosts, openMissed, pathname, router]);
 
-  if (!canManage || !heldPosts?.length) return null;
+  if (!canReschedule || !heldPosts?.length) return null;
 
   return (
     <Button
