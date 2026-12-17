@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   canonicalizeStorageObjectPath,
   canonicalizeStoredStorageObjectPath,
+  generatedPosterUrlFromMetadata,
   storageObjectIdentityKeys,
   storedFileStorageIdentityKeys,
 } from './storage-object-path';
@@ -71,5 +72,29 @@ describe('storage-object-path — canonical identities', () => {
         null,
       ),
     ).toEqual(['unresolved']);
+  });
+
+  it('persists generated poster identities alongside path and thumbnail', () => {
+    const poster =
+      'https://app.example.com/uploads/org-1/./2026/01/15/poster.jpg?v=2';
+    expect(
+      generatedPosterUrlFromMetadata({ generatedPosterUrl: poster })
+    ).toBe(poster);
+    expect(generatedPosterUrlFromMetadata(null)).toBeNull();
+    expect(generatedPosterUrlFromMetadata({})).toBeNull();
+
+    const keys = new Set(
+      storedFileStorageIdentityKeys(
+        'org-1',
+        'https://app.example.com/uploads/org-1/2026/01/15/video.mp4',
+        null,
+        poster
+      )
+    );
+    expect(
+      keys.has(
+        'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg'
+      )
+    ).toBe(true);
   });
 });

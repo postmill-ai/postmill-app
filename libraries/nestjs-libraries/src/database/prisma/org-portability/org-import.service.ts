@@ -63,7 +63,10 @@ import {
   orgPortabilityModelNames,
 } from './org-portability.domains';
 
-import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
+import {
+  generatedPosterUrlFromMetadata,
+  storedFileStorageIdentityKeys,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const INSERT_BATCH_SIZE = 500;
@@ -1144,6 +1147,7 @@ export class OrgImportService {
           maps.organizationId,
           stage.path,
           typeof row.thumbnail === 'string' ? row.thumbnail : null,
+          generatedPosterUrlFromMetadata(row.metadata),
         );
       }
       if (['Design', 'DesignVersion', 'DesignTemplate'].includes(model) && row.doc) {

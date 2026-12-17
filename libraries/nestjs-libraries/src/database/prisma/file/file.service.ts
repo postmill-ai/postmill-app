@@ -21,6 +21,11 @@ import { detectTextDocument, STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/p
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import {
+  canonicalizeStorageObjectPath,
+  storageObjectIdentityKeys,
+  unresolvedStorageIdentityKey,
+} from './storage-object-path';
 import { posix as pathPosix } from 'path';
 import { Readable } from 'stream';
 
@@ -1849,15 +1854,159 @@ export class FileService {
       removeSource: async () => {
         let referenced: boolean;
         try {
+          const repository = this._fileRepository as unknown as {
+            findStorageReference?: (candidate: {
+              identityKeys: string[];
+              rawPaths: string[];
+            }) => Promise<unknown>;
+            findAnyByStorageReference?: (
+              storagePaths: string[]
+            ) => Promise<unknown>;
+            findStorageReferencesByPrefixes?: (prefixes: string[]) => Promise<
+              Array<{
+                id: string;
+                path?: string | null;
+                thumbnail?: string | null;
+                metadata?: unknown;
+              }>
+            >;
+          };
+          let prefixes: string[] = [];
           if (
-            typeof this._fileRepository.findAnyByStorageReference ===
+            typeof this._storageService.getOrgStoragePublicPrefixes ===
             'function'
           ) {
+            const resolved =
+              await this._storageService.getOrgStoragePublicPrefixes(orgId);
+            prefixes = Array.isArray(resolved) ? resolved : [];
+          }
+
+          // Include every spelling the request might have used and every
+          // public alias prefix the org owns, so rows persisted under an alias
+          // are matched by raw equality as well as by object identity.
+          const trackingVariants = new Set<string>([
+            ...storagePathVariants(canonicalPath),
+            ...storagePathVariants(filePath),
+          ]);
+          trackingVariants.add(canonicalPath);
+          for (const variant of [...trackingVariants]) {
+            for (const prefix of prefixes) {
+              if (!variant.startsWith(prefix)) continue;
+              const relativePath = variant.slice(prefix.length);
+              for (const targetPrefix of prefixes) {
+                trackingVariants.add(`${targetPrefix}${relativePath}`);
+              }
+            }
+          }
+          const rawPaths = [...trackingVariants];
+
+          // Persisted rows store normalized storage-object identity keys for
+          // path, thumbnail, and generated poster references. Derive the same
+          // identity shapes from the source path; `unresolved` makes cleanup
+          // fail closed when any stored row cannot be canonicalized.
+          const canonicalPrefixes = prefixes
+            .map((prefix) =>
+              canonicalizeStorageObjectPath(prefix, {
+                allowTrailingSlash: true,
+              })
+            )
+            .filter((prefix): prefix is string => !!prefix);
+          const identityKeys = new Set<string>([
+            ...storageObjectIdentityKeys(
+              canonicalPath,
+              canonicalPrefixes,
+              orgId,
+              {
+                flatKey: true,
+                resolveDotSegments: true,
+                includeAllSuffixes: true,
+              }
+            ),
+            ...storageObjectIdentityKeys(
+              filePath,
+              canonicalPrefixes,
+              orgId,
+              {
+                flatKey: true,
+                resolveDotSegments: true,
+                includeAllSuffixes: true,
+              }
+            ),
+            unresolvedStorageIdentityKey(),
+          ]);
+
+          if (typeof repository.findStorageReference === 'function') {
             referenced = Boolean(
-              await this._fileRepository.findAnyByStorageReference(
-                storagePathVariants(canonicalPath)
-              )
+              await repository.findStorageReference({
+                identityKeys: [...identityKeys],
+                rawPaths,
+              })
             );
+          } else if (
+            typeof repository.findAnyByStorageReference === 'function'
+          ) {
+            referenced = Boolean(
+              await repository.findAnyByStorageReference(rawPaths)
+            );
+            if (
+              !referenced &&
+              prefixes.length &&
+              typeof repository.findStorageReferencesByPrefixes === 'function'
+            ) {
+              // Compatibility fallback for callers/repositories without the
+              // indexed lookup: compare legacy alias rows by object identity.
+              const rows =
+                await repository.findStorageReferencesByPrefixes(prefixes);
+              const targetKey = adapterStorageObjectKey(
+                source.adapter,
+                canonicalPath
+              );
+              referenced = rows.some((row) => {
+                const metadata =
+                  row.metadata &&
+                  typeof row.metadata === 'object' &&
+                  !Array.isArray(row.metadata)
+                    ? (row.metadata as Record<string, unknown>)
+                    : null;
+                const references = [
+                  row.path,
+                  row.thumbnail,
+                  typeof metadata?.generatedPosterUrl === 'string'
+                    ? metadata.generatedPosterUrl
+                    : null,
+                ].filter(
+                  (value): value is string =>
+                    typeof value === 'string' && !!value
+                );
+                return references.some((reference) => {
+                  if (
+                    storagePathVariants(reference).some((variant) =>
+                      trackingVariants.has(variant)
+                    )
+                  ) {
+                    return true;
+                  }
+                  const storedKeys = storageObjectIdentityKeys(
+                    reference,
+                    canonicalPrefixes,
+                    orgId,
+                    {
+                      flatKey: true,
+                      resolveDotSegments: true,
+                      includeAllSuffixes: true,
+                    }
+                  );
+                  if ([...storedKeys].some((key) => identityKeys.has(key))) {
+                    return true;
+                  }
+                  return (
+                    !!targetKey &&
+                    adapterStorageObjectKey(source.adapter, reference) ===
+                      targetKey
+                  );
+                });
+              });
+            }
           } else {
             referenced = Boolean(
               await this._fileRepository.findAnyByPath(orgId, canonicalPath)
