@@ -168,6 +168,7 @@ describe('AuthService (backend)', () => {
       getUserByProvider: vi.fn(),
       getUserById: vi.fn(),
       updatePassword: vi.fn().mockResolvedValue({ id: 'user-1' }),
+      resetPasswordWithToken: vi.fn().mockResolvedValue(true),
       activateUserWithPassword: vi.fn().mockResolvedValue(true),
       activateUser: vi.fn().mockResolvedValue(undefined),
       verifyUserEmail: vi.fn().mockResolvedValue({ id: 'user-1', emailVerified: true }),
@@ -2583,7 +2584,7 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).not.toHaveBeenCalled();
     });
 
     it('rejects a token without the reset purpose', async () => {
@@ -2593,7 +2594,7 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).not.toHaveBeenCalled();
     });
 
     it('rejects an activation token presented to forgotReturn', async () => {
@@ -2603,7 +2604,7 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).not.toHaveBeenCalled();
     });
 
     it('rejects a pre-deploy reset link that carries no purpose', async () => {
@@ -2613,7 +2614,7 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).not.toHaveBeenCalled();
     });
 
     it('rejects a reset token after the password changed', async () => {
@@ -2624,40 +2625,75 @@ describe('AuthService (backend)', () => {
       });
 
       expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).not.toHaveBeenCalled();
     });
 
-    it('updates the password while the purpose-bound token is valid', async () => {
+    it('atomically consumes the token and lets the repository revoke sessions', async () => {
       authCheckerMock.verifyJWT.mockReturnValue(validPayload());
       usersService.getUserById.mockResolvedValue(resetUser);
 
-      await service.forgotReturn(dto);
+      await expect(service.forgotReturn(dto)).resolves.toBe(true);
 
-      expect(usersService.updatePassword).toHaveBeenCalledWith(
+      expect(usersService.resetPasswordWithToken).toHaveBeenCalledWith(
         'user-1',
+        'hashed-password',
         'newpass123'
       );
-      expect(usersService.revokeAllUserSessions).toHaveBeenCalledWith('user-1');
-      expect(usersService.updatePassword.mock.invocationCallOrder[0]).toBeLessThan(
-        usersService.revokeAllUserSessions.mock.invocationCallOrder[0]
-      );
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.revokeAllUserSessions).not.toHaveBeenCalled();
     });
 
-    it('is single-use: the same token fails once the password has been updated', async () => {
-      let currentHash = 'hashed-password';
-      authCheckerMock.verifyJWT.mockReturnValue(validPayload());
-      usersService.getUserById.mockImplementation(async () => ({
-        ...resetUser,
-        password: currentHash,
-      }));
-      usersService.updatePassword.mockImplementation(async () => {
-        currentHash = 'rotated-hash';
-        return { id: 'user-1' };
+    it('lets only one of two concurrent redemptions update the password', async () => {
+      let currentHash: string | null = 'hashed-password';
+      let passwordWrites = 0;
+      let arrived = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
       });
+      const waitForBothReaders = async () => {
+        arrived += 1;
+        if (arrived === 2) {
+          release();
+        }
+        await gate;
+      };
+      authCheckerMock.verifyJWT.mockReturnValue(validPayload());
+      usersService.getUserById.mockImplementation(async () => {
+        const snapshot = { ...resetUser, password: currentHash };
+        await waitForBothReaders();
+        return snapshot;
+      });
+      usersService.resetPasswordWithToken.mockImplementation(
+        async (_id: string, oldHash: string, newPassword: string) => {
+          if (currentHash !== oldHash) {
+            return false;
+          }
+          currentHash = `hash:${newPassword}`;
+          passwordWrites += 1;
+          return true;
+        }
+      );
+      // Mirrors the pre-fix unconditional update path so a regression back to
+      // it produces two successes and two writes.
+      usersService.updatePassword.mockImplementation(
+        async (_id: string, newPassword: string) => {
+          currentHash = `hash:${newPassword}`;
+          passwordWrites += 1;
+          return { id: 'user-1' };
+        }
+      );
 
-      await service.forgotReturn(dto);
-      expect(await service.forgotReturn(dto)).toBe(false);
-      expect(usersService.updatePassword).toHaveBeenCalledTimes(1);
+      const results = await Promise.all([
+        service.forgotReturn({ ...dto, password: 'newpassA', repeatPassword: 'newpassA' }),
+        service.forgotReturn({ ...dto, password: 'newpassB', repeatPassword: 'newpassB' }),
+      ]);
+
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(results.filter((result) => !result)).toHaveLength(1);
+      expect(passwordWrites).toBe(1);
+      expect(usersService.updatePassword).not.toHaveBeenCalled();
+      expect(usersService.resetPasswordWithToken).toHaveBeenCalledTimes(2);
     });
   });
 

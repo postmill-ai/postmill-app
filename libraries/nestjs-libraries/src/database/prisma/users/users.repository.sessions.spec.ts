@@ -11,7 +11,8 @@ describe('UsersRepository sessions', () => {
       { model: { user: {} } } as any,
       { model: { session: { updateMany } } } as any,
       { model: { userProfile: {} } } as any,
-      { model: { userOrganization: {} } } as any
+      { model: { userOrganization: {} } } as any,
+      {} as any
     );
   });
 

@@ -12,6 +12,7 @@ describe('UsersRepository session rotation', () => {
       {} as any,
       { model: { session: { updateMany, update } } } as any,
       {} as any,
+      {} as any,
       {} as any
     );
   });

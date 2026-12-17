@@ -11,7 +11,8 @@ describe('UsersRepository email lookup', () => {
       { model: { user: { findFirst } } } as any,
       { model: { session: {} } } as any,
       { model: { userProfile: {} } } as any,
-      { model: { userOrganization: {} } } as any
+      { model: { userOrganization: {} } } as any,
+      { } as any
     );
   });
 
