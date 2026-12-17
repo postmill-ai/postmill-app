@@ -849,22 +849,28 @@ export class StorageService {
   }
 
   /**
-   * Effective hosted-storage cap in bytes, or `null` when the org is
-   * unmetered: self-host deployments, and writes destined for an entitled BYO
-   * provider.
+   * Resolve the hosted-storage meter for a write.
    *
-   * `configId` is the destination storage config resolved from the target
-   * folder (`null`/omitted for platform/root writes). The hosted meter is
-   * waived only for a write that actually lands in an entitled, org-owned BYO
-   * provider — never merely because some unrelated provider is mounted.
+   * `capBytes` is the effective hosted-storage cap in bytes, or `null` when the
+   * org is unmetered: self-host deployments, and writes destined for an
+   * entitled BYO provider. `configId` is the destination storage config
+   * resolved from the target folder (`null`/omitted for platform/root writes).
+   * The hosted meter is waived only for a write that actually lands in an
+   * entitled, org-owned BYO provider — never merely because some unrelated
+   * provider is mounted.
+   *
+   * `byoEntitled` is the live plan's BYO-storage entitlement regardless of the
+   * write destination. It controls whether provider-backed `File` rows are
+   * excluded from the hosted byte count; a lapsed/downgraded org loses that
+   * exclusion and all of its live bytes count against the hosted cap.
    */
-  async #hostedStorageCap(
+  async #hostedStorageMeter(
     orgId: string,
     configId?: string | null
-  ): Promise<number | null> {
+  ): Promise<{ capBytes: number | null; byoEntitled: boolean }> {
     // Self-host deployments are fully unlocked.
     if (!billingEnabled()) {
-      return null;
+      return { capBytes: null, byoEntitled: false };
     }
 
     const rawSubscription =
@@ -880,23 +886,26 @@ export class StorageService {
       : null;
     const tier = subscription?.subscriptionTier || 'STARTER';
     const plan = pricing[tier] ?? pricing['STARTER'];
+    const byoEntitled = !!plan.byo_storage;
 
     // A BYO destination is not hosted: its bytes live in the org's own bucket
     // and are bounded by that provider's optional quota instead. The waiver
     // needs an entitled plan *and* a real org-owned non-LOCAL destination —
     // mounting any bucket must not stop platform/root writes being metered.
-    if (await this.#isEntitledByoDestination(orgId, configId, plan.byo_storage)) {
-      return null;
+    if (await this.#isEntitledByoDestination(orgId, configId, byoEntitled)) {
+      return { capBytes: null, byoEntitled };
     }
 
     // Effective cap: plan + add-on extras + super-admin limitOverrides, all
     // merged in one place so the upload path honors overrides too.
-    return (
-      mergeEffectiveLimits(plan, subscription).storage_gb *
-      1024 *
-      1024 *
-      1024
-    );
+    return {
+      capBytes:
+        mergeEffectiveLimits(plan, subscription).storage_gb *
+        1024 *
+        1024 *
+        1024,
+      byoEntitled,
+    };
   }
 
   #hostedQuotaError() {
@@ -955,14 +964,20 @@ export class StorageService {
     configId?: string | null,
     excludeFileId?: string
   ) {
-    const capBytes = await this.#hostedStorageCap(orgId, configId);
+    const { capBytes, byoEntitled } = await this.#hostedStorageMeter(
+      orgId,
+      configId
+    );
     if (capBytes === null) {
       return;
     }
 
     const used = excludeFileId
-      ? await this._fileRepository.getStorageBytes(orgId, { excludeFileId })
-      : await this._fileRepository.getStorageBytes(orgId);
+      ? await this._fileRepository.getStorageBytes(orgId, {
+          excludeFileId,
+          byoEntitled,
+        })
+      : await this._fileRepository.getStorageBytes(orgId, { byoEntitled });
     if (used + incomingBytes > capBytes) {
       throw this.#hostedQuotaError();
     }
@@ -980,12 +995,17 @@ export class StorageService {
     orgId: string,
     configId?: string | null
   ): Promise<void> {
-    const capBytes = await this.#hostedStorageCap(orgId, configId);
+    const { capBytes, byoEntitled } = await this.#hostedStorageMeter(
+      orgId,
+      configId
+    );
     if (capBytes === null) {
       return;
     }
 
-    const used = await this._fileRepository.getStorageBytes(orgId);
+    const used = await this._fileRepository.getStorageBytes(orgId, {
+      byoEntitled,
+    });
     if (used >= capBytes) {
       throw this.#hostedQuotaError();
     }
@@ -1007,13 +1027,18 @@ export class StorageService {
     write: (tx?: Prisma.TransactionClient) => Promise<T>,
     configId?: string | null
   ): Promise<T> {
-    const capBytes = await this.#hostedStorageCap(orgId, configId);
+    const { capBytes, byoEntitled } = await this.#hostedStorageMeter(
+      orgId,
+      configId
+    );
     if (capBytes === null) {
       return write();
     }
 
     return this._fileRepository.withOrgQuotaLock(orgId, async (tx) => {
-      const used = await this._fileRepository.getStorageBytes(orgId, tx);
+      const used = await this._fileRepository.getStorageBytes(orgId, tx, {
+        byoEntitled,
+      });
       if (used + incomingBytes > capBytes) {
         throw this.#hostedQuotaError();
       }
