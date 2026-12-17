@@ -2479,6 +2479,39 @@ describe('DesignService', () => {
         expect(repository.create).not.toHaveBeenCalled();
       });
 
+      it('keeps the stored object when a rollback File row deletion fails', async () => {
+        const adapter = mockLocalAdapter();
+        adapter.writeBuffer
+          .mockResolvedValueOnce('https://host.test/uploads/org-1/first.png')
+          .mockResolvedValueOnce('https://host.test/uploads/org-1/second.png');
+        const quotaError = new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402
+        );
+        fileService.saveFile
+          .mockResolvedValueOnce({ id: 'new-file-1' })
+          .mockRejectedValueOnce(quotaError);
+        fileService.hardDeleteFileRecord.mockRejectedValueOnce(new Error('database down'));
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle({ secondAsset: true })),
+            originalname: 'second-over-quota.pdesign',
+          })
+        ).rejects.toBe(quotaError);
+
+        expect(fileService.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'new-file-1');
+        // The surviving File row still points at the first object, so it must
+        // stay; only the failed asset's own object is cleaned up.
+        expect(adapter.removeFile).not.toHaveBeenCalledWith(
+          'https://host.test/uploads/org-1/first.png'
+        );
+        expect(adapter.removeFile).toHaveBeenCalledTimes(1);
+        expect(adapter.removeFile).toHaveBeenCalledWith(
+          'https://host.test/uploads/org-1/second.png'
+        );
+      });
+
       it.each(['image/tiff', 'image/png'])(
         'converts a bundled TIFF whose manifest mime is %s',
         async (manifestMime) => {
@@ -2568,6 +2601,23 @@ describe('DesignService', () => {
         expect(adapter.removeFile).toHaveBeenCalledWith(
           'https://host.test/uploads/org-1/newpath.png'
         );
+      });
+
+      it('keeps the stored object when post-import rollback File row deletion fails', async () => {
+        const adapter = mockLocalAdapter();
+        fileService.saveFile.mockResolvedValue({ id: 'new-file-1' });
+        repository.create.mockRejectedValue(new BadRequestException('Design save failed'));
+        fileService.hardDeleteFileRecord.mockRejectedValueOnce(new Error('database down'));
+
+        await expect(
+          service.importDesign('org-1', 'user-1', {
+            buffer: Buffer.from(v2Bundle()),
+            originalname: 'save-fails.pdesign',
+          })
+        ).rejects.toThrow('Design save failed');
+
+        expect(fileService.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'new-file-1');
+        expect(adapter.removeFile).not.toHaveBeenCalled();
       });
 
       it('restores bundled fonts through the deduped addCustomFont path', async () => {

@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   FileRepository,
   mediaCategoryFromMime,
@@ -21,6 +21,7 @@ import { detectTextDocument, STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/p
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import {
   canonicalizeStorageObjectPath,
   storageObjectIdentityKeys,
@@ -157,6 +158,19 @@ export function canonicalStoragePath(filePath: string): string {
     // Malformed percent-encoding: adapters reject it; keep the stripped path.
   }
   return encodeStoragePathSegments(pathPosix.normalize(decoded));
+}
+
+/**
+ * Safe storage path for server logs: the canonical query/fragment-stripped
+ * spelling, or a placeholder when the input cannot be canonicalized. Never
+ * echoes the original signed URL, its query credentials, or fragment.
+ */
+export function storagePathForLog(filePath: string): string {
+  try {
+    return canonicalStoragePath(filePath) || '[REDACTED_PATH]';
+  } catch {
+    return '[REDACTED_PATH]';
+  }
 }
 
 /**
@@ -679,83 +693,86 @@ export class FileService {
 
       for (const file of rows) {
         try {
-          const purged = await this._fileRepository.withFilePurgeLock(
+          // Re-check right before touching the object: a file restored during
+          // the sweep must keep its bytes, not just its row.
+          if (
+            !(await this._fileRepository.isExpiredTrashedFile(
+              file.organizationId,
+              file.id,
+              cutoff
+            ))
+          ) {
+            continue;
+          }
+          const storagePaths = new Set<string>([file.path]);
+          if (file.thumbnail) {
+            storagePaths.add(file.thumbnail);
+          }
+          const metadata =
+            file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+              ? file.metadata as Record<string, unknown>
+              : null;
+          const generatedPosterUrl = metadata?.generatedPosterUrl;
+          if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
+            storagePaths.add(generatedPosterUrl);
+          }
+
+          const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
             file.organizationId,
             file.id,
-            async (tx) => {
-              // Re-check under the row lock shared with restore: a file
-              // restored before this lock is acquired must keep its bytes, and
-              // a restore arriving later waits until this purge commits and
-              // then sees the row is gone instead of resurrecting it.
-              if (
-                !(await this._fileRepository.isExpiredTrashedFile(
-                  file.organizationId,
-                  file.id,
-                  cutoff,
-                  tx
-                ))
-              ) {
-                return 0;
-              }
-              const storagePaths = new Set<string>([file.path]);
-              if (file.thumbnail) {
-                storagePaths.add(file.thumbnail);
-              }
-              const metadata =
-                file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
-                  ? file.metadata as Record<string, unknown>
-                  : null;
-              const generatedPosterUrl = metadata?.generatedPosterUrl;
-              if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
-                storagePaths.add(generatedPosterUrl);
-              }
+            [...storagePaths]
+          );
 
-              const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+          const { adapter, configId } = await adapterFor(file);
+          // Match deleteFile's defence in depth: a shared base adapter can reach
+          // every organization's objects, so a legacy/tampered row whose path
+          // falls outside this org's namespace must not unlink someone else's
+          // bytes. A BYO adapter only reaches the org's own bucket.
+          const sharedBase = configId === null || adapter.type === 'LOCAL';
+          const pathsToRemove: string[] = [];
+          for (const storagePath of storagePaths) {
+            if (referencedPaths.has(storagePath)) continue;
+            if (
+              sharedBase &&
+              typeof this._storageService.isOrgStoragePath === 'function' &&
+              !(await this._storageService.isOrgStoragePath(
                 file.organizationId,
-                file.id,
-                [...storagePaths],
-                tx
+                storagePath
+              ))
+            ) {
+              this._logger.warn(
+                `Retention: skipping storage removal for file ${file.id}: path is outside the org's storage namespace`
               );
+              continue;
+            }
+            pathsToRemove.push(storagePath);
+          }
 
-              const { adapter, configId } = await adapterFor(file);
-              // Match deleteFile's defence in depth: a shared base adapter can reach
-              // every organization's objects, so a legacy/tampered row whose path
-              // falls outside this org's namespace must not unlink someone else's
-              // bytes. A BYO adapter only reaches the org's own bucket.
-              const sharedBase = configId === null || adapter.type === 'LOCAL';
-              for (const storagePath of storagePaths) {
-                if (referencedPaths.has(storagePath)) continue;
-                if (
-                  sharedBase &&
-                  typeof this._storageService.isOrgStoragePath === 'function' &&
-                  !(await this._storageService.isOrgStoragePath(
-                    file.organizationId,
-                    storagePath
-                  ))
-                ) {
-                  this._logger.warn(
-                    `Retention: skipping storage removal for file ${file.id}: path is outside the org's storage namespace`
-                  );
-                  continue;
-                }
-                try {
-                  await adapter.removeFile(storagePath);
-                } catch (err) {
-                  if (!isStorageObjectAlreadyAbsent(err)) throw err;
-                  this._logger.warn(
-                    `Retention: storage object ${storagePath} for file ${file.id} is already gone; removing the row.`
-                  );
-                }
-              }
-              return this._fileRepository.deleteExpiredTrashedFile(
-                file.organizationId,
-                file.id,
-                cutoff,
-                tx
+          // Persist the claim before touching any object. A failure below leaves
+          // the row claimed and non-restorable (its bytes may be partially
+          // gone); the next sweep retries and finishes the purge.
+          const claimed = await this._fileRepository.claimExpiredTrashedFile(
+            file.organizationId,
+            file.id,
+            cutoff
+          );
+          if (!claimed) continue;
+
+          for (const storagePath of pathsToRemove) {
+            try {
+              await adapter.removeFile(storagePath);
+            } catch (err) {
+              if (!isStorageObjectAlreadyAbsent(err)) throw err;
+              this._logger.warn(
+                `Retention: storage object ${storagePath} for file ${file.id} is already gone; removing the row.`
               );
             }
+          }
+          total += await this._fileRepository.deleteExpiredTrashedFile(
+            file.organizationId,
+            file.id,
+            cutoff
           );
-          total += purged ?? 0;
         } catch (err) {
           this._logger.warn(
             `Retention: could not purge file ${file.id}; keeping its row for the next sweep: ${(err as Error)?.message}`
@@ -1701,11 +1718,26 @@ export class FileService {
   }
 
   async restore(fileId: string, org: string) {
-    // Serialized with the retention purge on the same row lock; null means the
-    // row is gone (including a purge that just completed) so return 404 rather
-    // than resurrecting a row whose storage object was deleted.
+    const file = await this._fileRepository.getFileById(org, fileId);
+    if (!file) {
+      throw new HttpException('File not found', 404);
+    }
+    if (file.purgeClaimedAt) {
+      throw new ConflictException(
+        'This file is being permanently deleted and can no longer be restored'
+      );
+    }
     const restored = await this._fileRepository.restoreFile(org, fileId);
     if (!restored) {
+      // The conditional write lost to a purge claim or hard delete that landed
+      // between the lookup above and the update. Distinguish the two for the
+      // caller instead of reporting success for a row that is going away.
+      const current = await this._fileRepository.getFileById(org, fileId);
+      if (current?.purgeClaimedAt) {
+        throw new ConflictException(
+          'This file is being permanently deleted and can no longer be restored'
+        );
+      }
       throw new HttpException('File not found', 404);
     }
     return restored;
@@ -1766,7 +1798,7 @@ export class FileService {
       ).readFile(canonicalPath);
     } catch (err) {
       this._logger.warn(
-        `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
+        `save-media path probe failed for org=${orgId}: ${redactErrorForTelemetry(err)}`
       );
       throw new HttpException('Storage object not found', 404);
     }
@@ -1830,7 +1862,7 @@ export class FileService {
         );
       if (source.configId && !rootFolderId) {
         this._logger.warn(
-          `save-media cross-provider copy failed for org=${orgId} and owning provider ${source.configId} has no mount root: ${(err as Error).message}`
+          `save-media cross-provider copy failed for org=${orgId} and owning provider ${source.configId} has no mount root: ${redactErrorForTelemetry(err)}`
         );
         throw new HttpException(
           'Could not copy the file to the destination storage',
@@ -1839,7 +1871,7 @@ export class FileService {
       }
 
       this._logger.warn(
-        `save-media cross-provider copy failed for org=${orgId}; saving at the owning provider root: ${(err as Error).message}`
+        `save-media cross-provider copy failed for org=${orgId}; saving at the owning provider root: ${redactErrorForTelemetry(err)}`
       );
       return {
         buffer,
@@ -1862,7 +1894,7 @@ export class FileService {
           await destination.adapter.removeFile(copiedPath);
         } catch (err) {
           this._logger.warn(
-            `save-media could not remove copied object ${copiedPath} for org=${orgId}: ${(err as Error).message}`
+            `save-media could not remove copied object ${storagePathForLog(copiedPath)} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
         }
       },
@@ -2030,7 +2062,7 @@ export class FileService {
         } catch (err) {
           // Fail safe: if we cannot prove the source is unreferenced, keep it.
           this._logger.warn(
-            `save-media skipped source cleanup ${canonicalPath} for org=${orgId}: reference check failed: ${(err as Error).message}`
+            `save-media skipped source cleanup ${canonicalPath} for org=${orgId}: reference check failed: ${redactErrorForTelemetry(err)}`
           );
           return;
         }
@@ -2041,7 +2073,7 @@ export class FileService {
           await source.adapter.removeFile(canonicalPath);
         } catch (err) {
           this._logger.warn(
-            `save-media could not remove source object ${canonicalPath} for org=${orgId}: ${(err as Error).message}`
+            `save-media could not remove source object ${canonicalPath} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
         }
       },
@@ -2103,11 +2135,13 @@ export class FileService {
     filePath: string,
     folderId?: string | null,
   ): Promise<boolean> {
+    let safePath = '[REDACTED_PATH]';
     try {
       const canonicalPath = canonicalStoragePath(filePath);
       if (!canonicalPath) {
         return false;
       }
+      safePath = canonicalPath;
       const prefixes =
         await this._storageService.getOrgStoragePublicPrefixes(orgId);
       // Ownership and tenant confinement are judged on the adapter-resolved
@@ -2186,7 +2220,7 @@ export class FileService {
         // Fail closed when the indexed guard is unavailable: an exact-only or
         // prefix scan cannot prove an alias row does not own these bytes.
         this._logger.warn(
-          `Could not verify untracked storage object ${filePath} for org=${orgId}: indexed reference lookup unavailable`
+          `Could not verify untracked storage object ${safePath} for org=${orgId}: indexed reference lookup unavailable`
         );
         return false;
       }
@@ -2205,7 +2239,7 @@ export class FileService {
       return true;
     } catch (err) {
       this._logger.warn(
-        `Could not remove untracked storage object ${filePath} for org=${orgId}: ${(err as Error).message}`
+        `Could not remove untracked storage object ${safePath} for org=${orgId}: ${redactErrorForTelemetry(err)}`
       );
       return false;
     }

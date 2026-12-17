@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Logger } from '@nestjs/common';
 import { Organization, StorageProviderType, User } from '@prisma/client';
 import { FilesController } from './files.controller';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
@@ -35,22 +36,11 @@ function makePrismaModel(overrides: Record<string, any> = {}) {
 
 function makeRepo(modelOverrides: Record<string, any> = {}) {
   const model = makePrismaModel(modelOverrides);
-  const queryRaw = vi.fn().mockResolvedValue([{ id: 'locked-file' }]);
-  const txFile = { update: vi.fn() };
-  const tx = { file: txFile, $queryRaw: queryRaw };
-  const transaction = {
-    model: {
-      $transaction: vi.fn(async (fn: (client: typeof tx) => Promise<unknown>) =>
-        fn(tx)
-      ),
-    },
-  };
   const fileRepo = new FileRepository(
     { model } as any,
     { model } as any,
-    transaction as any,
   );
-  return { fileRepo, model, transaction, tx, txFile, queryRaw };
+  return { fileRepo, model };
 }
 
 function makeStorageService(adapter: any) {
@@ -135,6 +125,10 @@ function matchesStorageReferenceWhere(where: any, row: any): boolean {
   if (where?.NOT?.storageIdentityKeys?.has) {
     const keys = rowKeys();
     return !Array.isArray(keys) || !keys.includes(where.NOT.storageIdentityKeys.has);
+  }
+  if (where?.storageIdentityKeys?.has) {
+    const keys = rowKeys();
+    return Array.isArray(keys) && keys.includes(where.storageIdentityKeys.has);
   }
   return (where?.OR || []).some((clause: any) => {
     if (clause.storageIdentityKeys?.hasSome) {
@@ -244,7 +238,7 @@ describe('FilesController — storage cleanup on permanent delete', () => {
   });
 
   it('keeps the storage object on soft-delete and restore', async () => {
-    const { fileRepo, model, transaction, txFile, queryRaw } = makeRepo();
+    const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockResolvedValue({
       id: 'file-3',
       organizationId: 'org-1',
@@ -252,7 +246,6 @@ describe('FilesController — storage cleanup on permanent delete', () => {
       path: 'https://app.example.com/uploads/kept.png',
     });
     model.file.update.mockResolvedValue({ id: 'file-3' });
-    txFile.update.mockResolvedValue({ id: 'file-3', deletedAt: null });
 
     const adapter = {
       type: StorageProviderType.LOCAL,
@@ -265,16 +258,13 @@ describe('FilesController — storage cleanup on permanent delete', () => {
     await expect(ctrl.restore(org, 'file-3')).resolves.toEqual({ success: true });
 
     expect(adapter.removeFile).not.toHaveBeenCalled();
-    expect(transaction.model.$transaction).toHaveBeenCalledTimes(1);
-    expect(queryRaw).toHaveBeenCalledTimes(1);
-    expect(model.file.update).toHaveBeenCalledTimes(1);
-    expect(model.file.update).toHaveBeenCalledWith({
+    expect(model.file.update).toHaveBeenCalledTimes(2);
+    expect(model.file.update).toHaveBeenNthCalledWith(1, {
       where: { id: 'file-3', organizationId: 'org-1' },
       data: { deletedAt: expect.any(Date) },
     });
-    expect(txFile.update).toHaveBeenCalledTimes(1);
-    expect(txFile.update).toHaveBeenCalledWith({
-      where: { id: 'file-3', organizationId: 'org-1' },
+    expect(model.file.update).toHaveBeenNthCalledWith(2, {
+      where: { id: 'file-3', organizationId: 'org-1', purgeClaimedAt: null },
       data: { deletedAt: null },
     });
   });
@@ -819,5 +809,43 @@ describe('FilesController — canonical persisted paths and legacy alias rows', 
     await expect(fs.access(foreign.fullPath)).resolves.toBeUndefined();
 
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+});
+
+describe('FilesController — signed-URL log redaction (KAN-2354)', () => {
+  it('logs the canonical path and redacts signed URL credentials on discard failure', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const signedUrl =
+      'https://app.example.com/uploads/org-1/export.png?X-Amz-Signature=sekret&token=t0k#frag';
+    const fileService = {
+      discardUntrackedStorageObject: vi.fn().mockRejectedValue(
+        new Error(
+          'cleanup failed for https://cdn.example.com/a.png?X-Amz-Signature=errsecret'
+        )
+      ),
+    };
+    const ctrl = new FilesController(
+      fileService as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+
+    const removed = await (ctrl as any)._discardUntrackedObjects('org-1', [
+      { path: signedUrl },
+    ]);
+
+    expect(removed).toBe(false);
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('https://app.example.com/uploads/org-1/export.png');
+    expect(logged).toContain('org-1');
+    expect(logged).toContain('https://cdn.example.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('t0k');
+    expect(logged).not.toContain('errsecret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    warn.mockRestore();
   });
 });

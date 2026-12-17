@@ -5,7 +5,9 @@ import {
 } from 'class-validator';
 import {
   hasPostableMediaExtension,
+  hasUrlImportMediaExtension,
   POSTABLE_MEDIA_EXTENSIONS,
+  URL_IMPORT_MEDIA_EXTENSIONS,
 } from '../upload-limits.client';
 
 @ValidatorConstraint({ name: 'checkValidExtension', async: false })
@@ -20,6 +22,21 @@ export class ValidUrlExtension implements ValidatorConstraintInterface {
   defaultMessage(args: ValidationArguments) {
     // here you can provide default error message if validation failed
     return `File must have a valid extension: ${POSTABLE_MEDIA_EXTENSIONS.map(
+      (extension) => `.${extension}`,
+    ).join(', ')}`;
+  }
+}
+
+@ValidatorConstraint({ name: 'checkValidUrlImportExtension', async: false })
+export class ValidUrlImportExtension implements ValidatorConstraintInterface {
+  validate(text: string, args: ValidationArguments) {
+    // Legacy URL imports keep accepting AVIF/BMP even though posts cannot
+    // attach them; every other format follows the URL-import allowlist.
+    return hasUrlImportMediaExtension(text);
+  }
+
+  defaultMessage(args: ValidationArguments) {
+    return `File must have a valid extension: ${URL_IMPORT_MEDIA_EXTENSIONS.map(
       (extension) => `.${extension}`,
     ).join(', ')}`;
   }

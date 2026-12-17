@@ -1,5 +1,5 @@
-import { inject, vi } from 'vitest';
-import { HttpException } from '@nestjs/common';
+import { describe, expect, inject, it, vi } from 'vitest';
+import { ConflictException } from '@nestjs/common';
 import {
   PrismaRepository,
   PrismaService,
@@ -12,12 +12,15 @@ import { FileService } from './file.service';
 // Regression test for KAN-2355: the retention sweep used to check the row,
 // delete the storage object and only then conditionally delete the row, so a
 // restore committing in that window could leave a live File row whose bytes
-// had just been removed. Restore and purge now share the File row lock.
+// had just been removed. KAN-2400 persists a purge claim before any object is
+// removed and restore refuses claimed rows, so an in-flight purge always wins
+// over a concurrent restore for the same row.
 describe('File restore during retention purge (integration)', () => {
   const cutoff = new Date('2026-09-01T00:00:00Z');
 
   function makeService(removeFile: ReturnType<typeof vi.fn>) {
-    const prisma = getTestPrisma(inject('dbUrl'));
+    const dbUrl = (inject as unknown as (key: string) => string)('dbUrl');
+    const prisma = getTestPrisma(dbUrl);
     const asService = prisma as unknown as PrismaService;
     const repository = new FileRepository(
       new PrismaRepository<'file'>(asService),
@@ -35,7 +38,7 @@ describe('File restore during retention purge (integration)', () => {
     return { prisma, service };
   }
 
-  it('blocks a restore until an in-flight purge commits, then returns 404 instead of resurrecting the row', async () => {
+  it('refuses a restore while the purge claim is in flight, then completes the purge without leaving a live row', async () => {
     let signalRemovalStarted!: () => void;
     const removalStarted = new Promise<void>((resolve) => {
       signalRemovalStarted = resolve;
@@ -68,29 +71,21 @@ describe('File restore during retention purge (integration)', () => {
       });
 
       const purge = service.purgeSoftDeletedFiles(cutoff);
-      // removeFile only runs after the purge transaction has locked the row.
+      // removeFile only runs after the purge has persisted its claim.
       await removalStarted;
 
-      const restoreOutcome = service.restore(fileId, orgId).then(
-        (value) => ({ status: 'fulfilled' as const, value }),
-        (reason) => ({ status: 'rejected' as const, reason }),
-      );
-      let restoreSettled = false;
-      restoreOutcome.then(() => {
-        restoreSettled = true;
+      // The claim is already durable while the object delete is still in
+      // flight, so restore is refused instead of resurrecting the row.
+      const restoreError = await service.restore(fileId, orgId).catch((err) => err);
+      expect(restoreError).toBeInstanceOf(ConflictException);
+      expect(restoreError).toMatchObject({
+        status: 409,
+        message: 'This file is being permanently deleted and can no longer be restored',
       });
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(restoreSettled).toBe(false);
 
       releaseRemoval();
       await expect(purge).resolves.toBe(1);
-      const outcome = await restoreOutcome;
 
-      expect(outcome.status).toBe('rejected');
-      if (outcome.status === 'rejected') {
-        expect(outcome.reason).toBeInstanceOf(HttpException);
-        expect((outcome.reason as HttpException).getStatus()).toBe(404);
-      }
       expect(removeFile).toHaveBeenCalledTimes(1);
       expect(removeFile).toHaveBeenCalledWith(`/uploads/${orgId}/expired.png`);
       expect(await prisma.file.findUnique({ where: { id: fileId } })).toBeNull();
@@ -101,7 +96,7 @@ describe('File restore during retention purge (integration)', () => {
     }
   });
 
-  it('skips the object delete when a restore commits before the purge locks the row', async () => {
+  it('skips the object delete when a restore commits before the purge claims the row', async () => {
     const removeFile = vi.fn().mockResolvedValue(undefined);
     const { prisma, service } = makeService(removeFile);
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -129,10 +124,9 @@ describe('File restore during retention purge (integration)', () => {
       await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(0);
 
       expect(removeFile).not.toHaveBeenCalled();
-      expect(await prisma.file.findUnique({ where: { id: fileId } })).toMatchObject({
-        id: fileId,
-        deletedAt: null,
-      });
+      const row = await prisma.file.findUnique({ where: { id: fileId } });
+      expect(row).toMatchObject({ id: fileId, deletedAt: null });
+      expect(row?.purgeClaimedAt).toBeNull();
     } finally {
       await prisma.organization.deleteMany({ where: { id: orgId } });
       await prisma.$disconnect();
