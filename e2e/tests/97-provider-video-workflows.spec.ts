@@ -756,7 +756,7 @@ test.describe('Provider video workflows (network stubbed)', () => {
 
     const failureText = page.getByText(message, { exact: false });
     await expect(failureText).toHaveCount(2, { timeout: 20_000 });
-    const toast = failureText.last().locator('..');
+    const toast = page.getByRole('status').filter({ hasText: message });
     await expect(toast.getByRole('link', { name: 'Open settings', exact: true })).toHaveAttribute(
       'href',
       '/settings/content/ai-media'
