@@ -9274,5 +9274,7 @@
   "designer_blend_lighter_color": "Jaśniejszy kolor",
   "generator_media_load_failed_title": "Nie udało się wczytać wygenerowanych multimediów",
   "generator_media_load_failed_description": "Nie udało się wczytać obrazów dołączonych do tego posta. Spróbuj ponownie lub kontynuuj bez nich.",
-  "continue_without_media": "Kontynuuj bez multimediów"
+  "continue_without_media": "Kontynuuj bez multimediów",
+  "billing_manager_required_title": "Subskrypcję może kupić tylko właściciel lub menedżer rozliczeń",
+  "billing_manager_required_description": "Poproś właściciela lub menedżera rozliczeń w tej przestrzeni roboczej o zmianę planu."
 }

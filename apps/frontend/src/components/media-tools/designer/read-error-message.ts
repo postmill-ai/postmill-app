@@ -1,4 +1,8 @@
 import i18next from '@postmill-ai/react/translation/i18next';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+} from '@postmill-ai/frontend/components/media-tools/budget-error';
 
 /**
  * Read the real failure reason out of a non-OK API response.
@@ -79,6 +83,19 @@ export async function readErrorEnvelope(
           ? error
           : message
         : message || error;
+    // AI budget refusals reuse 429 but carry a raw reason code; the global
+    // handler suppresses its rate-limit toast for these, so never surface the
+    // internal code verbatim from here.
+    if (
+      error === 'BudgetExceeded' ||
+      message === 'org_budget_exceeded' ||
+      message === 'provider_budget_exceeded'
+    ) {
+      return {
+        message: i18next.t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+        code,
+      };
+    }
     const throttled = res.status === 429 || body?.statusCode === 429;
     if (throttled && reason && THROTTLER_REASON.test(reason.trim())) {
       return {

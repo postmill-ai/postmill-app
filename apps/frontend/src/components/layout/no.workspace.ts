@@ -640,7 +640,7 @@ export function readNoWorkspaceSavedMedia(): NoWorkspaceSavedMediaNotice | null 
   }
 }
 
-/** Drop the pending notice when the screen unmounts. */
+/** Drop the saved-media notice. */
 export function clearNoWorkspaceSavedMedia(): void {
   if (typeof window === 'undefined') {
     return;
@@ -702,7 +702,7 @@ export function readNoWorkspacePendingMedia(): NoWorkspacePendingMediaNotice | n
 /**
  * Drop the pending notice, or subtract one batch's share when a batch that
  * overran its bound settles before the tab actually leaves. Without the count,
- * the screen clears the whole notice when it unmounts.
+ * the whole notice is cleared (for example, on logout).
  */
 export function clearNoWorkspacePendingMedia(count?: number): void {
   if (typeof window === 'undefined') {
@@ -728,4 +728,16 @@ export function clearNoWorkspacePendingMedia(count?: number): void {
   } catch {
     // Nothing to clear if storage is unavailable.
   }
+}
+
+/**
+ * Drop both media handoff notices. Called when the workspace becomes active
+ * again, when the user logs out, or when they explicitly dismiss the notice —
+ * not when /no-workspace unmounts, because a bounce back from /files (or any
+ * other workspace route refusing with NO_WORKSPACE) unmounts the screen while
+ * the handoff is still the only record of the saved files.
+ */
+export function clearNoWorkspaceMediaNotices(): void {
+  clearNoWorkspaceSavedMedia();
+  clearNoWorkspacePendingMedia();
 }
