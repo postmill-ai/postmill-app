@@ -1,6 +1,6 @@
 # Data Model
 
-103 Prisma models and 9 enums in a single schema at `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. This page lists every model grouped by domain with a one-line purpose and key relationships.
+108 Prisma models and 9 enums in a single schema at `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. This page lists every model grouped by domain with a one-line purpose and key relationships.
 
 ---
 
@@ -38,7 +38,7 @@
 
 ---
 
-## Media (18)
+## Media (19)
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
@@ -47,6 +47,7 @@
 | `ContentPackConfig` | Per-org premium content-pack (stock) provider config — encrypted credentials + provider `extraConfig`; the active pack is pointed to by `Organization.activeContentPackIdentifier` | FK → `Organization` |
 | `FileFolder` | Folder tree for organizing files (and designs), supports cloud-store mounting | FK → `Organization`, parent `FileFolder`, `StorageProviderConfig`; has many `File`, `Design` |
 | `StorageProviderConfig` | Per-org cloud storage config (S3, R2, B2, IDrive E2, LOCAL, and many S3-compatible backends). `accountFingerprint` enforces unique account per org. | FK → `Organization`; has many `FileFolder`, `MediaProviderConfig` |
+| `StorageCleanupTask` | Durable cleanup record for a storage object whose removal failed during organization/account erasure; survives organization deletion with an encrypted provider-credential snapshot | Unique on `dedupeKey`; no `Organization` FK; indexed on `organizationId`, `nextAttemptAt` |
 | `MediaProviderConfig` | Per-org AI media-generation provider config — encrypted credentials, storage binding (`storageProviderId`, null = LOCAL; `storageRootFolderId`) | FK → `Organization`, `StorageProviderConfig` (nullable); unique on `(organizationId, identifier, version)` |
 | `MultipartUpload` | Tracks ownership and state of multipart S3 uploads | FK → `Organization` |
 | `Design` | Editable Designer (Konva) document — doc JSON, dimensions, preview, optional Bulk Create batch membership, optional `folderId`, and `isUserNamed` (false until the user names the design) | FK → `Organization`, `User`, `Campaign`, `DesignBatch` and `FileFolder` (both nullable, `onDelete: SetNull`); preview `File`; one optional `DesignShare` |
@@ -121,12 +122,13 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 
 ---
 
-## AI (11)
+## AI (13)
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
 | `AIOrgProviderConfig` | Per-org AI provider + encrypted credentials + `defaultModel` and `reasoningModel` | FK → `Organization` |
 | `AISpendLog` | Cost ledger — input/output tokens, cost, provider, model, scope | FK → `Organization` (nullable), `User` (nullable) |
+| `AIBudgetReservation` | In-flight AI budget admission lease reserving a conservative slice of an org's remaining cap during a provider call; abandoned leases expire after `AI_BUDGET_RESERVATION_TTL_MS` | FK → `Organization` (cascade); indexed on `(organizationId, provider, expiresAt)`, `expiresAt` |
 | `AIBrandProfile` | Brand voice instructions + language + brand kit (`palette`, `fontFamilies`, `logoFileIds`, `preferredFormats`, `enforcement`, `assets[]`, where `kind: 'sticker'` marks a reusable sticker) and nullable `timezone` (the brand's client time zone for the calendar). Palette/logo JSON entries may carry optional color/logo roles without changing legacy ordered arrays. Many per org (`name`, `isDefault`, `slug`); one default per org, selectable per-post via `Post.brandId`. | FK → `Organization`; has many `Post`, brand-scoped `AIContentIndex`, associated `DesignTemplate`, `BrandHashtagSet`, `InboxSavedReply`, `CalendarShare`, `Campaign` |
 | `BrandHashtagSet` | Named, saved hashtag set (`hashtags String[]`) on a brand, offered by the composer hashtag tools | FK → `Organization`, `AIBrandProfile` (both cascade); unique on `(brandProfileId, name)` |
 | `AIPromptTemplate` | Editable prompt templates (org-scoped or global, with key) | FK → `Organization` (nullable) |
@@ -134,6 +136,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 | `AIMediaJob` | Media pipeline job — operation, status, artifact URL, provenance, cost. Tracks async media generation (video/audio/avatar/stt) in the media-provider system. | FK → `Organization`, `User` (nullable) |
 | `AIPromptLibraryItem` | User-created reusable prompt library entries | FK → `Organization` |
 | `AIContentIndex` | RAG index — chunk metadata + BM25 text; embeddings in side table. Nullable `brandProfileId` scopes an item to a Brand Kit; NULL means unassigned/org-wide | FK → `Organization`; nullable FK → `AIBrandProfile` (cascade); indexed on `(organizationId, brandProfileId)` |
+| `AIRagSourceVersion` | Monotonic submission version per Knowledge source; index requests bump it so an older indexing job cannot overwrite newer content | FK → `Organization` (cascade); unique on `(organizationId, sourceType, sourceId)`; indexed on `organizationId` |
 | `AISystemSettings` | Live instance-wide AI governance store — fallback providers, guardrails, budget, observability, MCP, RAG, cache, routing, and secret settings | Standalone |
 | `OrgDefaultModel` | Per-org per-domain/category default model/media settings (`domain`, `category`, `providerId`, `version`, `model`, `settings`) | Unique on `(organizationId, domain, category)` |
 
@@ -183,7 +186,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 
 ---
 
-## Billing (5)
+## Billing (6)
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
