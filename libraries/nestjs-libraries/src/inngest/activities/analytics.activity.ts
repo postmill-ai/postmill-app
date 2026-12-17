@@ -938,7 +938,10 @@ export class AnalyticsActivity {
   async pruneShortLinkSnapshots(orgId: string): Promise<void> {
     const retentionDays = getRetentionDays('ANALYTICS_POST_RETENTION_DAYS', 90);
 
-    const before = dayjs()
+    // Snapshot rows are UTC days (KAN-731/KAN-802). Compute the cutoff in UTC
+    // so it is DST-stable and still honors fractional retention in hours.
+    const before = dayjs
+      .utc()
       .subtract(retentionDays * 24, 'hour')
       .startOf('day')
       .toDate();
