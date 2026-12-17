@@ -141,6 +141,7 @@ interface RagDeadLetterEntry {
   sourceId: string;
   brandProfileId?: string;
   kind: 'index' | 'delete-source';
+  indexVersion?: string;
   attempts: number;
   lastError: string;
   lastFailedAt: string;
@@ -407,6 +408,8 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  // Returns true when this generation was written (or still owns the local
+  // rows), false when it was skipped as stale because a newer generation won.
   private async _doIndex(
     organizationId: string,
     sourceType: string,
@@ -417,7 +420,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     scope: string = 'utility',
     userId?: string,
     brandProfileId?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const store = await this._resolveStore();
     const useExternal = store.kind === 'external';
 
@@ -517,7 +520,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         this._logger.debug(
           `Skipping stale index for ${sourceType}:${sourceId} (version ${indexVersion.toString()})`,
         );
-        return;
+        return false;
       }
       created = rowIds.map((id, chunkIndex) => ({
         id,
@@ -579,6 +582,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     this._logger.log(
       `Indexed ${created.length} chunks for ${sourceType}:${sourceId}`,
     );
+    return true;
   }
 
   private async _clearContentHashAfterExternalFailure(
@@ -1247,8 +1251,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       storedSourceId,
     );
 
+    let applied: boolean;
     try {
-      await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, indexVersion, 'backfill', userId, brandProfileId);
+      applied = await this._doIndex(organizationId, sourceType, storedSourceId, chunks, contentHash, indexVersion, 'backfill', userId, brandProfileId);
     } catch (err) {
       // A dead-lettered source that still fails must not abort the rest of the
       // backfill. Its dead letter stays, so the Knowledge page keeps warning.
@@ -1258,12 +1263,15 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       );
       return 0;
     }
-    await this._clearDeadLetterForSource({
-      organizationId,
-      sourceType,
-      sourceId: storedSourceId,
-      brandProfileId,
-    });
+    if (applied) {
+      await this._clearDeadLetterForSource({
+        organizationId,
+        sourceType,
+        sourceId: storedSourceId,
+        brandProfileId,
+        indexVersion,
+      });
+    }
     return 1;
   }
 
@@ -1702,6 +1710,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       sourceId: job?.sourceId ?? 'unknown',
       brandProfileId: job?.brandProfileId,
       kind: job?.kind ?? 'index',
+      indexVersion:
+        job?.indexVersion !== undefined && job?.indexVersion !== null
+          ? String(job.indexVersion)
+          : undefined,
       attempts: attempt,
       lastError: this._truncateError(err.message),
       lastFailedAt: new Date().toISOString(),
@@ -1742,12 +1754,39 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     await this._scheduleRetry(item, job, attempt, err);
   }
 
+  private _deadLetterVersion(value: bigint | string | number | null | undefined): bigint | null {
+    if (value === undefined || value === null || value === '') return BigInt(0);
+    try {
+      return BigInt(value);
+    } catch {
+      return null;
+    }
+  }
+
+  // A dead letter belongs to the generation that failed. A successful job may
+  // clear it only when the dead letter is from the same or an older generation;
+  // a skipped stale job never reaches this method.
+  private _shouldClearDeadLetter(stored: string | null, job: { indexVersion?: bigint | string }): boolean {
+    if (!stored) return false;
+    try {
+      const entry = JSON.parse(stored) as RagDeadLetterEntry;
+      const storedVersion = this._deadLetterVersion(entry.indexVersion);
+      const jobVersion = this._deadLetterVersion(job.indexVersion);
+      return storedVersion !== null && jobVersion !== null && storedVersion <= jobVersion;
+    } catch {
+      return false;
+    }
+  }
+
   // A successful retry clears the failure record for that source, so a stale
   // dead letter does not keep warning the user after content is indexed again.
   private async _clearDeadLetter(job: RagQueueJob): Promise<void> {
     if (!job.organizationId || !job.sourceType || !job.sourceId) return;
     try {
-      await this._workerRedis.hdel(this._DEAD_LETTER_KEY, this._deadLetterField(job));
+      const field = this._deadLetterField(job);
+      const stored = await this._workerRedis.hget(this._DEAD_LETTER_KEY, field);
+      if (!this._shouldClearDeadLetter(stored, job)) return;
+      await this._workerRedis.hdel(this._DEAD_LETTER_KEY, field);
     } catch (err) {
       this._logger.warn(`RAG worker could not clear the dead letter: ${(err as Error).message}`);
     }
@@ -1761,10 +1800,14 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     sourceType: string;
     sourceId: string;
     brandProfileId?: string;
+    indexVersion?: bigint | string;
   }): Promise<void> {
     if (!job.organizationId || !job.sourceType || !job.sourceId) return;
     try {
-      await ioRedis.hdel(this._DEAD_LETTER_KEY, this._deadLetterField(job));
+      const field = this._deadLetterField(job);
+      const stored = await ioRedis.hget(this._DEAD_LETTER_KEY, field);
+      if (!this._shouldClearDeadLetter(stored, job)) return;
+      await ioRedis.hdel(this._DEAD_LETTER_KEY, field);
     } catch (err) {
       this._logger.warn(`RAG could not clear the dead letter: ${(err as Error).message}`);
     }
@@ -1845,6 +1888,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
           continue;
         }
 
+        let applied = true;
         if (job.kind === 'delete-source') {
           // Removal jobs are idempotent. Jobs queued before versioning existed
           // have no indexVersion and keep the unfiltered delete; newer jobs only
@@ -1870,7 +1914,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
             job.indexVersion !== undefined && job.indexVersion !== null
               ? BigInt(job.indexVersion)
               : BigInt(0);
-          await this._doIndex(
+          applied = await this._doIndex(
             job.organizationId,
             job.sourceType,
             job.sourceId,
@@ -1883,7 +1927,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
           );
         }
         await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
-        await this._clearDeadLetter(job);
+        if (applied) await this._clearDeadLetter(job);
       } catch (err) {
         this._logger.error(
           `RAG worker failed for ${this._sourceLabel(job ?? item)}: ${(err as Error).message}`,
@@ -2280,6 +2324,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       sourceType,
       sourceId: storedSourceId,
       brandProfileId,
+      indexVersion,
     });
 
     // Remove the source's external points through the durable RAG queue. The job

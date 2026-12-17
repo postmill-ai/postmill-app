@@ -133,6 +133,9 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
       if (key === DEAD_LETTER_KEY) redisDeadLetters.set(field, value);
       return 1;
     }),
+    hget: vi.fn(async (key: string, field: string) =>
+      key === DEAD_LETTER_KEY ? redisDeadLetters.get(field) ?? null : null,
+    ),
     hdel: vi.fn(async (key: string, field: string) => {
       if (key !== DEAD_LETTER_KEY) return 0;
       return redisDeadLetters.delete(field) ? 1 : 0;
@@ -1119,7 +1122,7 @@ describe('RagService', () => {
 
       await expect(
         (service as any)._doIndex('org-1', 'post', 'p1', ['chunk.'], 'h1', 1n),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(true);
 
       expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2978,6 +2981,9 @@ describe('RagService', () => {
       const job = makeJob();
 
       await (service as any)._deadLetter(JSON.stringify(job), job, 5, new Error('store offline'));
+      expect(JSON.parse(Array.from(redisDeadLetters.values())[0])).toMatchObject({
+        indexVersion: '1',
+      });
 
       await expect(service.getStatus('org-1')).resolves.toMatchObject({
         failedJobs: 1,
@@ -2988,6 +2994,46 @@ describe('RagService', () => {
 
       await (service as any)._clearDeadLetter(job);
       await expect(service.getStatus('org-1')).resolves.toMatchObject({ failedJobs: 0 });
+    });
+
+    it("keeps a newer generation's dead letter when an older job finishes", async () => {
+      enableRag();
+      const service = createService();
+      const newer = { ...makeJob(), indexVersion: '2' };
+      await (service as any)._deadLetter(JSON.stringify(newer), newer, 5, new Error('store offline'));
+
+      await (service as any)._clearDeadLetter({ ...newer, indexVersion: '1' });
+      expect(redisDeadLetters.size).toBe(1);
+
+      await (service as any)._clearDeadLetter({ ...newer, indexVersion: '2' });
+      expect(redisDeadLetters.size).toBe(0);
+
+      await (service as any)._deadLetter(JSON.stringify(newer), newer, 5, new Error('store offline'));
+      await (service as any)._clearDeadLetter({ ...newer, indexVersion: '3' });
+      expect(redisDeadLetters.size).toBe(0);
+    });
+
+    it("does not clear a newer generation's dead letter when a stale job is skipped", async () => {
+      enableRag();
+      mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
+      mockRepo.sourceRowsStillPresent.mockResolvedValueOnce(false);
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const newer = { ...makeJob(), indexVersion: '2' };
+      await (service as any)._deadLetter(JSON.stringify(newer), newer, 5, new Error('store offline'));
+      expect(redisDeadLetters.size).toBe(1);
+
+      const stale = JSON.stringify({ ...makeJob(), indexVersion: '1' });
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async () => {
+        (service as any)._workerRunning = false;
+        return stale;
+      });
+
+      await service.onModuleInit();
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(redisDeadLetters.size).toBe(1);
+      await expect(service.getStatus('org-1')).resolves.toMatchObject({ failedJobs: 1 });
     });
 
     it('keeps request-path reads off the worker connection that is blocked in BRPOPLPUSH', async () => {
@@ -3005,7 +3051,7 @@ describe('RagService', () => {
 
       await expect(
         (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'h1', 1n),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(true);
       await expect(service.getStatus('org-1')).resolves.toMatchObject({ failedJobs: 0 });
     });
 
@@ -3083,6 +3129,24 @@ describe('RagService', () => {
         expect.objectContaining({ sourceType: 'post', sourceId: 'p1' }),
       );
       expect(redisDeadLetters.size).toBe(0);
+    });
+
+    it("keeps a newer generation's dead letter when backfill is skipped as stale", async () => {
+      enableRag();
+      const service = createService();
+      const post = { id: 'p1', content: 'Backfill content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const contentHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash });
+      mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
+      mockRepo.sourceRowsStillPresent.mockResolvedValueOnce(false);
+
+      const job = { organizationId: 'org-1', sourceType: 'post', sourceId: 'p1', indexVersion: '2' };
+      await (service as any)._deadLetter(JSON.stringify(job), job, 5, new Error('store offline'));
+      expect(redisDeadLetters.size).toBe(1);
+
+      await service.backfill('org-1');
+      expect(redisDeadLetters.size).toBe(1);
     });
 
     it('keeps backfilling when a dead-lettered source fails again', async () => {

@@ -6,6 +6,7 @@ const redis = vi.hoisted(() => {
     lpush: vi.fn().mockResolvedValue(1),
     hvals: vi.fn().mockResolvedValue([]),
     hexists: vi.fn().mockResolvedValue(0),
+    hget: vi.fn().mockResolvedValue(null),
     hdel: vi.fn().mockResolvedValue(0),
   };
   value.duplicate = vi.fn(() => value);
