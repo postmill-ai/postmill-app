@@ -122,13 +122,18 @@ export class DigestActivity {
 
       let result;
       try {
-        result = await this._emailService.sendEmailSync(
-          email,
-          subject,
-          body,
-          undefined,
-          undefined,
-          `digest_delivery_${deliveryId}`
+        result = await this._digestService.withDeliveryClaimLease(
+          deliveryId,
+          claimToken,
+          () =>
+            this._emailService.sendEmailSync(
+              email,
+              subject,
+              body,
+              undefined,
+              undefined,
+              `digest_delivery_${deliveryId}`
+            )
         );
       } catch (err) {
         await this._releaseClaimQuietly(deliveryId, claimToken);

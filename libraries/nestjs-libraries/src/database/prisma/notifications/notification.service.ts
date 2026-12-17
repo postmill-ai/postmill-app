@@ -322,13 +322,18 @@ export class NotificationService {
           if (deliverable.length > 0) {
             let result;
             try {
-              result = await this._emailService.sendEmailSync(
-                email,
-                subject,
-                formatDigestBody(deliverable),
-                undefined,
-                undefined,
-                `digest_delivery_${deliveryId}`
+              result = await this._digestService.withDeliveryClaimLease(
+                deliveryId,
+                claimToken,
+                () =>
+                  this._emailService.sendEmailSync(
+                    email,
+                    subject,
+                    formatDigestBody(deliverable),
+                    undefined,
+                    undefined,
+                    `digest_delivery_${deliveryId}`
+                  )
               );
             } catch (err) {
               await this._releaseDigestClaimQuietly(deliveryId, claimToken);

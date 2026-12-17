@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { NotificationDigestService } from './notification-digest.service';
+import {
+  DIGEST_DELIVERY_CLAIM_HEARTBEAT_MS,
+  DIGEST_DELIVERY_CLAIM_LEASE_MS,
+  NotificationDigestService,
+} from './notification-digest.service';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 
 describe('NotificationDigestService delivery claims', () => {
@@ -238,6 +242,90 @@ describe('NotificationDigestService delivery claims', () => {
       where: { deliveryId: 'delivery-1', deliveryClaimToken: 'claim-1' },
       data: { deliveryClaimToken: null, deliveryLeaseUntil: null },
     });
+  });
+
+  it('renews only its own claim lease', async () => {
+    model.updateMany.mockResolvedValue({ count: 1 });
+    const now = new Date('2026-01-01T00:00:00Z');
+
+    const owned = await service.renewDeliveryClaim('delivery-1', 'claim-1', now);
+
+    expect(owned).toBe(true);
+    expect(model.updateMany).toHaveBeenCalledWith({
+      where: { deliveryId: 'delivery-1', deliveryClaimToken: 'claim-1' },
+      data: {
+        deliveryLeaseUntil: new Date(now.getTime() + DIGEST_DELIVERY_CLAIM_LEASE_MS),
+      },
+    });
+  });
+
+  it('reports lost ownership when renewing a claim another caller took over', async () => {
+    model.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      service.renewDeliveryClaim('delivery-1', 'stale-claim')
+    ).resolves.toBe(false);
+  });
+
+  it('heartbeats a claim lease while the send is in flight and stops after it settles', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      model.updateMany.mockResolvedValue({ count: 1 });
+      let resolveSend!: (value: string) => void;
+      const send = new Promise<string>((resolve) => {
+        resolveSend = resolve;
+      });
+
+      const pending = service.withDeliveryClaimLease(
+        'delivery-1',
+        'claim-1',
+        () => send
+      );
+
+      await vi.advanceTimersByTimeAsync(DIGEST_DELIVERY_CLAIM_HEARTBEAT_MS);
+      expect(model.updateMany).toHaveBeenCalledTimes(1);
+      expect(model.updateMany).toHaveBeenCalledWith({
+        where: { deliveryId: 'delivery-1', deliveryClaimToken: 'claim-1' },
+        data: {
+          deliveryLeaseUntil: new Date(
+            Date.now() + DIGEST_DELIVERY_CLAIM_LEASE_MS
+          ),
+        },
+      });
+
+      resolveSend('sent');
+      await expect(pending).resolves.toBe('sent');
+      await vi.advanceTimersByTimeAsync(DIGEST_DELIVERY_CLAIM_HEARTBEAT_MS * 2);
+      expect(model.updateMany).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not fail the send when a heartbeat renewal throws', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      model.updateMany.mockRejectedValue(new Error('db blip'));
+      let resolveSend!: (value: string) => void;
+      const send = new Promise<string>((resolve) => {
+        resolveSend = resolve;
+      });
+
+      const pending = service.withDeliveryClaimLease(
+        'delivery-1',
+        'claim-1',
+        () => send
+      );
+      await vi.advanceTimersByTimeAsync(DIGEST_DELIVERY_CLAIM_HEARTBEAT_MS);
+      expect(model.updateMany).toHaveBeenCalledTimes(1);
+
+      resolveSend('sent');
+      await expect(pending).resolves.toBe('sent');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   describe('getOrganizationIdsForUser', () => {

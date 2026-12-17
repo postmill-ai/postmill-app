@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import {
   PrismaRepository,
   PrismaService,
@@ -14,11 +14,21 @@ type NotificationDigestDelegate = Pick<
 >;
 
 /**
- * How long a digest delivery claim stays owned. It must outlast the slowest
- * provider send (including retries), so a live sender is never taken over. A
- * crashed owner's claim can be reclaimed after this lease expires.
+ * How long a digest delivery claim stays owned without a renewal. It must
+ * outlast the slowest provider send (including retries); a live sender
+ * heartbeats it through `withDeliveryClaimLease`, so the lease cannot expire
+ * while a send is in flight. A crashed owner's claim can be reclaimed after
+ * this lease expires.
  */
 export const DIGEST_DELIVERY_CLAIM_LEASE_MS = 10 * 60_000;
+
+/**
+ * Renewal cadence for a live send: three renewals fit in every lease window,
+ * leaving margin for a slow database update.
+ */
+export const DIGEST_DELIVERY_CLAIM_HEARTBEAT_MS = Math.floor(
+  DIGEST_DELIVERY_CLAIM_LEASE_MS / 3
+);
 
 export interface DigestItem {
   title: string;
@@ -46,6 +56,8 @@ export function formatDigestBody(
 
 @Injectable()
 export class NotificationDigestService {
+  private readonly _logger = new Logger(NotificationDigestService.name);
+
   constructor(
     private _digestQueue: PrismaRepository<'notificationDigestQueue'>
   ) {}
@@ -237,6 +249,64 @@ export class NotificationDigestService {
       where: { deliveryId, deliveryClaimToken: claimToken },
       data: { deliveryClaimToken: null, deliveryLeaseUntil: null },
     });
+  }
+
+  /**
+   * Extends the lease of a claim still owned by `claimToken`. Returns false
+   * when the claim was already released or taken over by another caller.
+   */
+  async renewDeliveryClaim(
+    deliveryId: string,
+    claimToken: string,
+    now: Date = new Date()
+  ): Promise<boolean> {
+    if (!deliveryId || !claimToken) return false;
+    const result = await this._digestQueue.model.notificationDigestQueue.updateMany({
+      where: { deliveryId, deliveryClaimToken: claimToken },
+      data: { deliveryLeaseUntil: new Date(now.getTime() + DIGEST_DELIVERY_CLAIM_LEASE_MS) },
+    });
+    return result.count > 0;
+  }
+
+  /**
+   * Runs a provider send while renewing its claim lease. A send can stall for
+   * longer than `DIGEST_DELIVERY_CLAIM_LEASE_MS` (SMTP socket timeout or an
+   * unbounded HTTP client), so without heartbeats another caller could take
+   * over the batch mid-send and providers that ignore the idempotency key
+   * would deliver it twice. Renewals are token-scoped, so a caller that has
+   * already lost the claim cannot steal it back.
+   */
+  async withDeliveryClaimLease<T>(
+    deliveryId: string,
+    claimToken: string,
+    send: () => Promise<T>
+  ): Promise<T> {
+    let renewalInFlight = false;
+    let lostOwnership = false;
+    const heartbeat = setInterval(() => {
+      if (renewalInFlight || lostOwnership) return;
+      renewalInFlight = true;
+      void this.renewDeliveryClaim(deliveryId, claimToken)
+        .then((owned) => {
+          if (!owned) lostOwnership = true;
+        })
+        .catch((err) => {
+          this._logger.warn(
+            `Failed to renew digest delivery claim ${deliveryId}: ${
+              (err as Error)?.message ?? err
+            }`
+          );
+        })
+        .finally(() => {
+          renewalInFlight = false;
+        });
+    }, DIGEST_DELIVERY_CLAIM_HEARTBEAT_MS);
+    heartbeat.unref?.();
+    try {
+      return await send();
+    } finally {
+      clearInterval(heartbeat);
+    }
   }
 
   private async _findInProgressBatch(userId: string, organizationId: string) {

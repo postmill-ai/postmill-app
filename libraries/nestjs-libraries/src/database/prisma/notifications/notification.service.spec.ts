@@ -20,6 +20,10 @@ const mockClaimPendingForUser = vi.fn().mockResolvedValue([]);
 const mockMarkDeliveryEnqueued = vi.fn().mockResolvedValue(undefined);
 const mockDeleteByDeliveryId = vi.fn().mockResolvedValue(undefined);
 const mockReleaseDeliveryClaim = vi.fn().mockResolvedValue(undefined);
+const mockWithDeliveryClaimLease = vi.fn(
+  async (_deliveryId: string, _claimToken: string, send: () => Promise<unknown>) =>
+    send()
+);
 const mockDeleteForUserAcrossOrganizations = vi.fn().mockResolvedValue(undefined);
 const mockGetUserEmail = vi.fn().mockResolvedValue('a@b.com');
 const mockGetPreferences = vi.fn();
@@ -108,6 +112,7 @@ vi.mock(
       markDeliveryEnqueued = mockMarkDeliveryEnqueued;
       deleteByDeliveryId = mockDeleteByDeliveryId;
       releaseDeliveryClaim = mockReleaseDeliveryClaim;
+      withDeliveryClaimLease = mockWithDeliveryClaimLease;
       deleteForUserAcrossOrganizations = mockDeleteForUserAcrossOrganizations;
     },
   })

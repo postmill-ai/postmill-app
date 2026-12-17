@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DigestActivity } from './digest.activity';
-import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
+import {
+  DIGEST_DELIVERY_CLAIM_LEASE_MS,
+  NotificationDigestService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-preference.service';
 import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 
@@ -70,6 +73,7 @@ describe('DigestActivity', () => {
       markDeliveryEnqueued: vi.fn().mockResolvedValue(undefined),
       deleteByDeliveryId: vi.fn().mockResolvedValue(undefined),
       releaseDeliveryClaim: vi.fn().mockResolvedValue(undefined),
+      withDeliveryClaimLease: vi.fn(async (_deliveryId: string, _claimToken: string, send: () => Promise<unknown>) => send()),
     } as unknown as NotificationDigestService;
 
     preferenceService = {
@@ -619,5 +623,178 @@ describe('DigestActivity', () => {
       expect(digestService.markDeliveryEnqueued).toHaveBeenCalledWith('delivery-1', 'claim-1');
       expect(digestService.deleteByDeliveryId).toHaveBeenCalledWith('delivery-1', 'claim-1');
     });
+  });
+});
+
+
+describe('DigestActivity claim lease heartbeat', () => {
+  type FakeRow = {
+    id: string;
+    userId: string;
+    organizationId: string;
+    title: string;
+    message: string;
+    html: string | null;
+    category: string;
+    createdAt: Date;
+    deliveryId: string | null;
+    deliveryEnqueuedAt: Date | null;
+    deliveryClaimToken: string | null;
+    deliveryLeaseUntil: Date | null;
+  };
+
+  const matchesWhere = (row: FakeRow, where: Record<string, any>): boolean => {
+    for (const [key, value] of Object.entries(where)) {
+      if (key === 'organization') {
+        // Relation eligibility is exercised by the real integration spec.
+        continue;
+      }
+      if (key === 'OR') {
+        if (!(value as Array<Record<string, any>>).some((clause) => matchesWhere(row, clause))) {
+          return false;
+        }
+        continue;
+      }
+      const current = (row as Record<string, any>)[key];
+      if (value === null) {
+        if (current !== null) return false;
+      } else if (value instanceof Date) {
+        if (!(current instanceof Date) || current.getTime() !== value.getTime()) return false;
+      } else if (typeof value === 'object' && value !== null) {
+        if ('not' in value) {
+          if (current === value.not) return false;
+        } else if ('lte' in value) {
+          if (!(current instanceof Date) || current.getTime() > (value.lte as Date).getTime()) {
+            return false;
+          }
+        } else {
+          return false;
+        }
+      } else if (current !== value) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  it('keeps ownership across an in-flight send past the original lease deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date('2026-01-01T00:00:00Z');
+      vi.setSystemTime(start);
+      const rows: FakeRow[] = [
+        {
+          id: 'q-1',
+          userId: 'user-1',
+          organizationId: 'org-1',
+          title: 'T1',
+          message: 'M1',
+          html: null,
+          category: 'comments',
+          createdAt: new Date(start.getTime()),
+          deliveryId: null,
+          deliveryEnqueuedAt: null,
+          deliveryClaimToken: null,
+          deliveryLeaseUntil: null,
+        },
+        {
+          id: 'q-2',
+          userId: 'user-1',
+          organizationId: 'org-1',
+          title: 'T2',
+          message: 'M2',
+          html: null,
+          category: 'comments',
+          createdAt: new Date(start.getTime() + 1),
+          deliveryId: null,
+          deliveryEnqueuedAt: null,
+          deliveryClaimToken: null,
+          deliveryLeaseUntil: null,
+        },
+      ];
+      const model = {
+        findFirst: vi.fn(async ({ where }: { where: Record<string, any> }) => {
+          const found = rows
+            .filter((row) => matchesWhere(row, where))
+            .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
+          if (!found[0]) return null;
+          return {
+            deliveryId: found[0].deliveryId,
+            deliveryClaimToken: found[0].deliveryClaimToken,
+            deliveryLeaseUntil: found[0].deliveryLeaseUntil,
+          };
+        }),
+        findMany: vi.fn(async ({ where }: { where: Record<string, any> }) =>
+          rows
+            .filter((row) => matchesWhere(row, where))
+            .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
+            .map((row) => ({ ...row }))
+        ),
+        updateMany: vi.fn(async ({ where, data }: { where: Record<string, any>; data: Record<string, any> }) => {
+          const matched = rows.filter((row) => matchesWhere(row, where));
+          for (const row of matched) Object.assign(row, data);
+          return { count: matched.length };
+        }),
+        deleteMany: vi.fn(async ({ where }: { where: Record<string, any> }) => {
+          const remaining = rows.filter((row) => !matchesWhere(row, where));
+          const count = rows.length - remaining.length;
+          rows.splice(0, rows.length, ...remaining);
+          return { count };
+        }),
+      };
+      const realDigestService = new NotificationDigestService({
+        model: { notificationDigestQueue: model },
+      } as any);
+      const preferences = makePreferences({ digestFrequency: 'daily' });
+      const realPreferenceService = {
+        getPreferences: vi.fn().mockResolvedValue(preferences),
+      } as unknown as NotificationPreferenceService;
+
+      let resolveSend!: (value: { status: string; logId: string }) => void;
+      const inFlightSend = new Promise<{ status: string; logId: string }>((resolve) => {
+        resolveSend = resolve;
+      });
+      let markSendStarted!: () => void;
+      const sendStarted = new Promise<void>((resolve) => {
+        markSendStarted = resolve;
+      });
+      const sendEmailSync = vi.fn().mockImplementation(() => {
+        markSendStarted();
+        return inFlightSend;
+      });
+      const realEmailService = { sendEmailSync } as unknown as EmailService;
+      const realActivity = new DigestActivity(
+        realDigestService,
+        realPreferenceService,
+        realEmailService
+      );
+      const target = {
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily' as const,
+      };
+
+      const firstSend = realActivity.sendOneDigest(target);
+      await sendStarted;
+      expect(sendEmailSync).toHaveBeenCalledTimes(1);
+
+      // Advance past the original claim deadline while the provider call is
+      // still in flight. Heartbeats should have moved the lease forward.
+      await vi.advanceTimersByTimeAsync(DIGEST_DELIVERY_CLAIM_LEASE_MS * 1.5);
+      expect(rows.every((row) => row.deliveryLeaseUntil!.getTime() > Date.now())).toBe(true);
+
+      const secondResult = await realActivity.sendOneDigest(target);
+      expect(secondResult).toEqual({ sent: false });
+      expect(sendEmailSync).toHaveBeenCalledTimes(1);
+
+      resolveSend({ status: 'sent', logId: 'log-1' });
+      await expect(firstSend).resolves.toEqual({ sent: true });
+      expect(sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(rows).toHaveLength(0);
+      expect(model.updateMany.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

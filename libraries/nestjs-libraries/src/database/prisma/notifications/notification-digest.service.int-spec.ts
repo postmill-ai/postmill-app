@@ -61,6 +61,14 @@ describe('NotificationDigestService delivery claim (integration)', () => {
       // The active lease keeps another caller from taking the batch.
       expect(await service.claimPendingForUser(userId, organizationId)).toEqual([]);
 
+      // Only the current owner's token can renew the lease.
+      await expect(
+        service.renewDeliveryClaim(deliveryId as string, claimToken as string)
+      ).resolves.toBe(true);
+      await expect(
+        service.renewDeliveryClaim(deliveryId as string, 'not-the-owner')
+      ).resolves.toBe(false);
+
       // Releasing a failed/skipped claim lets a retry take over the same
       // delivery id (same provider idempotency key) with a fresh claim token.
       await service.releaseDeliveryClaim(deliveryId as string, claimToken as string);

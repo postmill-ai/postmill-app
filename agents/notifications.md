@@ -391,11 +391,13 @@ inside either critical section.
   Only the caller that wins the claim (or owns the active lease) receives the rows: a
   concurrent caller gets no batch instead of the winner's rows, so SMTP/SendGrid cannot
   send a duplicate. A failed, skipped, or cleanup-failed send releases its claim while
-  keeping the batch rows for the retry or the next sweep on the same delivery id; a
-  crashed owner's lease expires after 10 minutes and exactly one caller can take over
-  the batch. A retry that only has to finish cleanup does not send again. Rows queued
-  after the claim belong to the next delivery. Digest mail does not use the `email/send`
-  path.
+  keeping the batch rows for the retry or the next sweep on the same delivery id.
+  While a provider send is in flight the owner heartbeats the token-scoped lease (every
+  third of the 10-minute lease), so a slow SMTP/SendGrid call cannot outlive its claim
+  and be taken over mid-send; a crashed owner stops heartbeating and its lease expires
+  after 10 minutes, letting exactly one caller take over the batch. A retry that only has
+  to finish cleanup does not send again. Rows queued after the claim belong to the next
+  delivery. Digest mail does not use the `email/send` path.
   - **Instant leftovers are swept by the daily run.** If the process dies after a
     daily/weekly → instant preference commit but before its post-commit flush, the
     user is on `instant` with queued rows that no scheduled cadence owns. The daily
