@@ -63,6 +63,34 @@ test('evaluateSentryEnv enforces --expect-sha, allowing an abbreviated SHA', () 
   assert.equal(evaluateSentryEnv(base, { expectSha: 'deadbeef' }).status, 'fail');
 });
 
+test('evaluateSentryEnv requires exact tag equality', () => {
+  const withRelease = (release) => ({
+    NEXT_PUBLIC_SENTRY_DSN: 'https://x',
+    SENTRY_RELEASE: release,
+  });
+
+  assert.equal(evaluateSentryEnv(withRelease('v2.0.0'), { expectSha: 'v2.0.0' }).status, 'pass');
+  assert.equal(evaluateSentryEnv(withRelease('v1'), { expectSha: 'v1.7.0' }).status, 'fail');
+  assert.equal(evaluateSentryEnv(withRelease('v2.0.0'), { expectSha: 'v2.0.0-rc1' }).status, 'fail');
+  assert.equal(evaluateSentryEnv(withRelease('1d8f6e'), { expectSha: '1d8f6e3f1773' }).status, 'fail');
+});
+
+test('evaluateSentryEnv rejects short SHA prefixes and accepts 7+ hex characters', () => {
+  const full = '1d8f6e3f1773abcd';
+  const withRelease = (release) => ({
+    NEXT_PUBLIC_SENTRY_DSN: 'https://x',
+    SENTRY_RELEASE: release,
+  });
+
+  for (const short of [full.slice(0, 1), full.slice(0, 2), full.slice(0, 3), full.slice(0, 4), full.slice(0, 5), full.slice(0, 6)]) {
+    assert.equal(evaluateSentryEnv(withRelease(short), { expectSha: full }).status, 'fail', short);
+    assert.equal(evaluateSentryEnv(withRelease(full), { expectSha: short }).status, 'fail', short);
+  }
+
+  assert.equal(evaluateSentryEnv(withRelease(full.slice(0, 7)), { expectSha: full }).status, 'pass');
+  assert.equal(evaluateSentryEnv(withRelease(full), { expectSha: full.slice(0, 7) }).status, 'pass');
+});
+
 test('buildImportChunkCases hits both sides of the 12 MiB character bound', () => {
   const cases = buildImportChunkCases(16);
 
