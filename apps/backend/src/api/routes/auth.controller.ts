@@ -23,7 +23,7 @@ import { ForgotPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth/forgo
 import { ResendActivationDto } from '@postmill-ai/nestjs-libraries/dtos/auth/resend-activation.dto';
 import { RefreshTokenDto } from '@postmill-ai/nestjs-libraries/dtos/auth/refresh-token.dto';
 import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth-link-query.dto';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
 import {
@@ -79,17 +79,6 @@ const assertInviteOrigin = (req: Request) => {
     );
   }
 };
-
-const oauthStateCookieOptions = () => ({
-  domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-  path: '/',
-  httpOnly: true,
-  sameSite: 'lax' as const,
-  maxAge: OAUTH_STATE_TTL_SECONDS * 1000,
-  ...(!isNotSecuredDev(process.env)
-    ? { secure: true }
-    : {}),
-});
 
 const clearOAuthStateCookie = (response: Response) =>
   response.clearCookie(OAUTH_STATE_COOKIE, {
@@ -330,15 +319,20 @@ export class AuthController {
   }
 
   @Get('/oauth-mobile-callback')
+  @ApiQuery({ name: 'state', type: String, required: false })
   mobileCallback(
     @Query('code') code: string,
-    @Query('state') state: string,
+    @Query('state') state: string | string[] | undefined,
     @Res({ passthrough: false }) response: Response
   ) {
+    const singleState = typeof state === 'string' ? state : undefined;
+    if (state !== undefined && singleState === undefined) {
+      throw new BadRequestException('Invalid state');
+    }
     const scheme = process.env.MOBILE_APP_SCHEME || 'postmill://auth/callback';
     const params = new URLSearchParams();
     if (code) params.set('code', code);
-    if (state) params.set('state', state);
+    if (singleState) params.set('state', singleState);
     return response.redirect(302, `${scheme}?${params.toString()}`);
   }
 
@@ -360,11 +354,14 @@ export class AuthController {
           'Sign-in could not be started. Please try again.'
         );
       }
-      response.cookie(
-        OAUTH_STATE_COOKIE,
-        state,
-        oauthStateCookieOptions()
-      );
+      response.cookie(OAUTH_STATE_COOKIE, state, {
+        domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
+        path: '/',
+        httpOnly: true,
+        sameSite: 'lax',
+        maxAge: OAUTH_STATE_TTL_SECONDS * 1000,
+        ...(isNotSecuredDev(process.env) ? {} : { secure: true }),
+      });
     }
 
     return link;
@@ -449,12 +446,16 @@ export class AuthController {
     @Body('redirect_uri') redirect_uri: string,
     // OAuth state echoed by the provider callback (X binds its PKCE verifier
     // to the per-attempt nonce inside it).
-    @Body('state') state: string | undefined,
+    @Body('state') state: string | string[] | undefined,
     @Param('provider') provider: string,
     @Res({ passthrough: false }) response: Response,
     @RealIP() ip: string,
     @UserAgent() userAgent: string
   ) {
+    const callbackState = typeof state === 'string' ? state : undefined;
+    if (state !== undefined && callbackState === undefined) {
+      throw new BadRequestException('Invalid state');
+    }
     assertInviteOrigin(req);
     assertTrustedAuthOrigin(req);
     // Read the browser binding before clearing it. Only the attempt this
@@ -462,7 +463,7 @@ export class AuthController {
     // attempt's cookie would cancel a second sign-in started in another tab,
     // or one the victim started before opening a foreign callback link.
     const stateCookie = req.cookies?.[OAUTH_STATE_COOKIE];
-    if (oauthStateMatchesCookie(state, stateCookie)) {
+    if (oauthStateMatchesCookie(callbackState, stateCookie)) {
       clearOAuthStateCookie(response);
     }
 
@@ -483,7 +484,7 @@ export class AuthController {
         provider,
         code,
         redirect_uri,
-        state,
+        callbackState,
         stateCookie,
         invite,
         ip,

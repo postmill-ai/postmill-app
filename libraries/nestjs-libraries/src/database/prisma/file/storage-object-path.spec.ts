@@ -57,6 +57,48 @@ describe('storage-object-path — canonical identities', () => {
     expect([...request].some((key) => stored.has(key))).toBe(true);
   });
 
+  it('includes generated poster identities and extracts the poster URL from metadata', () => {
+    expect(
+      generatedPosterUrlFromMetadata({
+        generatedPosterUrl:
+          'https://app.example.com/uploads/org-1/2026/01/15/./poster.jpg',
+      }),
+    ).toBe('https://app.example.com/uploads/org-1/2026/01/15/./poster.jpg');
+    expect(generatedPosterUrlFromMetadata({ generatedPosterUrl: '' })).toBeNull();
+    expect(generatedPosterUrlFromMetadata(null)).toBeNull();
+
+    const keys = storedFileStorageIdentityKeys(
+      'org-1',
+      'https://app.example.com/uploads/org-1/video.mp4',
+      null,
+      'https://app.example.com/uploads/org-1/2026/01/15/./poster.jpg',
+    );
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        'storage-identity:v2',
+        'path:https://app.example.com/uploads/org-1/video.mp4',
+        'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
+        'flat:poster.jpg',
+        'key:2026/01/15/poster.jpg',
+      ]),
+    );
+  });
+
+  it('stamps the current identity schema marker even on path-only rows', () => {
+    expect(
+      storedFileStorageIdentityKeys(
+        'org-1',
+        'https://app.example.com/uploads/org-1/export.png',
+        null,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        'storage-identity:v2',
+        'path:https://app.example.com/uploads/org-1/export.png',
+      ])
+    );
+  });
+
   it('marks uncanonicalizable stored paths with a global unresolved marker', () => {
     expect(
       storedFileStorageIdentityKeys(
@@ -64,14 +106,14 @@ describe('storage-object-path — canonical identities', () => {
         'https://app.example.com/uploads/org-1/bad%ZZ.png',
         null,
       ),
-    ).toEqual(['unresolved']);
+    ).toEqual(['storage-identity:v2', 'unresolved']);
     expect(
       storedFileStorageIdentityKeys(
         'org-2',
         'https://cdn.example.com/../export.png',
         null,
       ),
-    ).toEqual(['unresolved']);
+    ).toEqual(['storage-identity:v2', 'unresolved']);
   });
 
   it('persists generated poster identities alongside path and thumbnail', () => {

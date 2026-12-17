@@ -17,6 +17,11 @@ const OAUTH_NONCE_PATTERN = /^[A-Za-z0-9_-]{16,}$/;
 // abandoned attempt must not leave a redeemable state behind forever.
 export const OAUTH_STATE_TTL_SECONDS = 600;
 
+// Upper bound for comparing an echoed state with the browser cookie. Issued
+// states are far shorter; capping rejects tampered/over-long input before the
+// constant-time loop.
+export const OAUTH_STATE_MAX_LENGTH = 256;
+
 /**
  * HttpOnly cookie that binds one OAuth login attempt to the browser that
  * started it. The value is the same per-attempt `state` sent to the provider;
@@ -57,14 +62,24 @@ export function oauthStateFromAuthorizeUrl(url: string): string | null {
 
 /**
  * Compare the callback state with the browser cookie set when the login
- * started. A missing/mismatched pair fails closed. The loop is constant-time
- * for the same length so the comparison does not leak a matching prefix.
+ * started. A missing, non-string or mismatched pair fails closed. Over-long
+ * values are rejected up front so the loop bound is fixed, and the loop is
+ * constant-time for the same length so it does not leak a matching prefix.
  */
 export function oauthStateMatchesCookie(
-  state?: string | null,
-  cookie?: string | null
+  state?: unknown,
+  cookie?: unknown
 ): boolean {
-  if (!state || !cookie || state.length !== cookie.length) {
+  if (typeof state !== 'string' || typeof cookie !== 'string') {
+    return false;
+  }
+  if (
+    !state ||
+    !cookie ||
+    state.length > OAUTH_STATE_MAX_LENGTH ||
+    cookie.length > OAUTH_STATE_MAX_LENGTH ||
+    state.length !== cookie.length
+  ) {
     return false;
   }
   let difference = 0;

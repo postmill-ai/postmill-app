@@ -124,7 +124,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds sixty-nine migrations since v1.6.0. They are schema-additive or
+- **Migrations.** v2.0.0 adds seventy-three migrations since v1.6.0. They are schema-additive or
   scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
   without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
   before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
@@ -189,7 +189,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     and `Post.publishAttemptedAt`.
   - `20261211170000_redeemed_lifetime_code` creates `RedeemedLifetimeCode` and backfills every code
     previously recorded in `UsedCodes` with its earliest redemption time.
-  - `20261212000000_add_file_storage_provider` adds nullable `File.storageProviderId` with a foreign
+  - `20261212000005_add_file_storage_provider` adds nullable `File.storageProviderId` with a foreign
     key to `StorageProviderConfig` (`ON DELETE SET NULL`) so each File records the storage provider
     holding its bytes.
   - `20261212000000_reconcile_system_roles` collapses duplicate system roles per key onto the oldest
@@ -197,12 +197,12 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `AppRole(key) WHERE organizationId IS NULL AND isSystem = true`.
   - `20261212000001_ai_rag_source_version` creates `AIRagSourceVersion` for ordering concurrent
     Knowledge index jobs.
-  - `20261212000001_file_storage_provider_backfill` backfills `File.storageProviderId` from the
+  - `20261212000006_file_storage_provider_backfill` backfills `File.storageProviderId` from the
     closest ancestor folder's storage-provider mount; generated media rows are repaired on boot from
     their stored URL by `BackfillService`.
   - `20261212000002_design_template_preview_revision` adds `DesignTemplate.previewRevision` (default
     `0`).
-  - `20261212000002_file_storage_provider_concurrent_idx` builds the `File.storageProviderId` index
+  - `20261212000007_file_storage_provider_concurrent_idx` builds the `File.storageProviderId` index
     with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
   - `20261212000003_storage_cleanup_tasks` creates `StorageCleanupTask` for retrying failed
     storage-object deletions after organization/account erasure. (Renamed from
@@ -219,22 +219,22 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261212083130_timeline_job_design_scope` adds nullable `AIMediaJob.designId` and
     `AIMediaJob.designTarget` plus an `(organizationId, designId, createdAt)` index.
   - `20261212090000_add_payment_event_lease` adds nullable `StripeEvent.leaseUntil`.
-  - `20261212090000_add_post_additional_releases` adds nullable `Post.additionalReleases` JSONB for
+  - `20261212090001_add_post_additional_releases` adds nullable `Post.additionalReleases` JSONB for
     posts published to several destinations.
   - `20261212091500_instance_identity_singleton` keeps the oldest `InstanceIdentity` as the single
     signing identity (other rows stay with `singletonKey = NULL` and are ignored), adds
     `singletonKey` with default `'instance'`, and a unique index.
   - `20261212100000_template_store_reserved_artifact_bytes` adds
     `TemplateStoreSubmission.reservedBytes` (default `0`).
-  - `20261212120000_add_user_email_verified` adds `User.emailVerified` (default `false`). There is no
+  - `20261212120006_add_user_email_verified` adds `User.emailVerified` (default `false`). There is no
     prior stored proof, so existing accounts start unverified; provider assertions and activation
     flows set it explicitly.
   - `20261212120000_analytics_org_cascade` deletes orphan `AnalyticsShare` and `AnalyticsAlertRule`
     rows whose organization no longer exists, and makes their organization foreign keys
     `ON DELETE CASCADE`.
-  - `20261212120000_manual_org_customer_ids` rewrites existing manual-billing organization
+  - `20261212120007_manual_org_customer_ids` rewrites existing manual-billing organization
     `paymentId` values to the org-unique form `manual:<orgId>` (idempotent).
-  - `20261212120000_subscription_provider_subscription_ref` adds nullable
+  - `20261212120008_subscription_provider_subscription_ref` adds nullable
     `Subscription.providerSubscriptionRef` and backfills PayPal, Apple and Google rows from
     `Organization.paymentId`; Stripe rows learn it from their next vendor event.
   - `20261212120001_notification_recipients` makes `NotificationRead.readAt` nullable, adds
@@ -275,18 +275,32 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261216000001_media_job_extra_artifact_batch` adds nullable `AIMediaJob.extraArtifactsJson`,
     `extraBatchPending` (default `false`) and an `(extraBatchPending, updatedAt)` index for
     crash-recovery of extra-artifact fan-out.
-  - Eleven index-only migrations use `CREATE INDEX CONCURRENTLY`:
+  - `20261217000000_file_save_attempt_key` adds nullable `File.saveAttemptKey` and a unique
+    `(organizationId, saveAttemptKey)` index so a retried save-media request reconciles to the same
+    row. Existing rows keep `NULL` (multiple `NULL` values are allowed) and are unaffected.
+  - `20261217120000_subscription_pending_approval_period` adds nullable
+    `Subscription.pendingPeriod`, `pendingApprovalTier` and `pendingApprovalPeriod` so PayPal plan
+    revisions wait for the next billing cycle and an abandoned approval is not applied at renewal.
+  - `20261217121000_file_storage_identity_keys_current_idx` builds a concurrent partial index on
+    `File.id` for rows whose `storageIdentityKeys` array lacks the current identity schema marker,
+    backing the fail-closed lookup and paged reconciliation; boot reconciliation heals the rows.
+  - `20261217130000_notification_deliveries` adds `Notifications.recipientScoped` (default
+    `false`) and creates `NotificationDelivery` for staged per-recipient in-app delivery while
+    legacy `NotificationRead` rows stay readable across mixed-version deploys. Boot reconciliation
+    materializes delivery rows for legacy notifications.
+  - Twelve index-only migrations use `CREATE INDEX CONCURRENTLY`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
     unique index), `20261208120001_file_org_last_used_concurrent_idx`
     (`File_organizationId_lastUsedAt_idx`), `20261208120002_file_org_usage_count_concurrent_idx`
     (`File_organizationId_usageCount_idx`), `20261208120004_design_folderId_concurrent_idx`
     (`Design_folderId_idx`), `20261208223000_inbox_handled_by_concurrent_idx`
-    (`SocialComment_handledById_idx`), `20261212000002_file_storage_provider_concurrent_idx`
+    (`SocialComment_handledById_idx`), `20261212000007_file_storage_provider_concurrent_idx`
     (`File_storageProviderId_idx`), `20261215120100_file_storage_identity_keys_gin_idx`
     (`File_storageIdentityKeys_idx`), `20261215120200_file_path_idx` (`File_path_idx`),
-    `20261215120300_file_thumbnail_idx` (`File_thumbnail_idx`) and
-    `20261216000000_file_storage_identity_keys_empty_idx` (`File_storageIdentityKeys_empty_idx`).
+    `20261215120300_file_thumbnail_idx` (`File_thumbnail_idx`),
+    `20261216000000_file_storage_identity_keys_empty_idx` (`File_storageIdentityKeys_empty_idx`) and
+    `20261217121000_file_storage_identity_keys_current_idx` (`File_storageIdentityKeys_current_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the
@@ -303,7 +317,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   for duplicate release ids, so
   [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
   upgrade.
-- **Concurrent index builds.** The eleven index migrations do not block writes to `Post`, `File`,
+- **Concurrent index builds.** The twelve index migrations do not block writes to `Post`, `File`,
   `Design` or `SocialComment`, but they take longer on large tables (`Post` is usually the largest),
   and the new container serves nothing until every migration, including these index builds, has
   finished, so redeploy in a maintenance window. `CONCURRENTLY` cannot run inside a transaction, so
@@ -312,7 +326,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   ```sql
   SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
   ```
-  Eight of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
+  Nine of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
   other three fail because the index already exists. In either case, drop the index named above,
   mark the migration rolled back, then rerun [Verify migrations](#_5-verify-migrations). For example:
   ```bash

@@ -1,10 +1,18 @@
-import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs/common';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  BadRequestException,
+  ForbiddenException,
+  INestApplication,
+  ValidationPipe,
+} from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import jwt from 'jsonwebtoken';
 import dayjs from 'dayjs';
 
 import { AuthController } from './auth.controller';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
+import { AuthProviderManager } from '@postmill-ai/backend/services/auth/providers/auth-provider.manager';
+import { EmailService } from '@postmill-ai/nestjs-libraries/services/email.service';
 import walletProviderModules from '@postmill-ai/provider-wallet';
 import { AuthService as AuthChecker } from '@postmill-ai/helpers/auth/auth.service';
 import { OAUTH_STATE_COOKIE } from '@postmill-ai/helpers/auth/oauth.state';
@@ -1604,8 +1612,38 @@ describe('AuthController — F1 behavioural tests', () => {
     });
   });
 
+  describe('GET /oauth-mobile-callback', () => {
+    it('forwards a single callback state to the mobile app scheme', () => {
+      const { controller } = makeController();
+      const res = mockResponse();
+
+      controller.mobileCallback(
+        'code-1',
+        'postmill:github:abcdefghijklmnop',
+        res
+      );
+
+      expect(res.redirect).toHaveBeenCalledWith(
+        302,
+        'postmill://auth/callback?code=code-1&state=postmill%3Agithub%3Aabcdefghijklmnop'
+      );
+    });
+
+    it('rejects repeated state query parameters (?state=a&state=b) instead of coercing an array', () => {
+      const { controller } = makeController();
+      const res = mockResponse();
+
+      expect(() =>
+        controller.mobileCallback('code-1', ['a', 'b'] as any, res)
+      ).toThrow(BadRequestException);
+      expect(res.redirect).not.toHaveBeenCalled();
+    });
+  });
+
   describe('GET /oauth/:provider', () => {
-    it('binds a browser-bound provider state with an HttpOnly SameSite=Lax cookie', async () => {
+    it('binds a browser-bound provider state with an HttpOnly Secure SameSite=Lax cookie', async () => {
+      process.env.NODE_ENV = 'production';
+      delete process.env.NOT_SECURED;
       const link =
         'https://github.com/login/oauth/authorize?client_id=id&state=postmill%3Agithub%3Aabcdefghijklmnop';
       const { controller } = makeController({
@@ -1624,11 +1662,86 @@ describe('AuthController — F1 behavioural tests', () => {
         'postmill:github:abcdefghijklmnop',
         expect.objectContaining({
           httpOnly: true,
+          secure: true,
           sameSite: 'lax',
           path: '/',
           maxAge: 600 * 1000,
         })
       );
+    });
+
+    it('keeps the OAuth state cookie Secure in production even when NOT_SECURED is set', async () => {
+      process.env.NODE_ENV = 'production';
+      process.env.NOT_SECURED = 'true';
+      const link =
+        'https://github.com/login/oauth/authorize?client_id=id&state=postmill%3Agithub%3Aabcdefghijklmnop';
+      const { controller } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue(link),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.oauthLink('GITHUB', {} as any, res);
+
+      expect(res.cookie).toHaveBeenCalledWith(
+        OAUTH_STATE_COOKIE,
+        'postmill:github:abcdefghijklmnop',
+        expect.objectContaining({
+          httpOnly: true,
+          secure: true,
+        })
+      );
+    });
+
+    it('keeps the OAuth state cookie Secure in development without NOT_SECURED', async () => {
+      process.env.NODE_ENV = 'development';
+      delete process.env.NOT_SECURED;
+      const link =
+        'https://github.com/login/oauth/authorize?client_id=id&state=postmill%3Agithub%3Aabcdefghijklmnop';
+      const { controller } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue(link),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.oauthLink('GITHUB', {} as any, res);
+
+      expect(res.cookie).toHaveBeenCalledWith(
+        OAUTH_STATE_COOKIE,
+        'postmill:github:abcdefghijklmnop',
+        expect.objectContaining({
+          httpOnly: true,
+          secure: true,
+        })
+      );
+    });
+
+    it('omits Secure only in development with NOT_SECURED enabled', async () => {
+      process.env.NODE_ENV = 'development';
+      process.env.NOT_SECURED = 'true';
+      const link =
+        'https://github.com/login/oauth/authorize?client_id=id&state=postmill%3Agithub%3Aabcdefghijklmnop';
+      const { controller } = makeController({
+        authService: {
+          oauthLink: vi.fn().mockResolvedValue(link),
+        } as any,
+      });
+      const res = mockResponse();
+
+      await controller.oauthLink('GITHUB', {} as any, res);
+
+      const options = res.cookie.mock.calls[0][2];
+      expect(options).toEqual(
+        expect.objectContaining({
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 600 * 1000,
+        })
+      );
+      expect(options.secure).not.toBe(true);
     });
 
     it('fails closed when a browser-bound provider mints no state', async () => {
@@ -1661,6 +1774,32 @@ describe('AuthController — F1 behavioural tests', () => {
   });
 
   describe('POST /oauth/:provider/exists', () => {
+    it('rejects a tampered callback with an array state before clearing cookies or exchanging the code', async () => {
+      const { controller, authService } = makeController();
+      const res = mockResponse();
+      const req = {
+        cookies: {
+          [OAUTH_STATE_COOKIE]: 'postmill:google:abcdefghijklmnop',
+        },
+      } as any;
+
+      await expect(
+        controller.oauthExists(
+          req,
+          'code-1',
+          'https://app.example.com/integrations/social/youtube',
+          ['a', 'b'] as any,
+          'GOOGLE',
+          res,
+          '1.2.3.4',
+          'agent'
+        )
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      expect(authService.checkExists).not.toHaveBeenCalled();
+      expect(res.clearCookie).not.toHaveBeenCalled();
+    });
+
     it('forwards code, redirect_uri, the callback state and the browser state cookie to AuthService.checkExists', async () => {
       const { controller, authService } = makeController({
         authService: {
@@ -2398,5 +2537,37 @@ describe('AuthController — F1 behavioural tests', () => {
       expect(res.status).toHaveBeenCalledWith(401);
       expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or expired refresh token' });
     });
+  });
+});
+
+describe('AuthController mobile callback HTTP route', () => {
+  let app: INestApplication;
+  let baseUrl: string;
+
+  beforeAll(async () => {
+    const testingModule = await Test.createTestingModule({
+      controllers: [AuthController],
+      providers: [
+        { provide: AuthService, useValue: {} },
+        { provide: EmailService, useValue: {} },
+        { provide: AuthProviderManager, useValue: {} },
+      ],
+    }).compile();
+    app = testingModule.createNestApplication();
+    await app.listen(0, '127.0.0.1');
+    const address = app.getHttpServer().address();
+    baseUrl = `http://127.0.0.1:${address.port}`;
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('rejects duplicated state query parameters (?state=a&state=b) with 400', async () => {
+    const res = await fetch(
+      `${baseUrl}/auth/oauth-mobile-callback?code=code-1&state=a&state=b`
+    );
+
+    expect(res.status).toBe(400);
   });
 });

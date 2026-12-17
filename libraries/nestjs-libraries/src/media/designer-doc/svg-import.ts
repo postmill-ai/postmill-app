@@ -95,6 +95,21 @@ interface SvgTagToken {
   selfClosing: boolean;
 }
 
+const COMMENT_END = /-->|--!>/g;
+
+/**
+ * Index just past the HTML comment that opens at `start` (`<!--`), or -1 when
+ * it is unterminated. HTML comments end at either `-->` or `--!>`; accepting
+ * only `-->` would treat the rest of the document as commented out. A single
+ * forward scan finds the earliest terminator without rescanning to EOF when
+ * one form is absent, keeping comment-heavy documents linear.
+ */
+const htmlCommentEnd = (source: string, start: number): number => {
+  COMMENT_END.lastIndex = start + 4;
+  const match = COMMENT_END.exec(source);
+  return match ? match.index + match[0].length : -1;
+};
+
 /**
  * Yield start and end tags in one pass over the document.
  *
@@ -112,9 +127,9 @@ function* svgTags(svg: string): Generator<SvgTagToken> {
     if (start === -1) return;
 
     if (svg.startsWith('<!--', start)) {
-      const end = svg.indexOf('-->', start + 4);
+      const end = htmlCommentEnd(svg, start);
       if (end === -1) return;
-      index = end + 3;
+      index = end;
       continue;
     }
     if (svg.startsWith('<![CDATA[', start)) {
@@ -177,12 +192,30 @@ function* svgTags(svg: string): Generator<SvgTagToken> {
     const qualifiedName = head[2].toLowerCase();
     // A namespace prefix (`svg:foreignObject`) is not part of the element name;
     // only the local name decides whether it is unsupported or non-rendered.
-    yield {
+    const token: SvgTagToken = {
       name: qualifiedName.slice(qualifiedName.lastIndexOf(':') + 1),
       raw,
       closing: head[1] === '/',
       selfClosing: /\/\s*>$/.test(raw),
     };
+    yield token;
+    if (
+      !token.closing &&
+      !token.selfClosing &&
+      (token.name === 'style' || token.name === 'script')
+    ) {
+      // Raw-text elements: CSS/JS may contain `<` (including malformed comment
+      // markers or string literals) that is not markup. Jump to the closing tag
+      // so tokenizing continues after the element instead of swallowing it.
+      const close = new RegExp(
+        `</(?:[a-zA-Z][a-zA-Z0-9._-]*:)?${token.name}\\s*>`,
+        'gi'
+      );
+      close.lastIndex = index;
+      const end = close.exec(svg);
+      if (!end) return;
+      index = end.index;
+    }
   }
 }
 
@@ -524,6 +557,99 @@ const preludeBoundary = (css: string, start: number): { index: number; char: '{'
 const DECLARES_PAINT = /(?:^|[;{])\s*(?:fill|stroke|stroke-width)\s*:/i;
 
 /**
+ * Remove HTML comment markers until none remain, including markers re-formed
+ * by removing overlapping or split markers (`<<!--!--` → `<!--` → empty).
+ * A single stack scan stays linear while handling each character once.
+ */
+const stripHtmlCommentMarkers = (css: string): string => {
+  const stack: string[] = [];
+  for (let index = 0; index < css.length; index++) {
+    stack.push(css[index]);
+    const length = stack.length;
+    const tail4 =
+      length >= 4
+        ? stack[length - 4] + stack[length - 3] + stack[length - 2] + stack[length - 1]
+        : '';
+    if (tail4 === '<!--' || tail4 === '--!>') {
+      stack.length -= 4;
+      continue;
+    }
+    if (length >= 3 && stack[length - 3] + stack[length - 2] + stack[length - 1] === '-->') {
+      stack.length -= 3;
+    }
+  }
+  return stack.join('');
+};
+
+/**
+ * Contents of every `<style>` element outside comments, CDATA and declarations.
+ * Scanning left to right makes comment membership exact — a `lastIndexOf`
+ * check cannot tell nested or `--!>`-terminated comments apart.
+ */
+const collectStyleBlocks = (svg: string): string[] => {
+  const blocks: string[] = [];
+  const styleOpen = /<style\b[^>]*>/iy;
+  let index = 0;
+  while (index < svg.length) {
+    const start = svg.indexOf('<', index);
+    if (start === -1) break;
+    if (svg.startsWith('<!--', start)) {
+      const end = htmlCommentEnd(svg, start);
+      if (end === -1) break;
+      index = end;
+      continue;
+    }
+    if (svg.startsWith('<![CDATA[', start)) {
+      const end = svg.indexOf(']]>', start + 9);
+      if (end === -1) break;
+      index = end + 3;
+      continue;
+    }
+    if (svg.startsWith('<?', start)) {
+      const end = svg.indexOf('?>', start + 2);
+      if (end === -1) break;
+      index = end + 2;
+      continue;
+    }
+    if (svg.startsWith('<!', start)) {
+      let cursor = start + 2;
+      let quote: string | null = null;
+      let brackets = 0;
+      for (; cursor < svg.length; cursor++) {
+        const char = svg[cursor];
+        if (quote) {
+          if (char === quote) quote = null;
+        } else if (char === '"' || char === "'") {
+          quote = char;
+        } else if (char === '[') {
+          brackets += 1;
+        } else if (char === ']') {
+          brackets = Math.max(0, brackets - 1);
+        } else if (char === '>' && brackets === 0) {
+          break;
+        }
+      }
+      if (cursor >= svg.length) break;
+      index = cursor + 1;
+      continue;
+    }
+    styleOpen.lastIndex = start;
+    const open = styleOpen.exec(svg);
+    if (!open) {
+      index = start + 1;
+      continue;
+    }
+    const close = /<\/style\s*>/gi;
+    close.lastIndex = start + open[0].length;
+    const end = close.exec(svg);
+    if (!end) break;
+    blocks.push(svg.slice(start + open[0].length, end.index));
+    index = end.index + end[0].length;
+  }
+  return blocks;
+};
+
+/**
  * Rules from a `<style>` element. Comments and CDATA wrappers are stripped
  * before this runs. Blockless at-rules (`@charset`, `@import`) are skipped as a
  * statement so the rule after them still parses. A block at-rule (`@media`,
@@ -534,16 +660,15 @@ const DECLARES_PAINT = /(?:^|[;{])\s*(?:fill|stroke|stroke-width)\s*:/i;
 const compileStyleSheet = (svg: string): CompiledStyleSheet => {
   const result: CompiledStyleSheet = { rules: [], unsupported: [] };
   // A commented-out <style> element is markup, not a stylesheet. The comment
-  // wrappers *inside* an old-style `<style><!-- … --></style>` are not.
-  const css = [...svg.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)]
-    .filter((match) => {
-      const index = match.index ?? 0;
-      return svg.lastIndexOf('<!--', index) <= svg.lastIndexOf('-->', index);
-    })
-    .map((match) => match[1].replace(/<!--|-->/g, ''))
-    .join('\n')
-    .replace(/<!\[CDATA\[|\]\]>/g, '')
-    .replace(/\/\*[\s\S]*?\*\//g, '');
+  // wrappers *inside* an old-style `<style><!-- … --></style>` are not: strip
+  // those markers so the stylesheet itself still reads.
+  const css = collectStyleBlocks(svg)
+    .map((block) =>
+      stripHtmlCommentMarkers(block)
+        .replace(/<!\[CDATA\[|\]\]>/g, '')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+    )
+    .join('\n');
   if (!css.trim()) return result;
 
   let index = 0;

@@ -14,17 +14,135 @@ export function decodeHtmlEntities(input: string | null | undefined): string {
   return decodeHTMLStrict(input);
 }
 
+const MAX_SANITIZE_PASSES = 20;
+
 /**
- * Strip tags repeatedly until the string stops changing, so tag fragments that a
- * single pass would reassemble (e.g. `<scr<b>ipt>`) cannot survive sanitization.
+ * Strip one layer of complete tags in a single linear scan. A tag is a `<`
+ * followed by characters other than `<`/`>` and then a `>`. Malformed or
+ * nested openers are copied through for the next pass instead of making the
+ * scanner backtrack across the input.
  */
-function stripTags(input: string): string {
+function stripTagsOnce(input: string): string {
+  const parts: string[] = [];
+  let copyFrom = 0;
+  let pos = 0;
+  while (pos < input.length) {
+    if (input.charCodeAt(pos) !== 60) {
+      pos++;
+      continue;
+    }
+    let end = pos + 1;
+    let closed = false;
+    while (end < input.length) {
+      const code = input.charCodeAt(end);
+      if (code === 62) {
+        closed = true;
+        break;
+      }
+      if (code === 60) {
+        break;
+      }
+      end++;
+    }
+    if (closed) {
+      parts.push(input.slice(copyFrom, pos));
+      pos = end + 1;
+      copyFrom = pos;
+    } else {
+      pos++;
+    }
+  }
+  parts.push(input.slice(copyFrom));
+  return parts.join('');
+}
+
+const DANGEROUS_OPEN = /<(script|style)\b[^<>]*>/iy;
+const DANGEROUS_TOKEN: Record<'script' | 'style', RegExp> = {
+  script: /<(?:script\b[^<>]*>|\/script\s*>)/gi,
+  style: /<(?:style\b[^<>]*>|\/style\s*>)/gi,
+};
+
+/**
+ * Remove `<script>` / `<style>` elements in a single linear scan. The old
+ * single-pass regex could reassemble `<script` from split tags and rescanned
+ * the remainder for every unclosed opener; scanning once and searching for the
+ * matching closer from the current position avoids both.
+ */
+function removeDangerousBlocks(input: string): string {
+  const parts: string[] = [];
+  let copyFrom = 0;
+  let pos = 0;
+
+  while (pos < input.length) {
+    const lt = input.indexOf('<', pos);
+    if (lt === -1) break;
+
+    DANGEROUS_OPEN.lastIndex = lt;
+    const open = DANGEROUS_OPEN.exec(input);
+    if (!open) {
+      pos = lt + 1;
+      continue;
+    }
+
+    const tag = open[1].toLowerCase() as 'script' | 'style';
+    const openEnd = lt + open[0].length;
+    const tokens = DANGEROUS_TOKEN[tag];
+    tokens.lastIndex = openEnd;
+    let depth = 1;
+    let closeEnd = -1;
+    for (;;) {
+      const token = tokens.exec(input);
+      if (!token) break;
+      if (token[0].startsWith('</')) {
+        depth--;
+        if (depth === 0) {
+          closeEnd = token.index + token[0].length;
+          break;
+        }
+      } else {
+        depth++;
+      }
+    }
+
+    if (closeEnd === -1) {
+      // Unterminated: keep the remainder for the tag stripper and final `<`
+      // removal, which still guarantee no tag-like sequence survives.
+      break;
+    }
+
+    parts.push(input.slice(copyFrom, lt));
+    copyFrom = closeEnd;
+    pos = closeEnd;
+  }
+
+  if (copyFrom < input.length) {
+    parts.push(input.slice(copyFrom));
+  }
+  return parts.join('');
+}
+
+function stripDangerousBlocks(input: string): string {
   let out = input;
-  let prev: string;
-  do {
-    prev = out;
-    out = out.replace(/<[^>]*>/g, '');
-  } while (out !== prev);
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass++) {
+    const next = removeDangerousBlocks(out);
+    if (next === out) return out;
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * Repeatedly drop dangerous blocks and the next layer of tags until the string
+ * stops changing (bounded loop), so fragment reassembly such as `<scr<b>ipt>`
+ * cannot leave a tag-like sequence or a script body behind.
+ */
+function stripDangerousAndTags(input: string): string {
+  let out = input;
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass++) {
+    const next = stripTagsOnce(removeDangerousBlocks(out));
+    if (next === out) return out;
+    out = next;
+  }
   return out;
 }
 
@@ -73,46 +191,46 @@ export interface HtmlToTextOptions {
   preserveAnchorText?: boolean;
 }
 
-/**
- * Convert platform comment HTML (e.g. Mastodon `status.content`) into readable
- * plain text for storage/display:
- *  - `<script>` / `<style>` bodies (and their tags) are dropped entirely,
- *  - emoji/smiley images keep their `alt` text; other images are dropped,
- *  - `<br>` / closing block tags become newlines so paragraphs survive,
- *  - anchors keep their real target URL (so links aren't lost to truncated
- *    display text), except mention/hashtag anchors which keep their label,
- *  - remaining tags are stripped and entities decoded.
- */
-export function htmlToText(
-  html: string | null | undefined,
-  options: HtmlToTextOptions = {}
-): string {
-  if (!html) return '';
+const ANCHOR_OPEN = /<a\b([^<>]*)>/iy;
+const ANCHOR_CLOSE = /<\/a\s*>/gi;
 
-  let text = html
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<img\b([^>]*)>/gi, (_match, attrs: string) => {
-      if (!hasClassToken(attrs, EMOJI_CLASS)) return '';
-      return getQuotedAttribute(attrs, ALT_OPEN) ?? '';
-    })
-    .replace(/<br\s*\/?>\r?\n?/gi, '\n')
-    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
+function replaceAnchors(input: string, options: HtmlToTextOptions): string {
+  const parts: string[] = [];
+  let copyFrom = 0;
+  let pos = 0;
 
-  text = text.replace(
-    /<a\b([^>]*)>([\s\S]*?)<\/a>/gi,
-    (_match, attrs: string, inner: string) => {
-      const innerText = stripTags(inner).trim();
-      const isMentionOrTag = hasClassToken(attrs, MENTION_OR_TAG_CLASS);
-      const href = getQuotedAttribute(attrs, HREF_OPEN) ?? '';
+  while (pos < input.length) {
+    const lt = input.indexOf('<', pos);
+    if (lt === -1) break;
 
-      if (options.preserveAnchorText) {
-        return innerText || href;
-      }
+    ANCHOR_OPEN.lastIndex = lt;
+    const open = ANCHOR_OPEN.exec(input);
+    if (!open) {
+      pos = lt + 1;
+      continue;
+    }
 
-      if (isMentionOrTag || !href) {
-        return innerText;
-      }
+    const openEnd = lt + open[0].length;
+    ANCHOR_CLOSE.lastIndex = openEnd;
+    const close = ANCHOR_CLOSE.exec(input);
+    if (!close) {
+      // No closing tag anywhere after this opener: leave the rest to the tag
+      // stripper instead of rescanning it for every subsequent `<a`.
+      break;
+    }
 
+    const attrs = open[1];
+    const inner = input.slice(openEnd, close.index);
+    const innerText = stripTagsOnce(inner).trim();
+    const isMentionOrTag = hasClassToken(attrs, MENTION_OR_TAG_CLASS);
+    const href = getQuotedAttribute(attrs, HREF_OPEN) ?? '';
+
+    let replacement: string;
+    if (options.preserveAnchorText) {
+      replacement = innerText || href;
+    } else if (isMentionOrTag || !href) {
+      replacement = innerText;
+    } else {
       // Mastodon truncates the visible URL ("example.com/very/lo…"); prefer the
       // real href so the link is preserved and clickable.
       const normalizedInner = innerText.replace(/^https?:\/\//, '').replace(/\/$/, '');
@@ -121,12 +239,50 @@ export function htmlToText(
         innerText.endsWith('...') ||
         !href.includes(normalizedInner);
 
-      return looksTruncated ? href : innerText;
+      replacement = looksTruncated ? href : innerText;
     }
-  );
 
-  text = stripTags(text);
-  text = decodeHtmlEntities(text);
+    parts.push(input.slice(copyFrom, lt));
+    parts.push(replacement);
+    copyFrom = close.index + close[0].length;
+    pos = copyFrom;
+  }
+
+  if (copyFrom < input.length) {
+    parts.push(input.slice(copyFrom));
+  }
+  return parts.join('');
+}
+
+/**
+ * Convert platform comment HTML (e.g. Mastodon `status.content`) into readable
+ * plain text for storage/display:
+ *  - `<script>` / `<style>` bodies (and their tags) are dropped entirely,
+ *  - emoji/smiley images keep their `alt` text; other images are dropped,
+ *  - `<br>` / closing block tags become newlines so paragraphs survive,
+ *  - anchors keep their real target URL (so links aren't lost to truncated
+ *    display text), except mention/hashtag anchors which keep their label,
+ *  - remaining tags are stripped, entities decoded, and any leftover `<`
+ *    tag opener removed so no tag-like sequence can survive.
+ */
+export function htmlToText(
+  html: string | null | undefined,
+  options: HtmlToTextOptions = {}
+): string {
+  if (!html) return '';
+
+  let text = stripDangerousBlocks(html)
+    .replace(/<img\b([^<>]*)>/gi, (_match, attrs: string) => {
+      if (!hasClassToken(attrs, EMOJI_CLASS)) return '';
+      return getQuotedAttribute(attrs, ALT_OPEN) ?? '';
+    })
+    .replace(/<br\s*\/?>\r?\n?/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, '\n');
+
+  text = replaceAnchors(text, options);
+
+  text = stripDangerousAndTags(text);
+  text = decodeHtmlEntities(text).replace(/</g, '');
 
   return text
     .replace(/[ \t]+\n/g, '\n')

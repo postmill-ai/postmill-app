@@ -61,6 +61,9 @@ import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/requi
 import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
+const singleQueryString = (value: unknown): string | undefined =>
+  typeof value === 'string' ? value : undefined;
+
 @ApiTags('Integrations')
 @Controller('/integrations')
 export class IntegrationsController {
@@ -248,45 +251,57 @@ export class IntegrationsController {
   @ApiQuery({
     name: 'refresh',
     required: false,
+    type: String,
     description:
       'Optional id of an existing channel to reconnect. Omit it for a fresh connection.',
   })
   @ApiQuery({
     name: 'externalUrl',
     required: false,
+    type: String,
     description:
       'Instance URL for providers that register a per-instance app (e.g. Mastodon). Required only for those providers.',
   })
   @ApiQuery({
     name: 'redirectUrl',
     required: false,
+    type: String,
     description: 'Optional return URL after the OAuth flow.',
   })
   @ApiQuery({
     name: 'onboarding',
     required: false,
+    type: String,
     description: 'Set to "true" to start the connect flow from onboarding.',
   })
   @ApiQuery({
     name: 'config',
     required: false,
+    type: String,
     description: 'Optional id of the channel credential set to connect with.',
   })
   @ApiQuery({
     name: 'campaign',
     required: false,
+    type: String,
     description: 'Optional campaign id to scope the connect flow to.',
   })
   async getIntegrationUrl(
     @Param('integration') integration: string,
-    @Query('refresh') refresh: string | undefined,
-    @Query('externalUrl') externalUrl: string | undefined,
-    @Query('redirectUrl') redirectUrl: string | undefined,
-    @Query('onboarding') onboarding: string | undefined,
-    @Query('config') config: string | undefined,
-    @Query('campaign') campaign: string | undefined,
+    @Query('refresh') refreshParam: string | undefined,
+    @Query('externalUrl') externalUrlParam: string | undefined,
+    @Query('redirectUrl') redirectUrlParam: string | undefined,
+    @Query('onboarding') onboardingParam: string | undefined,
+    @Query('config') configParam: string | undefined,
+    @Query('campaign') campaignParam: string | undefined,
     @GetOrgFromRequest() org: Organization
   ) {
+    const refresh = singleQueryString(refreshParam);
+    const externalUrl = singleQueryString(externalUrlParam);
+    const redirectUrl = singleQueryString(redirectUrlParam);
+    const onboarding = singleQueryString(onboardingParam);
+    const config = singleQueryString(configParam);
+    const campaign = singleQueryString(campaignParam);
     if (
       !this._integrationManager
         .getAllowedSocialsIntegrations()

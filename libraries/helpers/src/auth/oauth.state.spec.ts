@@ -3,6 +3,7 @@ import {
   buildOAuthState,
   claimOAuthState,
   OAUTH_STATE_COOKIE,
+  OAUTH_STATE_MAX_LENGTH,
   OAUTH_STATE_TTL_SECONDS,
   oauthProviderFromState,
   oauthStateFromAuthorizeUrl,
@@ -142,6 +143,24 @@ describe('browser binding for OAuth login state', () => {
     ['postmill:github:abcdefghijklmnop', ''],
   ])('fails closed for missing state (%s) or cookie (%s)', (state, cookie) => {
     expect(oauthStateMatchesCookie(state, cookie)).toBe(false);
+  });
+
+  it('rejects non-string state or cookie values (array parameter tampering)', () => {
+    const state = 'postmill:github:abcdefghijklmnop';
+
+    expect(oauthStateMatchesCookie([state, state], state)).toBe(false);
+    expect(oauthStateMatchesCookie(state, [state, state])).toBe(false);
+    expect(oauthStateMatchesCookie(['a', 'b'], ['a', 'b'])).toBe(false);
+    expect(oauthStateMatchesCookie(123, '123')).toBe(false);
+    expect(oauthStateMatchesCookie(null, null)).toBe(false);
+  });
+
+  it('rejects over-long states before the constant-time loop', () => {
+    const maxLengthState = 'a'.repeat(OAUTH_STATE_MAX_LENGTH);
+    const overLongState = 'a'.repeat(OAUTH_STATE_MAX_LENGTH + 1);
+
+    expect(oauthStateMatchesCookie(maxLengthState, maxLengthState)).toBe(true);
+    expect(oauthStateMatchesCookie(overLongState, overLongState)).toBe(false);
   });
 });
 
