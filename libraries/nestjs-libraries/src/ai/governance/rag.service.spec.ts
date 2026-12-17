@@ -129,6 +129,27 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
       if (key !== DELAYED_KEY) return 0;
       return redisDelayed.delete(value) ? 1 : 0;
     }),
+    eval: vi.fn(
+      async (
+        _script: string,
+        _numKeys: number,
+        delayedKey: string,
+        queueKey: string,
+        value: string,
+        now: string,
+      ) => {
+        if (delayedKey !== DELAYED_KEY || queueKey !== QUEUE_KEY) return 0;
+        const score = redisDelayed.get(value);
+        if (score === undefined || score > Number(now)) return 0;
+        // Simulate the script's atomic ZREM+LPUSH: no await sits between the
+        // check and the mutation, so concurrent promotions truly race.
+        redisDelayed.delete(value);
+        const list = redisListFor(queueKey, true) ?? redisList;
+        list.unshift(value);
+        redisEmitter.emit('push');
+        return 1;
+      },
+    ),
     hset: vi.fn(async (key: string, field: string, value: string) => {
       if (key === DEAD_LETTER_KEY) redisDeadLetters.set(field, value);
       return 1;
@@ -2951,6 +2972,38 @@ describe('RagService', () => {
       expect(redisList).not.toContain(future);
       expect(redisDelayed.has(due)).toBe(false);
       expect(redisDelayed.has(future)).toBe(true);
+    });
+
+    it('promotes a due retry once when two replicas race to promote it', async () => {
+      const replicaA = createService();
+      const replicaB = createService();
+      const due = JSON.stringify(makeJob());
+      redisDelayed.set(due, 0);
+
+      await Promise.all([
+        (replicaA as any)._promoteDueJobs(),
+        (replicaB as any)._promoteDueJobs(),
+      ]);
+
+      expect(redisList.filter((item) => item === due)).toHaveLength(1);
+      expect(redisDelayed.has(due)).toBe(false);
+    });
+
+    it('ignores a stale candidate whose delayed member a peer already claimed', async () => {
+      const service = createService();
+      const due = JSON.stringify(makeJob());
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      vi.mocked(ioRedis.zrangebyscore).mockResolvedValueOnce([due]);
+      redisDelayed.set(due, 0);
+      await (service as any)._promoteDueJobs();
+
+      // The second listing is stale: ZRANGEBYSCORE returned the member even
+      // though the earlier claim already moved it out of the delayed set.
+      vi.mocked(ioRedis.zrangebyscore).mockResolvedValueOnce([due]);
+      await (service as any)._promoteDueJobs();
+
+      expect(redisList.filter((item) => item === due)).toHaveLength(1);
+      expect(redisDelayed.has(due)).toBe(false);
     });
 
     it('reuses embeddings across a retry after the vector store write fails', async () => {
