@@ -201,6 +201,15 @@ export interface MediaSelectorModalProps {
   requireFile?: boolean;
   /** File name used when `requireFile` imports a stock pick. */
   importName?: string;
+  /**
+   * Controlled destination receipts for the in-picker upload notice.
+   * `useMediaPicker` owns this state so a late save that settles after the
+   * modal unmounts is restored the next time the picker opens.
+   */
+  uploadDestinations?: (string | null)[];
+  onUploadDestinationsChange?: React.Dispatch<
+    React.SetStateAction<(string | null)[]>
+  >;
 }
 
 export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
@@ -218,6 +227,8 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   excludeTabs,
   requireFile,
   importName,
+  uploadDestinations: controlledUploadDestinations,
+  onUploadDestinationsChange,
 }) => {
   const t = useT();
   const i18next = useTranslationSettings();
@@ -269,8 +280,15 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
   );
   // Folders an upload landed in while another folder was on screen. Kept in
   // state, not a toast, so the receipt outlives the folder change that hid the
-  // saved rows. `null` is All Files.
-  const [uploadDestinations, setUploadDestinations] = useState<(string | null)[]>([]);
+  // saved rows. `null` is All Files. `useMediaPicker` supplies this state so it
+  // also outlives the modal closing before a late save settles.
+  const [localUploadDestinations, setLocalUploadDestinations] = useState<
+    (string | null)[]
+  >([]);
+  const uploadDestinations =
+    controlledUploadDestinations ?? localUploadDestinations;
+  const setUploadDestinations =
+    onUploadDestinationsChange ?? setLocalUploadDestinations;
   const [folderRequest, setFolderRequest] = useState<FolderRequest | null>(null);
   const folderRequestNonce = useRef(0);
   // The tree `FileManager` fetched, so a saved row's folder id can be named
@@ -296,7 +314,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     setUploadDestinations((previous) =>
       previous.filter((destination) => destination !== myFilesFolderId)
     );
-  }, [myFilesFolderId]);
+  }, [myFilesFolderId, setUploadDestinations]);
 
   // Keep active tab valid when kinds filter changes the tab list.
   useEffect(() => {
@@ -329,7 +347,7 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
         return next.length === previous.length ? previous : next;
       });
     },
-    []
+    [setUploadDestinations]
   );
 
   const uppy = useUppyUploader({

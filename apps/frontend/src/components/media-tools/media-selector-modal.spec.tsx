@@ -209,6 +209,7 @@ vi.mock('@postmill-ai/frontend/components/files/file-manager', () => ({
 }));
 
 import { MediaSelectorModal } from './media-selector-modal';
+import { useMediaPicker } from './use-media-picker';
 
 const noop = () => {};
 
@@ -931,14 +932,28 @@ describe('MediaSelectorModal upload destination receipt', () => {
     expect(screen.getByRole('button', { name: 'Open folder' })).toBeTruthy();
   });
 
-  it('records the durable notice and receipt when a late batch settles after the picker closes', async () => {
-    const { rerender } = render(
-      <MediaSelectorModal open={false} onClose={noop} />
+  const PickerHost = () => {
+    const picker = useMediaPicker({ title: 'Pick media' });
+    return (
+      <>
+        <button type="button" onClick={picker.open}>
+          Open picker
+        </button>
+        {picker.element}
+      </>
     );
+  };
+
+  it('records the durable notice and receipt when a late batch settles after the picker closes', async () => {
+    render(<PickerHost />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    const lateSavedMedia = mockUploaderProps.current.onLateSavedMedia;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close media selector' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
     act(() => {
-      mockUploaderProps.current.onLateSavedMedia([
-        savedRow('saved-1', 'first.png', 'd1'),
-      ]);
+      lateSavedMedia([savedRow('saved-1', 'first.png', 'd1')]);
     });
 
     await waitFor(() =>
@@ -955,11 +970,35 @@ describe('MediaSelectorModal upload destination receipt', () => {
     expect(JSON.parse(call?.[1].body)).toEqual({
       destinations: [{ folderId: 'd1', fileCount: 1 }],
     });
+    expect(screen.queryByRole('dialog')).toBeNull();
 
-    rerender(<MediaSelectorModal open onClose={noop} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
     expect(
       await screen.findByText('Files uploaded to "Brand assets"')
     ).toBeTruthy();
+  });
+
+  it('keeps a dismissed late receipt cleared on reopen', async () => {
+    render(<PickerHost />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    const lateSavedMedia = mockUploaderProps.current.onLateSavedMedia;
+    fireEvent.click(screen.getByRole('button', { name: 'Close media selector' }));
+
+    act(() => {
+      lateSavedMedia([savedRow('saved-1', 'first.png', 'd1')]);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    await screen.findByText('Files uploaded to "Brand assets"');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Dismiss upload notice' })
+    );
+    expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close media selector' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open picker' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.queryByText(/^Files uploaded to/)).toBeNull();
   });
 
   it('opens the destination in the embedded file manager', async () => {
