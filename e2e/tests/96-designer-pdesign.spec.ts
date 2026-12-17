@@ -101,7 +101,7 @@ async function installMocks(page: Page) {
         id: JOB_ID,
         status: 'completed',
         progress: 100,
-        artifactUrl: `https://app.postmill.ai${ARTIFACT_PATH}`,
+        artifactUrl: ARTIFACT_PATH,
       });
     }
     if (method === 'POST' && pathname === '/media/designs/import') {

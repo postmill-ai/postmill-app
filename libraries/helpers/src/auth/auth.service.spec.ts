@@ -104,6 +104,12 @@ describe('AuthService.fixedDecryption', () => {
     );
   });
 
+  it('rejects non-string values (array parameter tampering)', () => {
+    expect(() =>
+      AuthService.fixedDecryption(['v2:encrypted'] as any)
+    ).toThrow('AuthService.fixedDecryption: cannot decrypt an empty value');
+  });
+
   it('refuses non-v2: values', () => {
     expect(() => AuthService.fixedDecryption('legacy-cbc-value')).toThrow(
       'refusing to decrypt a value that is not `v2:`-encrypted'
