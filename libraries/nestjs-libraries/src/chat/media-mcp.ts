@@ -236,14 +236,45 @@ export function proxyMediaMcpRequest({
     delete headers.authorization;
 
     let settled = false;
+    let cancelled = false;
+    let received = 0;
+    let tooLarge = false;
+    let onReqAborted: () => void = () => undefined;
+    let onResClose: () => void = () => undefined;
+
     const settle = () => {
       if (settled) return;
       settled = true;
+      req.off('aborted', onReqAborted);
+      res.off('close', onResClose);
       resolve();
     };
 
-    let received = 0;
-    let tooLarge = false;
+    const cancel = () => {
+      if (settled || cancelled) return;
+      cancelled = true;
+      upstream.destroy();
+      limiter.destroy();
+      settle();
+    };
+
+    // `req`'s 'aborted' event only fires for an incomplete request body. Once a
+    // small body has been forwarded, closing the tab is only visible as a
+    // premature `res` 'close', so handle both and tear down the loopback
+    // pipeline instead of leaving the upstream request running.
+    onReqAborted = () => {
+      upstream.destroy();
+      limiter.destroy();
+    };
+    onResClose = () => {
+      if (res.writableFinished) {
+        settle();
+        return;
+      }
+      cancel();
+    };
+    req.once('aborted', onReqAborted);
+    res.once('close', onResClose);
 
     const upstream = http.request(
       {
@@ -254,6 +285,10 @@ export function proxyMediaMcpRequest({
         headers,
       },
       (upstreamRes) => {
+        if (cancelled || settled) {
+          upstreamRes.resume();
+          return;
+        }
         res.statusCode = upstreamRes.statusCode ?? 502;
         for (const [name, value] of Object.entries(upstreamRes.headers)) {
           if (value === undefined) continue;
@@ -262,7 +297,7 @@ export function proxyMediaMcpRequest({
         }
         upstreamRes.once('end', settle);
         upstreamRes.once('error', () => {
-          res.end();
+          if (!cancelled && !res.destroyed && !res.writableEnded) res.end();
           settle();
         });
         upstreamRes.pipe(res);
@@ -270,15 +305,15 @@ export function proxyMediaMcpRequest({
     );
 
     upstream.once('error', (err) => {
-      // A limit rejection destroys the upstream request on purpose; the pipeline
-      // callback below owns the 413 response.
-      if (tooLarge) return;
-      if (!res.headersSent) {
+      // A limit rejection or client disconnect destroys the upstream request on
+      // purpose; the pipeline callback or close handler owns that result.
+      if (tooLarge || cancelled) return;
+      if (!res.headersSent && !res.destroyed) {
         res.status(502).json({
           error: 'bad_gateway',
           error_description: `Media MCP upstream unavailable: ${(err as Error).message}`,
         });
-      } else {
+      } else if (!res.destroyed && !res.writableEnded) {
         res.end();
       }
       settle();
@@ -299,26 +334,21 @@ export function proxyMediaMcpRequest({
       },
     });
 
-    // A client disconnect should not leave the upstream request running.
-    req.once('aborted', () => {
-      upstream.destroy();
-      limiter.destroy();
-    });
-
     pipeline(req, limiter, upstream, (err) => {
+      if (cancelled) return;
       if (tooLarge) {
-        if (!res.headersSent) tooLargeResponse();
-        else res.end();
+        if (!res.headersSent && !res.destroyed) tooLargeResponse();
+        else if (!res.destroyed && !res.writableEnded) res.end();
         settle();
         return;
       }
       if (err) {
-        if (!res.headersSent) {
+        if (!res.headersSent && !res.destroyed) {
           res.status(502).json({
             error: 'bad_gateway',
             error_description: `Media MCP upstream unavailable: ${(err as Error).message}`,
           });
-        } else {
+        } else if (!res.destroyed && !res.writableEnded) {
           res.end();
         }
         settle();

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import fs from 'node:fs/promises';
-import express from 'express';
+import express, { type Request, type Response } from 'express';
 import { describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -316,6 +316,84 @@ describe('proxyMediaMcpRequest (KAN-1437)', () => {
     } finally {
       await close(proxyServer);
       await close(upstreamServer);
+    }
+  });
+
+  it('cancels the upstream request and settles after the client disconnects post-body', async () => {
+    let markBodyReceived!: () => void;
+    const bodyReceived = new Promise<void>((resolve) => {
+      markBodyReceived = resolve;
+    });
+    let markUpstreamClosed!: () => void;
+    const upstreamClosed = new Promise<void>((resolve) => {
+      markUpstreamClosed = resolve;
+    });
+
+    const upstreamServer = http.createServer((req, res) => {
+      req.on('data', () => undefined);
+      req.on('end', () => {
+        markBodyReceived();
+        res.once('close', () => {
+          markUpstreamClosed();
+        });
+        // Keep the response open until the proxy cancels the upstream request.
+      });
+    });
+    const upstreamPort = await listen(upstreamServer);
+
+    let proxyPromise: Promise<void> | undefined;
+    let proxyReq: Request | undefined;
+    let proxyRes: Response | undefined;
+    const app = express();
+    app.all('/media-mcp', (req, res) => {
+      proxyReq = req;
+      proxyRes = res;
+      proxyPromise = proxyMediaMcpRequest({
+        port: upstreamPort,
+        req,
+        res,
+        tenantId: 'org-authenticated',
+      });
+    });
+    const proxyServer = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => proxyServer.once('listening', () => resolve()));
+    const proxyPort = (proxyServer.address() as AddressInfo).port;
+
+    const shutdown = (server: http.Server) =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+
+    try {
+      const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      const clientRequest = http.request({
+        host: '127.0.0.1',
+        port: proxyPort,
+        path: '/media-mcp',
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+        },
+      });
+      clientRequest.on('error', () => undefined);
+      clientRequest.end(body);
+
+      await bodyReceived;
+      clientRequest.destroy();
+
+      const timeout = (message: string) =>
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error(message)), 1000).unref();
+        });
+      await Promise.race([proxyPromise!, timeout('proxy promise did not settle')]);
+      await Promise.race([upstreamClosed, timeout('upstream request was not cancelled')]);
+      expect(proxyReq!.listenerCount('aborted')).toBe(0);
+      expect(proxyRes!.listenerCount('close')).toBe(0);
+    } finally {
+      await shutdown(proxyServer);
+      await shutdown(upstreamServer);
     }
   });
 });
