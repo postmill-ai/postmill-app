@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   canonicalizeStorageObjectPath,
   canonicalizeStoredStorageObjectPath,
+  generatedPosterUrlFromMetadata,
   storageObjectIdentityKeys,
   storedFileStorageIdentityKeys,
 } from './storage-object-path';
@@ -54,6 +55,32 @@ describe('storage-object-path — canonical identities', () => {
     );
 
     expect([...request].some((key) => stored.has(key))).toBe(true);
+  });
+
+  it('includes generated poster identities and extracts the poster URL from metadata', () => {
+    expect(
+      generatedPosterUrlFromMetadata({
+        generatedPosterUrl:
+          'https://app.example.com/uploads/org-1/2026/01/15/./poster.jpg',
+      }),
+    ).toBe('https://app.example.com/uploads/org-1/2026/01/15/./poster.jpg');
+    expect(generatedPosterUrlFromMetadata({ generatedPosterUrl: '' })).toBeNull();
+    expect(generatedPosterUrlFromMetadata(null)).toBeNull();
+
+    const keys = storedFileStorageIdentityKeys(
+      'org-1',
+      'https://app.example.com/uploads/org-1/video.mp4',
+      null,
+      'https://app.example.com/uploads/org-1/2026/01/15/./poster.jpg',
+    );
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        'path:https://app.example.com/uploads/org-1/video.mp4',
+        'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
+        'flat:poster.jpg',
+        'key:2026/01/15/poster.jpg',
+      ]),
+    );
   });
 
   it('marks uncanonicalizable stored paths with a global unresolved marker', () => {

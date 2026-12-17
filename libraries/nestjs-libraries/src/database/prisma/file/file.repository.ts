@@ -8,7 +8,10 @@ import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { stat } from 'fs/promises';
 import { extname, resolve, relative, isAbsolute } from 'path';
-import { storedFileStorageIdentityKeys } from './storage-object-path';
+import {
+  generatedPosterUrlFromMetadata,
+  storedFileStorageIdentityKeys,
+} from './storage-object-path';
 
 // Resolve a (possibly user-influenced) path and confine it to `root`, returning the
 // resolved path only when it stays inside the root (else null). The containment test is a
@@ -294,7 +297,12 @@ export class FileRepository {
       name: fileName,
       type: fileType,
       path: filePath,
-      storageIdentityKeys: storedFileStorageIdentityKeys(org, filePath, null),
+      storageIdentityKeys: storedFileStorageIdentityKeys(
+        org,
+        filePath,
+        null,
+        generatedPosterUrlFromMetadata(meta)
+      ),
       originalName: originalName || null,
       fileSize: resolvedFileSize,
       metadata: meta as Prisma.InputJsonValue,
@@ -343,7 +351,8 @@ export class FileRepository {
         storageIdentityKeys: storedFileStorageIdentityKeys(
           org,
           data.path,
-          null
+          null,
+          generatedPosterUrlFromMetadata(data.metadata)
         ),
         // Callers pass either a bare category or a full MIME; only the bare
         // category is stored, so the library's type filter can find the row.
@@ -593,9 +602,11 @@ export class FileRepository {
    * persisted storage-object identity keys (GIN-indexed; normalized at write
    * time so query/fragment/dot-segment/percent-encoded/alias/flat-key variants
    * share identities) plus raw path/thumbnail equality (B-tree indexed and
-   * covers rows written before the identity backfill). No organization or
-   * deletedAt filter: custom storage can be shared across organizations and a
-   * trashed row still owns its restore bytes.
+   * covers rows written before the identity backfill). The exact
+   * metadata.generatedPosterUrl predicate keeps poster protection for legacy
+   * rows whose identity keys predate poster-identity persistence. No
+   * organization or deletedAt filter: custom storage can be shared across
+   * organizations and a trashed row still owns its restore bytes.
    *
    * Fails closed while any legacy File row still has an empty identity-key set
    * (for example before the boot backfill finishes, when seed-on-init is
@@ -624,16 +635,23 @@ export class FileRepository {
       return unfilledRow;
     }
 
+    const identityKeys = [
+      ...new Set(candidate.identityKeys.filter((key) => !!key)),
+    ];
+    const rawPaths = [...new Set(candidate.rawPaths.filter((path) => !!path))];
     const or: Prisma.FileWhereInput[] = [];
-    if (candidate.identityKeys.length) {
+    if (identityKeys.length) {
       or.push({
-        storageIdentityKeys: { hasSome: candidate.identityKeys },
+        storageIdentityKeys: { hasSome: identityKeys },
       });
     }
-    if (candidate.rawPaths.length) {
+    if (rawPaths.length) {
       or.push(
-        { path: { in: candidate.rawPaths } },
-        { thumbnail: { in: candidate.rawPaths } }
+        { path: { in: rawPaths } },
+        { thumbnail: { in: rawPaths } },
+        ...rawPaths.map((path) => ({
+          metadata: { path: ['generatedPosterUrl'], equals: path },
+        }))
       );
     }
     if (!or.length) {
@@ -642,40 +660,6 @@ export class FileRepository {
     return this._file.model.file.findFirst({
       where: { OR: or },
       select: { id: true },
-    });
-  }
-
-  /**
-   * Candidate rows whose persisted storage references live under any public
-   * prefix owned by an org. Callers canonicalize the returned spellings and
-   * compare object identities, so legacy rows saved under a non-canonical path
-   * alias (dot segment, query string, encoded segment, ...) are still treated
-   * as tracked by refusal cleanup.
-   */
-  findStorageReferencesByPrefixes(publicPrefixes: string[]) {
-    const prefixes = [...new Set(publicPrefixes.filter((p) => !!p))];
-    if (!prefixes.length) {
-      return Promise.resolve([]);
-    }
-    return this._file.model.file.findMany({
-      where: {
-        OR: [
-          ...prefixes.map((prefix) => ({ path: { startsWith: prefix } })),
-          ...prefixes.map((prefix) => ({ thumbnail: { startsWith: prefix } })),
-          ...prefixes.map((prefix) => ({
-            metadata: {
-              path: ['generatedPosterUrl'],
-              string_starts_with: prefix,
-            },
-          })),
-        ],
-      },
-      select: {
-        id: true,
-        path: true,
-        thumbnail: true,
-        metadata: true,
-      },
     });
   }
 
@@ -829,7 +813,7 @@ export class FileRepository {
   async saveMediaInformation(org: string, data: SaveMediaInformationDto) {
     const existing = await this._file.model.file.findFirst({
       where: { id: data.id, organizationId: org },
-      select: { path: true, thumbnail: true },
+      select: { path: true, thumbnail: true, metadata: true },
     });
     return this._file.model.file.update({
       where: {
@@ -847,7 +831,8 @@ export class FileRepository {
                 existing.path,
                 data.thumbnail === undefined
                   ? existing.thumbnail
-                  : data.thumbnail
+                  : data.thumbnail,
+                generatedPosterUrlFromMetadata(existing.metadata)
               ),
             }
           : {}),
@@ -1175,7 +1160,7 @@ export class FileRepository {
   ) {
     const existing = await this._file.model.file.findFirst({
       where: { id: fileId, organizationId: org },
-      select: { thumbnail: true },
+      select: { thumbnail: true, metadata: true },
     });
     return this._file.model.file.update({
       where: { id: fileId, organizationId: org },
@@ -1188,7 +1173,8 @@ export class FileRepository {
               storageIdentityKeys: storedFileStorageIdentityKeys(
                 org,
                 newPath,
-                existing.thumbnail
+                existing.thumbnail,
+                generatedPosterUrlFromMetadata(existing.metadata)
               ),
             }
           : {}),
