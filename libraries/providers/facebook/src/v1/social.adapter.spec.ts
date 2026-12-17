@@ -452,6 +452,57 @@ describe('FacebookProvider.replyToComment — KAN-2448', () => {
     expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
   });
 
+  it('propagates a sanitized provider rejection instead of returning an empty comment id', async () => {
+    setupPorts(
+      () =>
+        mockResponse(
+          {
+            error: {
+              code: 1346003,
+              message: 'Content flagged as abusive by Facebook',
+            },
+          },
+          400
+        ),
+      { BadBodyError: CapturingBadBodyError }
+    );
+    const provider = new FacebookProvider();
+    vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    const err = await provider
+      .replyToComment('page-1', 'token', 'post-1', 'comment-1', 'hi', integration)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(CapturingBadBodyError);
+    expect(err.message).toBe('Content flagged as abusive by Facebook');
+    expect(err.status).toBe(400);
+    expect(err.identifier).toBe('facebook');
+  });
+
+  it('propagates SocialRateLimitError after throttled retries', async () => {
+    let calls = 0;
+    setupPorts(
+      () => {
+        calls += 1;
+        return mockResponse({ error: { message: 'Rate limit reached' } }, 429);
+      },
+      { BadBodyError: CapturingBadBodyError }
+    );
+    const provider = new FacebookProvider();
+    vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    const err = await provider
+      .replyToComment('page-1', 'secret-token', 'post-1', 'comment-1', 'hi', integration)
+      .catch((e) => e);
+
+    expect(calls).toBe(4);
+    expect(err).toBeInstanceOf(SocialRateLimitError);
+    expect(err.status).toBe(429);
+    expect(err.identifier).toBe('facebook');
+    expect(err.message).toContain('facebook is rate-limiting requests');
+    expect(err.message).not.toContain('secret-token');
+  });
+
   it('throws when a 2xx response carries no comment id', async () => {
     setupPorts(
       () => mockResponse({ success: true }),
