@@ -7,10 +7,18 @@ export const metadata: Metadata = {
   description: '',
 };
 export default async function Auth(params: {
-  searchParams: Promise<{ error?: string; returnUrl?: string }>;
+  searchParams: Promise<{
+    error?: string | string[];
+    returnUrl?: string | string[];
+  }>;
 }) {
   const { error, returnUrl } = await params.searchParams;
   return (
-    <Login initialError={error} returnUrl={sameOriginPath(returnUrl)} />
+    <Login
+      initialError={typeof error === 'string' ? error : undefined}
+      returnUrl={sameOriginPath(
+        typeof returnUrl === 'string' ? returnUrl : undefined
+      )}
+    />
   );
 }

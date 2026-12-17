@@ -309,6 +309,68 @@ describe('native login route handler', () => {
     expect(location.searchParams.get('returnUrl')).toBe('/dashboard');
   });
 
+  it.each([
+    [400, 'credentials'],
+    [429, 'throttled'],
+    [500, 'unavailable'],
+  ])(
+    'preserves the safe returnUrl across a %i error redirect',
+    async (status, code) => {
+      fetchMock.mockResolvedValue(new Response('error', { status }));
+
+      const res = await POST(
+        nativeLoginPost({
+          email: 'person@example.test',
+          password: 'wrong',
+          returnUrl: '/settings/team',
+        }),
+      );
+
+      const location = new URL(res.headers.get('location')!);
+      expect(location.pathname).toBe('/auth/login');
+      expect(location.searchParams.get('error')).toBe(code);
+      expect(location.searchParams.get('returnUrl')).toBe('/settings/team');
+    },
+  );
+
+  it('keeps the returnUrl after a failed attempt when the retry is invite-refused', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('Invalid credentials', { status: 400 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            login: true,
+            inviteError: 'invitation_already_used',
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const failed = await POST(
+      nativeLoginPost({
+        email: 'person@example.test',
+        password: 'wrong',
+        returnUrl: '/settings/team',
+      }),
+    );
+    const errorLocation = new URL(failed.headers.get('location')!);
+    expect(errorLocation.searchParams.get('returnUrl')).toBe('/settings/team');
+
+    const retried = await POST(
+      nativeLoginPost({
+        email: 'person@example.test',
+        password: 'secret',
+        returnUrl: errorLocation.searchParams.get('returnUrl')!,
+      }),
+    );
+    const outcomeLocation = new URL(retried.headers.get('location')!);
+    expect(outcomeLocation.pathname).toBe('/auth/native/invite-outcome');
+    expect(outcomeLocation.searchParams.get('inviteError')).toBe(
+      'invitation_already_used',
+    );
+    expect(outcomeLocation.searchParams.get('returnUrl')).toBe('/settings/team');
+  });
+
   it('GET is 405', async () => {
     const res = await GET();
     expect(res.status).toBe(405);

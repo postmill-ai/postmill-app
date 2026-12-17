@@ -163,11 +163,22 @@ export async function proxyAuthForm(
 
   const form = await request.formData();
   const errorUrl = new URL(options.errorPath, request.url);
+  const safeReturnUrl = safeContinueDestination(form, request);
+  const redirectToError = (error: string, cookies: string[] = []): Response => {
+    const url = new URL(errorUrl);
+    url.searchParams.set('error', error);
+    // Keep a safe returnUrl across a failed native submission so the
+    // re-rendered form still carries it and a later invite-refused login
+    // resumes the original destination instead of falling back to /dashboard.
+    if (safeReturnUrl) {
+      url.searchParams.set(RETURN_URL_PARAM, safeReturnUrl);
+    }
+    return redirect(url, cookies);
+  };
   const base = authBackendBase();
 
   if (!base) {
-    errorUrl.searchParams.set('error', 'unavailable');
-    return redirect(errorUrl);
+    return redirectToError('unavailable');
   }
 
   const cookieHeader = request.headers.get('cookie');
@@ -198,8 +209,7 @@ export async function proxyAuthForm(
       cache: 'no-store',
     });
   } catch {
-    errorUrl.searchParams.set('error', 'unavailable');
-    return redirect(errorUrl);
+    return redirectToError('unavailable');
   }
 
   if (!upstream.ok) {
@@ -207,15 +217,14 @@ export async function proxyAuthForm(
     // Drain the API body so the connection is released; the form only shows a
     // fixed, localized code, never free text from the response or the URL.
     await upstream.text().catch(() => '');
-    errorUrl.searchParams.set(
-      'error',
+    return redirectToError(
       upstream.status === 429
         ? 'throttled'
         : upstream.status >= 500
           ? 'unavailable'
-          : options.rejectionCode
+          : options.rejectionCode,
+      cookies
     );
-    return redirect(errorUrl, cookies);
   }
 
   const cookies = setCookies(upstream.headers);
@@ -236,7 +245,7 @@ export async function proxyAuthForm(
     outcomeUrl.searchParams.set(INVITE_ERROR_PARAM, inviteError);
     outcomeUrl.searchParams.set(
       CONTINUE_PARAM,
-      safeContinueDestination(form, request) ?? DEFAULT_CONTINUE_PATH
+      safeReturnUrl ?? DEFAULT_CONTINUE_PATH
     );
     return redirect(outcomeUrl, cookies);
   }
