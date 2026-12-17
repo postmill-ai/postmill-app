@@ -19,6 +19,7 @@ function makeModel() {
       update: vi.fn(),
       updateMany: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn(),
       count: vi.fn(),
       aggregate: vi.fn(),
     },
@@ -216,6 +217,84 @@ describe('FileRepository — findExpiredTrashedFiles', () => {
         }),
       })
     );
+  });
+});
+
+describe('FileRepository — retention purge claim and restore', () => {
+  const cutoff = new Date('2026-09-01T00:00:00Z');
+
+  it('claims an expired unclaimed row conditionally before any storage work', async () => {
+    const { repo, model } = makeRepo();
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(repo.claimExpiredTrashedFile('org-1', 'file-1', cutoff)).resolves.toBe(true);
+
+    expect(model.file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'file-1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: expect.any(Date) },
+    });
+    expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('treats an existing claim as retryable and a restored row as skipped', async () => {
+    const first = makeRepo();
+    first.model.file.updateMany.mockResolvedValue({ count: 0 });
+    first.model.file.findFirst.mockResolvedValue({ id: 'file-1' });
+    await expect(first.repo.claimExpiredTrashedFile('org-1', 'file-1', cutoff)).resolves.toBe(true);
+    expect(first.model.file.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'file-1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
+      },
+      select: { id: true },
+    });
+
+    const second = makeRepo();
+    second.model.file.updateMany.mockResolvedValue({ count: 0 });
+    second.model.file.findFirst.mockResolvedValue(null);
+    await expect(second.repo.claimExpiredTrashedFile('org-1', 'file-1', cutoff)).resolves.toBe(false);
+  });
+
+  it('restore only updates an unclaimed row and returns null when a claim won', async () => {
+    const { repo, model } = makeRepo();
+    model.file.update.mockResolvedValue({ id: 'file-1', deletedAt: null, purgeClaimedAt: null });
+
+    await expect(repo.restoreFile('org-1', 'file-1')).resolves.toEqual({
+      id: 'file-1',
+      deletedAt: null,
+      purgeClaimedAt: null,
+    });
+    expect(model.file.update).toHaveBeenCalledWith({
+      where: { id: 'file-1', organizationId: 'org-1', purgeClaimedAt: null },
+      data: { deletedAt: null },
+    });
+
+    model.file.update.mockRejectedValue(
+      Object.assign(new Error('Record to update not found'), { code: 'P2025' })
+    );
+    await expect(repo.restoreFile('org-1', 'file-1')).resolves.toBeNull();
+  });
+
+  it('only hard-deletes an expired row that still holds a purge claim', async () => {
+    const { repo, model } = makeRepo();
+    model.file.deleteMany.mockResolvedValue({ count: 1 });
+
+    await expect(repo.deleteExpiredTrashedFile('org-1', 'file-1', cutoff)).resolves.toBe(1);
+    expect(model.file.deleteMany).toHaveBeenCalledWith({
+      where: {
+        id: 'file-1',
+        organizationId: 'org-1',
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
+      },
+    });
   });
 });
 

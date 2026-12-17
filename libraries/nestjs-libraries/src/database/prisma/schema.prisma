@@ -242,6 +242,10 @@ model File {
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   deletedAt          DateTime?
+  // Set durably before a retention purge touches any storage object. Once set
+  // the row can no longer be restored (the purge may have removed some bytes);
+  // it is left for the next purge sweep to finish.
+  purgeClaimedAt     DateTime?
   fileSize           Int                 @default(0)
   type               String              @default("image")
   thumbnail          String?
