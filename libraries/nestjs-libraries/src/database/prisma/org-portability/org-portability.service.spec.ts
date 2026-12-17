@@ -556,7 +556,7 @@ describe('OrgPortabilityService export', () => {
 });
 
 describe('OrgPortabilityService interrupted export recovery', () => {
-  it('re-dispatches stale processing exports with event-unique ids', async () => {
+  it('re-dispatches stale processing exports with claim-deterministic event ids', async () => {
     const { service, repository, job } = makeService();
     inngestMock.enabled = true;
     repository.staleExportJobs.mockResolvedValue([job]);
@@ -569,8 +569,44 @@ describe('OrgPortabilityService interrupted export recovery', () => {
     expect(inngestMock.send).toHaveBeenCalledWith([{
       name: 'org/portability.export',
       data: { jobId: job.id },
-      id: expect.stringMatching(/^org-portability-export-recovery-job-1-/),
+      id: `org-portability-export-recovery-job-1-${job.updatedAt.getTime()}`,
     }]);
+  });
+
+  it('reuses the same event id when an unchanged recovery step is retried', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    repository.staleExportJobs.mockResolvedValue([job]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    expect(inngestMock.send).toHaveBeenCalledTimes(2);
+    const first = inngestMock.send.mock.calls[0][0];
+    const second = inngestMock.send.mock.calls[1][0];
+    expect(first).toEqual([{
+      name: 'org/portability.export',
+      data: { jobId: job.id },
+      id: `org-portability-export-recovery-job-1-${job.updatedAt.getTime()}`,
+    }]);
+    expect(second).toEqual(first);
+  });
+
+  it('uses a fresh event id after the claim updatedAt changes', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    repository.staleExportJobs.mockResolvedValueOnce([job]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    const reclaimed = { ...job, updatedAt: new Date(job.updatedAt.getTime() + 60_000) };
+    repository.staleExportJobs.mockResolvedValueOnce([reclaimed]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    const first = inngestMock.send.mock.calls[0][0][0].id;
+    const second = inngestMock.send.mock.calls[1][0][0].id;
+    expect(second).not.toBe(first);
   });
 
   it('does not dispatch while Inngest is disabled', async () => {
@@ -599,7 +635,7 @@ describe('OrgPortabilityService interrupted export recovery', () => {
     expect(inngestMock.send).toHaveBeenCalledWith([{
       name: 'org/portability.export',
       data: { jobId: 'job-live' },
-      id: expect.stringMatching(/^org-portability-export-recovery-job-live-/),
+      id: `org-portability-export-recovery-job-live-${live.updatedAt.getTime()}`,
     }]);
   });
 
