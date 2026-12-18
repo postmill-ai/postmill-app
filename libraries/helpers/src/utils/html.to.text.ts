@@ -146,6 +146,128 @@ function stripDangerousAndTags(input: string): string {
   return out;
 }
 
+/**
+ * Drop `<` characters left behind by malformed raw markup that tag stripping
+ * could not consume (e.g. `safe<script`, repeated `<`). This runs before entity
+ * decoding, so plain-text less-than signs such as `&lt;3` or `<T>` are still
+ * entities and are not affected. Raw `<3`, `a < b`, and similar text is kept.
+ */
+function stripRawTagRemnants(input: string): string {
+  const parts: string[] = [];
+  let copyFrom = 0;
+  for (let pos = 0; pos < input.length; pos++) {
+    if (input.charCodeAt(pos) !== 60) continue;
+    const next = input[pos + 1];
+    const startsMarkup =
+      next === undefined ||
+      next === '<' ||
+      /[a-z/!?]/.test(next) ||
+      (/[A-Z]/.test(next) && input[pos + 2] !== '>');
+    if (!startsMarkup) continue;
+    parts.push(input.slice(copyFrom, pos));
+    copyFrom = pos + 1;
+  }
+  if (copyFrom === 0) return input;
+  parts.push(input.slice(copyFrom));
+  return parts.join('');
+}
+
+const HTML_TAG_NAMES = new Set([
+  'a', 'abbr', 'address', 'applet', 'area', 'article', 'aside', 'audio',
+  'b', 'base', 'basefont', 'bdi', 'bdo', 'big', 'blink', 'blockquote', 'body',
+  'br', 'button', 'canvas', 'caption', 'center', 'cite', 'code', 'col',
+  'colgroup', 'data', 'datalist', 'dd', 'del', 'details', 'dfn', 'dialog',
+  'dir', 'div', 'dl', 'dt', 'em', 'embed', 'fieldset', 'figcaption', 'figure',
+  'font', 'footer', 'form', 'frame', 'frameset', 'h1', 'h2', 'h3', 'h4', 'h5',
+  'h6', 'head', 'header', 'hgroup', 'hr', 'html', 'i', 'iframe', 'img',
+  'input', 'ins', 'isindex', 'kbd', 'label', 'legend', 'li', 'link',
+  'listing', 'main', 'map', 'mark', 'marquee', 'menu', 'meta', 'meter', 'nav',
+  'noscript', 'object', 'ol', 'optgroup', 'option', 'output', 'p', 'param',
+  'picture', 'plaintext', 'portal', 'pre', 'progress', 'q', 'rp', 'rt',
+  'ruby', 's', 'samp', 'script', 'search', 'section', 'select', 'slot',
+  'small', 'source', 'spacer', 'span', 'strike', 'strong', 'style', 'sub',
+  'summary', 'sup', 'svg', 'math', 'table', 'tbody', 'td', 'template',
+  'textarea', 'tfoot', 'th', 'thead', 'time', 'title', 'tr', 'track', 'tt',
+  'u', 'ul', 'var', 'video', 'wbr', 'xmp',
+]);
+
+function isHtmlTagName(name: string): boolean {
+  const lower = name.toLowerCase();
+  if (HTML_TAG_NAMES.has(lower)) return true;
+  // Custom elements require a hyphen and are lowercase by convention; generic
+  // type notation such as `T-U` stays untouched.
+  return name.includes('-') && name === lower;
+}
+
+/**
+ * Strip actual HTML tags (complete or unterminated) in one linear scan,
+ * leaving other text untouched. Used after entity decoding, where decoded
+ * markup such as `<script>` or `<img>` must be neutralized while generic/code
+ * notation such as `<T>` or `List<string>` is preserved.
+ */
+function stripDecodedHtmlTagsOnce(input: string): string {
+  const parts: string[] = [];
+  let copyFrom = 0;
+  let pos = 0;
+  while (pos < input.length) {
+    if (input.charCodeAt(pos) !== 60) {
+      pos++;
+      continue;
+    }
+    let end = pos + 1;
+    let closed = false;
+    while (end < input.length) {
+      const code = input.charCodeAt(end);
+      if (code === 62) {
+        closed = true;
+        break;
+      }
+      if (code === 60) break;
+      end++;
+    }
+    if (closed) {
+      const content = input.slice(pos + 1, end);
+      const name = /^\/?\s*([A-Za-z0-9:-]+)/.exec(content)?.[1];
+      if (name && isHtmlTagName(name)) {
+        parts.push(input.slice(copyFrom, pos));
+        pos = end + 1;
+        copyFrom = pos;
+        continue;
+      }
+      pos = end + 1;
+      continue;
+    }
+    if (end === input.length) {
+      const content = input.slice(pos + 1);
+      const incompleteName = /^\/?\s*([A-Za-z0-9:-]+)/.exec(content)?.[1];
+      if (incompleteName && isHtmlTagName(incompleteName)) {
+        parts.push(input.slice(copyFrom, pos));
+        pos++;
+        copyFrom = pos;
+        continue;
+      }
+    }
+    pos++;
+  }
+  parts.push(input.slice(copyFrom));
+  return parts.join('');
+}
+
+/**
+ * Remove script/style blocks and any remaining HTML tag fragments after entity
+ * decoding. Non-markup decoded text such as `<3`, `a < b`, `<T>`, and
+ * `List<string>` is preserved instead of deleting every `<`.
+ */
+function neutralizeDecodedHtmlMarkup(input: string): string {
+  let out = input;
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass++) {
+    const next = stripDecodedHtmlTagsOnce(stripDangerousBlocks(out));
+    if (next === out) return out;
+    out = next;
+  }
+  return out;
+}
+
 const MENTION_OR_TAG_CLASS = /mention|hashtag|u-url/i;
 const EMOJI_CLASS = /wp-smiley|emoji/i;
 const HREF_OPEN = /href="/i;
@@ -262,8 +384,8 @@ function replaceAnchors(input: string, options: HtmlToTextOptions): string {
  *  - `<br>` / closing block tags become newlines so paragraphs survive,
  *  - anchors keep their real target URL (so links aren't lost to truncated
  *    display text), except mention/hashtag anchors which keep their label,
- *  - remaining tags are stripped, entities decoded, and any leftover `<`
- *    tag opener removed so no tag-like sequence can survive.
+ *  - remaining tags are stripped, entities decoded, and decoded HTML markup
+ *    neutralized while plain-text less-than content is preserved.
  */
 export function htmlToText(
   html: string | null | undefined,
@@ -281,8 +403,8 @@ export function htmlToText(
 
   text = replaceAnchors(text, options);
 
-  text = stripDangerousAndTags(text);
-  text = decodeHtmlEntities(text).replace(/</g, '');
+  text = stripRawTagRemnants(stripDangerousAndTags(text));
+  text = neutralizeDecodedHtmlMarkup(decodeHtmlEntities(text));
 
   return text
     .replace(/[ \t]+\n/g, '\n')

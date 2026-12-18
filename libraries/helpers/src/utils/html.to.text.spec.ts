@@ -140,6 +140,32 @@ describe('htmlToText', () => {
     expect(htmlToText('&lt;script&gt;alert(1)&lt;/script&gt;')).not.toContain(
       '<'
     );
+    expect(htmlToText('&lt;script&gt;alert(1)&lt;/script&gt;')).toBe('');
+    expect(htmlToText('safe &lt;script')).toBe('safe script');
+    expect(htmlToText('&lt;style&gt;p{}&lt;/style&gt;ok')).toBe('ok');
+    expect(htmlToText('&lt;img src=x onerror=alert(1)&gt;ok')).toBe('ok');
+    expect(htmlToText('&lt;b&gt;bold&lt;/b&gt;')).toBe('bold');
+  });
+
+  it('preserves legitimate less-than text decoded from entities', () => {
+    expect(htmlToText('I &lt;3 this')).toBe('I <3 this');
+    expect(htmlToText('Use &lt;T&gt; for generics')).toBe(
+      'Use <T> for generics'
+    );
+    expect(htmlToText('1 &lt; 2 &amp;&amp; 3 &gt; 2')).toBe(
+      '1 < 2 && 3 > 2'
+    );
+    expect(htmlToText('List&lt;string&gt; and Map&lt;K, V&gt;')).toBe(
+      'List<string> and Map<K, V>'
+    );
+    expect(htmlToText('Array&lt;Map&lt;K, V&gt;&gt;')).toBe(
+      'Array<Map<K, V>>'
+    );
+  });
+
+  it('preserves raw plain-text less-than characters that are not markup', () => {
+    expect(htmlToText('I <3 this')).toBe('I <3 this');
+    expect(htmlToText('1 < 2')).toBe('1 < 2');
   });
 
   it('handles 100 KB of adversarial markup without quadratic blow-up', () => {
