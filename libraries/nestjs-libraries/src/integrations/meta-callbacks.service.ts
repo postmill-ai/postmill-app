@@ -20,7 +20,8 @@ import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
  * Meta POSTs `signed_request=<base64url(sig)>.<base64url(json)>`, the signature
  * being HMAC-SHA256 over the payload segment with the APP SECRET, payload
  * `{ user_id, algorithm: 'HMAC-SHA256', issued_at }`. Which app sent it is not
- * in the payload — we try every configured Meta secret and the first that
+ * in the payload — we try every configured Meta secret (deployment env apps,
+ * Facebook SSO, and organization-owned channel apps) and the first that
  * verifies identifies the app family, which in turn scopes which channel
  * providers can hold that user's data.
  */
@@ -50,6 +51,14 @@ const FAMILY_PROVIDERS: Record<MetaFamily, string[]> = {
   'instagram-standalone': ['instagram-standalone'],
   threads: ['threads'],
 };
+
+// OrgProviderConfiguration.identifier → Meta app family. Kept derived from
+// FAMILY_PROVIDERS so the secret lookup and the channel scoping never drift.
+const PROVIDER_FAMILIES = new Map<string, MetaFamily>(
+  (Object.entries(FAMILY_PROVIDERS) as Array<[MetaFamily, string[]]>).flatMap(
+    ([family, identifiers]) => identifiers.map((identifier) => [identifier, family] as const),
+  ),
+);
 
 const DELETION_STATUS_TTL_SECONDS = 180 * 24 * 60 * 60;
 const CONFIRMATION_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -97,6 +106,34 @@ export class MetaCallbacksService {
       }
     } catch {
       /* SSO config unavailable — env candidates still apply */
+    }
+    // Organizations may bind channels to their own Meta developer app. Meta
+    // signs that app's callbacks with its secret, regardless of whether the
+    // config is currently enabled. Read config rows (not integrations) so a
+    // config shared by several channels is still verified once.
+    try {
+      const configs = await this._prisma.orgProviderConfiguration.findMany({
+        where: { identifier: { in: [...PROVIDER_FAMILIES.keys()] } },
+        select: { identifier: true, clientSecret: true },
+      });
+      for (const config of configs) {
+        if (!config.clientSecret) continue;
+        const family = PROVIDER_FAMILIES.get(config.identifier);
+        if (!family) continue;
+        try {
+          candidates.push({
+            family,
+            secret: this._encryption.decrypt(config.clientSecret),
+            source: `OrgProviderConfiguration(${config.identifier})`,
+          });
+        } catch {
+          this._logger.warn(
+            `meta callbacks: could not decrypt ${config.identifier} org provider secret`,
+          );
+        }
+      }
+    } catch {
+      /* org provider configs unavailable — env and SSO candidates still apply */
     }
     return candidates;
   }

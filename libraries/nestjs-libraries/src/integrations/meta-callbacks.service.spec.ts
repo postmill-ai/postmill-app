@@ -60,6 +60,7 @@ describe('MetaCallbacksService', () => {
       analyticsAnomaly: { deleteMany: vi.fn((a) => ({ op: 'analyticsAnomaly', ...a })) },
       analyticsAlertRule: { deleteMany: vi.fn((a) => ({ op: 'analyticsAlertRule', ...a })) },
       integration: { update: vi.fn((a) => ({ op: 'integration', ...a })) },
+      orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]) },
     };
     integrationRepository = { findByMetaUser: vi.fn().mockResolvedValue([]) };
     integrationService = {
@@ -108,6 +109,75 @@ describe('MetaCallbacksService', () => {
       authProviderRepository.findByProvider.mockResolvedValue({ enabled: true, clientSecret: 'enc:sso-secret' });
       const parsed = await service.parseSignedRequest(sign('sso-secret', { user_id: '1', algorithm: 'HMAC-SHA256' }));
       expect(parsed).toMatchObject({ family: 'facebook', source: 'AuthProviderConfig(FACEBOOK)' });
+    });
+
+    it.each([
+      ['facebook', 'facebook', 'org-fb-secret'],
+      ['instagram', 'facebook', 'org-ig-business-secret'],
+      ['instagram-standalone', 'instagram-standalone', 'org-ig-secret'],
+      ['threads', 'threads', 'org-threads-secret'],
+    ])('accepts an organization %s app secret and preserves its family', async (identifier, family, secret) => {
+      prisma.orgProviderConfiguration.findMany.mockResolvedValue([
+        { identifier, clientSecret: `enc:${secret}` },
+      ]);
+      const parsed = await service.parseSignedRequest(
+        sign(secret, { user_id: '42', algorithm: 'HMAC-SHA256' }),
+      );
+      expect(parsed).toMatchObject({
+        family,
+        source: `OrgProviderConfiguration(${identifier})`,
+        payload: { user_id: '42' },
+      });
+      expect(prisma.orgProviderConfiguration.findMany).toHaveBeenCalledWith({
+        where: {
+          identifier: {
+            in: expect.arrayContaining(['facebook', 'instagram', 'instagram-standalone', 'threads']),
+          },
+        },
+        select: { identifier: true, clientSecret: true },
+      });
+    });
+
+    it('verifies a disabled organization config', async () => {
+      prisma.orgProviderConfiguration.findMany.mockResolvedValue([
+        { identifier: 'facebook', clientSecret: 'enc:shared-secret', enabled: false },
+      ]);
+      const parsed = await service.parseSignedRequest(
+        sign('shared-secret', { user_id: '7', algorithm: 'HMAC-SHA256' }),
+      );
+      expect(parsed).toMatchObject({
+        family: 'facebook',
+        source: 'OrgProviderConfiguration(facebook)',
+      });
+    });
+
+    it('skips empty or undecryptable org secrets without dropping other candidates', async () => {
+      prisma.orgProviderConfiguration.findMany.mockResolvedValue([
+        { identifier: 'facebook', clientSecret: null },
+        { identifier: 'threads', clientSecret: 'enc:broken' },
+        { identifier: 'instagram-standalone', clientSecret: 'enc:working-secret' },
+      ]);
+      encryption.decrypt.mockImplementation((value: string) => {
+        if (value === 'enc:broken') throw new Error('bad ciphertext');
+        return value.replace(/^enc:/, '');
+      });
+
+      const parsed = await service.parseSignedRequest(
+        sign('working-secret', { user_id: '9', algorithm: 'HMAC-SHA256' }),
+      );
+
+      expect(parsed).toMatchObject({
+        family: 'instagram-standalone',
+        source: 'OrgProviderConfiguration(instagram-standalone)',
+      });
+    });
+
+    it('still verifies env secrets when the org provider config lookup fails', async () => {
+      prisma.orgProviderConfiguration.findMany.mockRejectedValue(new Error('db down'));
+      const parsed = await service.parseSignedRequest(
+        sign('fb-secret', { user_id: '1', algorithm: 'HMAC-SHA256' }),
+      );
+      expect(parsed).toMatchObject({ family: 'facebook', source: 'FACEBOOK_APP_SECRET' });
     });
 
     it.each([
@@ -161,6 +231,33 @@ describe('MetaCallbacksService', () => {
     it('is a no-op (0 channels) for an unknown user', async () => {
       expect(await service.deauthorize('facebook', 'nobody')).toEqual({ channels: 0 });
       expect(integrationService.disconnectChannel).not.toHaveBeenCalled();
+    });
+
+    it('disconnects every channel sharing an organization Meta app config', async () => {
+      prisma.orgProviderConfiguration.findMany.mockResolvedValue([
+        { identifier: 'facebook', clientSecret: 'enc:shared-secret' },
+      ]);
+      const parsed = await service.parseSignedRequest(
+        sign('shared-secret', { user_id: 'fbuser-1', algorithm: 'HMAC-SHA256' }),
+      );
+      expect(parsed).not.toBeNull();
+      integrationRepository.findByMetaUser.mockResolvedValue([
+        integration({ id: 'int-1', providerConfigId: 'cfg-shared' }),
+        integration({ id: 'int-2', providerIdentifier: 'instagram', providerConfigId: 'cfg-shared' }),
+      ]);
+
+      const result = await service.deauthorize(parsed!.family, parsed!.payload.user_id);
+
+      expect(result).toEqual({ channels: 2 });
+      expect(integrationService.disconnectChannel).toHaveBeenCalledTimes(2);
+      expect(integrationService.disconnectChannel).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({ id: 'int-1' }),
+      );
+      expect(integrationService.disconnectChannel).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({ id: 'int-2' }),
+      );
     });
   });
 
@@ -321,6 +418,39 @@ describe('MetaCallbacksService', () => {
       expect(result.status).toMatchObject({ status: 'failed', channels: 1 });
       expect(result.status.completedAt).toBeUndefined();
       expect(auditService.create).not.toHaveBeenCalled();
+    });
+
+    it('purges every channel sharing an organization Meta app config when signed by its secret', async () => {
+      prisma.orgProviderConfiguration.findMany.mockResolvedValue([
+        { identifier: 'instagram-standalone', clientSecret: 'enc:shared-ig-secret' },
+      ]);
+      const parsed = await service.parseSignedRequest(
+        sign('shared-ig-secret', { user_id: 'iguser-1', algorithm: 'HMAC-SHA256' }),
+      );
+      expect(parsed).not.toBeNull();
+      integrationRepository.findByMetaUser.mockResolvedValue([
+        integration({
+          id: 'int-1',
+          providerIdentifier: 'instagram-standalone',
+          providerConfigId: 'cfg-shared',
+        }),
+        integration({
+          id: 'int-2',
+          organizationId: 'org-2',
+          providerIdentifier: 'instagram-standalone',
+          providerConfigId: 'cfg-shared',
+        }),
+      ]);
+
+      const result = await service.requestDeletion(parsed!.family, parsed!.payload.user_id);
+
+      expect(result.status).toMatchObject({ status: 'completed', channels: 2 });
+      expect(integrationRepository.findByMetaUser).toHaveBeenCalledWith(
+        ['instagram-standalone'],
+        'iguser-1',
+        { includeDeleted: true },
+      );
+      expect(prisma.$transaction).toHaveBeenCalledTimes(2);
     });
   });
 
