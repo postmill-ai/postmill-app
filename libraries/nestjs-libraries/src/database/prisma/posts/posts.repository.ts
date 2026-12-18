@@ -57,6 +57,13 @@ export interface StalePublishingRecovery {
   flagged: StalePublishingFlag[];
 }
 
+// KAN-2598: claim at most this many stale PUBLISHING rows per hourly sweep. A
+// large outage backlog is drained across sweeps instead of creating one
+// unbounded burst of durable cancel/notification steps. Rows are processed
+// oldest-first and leave PUBLISHING as they are handled, so later sweeps
+// continue from the remaining backlog without a separate stored cursor.
+export const STALE_PUBLISHING_BATCH_SIZE = 50;
+
 @Injectable()
 export class PostsRepository {
   constructor(
@@ -1186,6 +1193,11 @@ export class PostsRepository {
         publishAttemptedAt: true,
         integration: { select: { name: true } },
       },
+      // KAN-2598: bound each sweep and keep a stable oldest-first order so
+      // remaining backlog rows are picked up by later sweeps as this batch
+      // leaves PUBLISHING.
+      orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
+      take: STALE_PUBLISHING_BATCH_SIZE,
     });
 
     const resetIds: string[] = [];

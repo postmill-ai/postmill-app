@@ -8,6 +8,7 @@ import {
   AGED_OUT_PUBLISHING_ERROR,
   AGED_OUT_QUEUE_ERROR,
   PostsRepository,
+  STALE_PUBLISHING_BATCH_SIZE,
 } from './posts.repository';
 
 dayjs.extend(utc);
@@ -365,6 +366,78 @@ describe('PostsRepository', () => {
       for (const [call] of updateManyAndReturn.mock.calls) {
         expect(call.where.id.in).toEqual(['row-a', 'row-b']);
         expect(call.where.state).toBe('PUBLISHING');
+      }
+    });
+
+    it('drains a large backlog in bounded, non-overlapping sweeps (KAN-2598)', async () => {
+      const claimedAt = dayjs.utc().subtract(4, 'hour').toDate();
+      const publishDate = dayjs.utc().subtract(4, 'hour').toDate();
+      const backlogSize = STALE_PUBLISHING_BATCH_SIZE * 3 + 7;
+      const pending = new Map<string, any>();
+      for (let i = 0; i < backlogSize; i++) {
+        const id = `post-${String(i).padStart(4, '0')}`;
+        pending.set(id, {
+          id,
+          organizationId: 'org-1',
+          publishClaimedAt: claimedAt,
+          publishAttemptedAt: claimedAt,
+          publishDate,
+          integration: { name: 'X' },
+        });
+      }
+      const findMany = vi.fn().mockImplementation(async (args: any) => {
+        const rows = [...pending.values()].sort(
+          (a, b) =>
+            a.publishDate.getTime() - b.publishDate.getTime() ||
+            a.id.localeCompare(b.id)
+        );
+        return rows.slice(0, args.take);
+      });
+      const updateManyAndReturn = vi
+        .fn()
+        .mockImplementation(async (args: any) => {
+          const ids: string[] = args.where.id.in;
+          return ids
+            .filter((id) => pending.has(id))
+            .map((id) => {
+              pending.delete(id);
+              return { id };
+            });
+        });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = {
+        model: { post: { findMany, updateManyAndReturn } },
+      };
+
+      const seen: string[] = [];
+      let sweeps = 0;
+      while (pending.size > 0) {
+        sweeps += 1;
+        const result = await repository.recoverStalePublishing();
+        expect(result.flagged.length).toBeLessThanOrEqual(
+          STALE_PUBLISHING_BATCH_SIZE
+        );
+        seen.push(...result.flagged.map((row) => row.id));
+        expect(sweeps).toBeLessThanOrEqual(Math.ceil(backlogSize / STALE_PUBLISHING_BATCH_SIZE));
+      }
+
+      // Every sweep claims only a bounded page; the next sweep continues the
+      // remaining backlog instead of re-claiming the same oldest rows.
+      expect(seen).toHaveLength(backlogSize);
+      expect(new Set(seen).size).toBe(backlogSize);
+      expect(sweeps).toBe(Math.ceil(backlogSize / STALE_PUBLISHING_BATCH_SIZE));
+      expect(findMany).toHaveBeenCalledTimes(sweeps);
+      for (const [args] of findMany.mock.calls) {
+        expect(args.take).toBe(STALE_PUBLISHING_BATCH_SIZE);
+        expect(args.orderBy).toEqual([
+          { publishDate: 'asc' },
+          { id: 'asc' },
+        ]);
+      }
+      for (const [args] of updateManyAndReturn.mock.calls) {
+        expect(args.where.id.in.length).toBeLessThanOrEqual(
+          STALE_PUBLISHING_BATCH_SIZE
+        );
       }
     });
 
