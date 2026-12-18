@@ -2755,6 +2755,36 @@ describe('AnalyticsService', () => {
       expect(r.topPosts[0]).not.toHaveProperty('metrics');
     });
 
+    it('carries content (first 200 chars) and publishedAt for each top post', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.checkCoverage as any).mockResolvedValueOnce([{ date: d(2024, 1, 1) }]);
+      (analyticsRepository.getSnapshots as any).mockResolvedValueOnce([{ id: 's1', organizationId: 'org1', integrationId: 'i1', metric: 'impressions', value: 100, date: d(2024, 1, 1), createdAt: new Date(), integration: {} as any }]);
+      const longContent = 'a'.repeat(250);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue([
+        { postId: 'p1', integrationId: 'i1', metric: 'impressions', value: 50, date: du(2024, 1, 2), post: { content: longContent, publishDate: d(2024, 1, 2) } },
+        { postId: 'p2', integrationId: 'i1', metric: 'impressions', value: 30, date: du(2024, 1, 3), post: { content: 'Short post', publishDate: d(2024, 1, 3) } },
+      ]);
+
+      const r = await service.getMetricDetail(mockOrg as any, 'impressions', from, to, ['i1'], false);
+
+      expect(r.topPosts).toEqual([
+        {
+          postId: 'p1',
+          content: 'a'.repeat(200),
+          publishedAt: d(2024, 1, 2).toISOString(),
+          value: 50,
+          integrationId: 'i1',
+        },
+        {
+          postId: 'p2',
+          content: 'Short post',
+          publishedAt: d(2024, 1, 3).toISOString(),
+          value: 30,
+          integrationId: 'i1',
+        },
+      ]);
+    });
+
     it('ranks topPosts by in-window contribution, not lifetime level', async () => {
       (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
       (analyticsRepository.getSnapshots as any).mockResolvedValueOnce([]);

@@ -64,17 +64,14 @@ const redirect = (url: URL, cookies: string[] = []): Response => {
 
 // The native forms only ever post from this app. A cross-site page must not be
 // able to submit them: the relayed Set-Cookie would sign the visitor into an
-// account the other site chose (login CSRF). Browsers send Sec-Fetch-Site (or
-// at least Origin) on form POSTs; a request carrying neither is let through so
-// older browsers keep working.
+// account the other site chose (login CSRF). Require trustworthy same-origin
+// source evidence: a same-origin Fetch Metadata header, or a validated
+// same-origin Origin/Referer fallback. Requests carrying no source metadata
+// fail closed.
 export const isSameOriginSubmission = (request: Request): boolean => {
-  const site = request.headers.get('sec-fetch-site');
+  const site = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
   if (site) {
     return site === 'same-origin';
-  }
-  const origin = request.headers.get('origin');
-  if (!origin) {
-    return true;
   }
   const allowed = new Set([new URL(request.url).origin]);
   try {
@@ -84,7 +81,22 @@ export const isSameOriginSubmission = (request: Request): boolean => {
   } catch {
     /* malformed FRONTEND_URL: fall back to the request origin */
   }
-  return allowed.has(origin);
+  const isAllowed = (value: string): boolean => {
+    try {
+      return allowed.has(new URL(value).origin);
+    } catch {
+      return false;
+    }
+  };
+  const origin = request.headers.get('origin');
+  if (origin) {
+    return isAllowed(origin);
+  }
+  const referer = request.headers.get('referer');
+  if (referer) {
+    return isAllowed(referer);
+  }
+  return false;
 };
 
 const setCookies = (headers: Headers): string[] => {

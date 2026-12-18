@@ -1359,7 +1359,11 @@ export class TemplateStoreSubmissionService {
         nextAttemptAt: null, errorCode: null, errorMessage: null,
       });
       if (!resumed.count) throw new BadRequestException('This submission can no longer be retried');
-    } else if (submission.status === 'failed' && submission.errorCode === TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE) {
+    } else if (
+      submission.status === 'failed' &&
+      [TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE, 'destination_mismatch'].includes(submission.errorCode || '')
+    ) {
+      await this.assertDestination(submission);
       await this.withArtifactAllowanceLock(org.id, async () => {
         const activeArtifacts = await this._repository.activeArtifactSubmissions(org.id);
         if (this.activeArtifactBytes([...activeArtifacts, submission]) > this.limits().total) {

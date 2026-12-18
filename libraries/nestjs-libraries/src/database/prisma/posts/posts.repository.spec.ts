@@ -1769,8 +1769,19 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
           publishDate: new Date('2026-06-10T12:00:00.000Z'),
         },
       ]);
+      const candidateQuery = vi.fn().mockResolvedValue([
+        {
+          id: 'recurring',
+          firstOccurrence: new Date('2026-06-08T12:00:00.000Z'),
+        },
+        {
+          id: 'ordinary',
+          firstOccurrence: new Date('2026-06-10T12:00:00.000Z'),
+        },
+      ]);
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
       (repository as any)._post = { model: { post: { findMany } } };
+      (repository as any)._queryPublicPostCandidates = candidateQuery;
 
       const posts = await repository.getPosts(
         'org-1',
@@ -1782,10 +1793,11 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
         { complete: true },
       );
 
-      expect(findMany.mock.calls[0][0].take).toBeUndefined();
-      expect(findMany.mock.calls[0][0].orderBy).toEqual([
-        { publishDate: 'asc' },
-        { id: 'asc' },
+      expect(candidateQuery).toHaveBeenCalledTimes(1);
+      expect(candidateQuery.mock.calls[0][5]).toBe(101);
+      expect(findMany.mock.calls[0][0].where.id.in).toEqual([
+        'recurring',
+        'ordinary',
       ]);
       expect(posts.map((post: any) => [post.id, post.publishDate.toISOString()])).toEqual([
         ['recurring', '2026-06-08T12:00:00.000Z'],

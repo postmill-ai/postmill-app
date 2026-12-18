@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 
 const mockFetchFn = vi.fn();
+const mockToast = vi.fn();
 
 vi.mock('swr', () => ({
   default: vi.fn(),
@@ -10,6 +11,10 @@ vi.mock('swr', () => ({
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetchFn,
+}));
+
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => ({ show: mockToast }),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -760,5 +765,144 @@ describe('CommentThread', () => {
       />
     );
     expect(screen.queryByText('@john123')).toBeNull();
+  });
+
+  describe('comment mutation failures', () => {
+    const refused = (status: number, message: string) => ({
+      ok: false,
+      status,
+      json: async () => ({ message }),
+    });
+    const httpFailures: [number, string][] = [
+      [403, 'Forbidden'],
+      [500, 'Internal server error'],
+    ];
+    const renderThread = (mutate = vi.fn()) => {
+      stubSwr({
+        data: {
+          comments: [buildComment('c1', { status: 'needs_reply' })],
+        },
+        mutate,
+      });
+      render(
+        <CommentThread
+          postId="p1"
+          integrationId="i1"
+          releaseId="r1"
+          integrationName="Twitter"
+        />
+      );
+      return mutate;
+    };
+    const statusButton = () => screen.getByTitle('Needs reply');
+    const openAssignInput = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Assign' }));
+      return screen.getByPlaceholderText('Assignee ID...') as HTMLInputElement;
+    };
+
+    it.each(httpFailures)('warns and does not revalidate when status update returns %i', async (status, message) => {
+      const mutate = renderThread();
+      mockFetchFn.mockResolvedValueOnce(refused(status, message));
+
+      fireEvent.click(statusButton());
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          "Couldn't update the comment status — please try again",
+          'warning'
+        )
+      );
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mockToast).not.toHaveBeenCalledWith(message, 'warning');
+      expect(mutate).not.toHaveBeenCalled();
+    });
+
+    it('warns and does not revalidate when status update rejects', async () => {
+      const mutate = renderThread();
+      mockFetchFn.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      fireEvent.click(statusButton());
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          "Couldn't update the comment status — please try again",
+          'warning'
+        )
+      );
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mutate).not.toHaveBeenCalled();
+    });
+
+    it('revalidates without warning when status update succeeds', async () => {
+      const mutate = renderThread();
+      mockFetchFn.mockResolvedValueOnce({ ok: true });
+
+      fireEvent.click(statusButton());
+
+      await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/posts/p1/social-comments/c1/status',
+        { method: 'POST', body: JSON.stringify({ status: 'handled' }) }
+      );
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it.each(httpFailures)('keeps assignment open with its input and warns when assignment returns %i', async (status, message) => {
+      const mutate = renderThread();
+      mockFetchFn.mockResolvedValueOnce(refused(status, message));
+      const input = openAssignInput();
+      fireEvent.change(input, { target: { value: 'user-1' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          "Couldn't update the comment assignment — please try again",
+          'warning'
+        )
+      );
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mockToast).not.toHaveBeenCalledWith(message, 'warning');
+      expect(mutate).not.toHaveBeenCalled();
+      const stillOpen = screen.getByPlaceholderText('Assignee ID...') as HTMLInputElement;
+      expect(stillOpen.value).toBe('user-1');
+    });
+
+    it('keeps assignment open with its input and warns when assignment rejects', async () => {
+      const mutate = renderThread();
+      mockFetchFn.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      const input = openAssignInput();
+      fireEvent.change(input, { target: { value: 'user-1' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          "Couldn't update the comment assignment — please try again",
+          'warning'
+        )
+      );
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mutate).not.toHaveBeenCalled();
+      const stillOpen = screen.getByPlaceholderText('Assignee ID...') as HTMLInputElement;
+      expect(stillOpen.value).toBe('user-1');
+    });
+
+    it('closes assignment, clears its input, and revalidates without warning when assignment succeeds', async () => {
+      const mutate = renderThread();
+      mockFetchFn.mockResolvedValueOnce({ ok: true });
+      const input = openAssignInput();
+      fireEvent.change(input, { target: { value: ' user-1 ' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+      expect(mockFetchFn).toHaveBeenCalledWith(
+        '/posts/p1/social-comments/c1/assign',
+        { method: 'POST', body: JSON.stringify({ assigneeId: 'user-1' }) }
+      );
+      expect(screen.queryByPlaceholderText('Assignee ID...')).toBeNull();
+      expect(mockToast).not.toHaveBeenCalled();
+    });
   });
 });

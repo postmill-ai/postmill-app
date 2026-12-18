@@ -1390,6 +1390,129 @@ describe('discounts, add-ons, charges', () => {
     expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a2', { cancel_at_period_end: true, metadata: { service: 'postmill', addon: 'storage' } });
   });
 
+  it('updates an existing past_due add-on instead of creating a duplicate subscription', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: 'a1',
+          status: 'past_due',
+          metadata: { service: 'postmill', addon: 'storage' },
+          items: { data: [{ id: 'si_a1', quantity: 2 }] },
+        },
+      ],
+    });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      ],
+    });
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+
+    await adapter.upsertAddon('cus_1', addon, 3);
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a1', {
+      cancel_at_period_end: false,
+      items: [{ id: 'si_a1', quantity: 3 }],
+      metadata: { service: 'postmill', addon: 'storage' },
+    });
+    expect(mockStripe.subscriptions.create).not.toHaveBeenCalled();
+  });
+
+  it('cancels an existing incomplete add-on and creates a fresh subscription with a non-replaying key', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: 'a_incomplete',
+          status: 'incomplete',
+          metadata: { service: 'postmill', addon: 'storage' },
+          items: { data: [{ id: 'si_inc', quantity: 1 }] },
+        },
+      ],
+    });
+    mockStripe.subscriptions.update.mockImplementation(async (id: string, params: any) => {
+      if (
+        id === 'a_incomplete' &&
+        ('cancel_at_period_end' in params || 'items' in params)
+      ) {
+        throw new Error(
+          'Stripe rejects cancel_at_period_end/item updates on incomplete subscriptions',
+        );
+      }
+      return {};
+    });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      ],
+    });
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+
+    await adapter.upsertAddon('cus_1', addon, 3);
+
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('a_incomplete', expect.anything());
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('a_incomplete');
+    expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
+      {
+        customer: 'cus_1',
+        items: [{ price: 'price_addon', quantity: 3 }],
+        metadata: { service: 'postmill', addon: 'storage' },
+      },
+      { idempotencyKey: expect.stringMatching(/^postmill-addon:cus_1:storage:\d+:replace:a_incomplete$/) },
+    );
+    expect(mockStripe.subscriptions.cancel.mock.invocationCallOrder[0]).toBeLessThan(
+      mockStripe.subscriptions.create.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('cancelAddon schedules past_due matching subscriptions and cancels incomplete ones', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        { id: 'a_past', status: 'past_due', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
+        { id: 'a_incomplete', status: 'incomplete', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
+        { id: 'a_canceled', status: 'canceled', metadata: { service: 'postmill', addon: 'storage' }, items: { data: [{ quantity: 1 }] } },
+        { id: 'b_other', status: 'past_due', metadata: { service: 'postmill', addon: 'channels' }, items: { data: [{ quantity: 1 }] } },
+      ],
+    });
+
+    await adapter.cancelAddon('cus_1', 'storage');
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a_past', {
+      cancel_at_period_end: true,
+      metadata: { service: 'postmill', addon: 'storage' },
+    });
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('a_incomplete');
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('a_canceled', expect.anything());
+    expect(mockStripe.subscriptions.update).not.toHaveBeenCalledWith('b_other', expect.anything());
+  });
+
   it('does not reuse a same-amount add-on price in another currency', async () => {
     const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
     mockStripe.subscriptions.list.mockResolvedValue({ data: [] });

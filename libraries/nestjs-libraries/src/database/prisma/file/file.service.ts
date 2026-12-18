@@ -1808,6 +1808,24 @@ export class FileService {
   }
 
   /**
+   * Validate a client-supplied import destination before any licensed provider
+   * download is minted. Foreign or unknown folder ids fall back to the org's
+   * default folder (matching importFromUrl); an owned folder whose storage
+   * provider is unmounted rejects with 400 UNMOUNTED_FOLDER_WRITE.
+   */
+  async assertImportFolderWritable(
+    orgId: string,
+    folderId?: string | null,
+  ): Promise<void> {
+    const ownedFolderId = await this.resolveOwnedFolderId(orgId, folderId);
+    await this._storageService.resolveStorageConfigIdForFolder(
+      ownedFolderId,
+      orgId,
+      { forWrite: true },
+    );
+  }
+
+  /**
    * Like `resolveOwnedFolderId`, but only returns a folder whose mount root
    * resolves to `storageProviderId` and is still mounted. Returns undefined for a
    * foreign folder, a folder on another backend, an unmounted provider, or
@@ -2065,12 +2083,82 @@ export class FileService {
       }
     }
 
+    // Another File row (same org or another tenant sharing the bucket) may
+    // reference the same source object through its path, thumbnail, poster, or
+    // an equivalent storage identity alias. Resolve the source adapter/config
+    // identity and pass it to the global guard so flat-key aliases match the
+    // v4 identities persisted on rows in any organization. Only remove the
+    // source when the guard confirms nothing else references it; fail closed
+    // if metadata or the guard cannot be resolved.
+    let sourceStillReferenced = true;
     try {
-      await source.adapter.removeFile(file.path);
+      const sourceUsesFlatKey = adapterUsesFlatObjectKey(
+        source.adapter,
+        source.configId
+      );
+      const loadedSourceMetadata = await this.#loadStorageConfigMetadataFor(
+        org,
+        [source.configId]
+      );
+      if (
+        source.configId &&
+        (!loadedSourceMetadata.resolverAvailable ||
+          !loadedSourceMetadata.metadata.has(source.configId))
+      ) {
+        throw new Error(
+          `storage config metadata unavailable for config ${source.configId}`
+        );
+      }
+      const missingSourceMetadata = this.#missingFlatKeyCleanupMetadata(
+        loadedSourceMetadata,
+        [
+          {
+            adapter: source.adapter,
+            configId: source.configId ?? null,
+          },
+        ]
+      );
+      if (missingSourceMetadata.length) {
+        throw new Error(
+          `storage config metadata unavailable for flat-key config(s) ${missingSourceMetadata.join(', ')}`
+        );
+      }
+      const sourceConfigMetadata = source.configId
+        ? loadedSourceMetadata.metadata.get(source.configId) ?? null
+        : null;
+      const pathIdentities = new Map([
+        [
+          file.path,
+          {
+            flatKey: sourceUsesFlatKey,
+            storageProviderId: source.configId,
+            storageConfig: sourceConfigMetadata,
+          },
+        ],
+      ]);
+      const references = await this._fileRepository.findReferencedStoragePaths(
+        org,
+        file.id,
+        [file.path],
+        { pathIdentities }
+      );
+      sourceStillReferenced =
+        references.guard !== null ||
+        references.referencedPaths.has(file.path);
     } catch (err) {
       this._logger?.warn?.(
-        `Could not remove source storage object for file ${file.id}: ${(err as Error).message}`
+        `Could not check storage references for source object of file ${file.id}; keeping ${storagePathForLog(file.path)}: ${redactErrorForTelemetry(err)}`
       );
+    }
+
+    if (!sourceStillReferenced) {
+      try {
+        await source.adapter.removeFile(file.path);
+      } catch (err) {
+        this._logger?.warn?.(
+          `Could not remove source storage object for file ${file.id}: ${(err as Error).message}`
+        );
+      }
     }
 
     return moved;
