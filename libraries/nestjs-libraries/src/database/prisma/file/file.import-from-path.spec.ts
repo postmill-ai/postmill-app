@@ -366,4 +366,43 @@ describe('FileService.bulkSave — cross-provider cleanup (KAN-1886)', () => {
     expect(repository.saveFile.mock.calls[0][2]).toBe(COPIED_PATH);
     expect(cleanup).not.toHaveBeenCalled();
   });
+
+  it('records the remaining copied path when destination cleanup rejects', async () => {
+    const { service, repository, source, destination } = setup();
+    const saveError = new HttpException(
+      'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+      402,
+    );
+    source.readFile.mockResolvedValue(Buffer.from('bytes'));
+    destination.writeBuffer.mockResolvedValue(COPIED_PATH);
+    destination.removeFile.mockRejectedValue(new Error('remove denied'));
+    repository.saveFile.mockRejectedValue(saveError);
+    const imported = await service.importFromPath(
+      'org-1',
+      SOURCE_PATH,
+      'folder-b',
+    );
+
+    const outcome = await service.bulkSaveWithOutcomes('org-1', [
+      {
+        name: 'export.png',
+        path: imported.path,
+        folderId: 'folder-b',
+        fileSize: imported.fileSize,
+        cleanup: imported.cleanup,
+        removeSource: imported.removeSource,
+      },
+    ]);
+
+    expect(outcome.saved).toEqual([]);
+    expect(outcome.error).toBe(saveError);
+    expect(outcome.failed).toEqual([
+      {
+        index: 0,
+        error: saveError,
+        cleanup: { removed: false, path: COPIED_PATH },
+      },
+    ]);
+    expect(destination.removeFile).toHaveBeenCalledWith(COPIED_PATH);
+  });
 });
