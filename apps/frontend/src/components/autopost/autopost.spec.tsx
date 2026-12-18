@@ -150,6 +150,27 @@ describe('Autopost save — a handled refusal is not reported as success', () =>
     expect(listRequests).toBe(1);
   });
 
+  it('keeps the form open and shows a failure warning when the request rejects', async () => {
+    mockBackend(() => Promise.reject(new TypeError('Failed to fetch')));
+
+    await openEditForm();
+    save();
+
+    await waitFor(() =>
+      expect(mocks.toasterShow).toHaveBeenCalledWith(
+        'Could not save the autopost rule',
+        'warning'
+      )
+    );
+    expect(mocks.toasterShow).not.toHaveBeenCalledWith(
+      'Autopost updated successfully',
+      'success'
+    );
+    expect(mocks.closeAll).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('Company blog')).toBeTruthy();
+    expect(listRequests).toBe(1);
+  });
+
   it('still refuses the success toast when the refusal body was already spent by the dialog', async () => {
     mockBackend(() =>
       Promise.resolve({
