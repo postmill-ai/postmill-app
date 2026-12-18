@@ -456,7 +456,7 @@ export class AiRagRepository {
   }
 
   /**
-   * Returns all content index entries for an org (for dashboard/status views).
+   * Returns all content index entries for an org (for listing views).
    */
   getOrgContentIndexEntries(
     organizationId: string,
@@ -470,6 +470,53 @@ export class AiRagRepository {
       },
       select: { id: true, sourceType: true, sourceId: true, brandProfileId: true, chunk: true, createdAt: true, updatedAt: true },
     }) as any;
+  }
+
+  /**
+   * Aggregates a scoped Knowledge index for status views without transferring
+   * chunk text: distinct item count grouped by source key plus the latest
+   * updatedAt across all chunks in scope.
+   */
+  async getOrgContentIndexStatus(
+    organizationId: string,
+    brandProfileId?: string,
+    unassigned = false,
+  ): Promise<{ indexedItems: number; lastIndexed: Date | null }> {
+    const values: unknown[] = [organizationId];
+    let scopeSql = 'ci."organizationId" = $1';
+    if (brandProfileId) {
+      values.push(brandProfileId);
+      scopeSql += ` AND ci."brandProfileId" = $${values.length}`;
+    } else if (unassigned) {
+      scopeSql += ' AND ci."brandProfileId" IS NULL';
+    }
+
+    const rows = (await this._raw.$queryRawUnsafe(
+      `SELECT
+        COUNT(*)::int AS "indexedItems",
+        MAX(grouped."lastIndexedAt") AS "lastIndexed"
+      FROM (
+        SELECT
+          ci."sourceType",
+          ci."sourceId",
+          MAX(ci."updatedAt") AS "lastIndexedAt"
+        FROM "AIContentIndex" ci
+        WHERE ${scopeSql}
+        GROUP BY ci."sourceType", ci."sourceId"
+      ) grouped`,
+      ...values,
+    )) as Array<{ indexedItems: number | bigint; lastIndexed: Date | string | null }>;
+
+    const row = rows[0];
+    const lastIndexed = row?.lastIndexed ?? null;
+    return {
+      indexedItems: Number(row?.indexedItems ?? 0),
+      lastIndexed: lastIndexed === null
+        ? null
+        : lastIndexed instanceof Date
+          ? lastIndexed
+          : new Date(lastIndexed),
+    };
   }
 
   getOrgRagEnabled(organizationId: string): Promise<{ ragEnabled: boolean | null } | null> {
