@@ -60,6 +60,7 @@ function makeServices(prisma: PrismaClient) {
     {} as any,
     {} as any,
     {} as any,
+    {} as any,
   );
   const deletion = new DeletionService(
     asService,

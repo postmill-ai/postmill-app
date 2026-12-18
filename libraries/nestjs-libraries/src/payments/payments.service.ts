@@ -45,6 +45,7 @@ import {
   type PaymentEventClaimOutcome,
   PaymentEventRepository,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/payment-event.repository';
+import { SubscriptionGrantIntentRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription-grant-intent.repository';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import { PaymentsConfigService } from './payments-config.service';
@@ -136,6 +137,9 @@ export class PaymentsService {
     private _trackService: TrackService,
     // layering: sanctioned leaf-read — see import comment above.
     private _paymentEventRepository: PaymentEventRepository,
+    // layering: sanctioned leaf-read — grant recovery intent is a narrow
+    // org-scoped persistence row owned by the payments orchestrator.
+    private _grantIntent: SubscriptionGrantIntentRepository,
     private _notificationService: NotificationService,
     private _audit: AuditService,
     private _config: PaymentsConfigService
@@ -706,21 +710,133 @@ export class PaymentsService {
         'The organization has a lifetime plan, which an operator grant cannot replace.'
       );
     }
-    const cancelledVendor = await this._cancelVendorSubscriptionForGrant(org);
-    const result = await this._subscriptionService.addSubscription(
-      organizationId,
-      userId,
-      tier
-    );
-    await this._auditSubscriptionGranted({
+
+    // Only resume an intent whose recorded previous binding still matches the
+    // org. A stale row left after a completed grant (e.g. a crash between the
+    // local write and cleanup) must not make the next grant skip cancelling a
+    // newly-created vendor subscription.
+    const storedIntent = await this._grantIntent.get(organizationId);
+    const resumableIntent =
+      storedIntent &&
+      (storedIntent.previousPaymentId ?? null) === (org.paymentId ?? null) &&
+      (storedIntent.previousPaymentProvider ?? null) === (org.paymentProvider ?? null)
+        ? storedIntent
+        : null;
+
+    const previousPaymentId = resumableIntent?.previousPaymentId ?? org.paymentId ?? null;
+    const previousPaymentProvider =
+      resumableIntent?.previousPaymentProvider ?? org.paymentProvider ?? null;
+    const previousTier = resumableIntent?.previousTier ?? previous?.subscriptionTier ?? null;
+    const previousProvider =
+      resumableIntent?.previousProvider ?? previous?.provider ?? org.paymentProvider ?? null;
+    const vendorProvider = resumableIntent?.vendorProvider ?? org.paymentProvider ?? null;
+    const vendorCustomerRef = resumableIntent?.vendorCustomerRef ?? org.paymentId ?? null;
+
+    // Persist the recovery intent before the vendor call so a crash or a failed
+    // local write always leaves the previous binding and the cancellation
+    // outcome on record for reconciliation.
+    await this._grantIntent.begin({
       organizationId,
       userId,
       tier,
-      previousTier: previous?.subscriptionTier ?? null,
-      previousProvider: previous?.provider ?? org.paymentProvider ?? null,
-      cancelledVendor,
+      previousPaymentId,
+      previousPaymentProvider,
+      previousTier,
+      previousProvider,
+      vendorProvider,
+      vendorCustomerRef,
     });
-    return result;
+
+    let cancelledVendor: { provider: string; customerRef: string } | null = null;
+    if (
+      resumableIntent?.vendorCanceledAt &&
+      resumableIntent.vendorProvider &&
+      resumableIntent.vendorCustomerRef
+    ) {
+      // A previous attempt already cancelled the vendor subscription; the
+      // retry only needs to finish the local manual plan write.
+      cancelledVendor = {
+        provider: resumableIntent.vendorProvider,
+        customerRef: resumableIntent.vendorCustomerRef,
+      };
+    } else {
+      try {
+        cancelledVendor = await this._cancelVendorSubscriptionForGrant(org);
+      } catch (err) {
+        // Cancellation was refused or failed before a confirmed vendor side
+        // effect. No local entitlements changed, so the intent can be cleared;
+        // an ambiguous cancelNow failure is re-checked from vendor state on retry.
+        await this._clearGrantIntent(organizationId);
+        throw err;
+      }
+      if (cancelledVendor) {
+        try {
+          await this._grantIntent.markVendorCanceled(
+            organizationId,
+            cancelledVendor.provider,
+            cancelledVendor.customerRef
+          );
+        } catch (err) {
+          // The intent row already holds the previous binding and vendor ref.
+          // A retry re-reads vendor state and still reconciles the cancellation.
+          this._logger.warn(
+            `Could not record vendor cancellation on the grant intent for org ${organizationId}: ${
+              (err as Error)?.message ?? String(err)
+            }`
+          );
+        }
+      }
+    }
+
+    try {
+      const result = await this._subscriptionService.addSubscription(
+        organizationId,
+        userId,
+        tier
+      );
+      await this._clearGrantIntent(organizationId);
+      await this._auditSubscriptionGranted({
+        organizationId,
+        userId,
+        tier,
+        previousTier,
+        previousProvider,
+        cancelledVendor,
+      });
+      return result;
+    } catch (err) {
+      const message = (err as Error)?.message ?? String(err);
+      try {
+        await this._grantIntent.recordFailure(organizationId, message);
+      } catch (recordErr) {
+        this._logger.warn(
+          `Could not record grant failure on the intent for org ${organizationId}: ${
+            (recordErr as Error)?.message ?? String(recordErr)
+          }`
+        );
+      }
+      if (cancelledVendor) {
+        // The vendor subscription is already gone and the local binding/row
+        // stayed intact. Surface the vendor outcome and the retry path instead
+        // of hiding the cancelled subscription behind a generic write error.
+        throw new BadRequestException(
+          `Cancelled the organization's ${cancelledVendor.provider} subscription ${cancelledVendor.customerRef}, but the manual plan grant failed: ${message}. The pending grant intent was recorded; retry the grant to finish applying ${tier}.`
+        );
+      }
+      throw err;
+    }
+  }
+
+  private async _clearGrantIntent(organizationId: string) {
+    try {
+      await this._grantIntent.clear(organizationId);
+    } catch (err) {
+      this._logger.warn(
+        `Could not clear the grant intent for org ${organizationId}: ${
+          (err as Error)?.message ?? String(err)
+        }`
+      );
+    }
   }
 
   private async _cancelVendorSubscriptionForGrant(
