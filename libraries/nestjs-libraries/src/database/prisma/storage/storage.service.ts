@@ -22,6 +22,7 @@ import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/uploa
 import {
   canonicalizeStoragePrefix,
   generatedPosterUrlFromMetadata,
+  storagePathForLog,
   storageProviderTypeUsesFlatKey,
   type StorageConfigIdentityMetadata,
   type StoredStorageIdentityOptions,
@@ -1298,6 +1299,11 @@ export class StorageService {
     for (const media of page) {
       lastId = media.id;
       let newPath: string | undefined;
+      let wroteTarget = false;
+      // True once the destination is either confirmed tracked by the row, or
+      // its tracking state could not be read and must be preserved for
+      // reconciliation. Prevents deleting a committed destination object.
+      let preserveTarget = false;
       try {
         const buffer = await sourceAdapter.readFile(media.path);
 
@@ -1319,6 +1325,7 @@ export class StorageService {
           buffer,
           mimeFromStoredFile(media)
         );
+        wroteTarget = true;
 
         // Verify the target object is complete before destroying the source (#51).
         const written = await targetAdapter.readFile(newPath);
@@ -1437,28 +1444,57 @@ export class StorageService {
             };
           }
         }
-        if (identityOptions) {
-          await this._storageRepository.updateMediaLocation(
-            orgId,
-            media.id,
-            newPath,
-            targetFolderId,
-            targetStorageProviderId,
-            identityOptions
-          );
-        } else {
-          await this._storageRepository.updateMediaLocation(
-            orgId,
-            media.id,
-            newPath,
-            targetFolderId,
-            targetStorageProviderId
-          );
+        try {
+          if (identityOptions) {
+            await this._storageRepository.updateMediaLocation(
+              orgId,
+              media.id,
+              newPath,
+              targetFolderId,
+              targetStorageProviderId,
+              identityOptions
+            );
+          } else {
+            await this._storageRepository.updateMediaLocation(
+              orgId,
+              media.id,
+              newPath,
+              targetFolderId,
+              targetStorageProviderId
+            );
+          }
+        } catch (repointErr) {
+          // The update may have committed before its response was lost. Reread
+          // the row before treating the destination as untracked; delete only
+          // when a fresh read proves the row still points elsewhere, and
+          // preserve the object when the read fails (KAN-2563).
+          let fresh: { path: string } | null | undefined;
+          try {
+            fresh = await this._storageRepository.findMediaLocation(
+              orgId,
+              media.id
+            );
+          } catch (readErr) {
+            preserveTarget = true;
+            this._logger.warn(
+              `Storage migration: repoint for media ${media.id} failed and its current path could not be reread; preserving destination ${newPath} for reconciliation: ${(readErr as Error).message}`
+            );
+            throw repointErr;
+          }
+          if (fresh?.path === newPath) {
+            preserveTarget = true;
+            this._logger.warn(
+              `Storage migration: repoint for media ${media.id} reported an error but the row already references ${newPath}; treating the move as committed`
+            );
+          } else {
+            throw repointErr;
+          }
         }
       } catch (err: any) {
-        // Any target object written before the row was repointed is untracked;
-        // remove it so retries don't accumulate duplicate copies.
-        if (newPath) {
+        // Only remove a destination that a fresh read proved untracked. A
+        // repoint that committed despite throwing, or whose state is unknown,
+        // keeps the destination object (KAN-2563).
+        if (wroteTarget && newPath && !preserveTarget) {
           try {
             await targetAdapter.removeFile(newPath);
           } catch (cleanupErr) {
@@ -1472,14 +1508,84 @@ export class StorageService {
         continue;
       }
 
-      // The row now points at newPath. A source-delete failure is post-commit
-      // and warn-only: the move itself already succeeded.
+      // The row now points at newPath. Another File row (in this org or another
+      // tenant sharing the bucket) may share the source object through its
+      // path, thumbnail, poster, or an equivalent storage identity alias.
+      // Resolve the source object's concrete provider and bucket metadata
+      // before running the global guard so its flat-key identity matches the
+      // v4 identity persisted on rows in any organization. Never remove bytes
+      // that are still referenced; fail closed if metadata or the guard cannot
+      // be resolved. A source-delete failure is post-commit and warn-only: the
+      // move itself already succeeded.
+      let sourceStillReferenced = true;
       try {
-        await sourceAdapter.removeFile(media.path);
+        const sourceIsPlatformLocal =
+          source.type === StorageProviderType.LOCAL &&
+          getPlatformStorageConfig().provider !== 's3';
+        const sourceStorageProviderId =
+          media.storageProviderId ??
+          (sourceIsPlatformLocal ? null : source.id);
+        let sourceConfigMetadata: StorageConfigIdentityMetadata | null = null;
+        if (sourceStorageProviderId) {
+          const metadataByConfig =
+            await this.getStorageIdentityMetadataForConfigs(orgId, [
+              sourceStorageProviderId,
+            ]);
+          sourceConfigMetadata =
+            metadataByConfig instanceof Map
+              ? metadataByConfig.get(sourceStorageProviderId) ?? null
+              : null;
+          if (!sourceConfigMetadata) {
+            throw new Error(
+              `storage config metadata unavailable for config ${sourceStorageProviderId}`
+            );
+          }
+        }
+        const pathIdentities = new Map<
+          string,
+          {
+            flatKey: boolean;
+            storageProviderId: string | null;
+            storageConfig: StorageConfigIdentityMetadata | null;
+          }
+        >([
+          [
+            media.path,
+            {
+              flatKey: sourceStorageProviderId
+                ? storageProviderTypeUsesFlatKey(
+                    sourceConfigMetadata?.type,
+                    sourceStorageProviderId
+                  )
+                : false,
+              storageProviderId: sourceStorageProviderId,
+              storageConfig: sourceConfigMetadata,
+            },
+          ],
+        ]);
+        const references =
+          await this._fileRepository.findReferencedStoragePaths(
+            orgId,
+            media.id,
+            [media.path],
+            { pathIdentities }
+          );
+        sourceStillReferenced =
+          references.guard !== null ||
+          references.referencedPaths.has(media.path);
       } catch (err) {
         this._logger.warn(
-          `Storage migration: repointed media ${media.id} but could not remove source object ${media.path}: ${(err as Error).message}`
+          `Storage migration: could not check storage references for media ${media.id}; keeping source object ${storagePathForLog(media.path)}: ${(err as Error).message}`
         );
+      }
+      if (!sourceStillReferenced) {
+        try {
+          await sourceAdapter.removeFile(media.path);
+        } catch (err) {
+          this._logger.warn(
+            `Storage migration: repointed media ${media.id} but could not remove source object ${storagePathForLog(media.path)}: ${(err as Error).message}`
+          );
+        }
       }
       migrated++;
     }

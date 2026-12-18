@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import useSWR from 'swr';
+import useSWR, { type SWRConfiguration } from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { expandPostsList } from '@postmill-ai/helpers/utils/posts.list.minify';
 import dayjs from 'dayjs';
@@ -50,7 +50,7 @@ const throwLoadError = (response: Response, message: string): never => {
   throw new Error(message);
 };
 
-export const useCampaigns = () => {
+export const useCampaigns = (swrOptions?: SWRConfiguration<Campaign[]>) => {
   const fetch = useFetch();
   const t = useT();
   const loader = useCallback(
@@ -60,7 +60,10 @@ export const useCampaigns = () => {
       ),
     [fetch, t]
   );
-  return useSWR<Campaign[]>('/campaigns', loader, { revalidateOnFocus: false });
+  return useSWR<Campaign[]>('/campaigns', loader, {
+    revalidateOnFocus: false,
+    ...swrOptions,
+  });
 };
 
 export const useCampaignEngagement = (id: string) => {

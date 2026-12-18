@@ -99,13 +99,19 @@ export const designExportPreviewFromPng = async (
   data: await sharp(png).jpeg({ quality: 92 }).toBuffer(),
 });
 
+type DesignExportFileRecord = NonNullable<
+  Awaited<ReturnType<FileService['getFileById']>>
+>;
+
 export interface DesignExportBundleCache {
+  files: Map<string, DesignExportFileRecord | null>;
   assets: Map<string, { manifest: PostmillAssetEntry; data: Uint8Array }>;
   fonts: Map<string, { manifest: PostmillFontEntry; data: Uint8Array }>;
   assetBytes: number;
 }
 
 export const createDesignExportBundleCache = (): DesignExportBundleCache => ({
+  files: new Map(),
   assets: new Map(),
   fonts: new Map(),
   assetBytes: 0,
@@ -716,11 +722,17 @@ export class DesignExportService {
     metadata: NonNullable<ReturnType<typeof designFileMetadata>>;
   }> {
     const fileIds = [...collectDocFileIds(doc)];
-    const files = [];
-    for (const id of fileIds) {
-      const file = await this._fileService.getFileById(orgId, id);
-      if (file) files.push(file);
+    const uncachedFileIds = fileIds.filter((id) => !cache.files.has(id));
+    if (uncachedFileIds.length) {
+      const rows = await this._fileService.getFileRecordsByIds(orgId, uncachedFileIds);
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      for (const id of uncachedFileIds) {
+        cache.files.set(id, byId.get(id) ?? null);
+      }
     }
+    const files = fileIds
+      .map((id) => cache.files.get(id))
+      .filter((file): file is DesignExportFileRecord => Boolean(file));
 
     const recordedTotal = files.reduce((sum, f) => sum + (f.fileSize || 0), 0);
     if (recordedTotal > DESIGN_EXPORT_MAX_ASSET_BYTES) {
