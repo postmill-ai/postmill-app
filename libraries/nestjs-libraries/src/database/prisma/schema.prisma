@@ -2658,6 +2658,9 @@ model OrgPortabilityJob {
   spoolPath             String?
   archiveSha256         String?
   archiveKeyCiphertext String?
+  // Owner token for the active export worker. Completion, failure and heartbeat renewal are
+  // fenced on it so a recovery sweep can never mutate a live worker's job.
+  claimToken            String?
   expiresAt             DateTime
   error                 String?
   createdAt             DateTime     @default(now())
