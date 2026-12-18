@@ -71,6 +71,7 @@ function makeHarness() {
   };
   const fileRepository = new FileRepository({ model } as any, { model } as any);
   const storageRepo = {
+    findByOrg: vi.fn(async (_orgId: string) => [{ ...r2Config, mounted }]),
     findById: vi.fn(async (_orgId: string, id: string) =>
       id === r2Config.id ? { ...r2Config, mounted } : undefined
     ),

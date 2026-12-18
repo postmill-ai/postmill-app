@@ -4080,6 +4080,7 @@
   "designer_label_h": "H",
   "designer_locked": "مقفل",
   "designer_layer_locked": "الطبقة مقفلة",
+  "designer_slot_layer_missing": "طبقة هذه الخانة لم تعد متاحة.",
   "designer_unlocked": "غير مقفل",
   "designer_label_lock": "قفل",
   "designer_label_flip": "قلب",
@@ -5190,6 +5191,9 @@
   "campaign_copy_failed_drafts_many": "تعذر نسخ {{count}} مسودة",
   "campaign_copy_failed_drafts_other": "تعذر نسخ {{count}} مسودة",
   "copy_campaign_unconfirmed": "تعذّر تأكيد النسخ. إذا اكتمل، يمكنك العثور عليه في قائمة حملاتك.",
+  "copy_campaign_unconfirmed_locked": "هذه النسخة بانتظار التأكيد. أعد المحاولة بنفس التفاصيل، أو ابدأ نسخة جديدة قبل تغيير الخيارات.",
+  "copy_campaign_start_new": "بدء نسخة جديدة",
+  "copy_campaign_retry": "إعادة محاولة النسخ",
   "view_campaigns": "عرض الحملات",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -5228,6 +5232,7 @@
   "comment_inbox.no_filtered_results": "لا شيء يطابق عوامل التصفية هذه",
   "comment_inbox.clear_filters": "مسح عوامل التصفية",
   "comment_inbox.load_more": "تحميل المزيد",
+  "comment_inbox.load_more_failed": "تعذّر تحميل المزيد من التعليقات",
   "comment_inbox.mark_handled": "وضع علامة كتمت معالجته",
   "comment_inbox.filter_all": "الكل",
   "comment_inbox.filter_needs_reply": "يحتاج إلى رد",
@@ -9438,5 +9443,11 @@
   "designer_blend_lighter_color": "لون أفتح",
   "generator_media_load_failed_title": "تعذر تحميل الوسائط المنشأة",
   "generator_media_load_failed_description": "تعذر تحميل الصور المرفقة بهذه المنشور. أعد المحاولة أو تابع بدونها.",
-  "continue_without_media": "المتابعة بدون وسائط"
+  "continue_without_media": "المتابعة بدون وسائط",
+  "billing_manager_required_title": "يمكن للمالك أو مدير الفوترة فقط الاشتراك",
+  "billing_manager_required_description": "اطلب من المالك أو مدير الفوترة في مساحة العمل هذه تغيير الخطة.",
+  "designer_slot_import_saved": "تم استيراد الصورة المرخصة وحفظها في الملفات، لكن تعذر ملء الخانة.",
+  "comment_inbox.mark_handled_failed": "تعذّر وضع علامة على هذا التعليق كتمت معالجته — يُرجى المحاولة مرة أخرى",
+  "comment_inbox.status_update_failed": "تعذّر تحديث حالة التعليق — يُرجى المحاولة مرة أخرى",
+  "comment_inbox.assign_failed": "تعذّر تحديث إسناد التعليق — يُرجى المحاولة مرة أخرى"
 }

@@ -15,6 +15,24 @@ export interface TimelineDesignTarget {
   outputIndex: number;
   trackId: string;
   clipId: string;
+  /**
+   * Identity of the clip media the transform started from. Persisted with the
+   * job so a remount can refuse to overwrite a clip whose source was replaced
+   * while the job was in flight or before the design was reopened.
+   */
+  sourceFingerprint?: string;
+  /** Originating clip src (short values only) for readable target matching. */
+  sourceSrc?: string;
+  /** Originating clip fileId when present at request time. */
+  sourceFileId?: string;
+}
+
+export interface TimelineSourceClip {
+  src?: string;
+  fileId?: string;
+  originalSrc?: string;
+  originalFileId?: string;
+  smartFilters?: unknown;
 }
 
 export interface TimelineJobRow {
@@ -40,6 +58,81 @@ export const TIMELINE_JOB_TYPE: Record<string, TimelineJobClipType> = {
 };
 
 const MAX_ID_LENGTH = 64;
+const MAX_FILE_ID_LENGTH = 200;
+const MAX_SOURCE_SRC_LENGTH = 2048;
+const MAX_FINGERPRINT_LENGTH = 128;
+
+function hashSourceIdentity(input: string): string {
+  // Synchronous, dependency-free 64-bit FNV-style digest. This is an identity
+  // guard for stale timeline jobs, not a security boundary — a collision only
+  // matters between two sources the same user attached to one clip.
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9747b28c;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ code, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
+    .toString(16)
+    .padStart(8, '0')}`;
+}
+
+/**
+ * Stable fingerprint of everything that makes up a clip's source media. A
+ * transform started from source A must never land on a clip now showing B.
+ */
+export function clipSourceFingerprint(clip: TimelineSourceClip): string | undefined {
+  if (!clip.src) return undefined;
+  return hashSourceIdentity(
+    JSON.stringify([
+      clip.src,
+      clip.fileId ?? null,
+      clip.originalSrc ?? null,
+      clip.originalFileId ?? null,
+      clip.smartFilters ?? [],
+    ])
+  );
+}
+
+/** Fields persisted on a target job so remount adoption can verify the source. */
+export function timelineTargetSourceFields(
+  clip: TimelineSourceClip
+): Pick<TimelineDesignTarget, 'sourceFingerprint' | 'sourceSrc' | 'sourceFileId'> {
+  const sourceFingerprint = clipSourceFingerprint(clip);
+  if (!sourceFingerprint) return {};
+  return {
+    sourceFingerprint,
+    ...(clip.src && clip.src.length <= MAX_SOURCE_SRC_LENGTH
+      ? { sourceSrc: clip.src }
+      : {}),
+    ...(clip.fileId && clip.fileId.length <= MAX_FILE_ID_LENGTH
+      ? { sourceFileId: clip.fileId }
+      : {}),
+  };
+}
+
+/**
+ * Whether the clip still carries the source a target job started from.
+ * Targets persisted before source identity was recorded cannot prove the clip
+ * is unchanged, so they are not adopted.
+ */
+export function timelineTargetSourceMatches(
+  target: Pick<TimelineDesignTarget, 'sourceFingerprint' | 'sourceSrc' | 'sourceFileId'>,
+  clip: TimelineSourceClip | undefined
+): boolean {
+  if (!clip?.src) return false;
+  const hasFingerprint = typeof target.sourceFingerprint === 'string' && !!target.sourceFingerprint;
+  const hasSrc = typeof target.sourceSrc === 'string' && !!target.sourceSrc;
+  const hasFileId = typeof target.sourceFileId === 'string' && !!target.sourceFileId;
+  if (!hasFingerprint && !hasSrc && !hasFileId) return false;
+  if (hasFingerprint && clipSourceFingerprint(clip) !== target.sourceFingerprint) {
+    return false;
+  }
+  if (hasSrc && clip.src !== target.sourceSrc) return false;
+  if (hasFileId && clip.fileId !== target.sourceFileId) return false;
+  return true;
+}
 
 export function parseTimelineDesignTarget(value: unknown): TimelineDesignTarget | null {
   if (!value || typeof value !== 'object') return null;
@@ -62,11 +155,38 @@ export function parseTimelineDesignTarget(value: unknown): TimelineDesignTarget 
   ) {
     return null;
   }
+  if (
+    target.sourceFingerprint !== undefined &&
+    (typeof target.sourceFingerprint !== 'string' ||
+      !target.sourceFingerprint ||
+      target.sourceFingerprint.length > MAX_FINGERPRINT_LENGTH)
+  ) {
+    return null;
+  }
+  if (
+    target.sourceSrc !== undefined &&
+    (typeof target.sourceSrc !== 'string' ||
+      !target.sourceSrc ||
+      target.sourceSrc.length > MAX_SOURCE_SRC_LENGTH)
+  ) {
+    return null;
+  }
+  if (
+    target.sourceFileId !== undefined &&
+    (typeof target.sourceFileId !== 'string' ||
+      !target.sourceFileId ||
+      target.sourceFileId.length > MAX_FILE_ID_LENGTH)
+  ) {
+    return null;
+  }
   return {
     kind: target.kind,
     outputIndex: target.outputIndex as number,
     trackId: target.trackId,
     clipId: target.clipId,
+    ...(target.sourceFingerprint ? { sourceFingerprint: target.sourceFingerprint } : {}),
+    ...(target.sourceSrc ? { sourceSrc: target.sourceSrc } : {}),
+    ...(target.sourceFileId ? { sourceFileId: target.sourceFileId } : {}),
   };
 }
 

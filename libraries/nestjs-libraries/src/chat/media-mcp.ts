@@ -9,19 +9,24 @@ import type { KeyVault } from '@reaatech/media-pipeline-mcp-keyvault';
  * Helpers for mounting the pinned `@reaatech/media-pipeline-mcp-server` on
  * Postmill's `/media-mcp` route (KAN-1437).
  *
- * The pinned server (0.3.x) has no `startHTTP(req, res)` entrypoint — it owns
+ * The pinned server (0.4.x) has no `startHTTP(req, res)` entrypoint — it owns
  * an HTTP listener. `MCPServer#start()` is the supported API: it binds
  * `config.host:config.port` and serves the Streamable HTTP transport. Postmill
  * therefore starts it on a loopback-only, ephemeral port and reverse-proxies
  * `/media-mcp` to it after Postmill's own auth, RBAC, rate-limit, audit and
  * entitlement gates have run.
+ *
+ * The 0.4 security release validates the `Host` header (loopback:port passes
+ * by default) and any browser `Origin` header against `allowedOrigins`. The
+ * proxy strips `Origin` before forwarding: Postmill's CORS and auth already
+ * ran in front of the mount, and the upstream only ever sees loopback traffic.
  */
 
 /**
  * Proxy-only header the pinned multi-tenant resolver reads to pick the tenant
  * context. It deliberately is NOT `x-tenant-id`: the pinned server copies a
  * client-supplied `params.arguments._meta.tenantId` into `x-tenant-id` before
- * resolution (0.3.1, `CallToolRequestSchema` handler), so using that header
+ * resolution (0.4.x, `CallToolRequestSchema` handler), so using that header
  * would let an authenticated org-A principal run a tool as org B. The proxy
  * always overwrites this header with the authenticated organization id and
  * drops any client value.
@@ -158,8 +163,8 @@ export function buildMediaMcpServerConfig({
     },
   });
 
-  // `validateConfig` strips unknown keys, and `multiTenant` is not part of the
-  // zod schema (it is an extended ServerConfig field), so attach it afterwards.
+  // `validateConfig` strips unknown top-level keys, and `multiTenant` is an
+  // extended ServerConfig field outside the zod schema, so attach it afterwards.
   return {
     ...config,
     multiTenant: {
@@ -226,6 +231,10 @@ export function proxyMediaMcpRequest({
       // Never trust a client-supplied tenant identity, including the internal
       // header name. The proxy sets the resolver header itself below.
       if (lower === MEDIA_MCP_TENANT_HEADER || lower === PINNED_TENANT_HEADER) continue;
+      // 0.4 validates Origin against its allowedOrigins list, which defaults to
+      // the loopback host only. Postmill already applied CORS/auth in front of
+      // the proxy, so drop the browser Origin instead of widening the allowlist.
+      if (lower === 'origin') continue;
       headers[lower] = value;
     }
     headers.host = `127.0.0.1:${port}`;

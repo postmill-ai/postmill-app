@@ -75,6 +75,8 @@ import {
 } from './image-drop';
 import { textureFillProps } from './textures';
 import { useContentPackImport } from './use-content-pack-import';
+import { isContentPackSource } from '@postmill-ai/frontend/components/media-tools/content-pack-sources';
+import { isOutputFrozen } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
 import { svgToPathElements } from '@postmill-ai/nestjs-libraries/media/designer-doc/svg-import';
 import {
   type PenDraft,
@@ -2211,6 +2213,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
           : null;
         if (replacement) {
           void (async () => {
+            const isContentPack = stock.item.source === 'stock' && isContentPackSource(stock.item.stockSource);
+            const initial = store.getState();
+            if (isOutputFrozen(initial.doc.outputs[initial.currentOutput])) {
+              toaster.show(
+                t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'),
+                'warning'
+              );
+              return;
+            }
             let item = stock.item;
             // Content packs only expose preview URLs from search, so mint the
             // licensed asset before it replaces the target. Free stock replaces
@@ -2221,6 +2232,20 @@ export const DesignerCanvas: FC<CanvasProps> = ({
               toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
               return;
             }
+            const notifyFailure = (message: string) => {
+              const importedFileId = isContentPack && item.fileId ? item.fileId : undefined;
+              if (importedFileId) {
+                toaster.show(
+                  `${message} ${t('saved_to_files', 'Saved to Files')}`,
+                  'warning',
+                  `/files?highlight=${encodeURIComponent(importedFileId)}`,
+                  t('open_files', 'Open Files'),
+                  true
+                );
+              } else {
+                toaster.show(message, 'warning');
+              }
+            };
             try {
               const replaced = await replaceMediaImageAtDropTarget({
                 store,
@@ -2231,10 +2256,15 @@ export const DesignerCanvas: FC<CanvasProps> = ({
                 await recordFileUsage(fetch, item.fileId, 'replace');
               }
               if (!replaced) {
-                toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
+                const currentOutput = store.getState().doc.outputs[store.getState().currentOutput];
+                notifyFailure(
+                  isOutputFrozen(currentOutput)
+                    ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
+                    : t('designer_image_replace_failed', 'That image replacement could not be applied')
+                );
               }
             } catch (error) {
-              toaster.show(imageDropErrorMessage(error, t), 'warning');
+              notifyFailure(imageDropErrorMessage(error, t));
             }
           })();
           return;

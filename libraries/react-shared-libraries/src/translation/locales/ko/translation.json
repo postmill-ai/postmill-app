@@ -4060,6 +4060,7 @@
   "designer_label_h": "H",
   "designer_locked": "잠김",
   "designer_layer_locked": "레이어가 잠겨 있습니다",
+  "designer_slot_layer_missing": "이 슬롯의 레이어를 더 이상 사용할 수 없습니다.",
   "designer_unlocked": "잠금 해제됨",
   "designer_label_lock": "잠금",
   "designer_label_flip": "뒤집기",
@@ -5094,6 +5095,9 @@
   "campaign_copy_failed_drafts_one": "{{count}}개의 초안을 복사하지 못했습니다",
   "campaign_copy_failed_drafts_other": "{{count}}개의 초안을 복사하지 못했습니다",
   "copy_campaign_unconfirmed": "복사를 확인할 수 없습니다. 완료된 경우 캠페인 목록에서 확인할 수 있습니다.",
+  "copy_campaign_unconfirmed_locked": "이 복사본은 확인 대기 중입니다. 같은 내용으로 다시 시도하거나 옵션을 변경하기 전에 새 복사본을 시작하세요.",
+  "copy_campaign_start_new": "새 복사본 시작",
+  "copy_campaign_retry": "복사 다시 시도",
   "view_campaigns": "캠페인 보기",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -5132,6 +5136,7 @@
   "comment_inbox.no_filtered_results": "이 필터와 일치하는 항목이 없습니다",
   "comment_inbox.clear_filters": "필터 지우기",
   "comment_inbox.load_more": "더 불러오기",
+  "comment_inbox.load_more_failed": "댓글을 더 불러오지 못했습니다",
   "comment_inbox.mark_handled": "처리됨으로 표시",
   "comment_inbox.filter_all": "전체",
   "comment_inbox.filter_needs_reply": "답변 필요",
@@ -9094,5 +9099,11 @@
   "designer_blend_lighter_color": "더 밝은 색",
   "generator_media_load_failed_title": "생성된 미디어를 불러오지 못했습니다",
   "generator_media_load_failed_description": "이 게시물에 첨부된 이미지를 불러오지 못했습니다. 다시 시도하거나 이미지 없이 계속하세요.",
-  "continue_without_media": "미디어 없이 계속"
+  "continue_without_media": "미디어 없이 계속",
+  "billing_manager_required_title": "소유자 또는 결제 관리자만 구독할 수 있습니다",
+  "billing_manager_required_description": "이 워크스페이스의 소유자 또는 결제 관리자에게 플랜 변경을 요청하세요.",
+  "designer_slot_import_saved": "라이선스 이미지를 가져와 파일에 저장했지만 슬롯을 채울 수 없습니다.",
+  "comment_inbox.mark_handled_failed": "이 댓글을 처리됨으로 표시하지 못했습니다 — 다시 시도해 주세요",
+  "comment_inbox.status_update_failed": "댓글 상태를 업데이트하지 못했습니다 — 다시 시도해 주세요",
+  "comment_inbox.assign_failed": "댓글 담당자를 업데이트하지 못했습니다 — 다시 시도해 주세요"
 }

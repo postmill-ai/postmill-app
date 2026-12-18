@@ -20,6 +20,7 @@ import {
   RefreshToken,
   SocialAbstract,
   SocialCommentPartialError,
+  SocialPostPartialError,
   SocialRateLimitError,
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
@@ -648,15 +649,39 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       };
 
       // Only the first comment may surface a retriable throttle. Once one is
-      // live, a retry would comment on that subreddit again, so fence the rest.
-      valueArray.push(
-        valueArray.length
+      // live, a retry would comment on that subreddit again, so fence the rest
+      // and carry the already-created comments on a partial failure.
+      try {
+        const created = valueArray.length
           ? await this.fetchAfterWrite(
               createComment,
               'Reddit published the comment on an earlier subreddit, but a later one failed'
             )
-          : await createComment()
-      );
+          : await createComment();
+        valueArray.push(created);
+      } catch (err) {
+        if (!valueArray.length) {
+          throw err;
+        }
+        const status =
+          err instanceof SocialRateLimitError
+            ? err.status
+            : (err as { status?: number })?.status;
+        const detail =
+          err instanceof Error &&
+          err.message &&
+          err.message !== 'Unknown Error' &&
+          !/published the comment on an earlier subreddit/i.test(err.message)
+            ? `: ${err.message}`
+            : '';
+        throw new SocialPostPartialError(
+          this.identifier,
+          valueArray,
+          postIds.length,
+          status,
+          `Reddit published the comment on an earlier subreddit, but a later one failed (${valueArray.length} of ${postIds.length} subreddits succeeded)${detail}`
+        );
+      }
     }
 
     return [
@@ -1030,9 +1055,23 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         throw new Error('Reddit post metadata response is malformed');
       }
 
+      // A missing metadata entry means one requested post could not be read
+      // (for example it was removed or /api/info returned a partial result).
+      // Keep the comments from the posts that did resolve, but never report the
+      // sweep as complete: the caller would otherwise reconcile the omitted
+      // post's stored comments as deletions.
+      const missingPostIds = requestedIds.filter(
+        (id) => !subreddits.has(id)
+      );
+      if (missingPostIds.length) {
+        this.logger.warn(
+          `Reddit metadata lookup omitted ${missingPostIds.length} of ${requestedIds.length} requested post(s); comment sync is partial`
+        );
+      }
+
       const comments: SocialCommentDTO[] = [];
       const nextAfterByPost: Record<string, string> = {};
-      let complete = true;
+      let complete = missingPostIds.length === 0;
 
       for (const singlePostId of requestedIds) {
         const subreddit = subreddits.get(singlePostId);

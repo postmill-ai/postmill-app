@@ -72,6 +72,8 @@ afterEach(() => {
   fetchMock.mockReset();
   showMock.mockReset();
   openModal.mockReset();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const okJson = (body: unknown) =>
@@ -149,5 +151,107 @@ describe('VideoTimeline generateVoiceover design switch', () => {
       'Voiceover saved to Files — it was not added because you switched designs',
       'warning'
     );
+  }, 10_000);
+
+  it('does not modify the design opened while a recorded upload is pending', async () => {
+    vi.stubGlobal('MediaRecorder', class {});
+    const originalCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string, ...rest: any[]) => {
+      const el = originalCreate(tag, ...(rest as []));
+      if (tag === 'audio') {
+        Object.defineProperty(el, 'duration', { value: 2 });
+        Object.defineProperty(el, 'src', {
+          set: () => setTimeout(() => el.onloadedmetadata?.(new Event('loadedmetadata')), 0),
+        });
+      }
+      return el;
+    });
+    const store = makeStore();
+    const gate = deferred();
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.startsWith('/dashboard/media-jobs')) return Promise.resolve(okJson({ jobs: [] }));
+      if (url === '/files/upload-simple' && init?.method === 'POST') return gate.promise;
+      return Promise.resolve(okJson({}));
+    });
+
+    render(<VideoTimeline store={store} />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/dashboard/media-jobs?designId=design-a')
+    ));
+
+    fireEvent.click(screen.getByRole('button', { name: '● Record' }));
+    const onAdd = openModal.mock.calls[0][0].children.props.onAdd as (
+      blob: Blob,
+      mimeType: string
+    ) => Promise<void>;
+
+    let adding!: Promise<void>;
+    await act(async () => {
+      adding = onAdd(new Blob(['recorded-bytes'], { type: 'audio/webm' }), 'audio/webm');
+    });
+
+    let tracksBefore = 0;
+    act(() => {
+      store.getState().loadDesign(makeOtherDesignDoc(), 'design-b', 'B');
+      tracksBefore = (store.getState().doc.outputs[0] as VideoOutput).tracks.length;
+    });
+
+    await act(async () => {
+      gate.resolve(okJson({ id: 'file-rec', path: '/recorded.webm' }));
+      await adding;
+    });
+
+    expect(store.getState().designId).toBe('design-b');
+    expect((store.getState().doc.outputs[0] as VideoOutput).tracks).toHaveLength(tracksBefore);
+    expect(showMock).toHaveBeenCalledWith(
+      'Voiceover saved to Files — it was not added because you switched designs',
+      'warning'
+    );
+    expect(showMock).not.toHaveBeenCalledWith('Voiceover added to timeline', 'success');
+  }, 10_000);
+
+  it('toasts localized budget copy with a settings link on 429 BudgetExceeded', async () => {
+    const store = makeStore();
+    fetchMock.mockImplementation((url: string) => {
+      if (url.startsWith('/dashboard/media-jobs')) return Promise.resolve(okJson({ jobs: [] }));
+      if (url === '/media/text-to-speech') {
+        return Promise.resolve({
+          ok: false,
+          status: 429,
+          clone() {
+            return this;
+          },
+          json: async () => ({
+            statusCode: 429,
+            error: 'BudgetExceeded',
+            message: 'org_budget_exceeded',
+          }),
+        } as unknown as Response);
+      }
+      return Promise.resolve(okJson({}));
+    });
+
+    render(<VideoTimeline store={store} />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/dashboard/media-jobs?designId=design-a')
+    ));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Voiceover' }));
+    const generate = openModal.mock.calls[0][0].children.props.onGenerate as (
+      text: string,
+      voiceId: string
+    ) => Promise<void>;
+
+    await act(async () => {
+      await generate('Hello world', 'voice-1');
+    });
+
+    expect(showMock).toHaveBeenCalledWith(
+      'AI budget exceeded — contact your admin to increase limits.',
+      'warning',
+      '/settings/ai/llm-providers',
+      'Open settings'
+    );
+    expect(showMock).not.toHaveBeenCalledWith('org_budget_exceeded', 'warning');
   }, 10_000);
 });

@@ -13,6 +13,29 @@ import {
 // close a circular require. InboxFilterOptions is only a type, so import it as such.
 import type { InboxFilterOptions } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 
+interface UpsertCommentInput {
+  organizationId: string;
+  postId: string;
+  integrationId: string;
+  platformCommentId: string;
+  parentPlatformCommentId?: string;
+  authorId: string;
+  authorName: string;
+  authorUsername?: string;
+  authorPicture?: string;
+  content: string;
+  likeCount?: number;
+  replyCount?: number;
+  likedByMe?: boolean;
+  isOwn?: boolean;
+  // Optional on purpose: the provider may not return a usable timestamp ('' or
+  // missing). On update, an absent value must leave the stored one untouched so
+  // a provider that never returns a time isn't re-stamped with "now" on every
+  // sync. On create it still needs a value, so fall back to the current time.
+  platformCreatedAt?: Date;
+  raw?: string;
+}
+
 @Injectable()
 export class SocialCommentsRepository {
   constructor(
@@ -21,6 +44,7 @@ export class SocialCommentsRepository {
     private _userOrganization: PrismaRepository<'userOrganization'>,
     private _post: PrismaRepository<'post'>,
     private _savedReply: PrismaRepository<'inboxSavedReply'>,
+    private _integration: PrismaRepository<'integration'>,
   ) {}
 
   private _cursorWhere(cursor?: string, cursorId?: string) {
@@ -239,29 +263,19 @@ export class SocialCommentsRepository {
   // comment that disappeared and later reappears upstream may be un-pruned.
   // Action-driven upserts (e.g. a like toggle) must leave `deletedAt` untouched
   // so they can never resurrect a retention-pruned row.
+  private _commentCreateData(data: UpsertCommentInput) {
+    return {
+      ...data,
+      platformCreatedAt: data.platformCreatedAt ?? new Date(),
+      likeCount: data.likeCount ?? 0,
+      replyCount: data.replyCount ?? 0,
+      likedByMe: data.likedByMe ?? false,
+      isOwn: data.isOwn ?? false,
+    };
+  }
+
   async upsertComment(
-    data: {
-      organizationId: string;
-      postId: string;
-      integrationId: string;
-      platformCommentId: string;
-      parentPlatformCommentId?: string;
-      authorId: string;
-      authorName: string;
-      authorUsername?: string;
-      authorPicture?: string;
-      content: string;
-      likeCount?: number;
-      replyCount?: number;
-      likedByMe?: boolean;
-      isOwn?: boolean;
-      // Optional on purpose: the provider may not return a usable timestamp ('' or
-      // missing). On update, an absent value must leave the stored one untouched so
-      // a provider that never returns a time isn't re-stamped with "now" on every
-      // sync. On create it still needs a value, so fall back to the current time.
-      platformCreatedAt?: Date;
-      raw?: string;
-    },
+    data: UpsertCommentInput,
     options?: { restoreDeleted?: boolean },
   ) {
     const row = await this._socialComment.model.socialComment.upsert({
@@ -271,14 +285,7 @@ export class SocialCommentsRepository {
           platformCommentId: data.platformCommentId,
         },
       },
-      create: {
-        ...data,
-        platformCreatedAt: data.platformCreatedAt ?? new Date(),
-        likeCount: data.likeCount ?? 0,
-        replyCount: data.replyCount ?? 0,
-        likedByMe: data.likedByMe ?? false,
-        isOwn: data.isOwn ?? false,
-      },
+      create: this._commentCreateData(data),
       // Only overwrite fields the caller actually provided. A partial update
       // (e.g. a like toggle that passes only likeCount/likedByMe) must not reset
       // replyCount/isOwn/etc. to their defaults and clobber synced data.
@@ -328,6 +335,31 @@ export class SocialCommentsRepository {
     return row;
   }
 
+  /**
+   * Upsert a comment and report whether this call performed the insert. The
+   * unique `(integrationId, platformCommentId)` constraint is the arbiter:
+   * when two replicas race on the same platform comment, exactly one `create`
+   * wins and every loser falls back to the update path. Callers gate
+   * `comment.new` webhooks on `created` so a comment is announced only once.
+   */
+  async upsertCommentWithCreated(
+    data: UpsertCommentInput,
+    options?: { restoreDeleted?: boolean },
+  ): Promise<{ comment: any; created: boolean }> {
+    try {
+      const comment = await this._socialComment.model.socialComment.create({
+        data: this._commentCreateData(data),
+      });
+      return { comment, created: true };
+    } catch (err: any) {
+      if (err?.code !== 'P2002') {
+        throw err;
+      }
+      const comment = await this.upsertComment(data, options);
+      return { comment, created: false };
+    }
+  }
+
   getKnownCommentIds(
     integrationId: string,
     platformCommentIds: string[],
@@ -364,25 +396,54 @@ export class SocialCommentsRepository {
     });
   }
 
+  // Candidate integrations that share the bot credential a comment queue drain
+  // read. The platform env bot is shared by every unbound integration
+  // (`providerConfigId: null`), while a BYO bot config is only used by
+  // integrations bound to that config id. Callers pass `undefined` when the
+  // bot identity is unknown so the lookup stays unscoped rather than dropping
+  // legitimate targets.
+  async getCommentQueueIntegrationIds(
+    providerIdentifier: string,
+    providerConfigId?: string | null
+  ): Promise<string[]> {
+    const rows = await this._integration.model.integration.findMany({
+      where: {
+        providerIdentifier,
+        deletedAt: null,
+        ...(providerConfigId !== undefined ? { providerConfigId } : {}),
+      },
+      select: { id: true },
+    });
+    return rows.map((row) => row.id);
+  }
+
   // Resolve stored comments that a bot-wide comment queue refers to. A nested
   // reply's `reply_to_message.message_id` is another comment, not the post, so
   // a post lookup by that id misses. Match (chat, platform comment id) instead
   // and return the post/org the comment belongs to; the sync service then stores
   // the reply with `parentPlatformCommentId` set to this comment. Like the post
-  // lookup below this crosses organizations (a shared bot drains every org's
-  // replies) and may not compare the encrypted integration token in SQL.
+  // lookup below this crosses organizations when the bot is shared (env app),
+  // and may not compare the encrypted integration token in SQL. When the
+  // caller resolved the bot's candidate integrations, scope to those ids so
+  // matching numeric message ids in unrelated tenants are not fetched or
+  // token-decrypted.
   async getCommentsByCommentQueueReplyTargets(
     providerIdentifier: string,
     chatIds: string[],
-    platformCommentIds: string[]
+    platformCommentIds: string[],
+    integrationIds?: string[]
   ) {
     if (!chatIds.length || !platformCommentIds.length) {
+      return [];
+    }
+    if (integrationIds && !integrationIds.length) {
       return [];
     }
     const chats = new Set(chatIds);
     const candidates = await this._socialComment.model.socialComment.findMany({
       where: {
         platformCommentId: { in: platformCommentIds },
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
         post: {
           deletedAt: null,
           integration: {
@@ -469,9 +530,13 @@ export class SocialCommentsRepository {
   async getPostsByCommentQueueTargets(
     providerIdentifier: string,
     chatIds: string[],
-    releaseIds: string[]
+    releaseIds: string[],
+    integrationIds?: string[]
   ) {
     if (!chatIds.length || !releaseIds.length) {
+      return [];
+    }
+    if (integrationIds && !integrationIds.length) {
       return [];
     }
     const chats = new Set(chatIds);
@@ -492,6 +557,7 @@ export class SocialCommentsRepository {
     const candidates = await this._post.model.post.findMany({
       where: {
         deletedAt: null,
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
         integration: {
           is: {
             providerIdentifier,

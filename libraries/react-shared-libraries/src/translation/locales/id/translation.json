@@ -4089,6 +4089,7 @@
   "designer_label_h": "T",
   "designer_locked": "Terkunci",
   "designer_layer_locked": "Lapisan terkunci",
+  "designer_slot_layer_missing": "Lapisan untuk slot ini sudah tidak tersedia.",
   "designer_unlocked": "Tidak terkunci",
   "designer_label_lock": "Kunci",
   "designer_label_flip": "Balik",
@@ -5094,6 +5095,9 @@
   "campaign_copy_failed_drafts_one": "{{count}} draf tidak dapat disalin",
   "campaign_copy_failed_drafts_other": "{{count}} draf tidak dapat disalin",
   "copy_campaign_unconfirmed": "Kami tidak dapat mengonfirmasi salinan. Jika berhasil, Anda dapat menemukannya di daftar kampanye.",
+  "copy_campaign_unconfirmed_locked": "Salinan ini menunggu konfirmasi. Coba lagi dengan detail yang sama, atau mulai salinan baru sebelum mengubah opsi.",
+  "copy_campaign_start_new": "Mulai salinan baru",
+  "copy_campaign_retry": "Coba salin lagi",
   "view_campaigns": "Lihat kampanye",
   "ai_org_budget_title": "Anggaran organisasi",
   "ai_org_budget_help": "Batas mutlak total pengeluaran AI di semua provider. Panggilan ditolak setelah batas tercapai, terlepas dari batas per provider.",
@@ -5132,6 +5136,7 @@
   "comment_inbox.no_filtered_results": "Tidak ada yang cocok dengan filter ini",
   "comment_inbox.clear_filters": "Hapus filter",
   "comment_inbox.load_more": "Muat lebih banyak",
+  "comment_inbox.load_more_failed": "Tidak dapat memuat lebih banyak komentar",
   "comment_inbox.mark_handled": "Tandai telah ditangani",
   "comment_inbox.filter_all": "Semua",
   "comment_inbox.filter_needs_reply": "Perlu Balasan",
@@ -9094,5 +9099,11 @@
   "designer_blend_lighter_color": "Warna Lebih Terang",
   "generator_media_load_failed_title": "Tidak dapat memuat media yang dihasilkan",
   "generator_media_load_failed_description": "Gambar yang dilampirkan pada postingan ini tidak dapat dimuat. Coba lagi, atau lanjutkan tanpanya.",
-  "continue_without_media": "Lanjutkan tanpa media"
+  "continue_without_media": "Lanjutkan tanpa media",
+  "billing_manager_required_title": "Hanya pemilik atau manajer penagihan yang dapat berlangganan",
+  "billing_manager_required_description": "Minta pemilik atau manajer penagihan di ruang kerja ini untuk mengubah paket.",
+  "designer_slot_import_saved": "Gambar berlisensi telah diimpor dan disimpan ke File, tetapi slot tidak dapat diisi.",
+  "comment_inbox.mark_handled_failed": "Tidak dapat menandai komentar ini sebagai ditangani — coba lagi",
+  "comment_inbox.status_update_failed": "Tidak dapat memperbarui status komentar — coba lagi",
+  "comment_inbox.assign_failed": "Tidak dapat memperbarui penetapan komentar — coba lagi"
 }

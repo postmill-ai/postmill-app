@@ -4060,6 +4060,7 @@
   "designer_label_h": "H",
   "designer_locked": "ロック済み",
   "designer_layer_locked": "レイヤーはロックされています",
+  "designer_slot_layer_missing": "このスロットのレイヤーは利用できなくなりました。",
   "designer_unlocked": "ロック解除済み",
   "designer_label_lock": "ロック",
   "designer_label_flip": "反転",
@@ -5094,6 +5095,9 @@
   "campaign_copy_failed_drafts_one": "{{count}} 件の下書きをコピーできませんでした",
   "campaign_copy_failed_drafts_other": "{{count}} 件の下書きをコピーできませんでした",
   "copy_campaign_unconfirmed": "コピーを確認できませんでした。完了している場合は、キャンペーン一覧で確認できます。",
+  "copy_campaign_unconfirmed_locked": "このコピーは確認待ちです。同じ内容で再試行するか、オプションを変更する前に新しいコピーを開始してください。",
+  "copy_campaign_start_new": "新しいコピーを開始",
+  "copy_campaign_retry": "コピーを再試行",
   "view_campaigns": "キャンペーンを表示",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -5132,6 +5136,7 @@
   "comment_inbox.no_filtered_results": "これらのフィルターに一致するものはありません",
   "comment_inbox.clear_filters": "フィルターをクリア",
   "comment_inbox.load_more": "さらに読み込む",
+  "comment_inbox.load_more_failed": "さらにコメントを読み込めませんでした",
   "comment_inbox.mark_handled": "対応済みにする",
   "comment_inbox.filter_all": "すべて",
   "comment_inbox.filter_needs_reply": "返信が必要",
@@ -9094,5 +9099,11 @@
   "designer_blend_lighter_color": "より明るい色",
   "generator_media_load_failed_title": "生成されたメディアを読み込めませんでした",
   "generator_media_load_failed_description": "この投稿に添付された画像を読み込めませんでした。再試行するか、画像なしで続行してください。",
-  "continue_without_media": "メディアなしで続行"
+  "continue_without_media": "メディアなしで続行",
+  "billing_manager_required_title": "サブスクリプションを開始できるのはオーナーまたは請求管理者のみです",
+  "billing_manager_required_description": "このワークスペースのオーナーまたは請求管理者にプランの変更を依頼してください。",
+  "designer_slot_import_saved": "ライセンス画像をインポートしてファイルに保存しましたが、スロットに入力できませんでした。",
+  "comment_inbox.mark_handled_failed": "このコメントを対応済みにできませんでした — もう一度お試しください",
+  "comment_inbox.status_update_failed": "コメントのステータスを更新できませんでした — もう一度お試しください",
+  "comment_inbox.assign_failed": "コメントの担当者を更新できませんでした — もう一度お試しください"
 }

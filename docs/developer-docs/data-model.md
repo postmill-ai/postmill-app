@@ -1,6 +1,6 @@
 # Data Model
 
-103 Prisma models and 9 enums in a single schema at `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. This page lists every model grouped by domain with a one-line purpose and key relationships.
+109 Prisma models and 9 enums in a single schema at `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. This page lists every model grouped by domain with a one-line purpose and key relationships.
 
 ---
 
@@ -20,7 +20,7 @@
 
 ---
 
-## Org Content Helpers (11)
+## Org Content Helpers (12)
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
@@ -29,16 +29,18 @@
 | `Sets` | Named, reusable post templates (serialized composer payload) | FK → `Organization` |
 | `Signatures` | Per-org post signatures — content, channel scope (`channels[]`), auto-add, usage count, optional logo/sticker | FK → `Organization`, FK → `File` (`pictureId`) |
 | `Notifications` | Per-org notification feed entries | FK → `Organization` |
-| `NotificationRead` | Per-recipient delivery, read and dismissal state for notification feed entries | FK → `Notifications`, `User` |
+| `NotificationDelivery` | Per-recipient delivery, read and dismissal state for notification feed entries (nullable `readAt` / `deletedAt`) | Unique on `(notificationId, userId)`; FK → `Notifications`, `User` (both cascade) |
+| `NotificationRead` | Legacy per-user read/dismissal marker table for notification feed entries | Unique on `(notificationId, userId)`; FK → `Notifications`, `User` (both cascade) |
 | `NotificationPreference` | Per-user master channel toggles + category toggles for Notifications V2 | FK → `User` (unique) |
-| `NotificationDigestQueue` | Queued digest entries waiting to be flushed | FK → `User`, `Organization` |
+| `NotificationDigestQueue` | Unclaimed digest entries waiting to be flushed (kept readable by v1.7.0 workers) | FK → `User`, `Organization` |
+| `NotificationDigestDelivery` | Claimed digest batches staged out of the legacy queue for single-owner delivery and mixed-version safety | FK → `User`, `Organization` |
 | `PushToken` | Mobile/push notification tokens per user | FK → `User` |
 | `Errors` | Post-publish errors with platform and message | FK → `Organization`, `Post` |
 | `Announcement` | System-wide announcements (info/warning/error) | Standalone |
 
 ---
 
-## Media (18)
+## Media (19)
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
@@ -47,6 +49,7 @@
 | `ContentPackConfig` | Per-org premium content-pack (stock) provider config — encrypted credentials + provider `extraConfig`; the active pack is pointed to by `Organization.activeContentPackIdentifier` | FK → `Organization` |
 | `FileFolder` | Folder tree for organizing files (and designs), supports cloud-store mounting | FK → `Organization`, parent `FileFolder`, `StorageProviderConfig`; has many `File`, `Design` |
 | `StorageProviderConfig` | Per-org cloud storage config (S3, R2, B2, IDrive E2, LOCAL, and many S3-compatible backends). `accountFingerprint` enforces unique account per org. | FK → `Organization`; has many `FileFolder`, `MediaProviderConfig` |
+| `StorageCleanupTask` | Durable cleanup record for a storage object whose removal failed during organization/account erasure; survives organization deletion with an encrypted provider-credential snapshot | Unique on `dedupeKey`; no `Organization` FK; indexed on `organizationId`, `nextAttemptAt` |
 | `MediaProviderConfig` | Per-org AI media-generation provider config — encrypted credentials, storage binding (`storageProviderId`, null = LOCAL; `storageRootFolderId`) | FK → `Organization`, `StorageProviderConfig` (nullable); unique on `(organizationId, identifier, version)` |
 | `MultipartUpload` | Tracks ownership and state of multipart S3 uploads | FK → `Organization` |
 | `Design` | Editable Designer (Konva) document — doc JSON, dimensions, preview, optional Bulk Create batch membership, optional `folderId`, and `isUserNamed` (false until the user names the design) | FK → `Organization`, `User`, `Campaign`, `DesignBatch` and `FileFolder` (both nullable, `onDelete: SetNull`); preview `File`; one optional `DesignShare` |
@@ -121,12 +124,13 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 
 ---
 
-## AI (11)
+## AI (13)
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
 | `AIOrgProviderConfig` | Per-org AI provider + encrypted credentials + `defaultModel` and `reasoningModel` | FK → `Organization` |
 | `AISpendLog` | Cost ledger — input/output tokens, cost, provider, model, scope | FK → `Organization` (nullable), `User` (nullable) |
+| `AIBudgetReservation` | In-flight AI budget admission lease reserving a conservative slice of an org's remaining cap during a provider call; abandoned leases expire after `AI_BUDGET_RESERVATION_TTL_MS` | FK → `Organization` (cascade); indexed on `(organizationId, provider, expiresAt)`, `expiresAt` |
 | `AIBrandProfile` | Brand voice instructions + language + brand kit (`palette`, `fontFamilies`, `logoFileIds`, `preferredFormats`, `enforcement`, `assets[]`, where `kind: 'sticker'` marks a reusable sticker) and nullable `timezone` (the brand's client time zone for the calendar). Palette/logo JSON entries may carry optional color/logo roles without changing legacy ordered arrays. Many per org (`name`, `isDefault`, `slug`); one default per org, selectable per-post via `Post.brandId`. | FK → `Organization`; has many `Post`, brand-scoped `AIContentIndex`, associated `DesignTemplate`, `BrandHashtagSet`, `InboxSavedReply`, `CalendarShare`, `Campaign` |
 | `BrandHashtagSet` | Named, saved hashtag set (`hashtags String[]`) on a brand, offered by the composer hashtag tools | FK → `Organization`, `AIBrandProfile` (both cascade); unique on `(brandProfileId, name)` |
 | `AIPromptTemplate` | Editable prompt templates (org-scoped or global, with key) | FK → `Organization` (nullable) |
@@ -134,6 +138,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 | `AIMediaJob` | Media pipeline job — operation, status, artifact URL, provenance, cost. Tracks async media generation (video/audio/avatar/stt) in the media-provider system. | FK → `Organization`, `User` (nullable) |
 | `AIPromptLibraryItem` | User-created reusable prompt library entries | FK → `Organization` |
 | `AIContentIndex` | RAG index — chunk metadata + BM25 text; embeddings in side table. Nullable `brandProfileId` scopes an item to a Brand Kit; NULL means unassigned/org-wide | FK → `Organization`; nullable FK → `AIBrandProfile` (cascade); indexed on `(organizationId, brandProfileId)` |
+| `AIRagSourceVersion` | Monotonic submission version per Knowledge source; index requests bump it so an older indexing job cannot overwrite newer content | FK → `Organization` (cascade); unique on `(organizationId, sourceType, sourceId)`; indexed on `organizationId` |
 | `AISystemSettings` | Live instance-wide AI governance store — fallback providers, guardrails, budget, observability, MCP, RAG, cache, routing, and secret settings | Standalone |
 | `OrgDefaultModel` | Per-org per-domain/category default model/media settings (`domain`, `category`, `providerId`, `version`, `model`, `settings`) | Unique on `(organizationId, domain, category)` |
 
@@ -183,7 +188,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 
 ---
 
-## Billing (5)
+## Billing (6)
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
@@ -191,7 +196,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 | `SubscriptionCancellationFeedback` | Optional cancellation reason + free-text feedback with the cancelled `plan` tier (`reason` defaults to `other`) | FK → `Organization`, `User` (both cascade) |
 | `PaymentEvent` (table `StripeEvent`) | Deduplication ledger for payment-provider webhooks | Unique on `id` (the vendor event id); `provider` column |
 | `Credits` | AI credit balance per org (type: `ai_images`/`ai_videos`) | FK → `Organization` |
-| `UsedCodes` | Used promo/referral codes per org | FK → `Organization` (cascade) |
+| `UsedCodes` | Legacy-visible lifetime-code receipt; detached (`orgId` null) when its org is deleted, and inserts are mirrored into `RedeemedLifetimeCode` by a trigger | FK → `Organization` (cascade; nullable, detached on delete) |
 | `RedeemedLifetimeCode` | Permanent tombstone of every lifetime code ever redeemed; has no organization link, so it survives org deletion | Unique on `code` |
 
 ---
@@ -267,7 +272,7 @@ columns and associations; `20261119000000_designer_recent_opens` creates `Design
 `20261119024500_add_design_batches` creates `DesignBatch` and nullable `Design.batchId`; and
 `20261119162000_add_design_sharing` creates `DesignShare` plus `DesignShareComment`.
 
-The v1.7.0 and v2.0.0 migrations (seventy-three since v1.6.0) are backward-compatible. New tables
+The v1.7.0 and v2.0.0 migrations (seventy-eight since v1.6.0) are backward-compatible. New tables
 include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261204172758_template_store_pairing`), `TemplateStoreSubmission`
 (`20261204182512_template_store_submissions`), `BrandHashtagSet`
@@ -275,20 +280,22 @@ include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261207022459_add_subscription_cancellation_feedback`), `FileUsageEvent`
 (`20261207123621_add_file_usage`), `CalendarShare` plus the `CalendarShareScope` enum
 (`20261207161542_add_calendar_share`), `InboxSavedReply` (`20261208222653_inbox_phase1`),
-`RedeemedLifetimeCode` (`20261211170000_redeemed_lifetime_code`), `AIRagSourceVersion`
+`RedeemedLifetimeCode` (`20261211170000_redeemed_lifetime_code`), the legacy-visible `UsedCodes`
+receipt change (`20261218130000_lifetime_code_legacy_receipt`), `AIRagSourceVersion`
 (`20261212000001_ai_rag_source_version`), `StorageCleanupTask`
 (`20261212000003_storage_cleanup_tasks`), `AIBudgetReservation`
 (`20261212120002_add_ai_budget_reservations`) and `NotificationDelivery`
 (`20261217130000_notification_deliveries`). The others add nullable or defaulted columns
 (`Subscription` schedule/expiry stamps, `File` usage, storage provenance
-(`storageProviderId`, `storageIdentityKeys`), and save-media reconciliation (`saveAttemptKey`),
-`Design.folderId` / `isUserNamed`, `Post`
+(`storageProviderId`, `storageIdentityKeys`), save-media reconciliation (`saveAttemptKey`) and purge
+claim (`purgeClaimedAt`), `Design.folderId` / `isUserNamed`, `Post`
 client-approval/publish/repeat/resume fields and `additionalReleases`, `SocialComment.handledById` /
 `handledAt`, `Organization.pausedAt` / `pausedById` and digest/resume stamps, `Post.pausedAt`,
 `Campaign.brandId` and copy-idempotency fields, `AIBrandProfile.timezone`,
 `Integration.commentsRefreshNeeded`, `OAuthAuthorization.previousRefreshToken`,
-`NotificationDigestQueue` delivery fields, `TemplateStoreSubmission` cleanup/destination/reserved
-fields, `Notifications.targetUserId`, `Subscription.providerSubscriptionRef`,
+`NotificationDigestQueue` delivery/claim-lease fields, the staged `NotificationDigestDelivery` claim table,
+`TemplateStoreSubmission` cleanup/destination/reserved fields, `Notifications.targetUserId`,
+`Subscription.providerSubscriptionRef`,
 `Subscription.staleStripeCheckedAt`, `Subscription.pendingPeriod` / `pendingApprovalTier` /
 `pendingApprovalPeriod`, `DesignTemplate.previewRevision`, `StripeEvent.leaseUntil`,
 `InstanceIdentity.singletonKey`, `User.emailVerified`, `Notifications.recipientScoped`,
@@ -299,7 +306,9 @@ fields, `Notifications.targetUserId`, `Subscription.providerSubscriptionRef`,
 `20261212120001_notification_recipients` only adds nullable `NotificationRead.deletedAt` (`readAt`
 stays `NOT NULL` with its default), with per-recipient delivery staged in `NotificationDelivery` and
 materialized for legacy notifications by `BackfillService` on boot;
-`20261214100000_audit_log_org_deletion_tombstone` makes `AuditLog.organizationId` nullable. Partial
+`20261214100000_audit_log_org_deletion_tombstone` makes `AuditLog.organizationId` nullable;
+`20261217140200_social_comment_platform_comment_id_idx` adds a concurrent index on
+`SocialComment.platformCommentId`. Partial
 unique indexes enforce one active provider config per org, one canonical system role key, and one
 user per provider identity; `UsedCodes.code` becomes unique after deduplication.
 See `docs/operations-guide/upgrading.md` § v2.0.0 for the data repairs and indexes on the large

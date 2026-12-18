@@ -4060,6 +4060,7 @@
   "designer_label_h": "H",
   "designer_locked": "Gesperrt",
   "designer_layer_locked": "Ebene ist gesperrt",
+  "designer_slot_layer_missing": "Die Ebene dieses Slots ist nicht mehr verfügbar.",
   "designer_unlocked": "Entsperrt",
   "designer_label_lock": "Sperren",
   "designer_label_flip": "Spiegeln",
@@ -5094,6 +5095,9 @@
   "campaign_copy_failed_drafts_one": "{{count}} Entwurf konnte nicht kopiert werden",
   "campaign_copy_failed_drafts_other": "{{count}} Entwürfe konnten nicht kopiert werden",
   "copy_campaign_unconfirmed": "Wir konnten die Kopie nicht bestätigen. Falls sie abgeschlossen wurde, findest du sie in deiner Kampagnenliste.",
+  "copy_campaign_unconfirmed_locked": "Diese Kopie wartet auf die Bestätigung. Wiederhole den Vorgang mit denselben Angaben oder starte eine neue Kopie, bevor du die Optionen änderst.",
+  "copy_campaign_start_new": "Neue Kopie starten",
+  "copy_campaign_retry": "Kopie erneut versuchen",
   "view_campaigns": "Kampagnen ansehen",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -5132,6 +5136,7 @@
   "comment_inbox.no_filtered_results": "Keine Ergebnisse für diese Filter",
   "comment_inbox.clear_filters": "Filter zurücksetzen",
   "comment_inbox.load_more": "Mehr laden",
+  "comment_inbox.load_more_failed": "Weitere Kommentare konnten nicht geladen werden",
   "comment_inbox.mark_handled": "Als erledigt markieren",
   "comment_inbox.filter_all": "Alle",
   "comment_inbox.filter_needs_reply": "Antwort erforderlich",
@@ -9094,5 +9099,11 @@
   "designer_blend_lighter_color": "Hellere Farbe",
   "generator_media_load_failed_title": "Generierte Medien konnten nicht geladen werden",
   "generator_media_load_failed_description": "Die Bilder dieses Beitrags konnten nicht geladen werden. Versuche es erneut oder fahre ohne sie fort.",
-  "continue_without_media": "Ohne Medien fortfahren"
+  "continue_without_media": "Ohne Medien fortfahren",
+  "billing_manager_required_title": "Nur ein Eigentümer oder Abrechnungsmanager kann ein Abonnement abschließen",
+  "billing_manager_required_description": "Bitte einen Eigentümer oder Abrechnungsmanager in diesem Workspace, den Plan zu ändern.",
+  "designer_slot_import_saved": "Das lizenzierte Bild wurde importiert und in Dateien gespeichert, aber der Slot konnte nicht ausgefüllt werden.",
+  "comment_inbox.mark_handled_failed": "Kommentar konnte nicht als erledigt markiert werden – bitte versuche es erneut",
+  "comment_inbox.status_update_failed": "Kommentarstatus konnte nicht aktualisiert werden – bitte versuche es erneut",
+  "comment_inbox.assign_failed": "Kommentarzuweisung konnte nicht aktualisiert werden – bitte versuche es erneut"
 }

@@ -309,8 +309,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
   Read-only members still receive the initial document and peers' updates, but their outbound
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
-- Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
-  member who loses read access, or whose design is deleted, is closed with `4003`.
+- Access is re-checked every 60 seconds: the collaboration handshake's authentication inputs are
+  re-resolved through `AuthContextResolver`, so a revoked/expired session, deactivated account, or
+  disabled membership closes the socket with `4002`. A member who loses `media:update` stops
+  writing, and a member who loses read access, or whose design is deleted, is closed with `4003`.
 - WebSocket messages and the complete merged Yjs document are both capped at 8 MiB. The frame cap
   equals the document cap because a joining client pushes its full state; `ws` `maxPayload` closes
   oversized frames with `1009`. A document above the ceiling is checked without mutating the live
@@ -347,10 +349,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
   Read-only members still receive the initial document and peers' updates, but their outbound
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
-- Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
-  member who loses read access, or whose design is deleted, is closed with `4003`.
-  Enforcement: `CollaborationGateway._authorizeRoom` and its message handler in
-  `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
+- Access is re-checked every 60 seconds: the handshake authentication inputs are re-resolved,
+  closing with `4002` when the session/account is no longer valid. A member who loses
+  `media:update` stops writing, and a member who loses read access, or whose design is deleted, is
+  closed with `4003`.
+  Enforcement: `CollaborationGateway._handleConnection`, `CollaborationGateway._authorizeRoom`,
+  and its message handler in `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 - A failed identity, membership, or design lookup during the initial handshake closes with `1011`
   (temporary error), not `4002`/`4003`, so the Designer retries with exponential backoff (2 s → 30 s).
   `1009` and `4001`–`4005` are permanent refusals: the Designer stops reconnecting. An oversized
@@ -501,9 +505,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   array.
 - `CsrfMiddleware` (`apps/backend/src/services/auth/csrf.middleware.ts`): unsafe
   methods only (POST/PUT/PATCH/DELETE, :14); only when auth came from the `auth`
-  cookie (:20-30) — header/API-key clients are exempt; double-submit compare of
-  `csrf_token` cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch
-  → 403.
+  cookie (:20-30) — header/API-key/OAuth clients are exempt (on the public API,
+  `PublicAuthMiddleware` selects `Authorization` and stamps `authSource`
+  `api-key`/`oauth` before this middleware runs, so an ambient dashboard cookie
+  does not impose CSRF on that request); double-submit compare of `csrf_token`
+  cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch → 403.
+  Cookie-selected sessions still require the token even if an unused
+  `Authorization` header is present.
 - `/auth/login`, `/auth/register`, `/auth/activate`, and
   `/auth/oauth/:provider/exists` are origin-checked before credentials, invites,
   activation codes, OAuth exchanges, or cookies are processed: they call
@@ -512,7 +520,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   value must be `same-origin`/`none` when no URL source is present, and form content
   types with no browser source metadata fail closed. JSON without fetch metadata stays
   valid for non-browser clients; the frontend native-auth proxy forwards the browser's
-  original `Origin`, so its JSON submission passes the same check.
+  original `Origin`, so its JSON submission passes the same check. The native-auth proxy
+  itself requires same-origin browser evidence (`Sec-Fetch-Site: same-origin`, or a validated
+  same-origin `Origin`/`Referer` fallback) and rejects header-less form submissions before
+  calling the auth API or relaying `Set-Cookie`.
 - `/collaboration` WebSocket handshakes must include an `Origin` exactly matching
   `FRONTEND_URL` or `MAIN_URL`; missing and foreign origins are closed with `4003`
   before authentication (`CollaborationGateway.initialize`).
@@ -570,6 +581,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `doGenerate` and `doStream` (`apps/backend/src/api/routes/copilot.controller.ts` `_chatModel`).
   Guardrails honour the `GuardrailService` master switch: `guardrailSettings.enabled === false`
   disables all input and output guardrails (unset/`true` keeps per-guardrail flags authoritative).
+  The guardrail chain's latency budget (`budget.maxLatencyMs`, default 500ms) also sets each
+  guardrail's timeout; `@reaatech/guardrail-chain` 0.1.1 charges measured wall-clock latency
+  and honours `skipSlowGuardrailsUnderPressure: false` (previously ignored by the builder).
   **No CopilotKit service
   adapter**: since `@copilotkit/runtime` 1.69 the single-route transport never calls
   `serviceAdapter.process()`, so any gate wrapped around it is dead code (Sentry
@@ -764,32 +778,6 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   need to rename memberships or permissions manually: role IDs, assignments, names, and permission
   grants are unchanged. The new key appears in role-management and audit displays after upgrade.
 
-## System role keys and custom roles
-
-- The keys `owner`, `admin`, `editor`, `member`, and `viewer` belong only to seeded system roles.
-  Custom-role create requests and setup imports reject them with a bad-request error before any role
-  rows are written; role updates cannot change a key. Role-key privilege checks must also require
-  `isSystem`; a matching key on a custom role never grants owner/admin behavior. `GET
-  /settings/roles/me` returns `isSystem` alongside the role key so frontend owner/admin gates fail
-  closed for custom roles.
-- Migration `20261210200000_rename_reserved_custom_role_keys` automatically renames existing custom
-  roles with those keys to `custom-<key>` (adding a numeric suffix if needed). Self-hosters do not
-  need to rename memberships or permissions manually: role IDs, assignments, names, and permission
-  grants are unchanged. The new key appears in role-management and audit displays after upgrade.
-
-## System role keys and custom roles
-
-- The keys `owner`, `admin`, `editor`, `member`, and `viewer` belong only to seeded system roles.
-  Custom-role create requests and setup imports reject them with a bad-request error before any role
-  rows are written; role updates cannot change a key. Role-key privilege checks must also require
-  `isSystem`; a matching key on a custom role never grants owner/admin behavior. `GET
-  /settings/roles/me` returns `isSystem` alongside the role key so frontend owner/admin gates fail
-  closed for custom roles.
-- Migration `20261210200000_rename_reserved_custom_role_keys` automatically renames existing custom
-  roles with those keys to `custom-<key>` (adding a numeric suffix if needed). Self-hosters do not
-  need to rename memberships or permissions manually: role IDs, assignments, names, and permission
-  grants are unchanged. The new key appears in role-management and audit displays after upgrade.
-
 ## Two orthogonal access gates
 
 - **Billing gate** — `@CheckPolicies(...)`
@@ -874,9 +862,9 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   403, and `OrganizationRepository.leaveOrganization` repeats the check under a transaction-scoped
   per-organization advisory lock before deleting anything. `User.isSuperAdmin` does not bypass
   this invariant.
-- The leave transaction also deletes that user's `NotificationDigestQueue` rows for the
-  organization (other organizations' rows stay), so a re-invite cannot deliver notifications
-  queued before the leave. It retires the membership's OAuth authorizations, federation grants, and
+- The leave transaction also deletes that user's `NotificationDigestQueue` and staged
+  `NotificationDigestDelivery` rows for the organization (other organizations' rows stay),
+  so a re-invite cannot deliver notifications queued before the leave. It retires the membership's OAuth authorizations, federation grants, and
   active API keys for that organization (matching `deleteTeamMember`); credentials for the user's
   other organizations stay untouched, and a re-invite cannot resurrect the old rows. The controller
   then moves the `showorg` cookie to the caller's next active organization, or clears it so the app
@@ -1003,7 +991,16 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   S3 tenant key, or a local disk path) as well as canonical spelling variants. It keeps the object
   when any organization's `File` row (live or trashed) references it via `path`, `thumbnail`, or
   `metadata.generatedPosterUrl` under any equivalent owned public base — including a same-basename
-  flat-key alias under another directory. Removal always passes the canonical spelling so a raw C0,
+  flat-key alias under another directory of the same concrete bucket. Flat-key identities are
+  restricted to adapters that actually use flat keys and scoped to the concrete provider/bucket
+  (not the bare origin); unscoped basename or every-suffix identities must never be treated as
+  ownership, and each secondary object (thumbnail/poster) is scoped to its own owning provider, so
+  equal basenames in different directories, buckets, providers, or organizations do not block
+  deletion or strand the deleted object's bytes. Organization-erasure tasks resolve the same
+  bucket-scoped scope from their snapshot bucket/endpoint metadata. A failed or incomplete config-metadata
+  lookup during cleanup fails closed (keeping the row/object/task for retry) and during identity
+  persistence writes only the global unresolved guard without the v4 marker, never weaker provider-only
+  v4 scopes. Removal always passes the canonical spelling so a raw C0,
   whitespace, or backslash-dot alias that `importFromPath` accepted still unlinks the object.
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private

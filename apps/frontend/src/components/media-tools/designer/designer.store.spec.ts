@@ -444,6 +444,24 @@ describe('createDesignerStore', () => {
     expect(store.getState().history).toHaveLength(historyLength);
   });
 
+  it('refuses a write for a missing target without mutating or reporting success', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'present', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history;
+    const labelsBefore = store.getState().historyLabels;
+    const indexBefore = store.getState().historyIndex;
+
+    expect(store.getState().updateElement('missing', { x: 40 })).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toBe(historyBefore);
+    expect(store.getState().historyLabels).toBe(labelsBefore);
+    expect(store.getState().historyIndex).toBe(indexBefore);
+  });
+
   it('refuses content and geometry writes on locked paths, including inherited locks', () => {
     const store = createDesignerStore();
     store.getState().addElement({
@@ -476,6 +494,44 @@ describe('createDesignerStore', () => {
     expect(store.getState().updateElement('own', { locked: false })).toBe(true);
     expect(store.getState().updateElement('own', { x: 40 })).toBe(true);
     expect(store.getState().updateElement('inherited', { hidden: true })).toBe(true);
+  });
+
+  it('refuses targeted silent writes to locked layers and accepts unlocked peers', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'locked', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: true, hidden: false,
+    });
+    store.getState().addElement({
+      id: 'open', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().markSaved();
+    const before = store.getState().doc;
+    const scope = { outputIndex: 0, pageIndex: 0 };
+
+    expect(store.getState().updateElementsSilent(['locked'], { width: 100 }, scope)).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().isDirty).toBe(false);
+
+    expect(store.getState().updateElementsSilent(['locked', 'open'], { width: 100 }, scope)).toBe(true);
+    const children = store.getState().doc.outputs[0].children;
+    expect(children.find((element) => element.id === 'locked')).toMatchObject({ width: 40 });
+    expect(children.find((element) => element.id === 'open')).toMatchObject({ width: 100 });
+  });
+
+  it('refuses updates for an unknown element without touching the document', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'present', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    const before = store.getState().doc;
+    const historyLength = store.getState().history.length;
+
+    expect(store.getState().updateElement('missing', { x: 40 })).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyLength);
   });
 
   it('lets internal replace-in-place calls bypass lock protection', () => {
@@ -697,6 +753,36 @@ describe('video canvas backgrounds', () => {
 
     store.getState().setOutputBackground({ type: 'color', color: '#654321' });
 
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyDepth);
+  });
+
+  it('writes a scoped background edit to the requested output after the active format changes', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addOutput({ formatId: 'x-post', name: 'Format B', width: 400, height: 400 });
+    expect(store.getState().currentOutput).toBe(1);
+
+    const accepted = store.getState().setOutputBackgroundAt(0, { type: 'color', color: '#123456' });
+
+    expect(accepted).toBe(true);
+    expect(store.getState().doc.outputs[0].bg).toEqual({ type: 'color', color: '#123456' });
+    expect((store.getState().doc.outputs[1] as any).bg).toBeUndefined();
+  });
+
+  it('rejects a scoped background edit when the target output is frozen', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addOutput({ formatId: 'x-post', name: 'Format B', width: 400, height: 400 });
+    store.getState().setCurrentOutput(0);
+    store.getState().setOutputFrozen(0, true);
+    store.getState().setCurrentOutput(1);
+    const before = store.getState().doc;
+    const historyDepth = store.getState().history.length;
+
+    const accepted = store.getState().setOutputBackgroundAt(0, { type: 'color', color: '#123456' });
+
+    expect(accepted).toBe(false);
     expect(store.getState().doc).toBe(before);
     expect(store.getState().history).toHaveLength(historyDepth);
   });

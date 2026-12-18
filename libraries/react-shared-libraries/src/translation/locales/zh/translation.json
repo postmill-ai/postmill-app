@@ -4060,6 +4060,7 @@
   "designer_label_h": "高",
   "designer_locked": "已锁定",
   "designer_layer_locked": "图层已锁定",
+  "designer_slot_layer_missing": "此槽位的图层已不可用。",
   "designer_unlocked": "未锁定",
   "designer_label_lock": "锁定",
   "designer_label_flip": "翻转",
@@ -5094,6 +5095,9 @@
   "campaign_copy_failed_drafts_one": "{{count}} 个草稿无法复制",
   "campaign_copy_failed_drafts_other": "{{count}} 个草稿无法复制",
   "copy_campaign_unconfirmed": "我们无法确认复制是否完成。如果已完成，您可以在活动列表中找到它。",
+  "copy_campaign_unconfirmed_locked": "此副本正在等待确认。请使用相同信息重试，或在更改选项前开始新副本。",
+  "copy_campaign_start_new": "开始新副本",
+  "copy_campaign_retry": "重试复制",
   "view_campaigns": "查看活动",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -5132,6 +5136,7 @@
   "comment_inbox.no_filtered_results": "没有符合这些筛选条件的内容",
   "comment_inbox.clear_filters": "清除筛选条件",
   "comment_inbox.load_more": "加载更多",
+  "comment_inbox.load_more_failed": "无法加载更多评论",
   "comment_inbox.mark_handled": "标记为已处理",
   "comment_inbox.filter_all": "全部",
   "comment_inbox.filter_needs_reply": "需要回复",
@@ -9094,5 +9099,11 @@
   "designer_blend_lighter_color": "较亮颜色",
   "generator_media_load_failed_title": "无法加载生成的媒体",
   "generator_media_load_failed_description": "无法加载此帖子附加的图片。请重试，或继续而不添加图片。",
-  "continue_without_media": "继续但不添加媒体"
+  "continue_without_media": "继续但不添加媒体",
+  "billing_manager_required_title": "只有所有者或账单管理员才能订阅",
+  "billing_manager_required_description": "请此工作空间中的所有者或账单管理员更改套餐。",
+  "designer_slot_import_saved": "已导入授权图片并保存到“文件”，但无法填充该槽位。",
+  "comment_inbox.mark_handled_failed": "无法将此评论标记为已处理 — 请重试",
+  "comment_inbox.status_update_failed": "无法更新评论状态 — 请重试",
+  "comment_inbox.assign_failed": "无法更新评论分配 — 请重试"
 }

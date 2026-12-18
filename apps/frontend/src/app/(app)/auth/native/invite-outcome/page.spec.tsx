@@ -33,7 +33,10 @@ afterEach(() => {
 const loginForm = (returnUrl: string) =>
   new Request('https://app.example.com/auth/native/login', {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      'sec-fetch-site': 'same-origin',
+    },
     body: new URLSearchParams({
       email: 'person@example.test',
       password: 'secret',

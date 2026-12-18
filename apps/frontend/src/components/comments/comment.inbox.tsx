@@ -8,6 +8,7 @@ import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -92,11 +93,13 @@ export const CommentInbox: FC = () => {
   // accumulates instead of swapping (the cursor never enters the SWR key).
   const [extraPages, setExtraPages] = useState<InboxResponse[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false);
   const filterGeneration = useRef(0);
 
   const updateFilters = useCallback((patch: Partial<ReplyFilters>) => {
     filterGeneration.current += 1;
     setExtraPages([]);
+    setLoadMoreFailed(false);
     setFilters((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -116,6 +119,7 @@ export const CommentInbox: FC = () => {
     setSearch('');
     filterGeneration.current += 1;
     setExtraPages([]);
+    setLoadMoreFailed(false);
     setFilters((prev) => ({
       integrationIds: [],
       campaignIds: [],
@@ -153,18 +157,24 @@ export const CommentInbox: FC = () => {
       if (!res.ok) {
         // The 402 already opened the payment dialog (LayoutContext.afterRequest);
         // marking it keeps SWR from retrying into the same prompt.
-        throw res.status === 402
-          ? new PaymentRequiredError('UPGRADE_REQUIRED')
-          : new Error('Failed to fetch inbox');
+        if (res.status === 402) {
+          throw new PaymentRequiredError('UPGRADE_REQUIRED');
+        }
+        // Tag the status so SWR skips retrying final 4xx refusals (e.g. 403)
+        // while 5xx and network failures stay retryable.
+        throw Object.assign(new Error('Failed to fetch inbox'), {
+          status: res.status,
+        });
       }
       return res.json();
     },
-    { revalidateOnFocus: false }
+    { revalidateOnFocus: false, shouldRetryOnError: shouldRetryReadError }
   );
 
   // A fresh page-1 payload (filters changed / revalidation) resets accumulated pages.
   useEffect(() => {
     setExtraPages([]);
+    setLoadMoreFailed(false);
   }, [data]);
 
   // Keep the sortBy filter in sync with the priority-sort toggle.
@@ -182,12 +192,22 @@ export const CommentInbox: FC = () => {
     () => integrations.filter((integration) => integration.commentsRefreshNeeded),
     [integrations]
   );
-  const { data: campaignData } = useSWR('/campaigns', () =>
-    // A failed campaign list must not take down the inbox: the filter bar
-    // simply shows no campaign options. Never decode an error body as a list.
-    loadCampaignCatalog(fetch, () => {
-      throw new Error('Failed to load campaigns');
-    })
+  const { data: campaignData } = useSWR(
+    '/campaigns',
+    () =>
+      // A failed campaign list must not take down the inbox: the filter bar
+      // simply shows no campaign options. Never decode an error body as a list.
+      loadCampaignCatalog(fetch, (response) => {
+        // The 402 already opened the payment dialog; tag it so SWR does not
+        // retry into the same prompt (and skip other final 4xx refusals too).
+        if (response.status === 402) {
+          throw new PaymentRequiredError('UPGRADE_REQUIRED');
+        }
+        throw Object.assign(new Error('Failed to load campaigns'), {
+          status: response.status,
+        });
+      }),
+    { shouldRetryOnError: shouldRetryReadError }
   );
   const campaigns = useMemo(() => {
     // Shared SWR key: a malformed non-array payload must not crash on `.map`.
@@ -241,13 +261,23 @@ export const CommentInbox: FC = () => {
   const loadMore = useCallback(async () => {
     if (!moreCursor || loadingMore) return;
     const generation = filterGeneration.current;
+    setLoadMoreFailed(false);
     setLoadingMore(true);
     try {
       const res = await fetch(`/posts/inbox?${buildParams(moreCursor, moreCursorId)}`);
-      if (res.ok) {
-        const page: InboxResponse = await res.json();
-        if (generation !== filterGeneration.current) return;
-        setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId }]);
+      if (generation !== filterGeneration.current) return;
+      if (!res.ok) {
+        // Never decode the error body as a page; keep the cursor so the user
+        // can retry the same request explicitly.
+        setLoadMoreFailed(true);
+        return;
+      }
+      const page: InboxResponse = await res.json();
+      if (generation !== filterGeneration.current) return;
+      setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId }]);
+    } catch {
+      if (generation === filterGeneration.current) {
+        setLoadMoreFailed(true);
       }
     } finally {
       setLoadingMore(false);
@@ -492,6 +522,8 @@ export const CommentInbox: FC = () => {
                 key={integration.id}
                 integrationId={integration.id}
                 identifier={integration.identifier}
+                providerConfigId={integration.providerConfigId}
+                customFields={integration.customFields}
               />
             ))}
           </div>
@@ -580,13 +612,24 @@ export const CommentInbox: FC = () => {
       </div>
 
       {moreCursor && (
-        <button
-          onClick={loadMore}
-          disabled={loadingMore}
-          className="self-center px-[20px] py-[8px] bg-btnPrimary text-white text-[13px] font-medium rounded-[8px] transition-colors hover:bg-btnPrimary/90 disabled:opacity-50"
-        >
-          {loadingMore ? t('loading', 'Loading') : t('comment_inbox.load_more', 'Load more')}
-        </button>
+        <div className="flex flex-col items-center gap-[8px]">
+          {loadMoreFailed && (
+            <p role="alert" className="text-[13px] text-dangerText">
+              {t('comment_inbox.load_more_failed', "Couldn't load more comments")}
+            </p>
+          )}
+          <button
+            onClick={loadMore}
+            disabled={loadingMore}
+            className="self-center px-[20px] py-[8px] bg-btnPrimary text-white text-[13px] font-medium rounded-[8px] transition-colors hover:bg-btnPrimary/90 disabled:opacity-50"
+          >
+            {loadingMore
+              ? t('loading', 'Loading')
+              : loadMoreFailed
+                ? t('try_again', 'Try again')
+                : t('comment_inbox.load_more', 'Load more')}
+          </button>
+        </div>
       )}
     </div>
   );

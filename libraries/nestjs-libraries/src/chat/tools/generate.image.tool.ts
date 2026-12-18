@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { AgentToolInterface } from '@postmill-ai/nestjs-libraries/chat/agent.tool.interface';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
@@ -65,10 +66,15 @@ export class GenerateImageTool implements AgentToolInterface {
         const imageUrl = await this._aiDefaults.textToImage(org.id, inputData.prompt, {
           userId: user.id,
         });
+        // Durable identity for the File row this attempt may commit. If
+        // saveFile rejects after commit, the row can still be reconciled and
+        // its bytes preserved instead of being deleted out from under it.
+        const saveAttemptKey = randomUUID();
 
         let written:
           | { adapter: { removeFile(path: string): Promise<void> }; path: string }
           | undefined;
+        let stage: 'download' | 'save' = 'download';
         try {
           const res = await safeFetch(imageUrl);
           if (!res.ok) throw new Error(`Image download failed (${res.status})`);
@@ -87,6 +93,7 @@ export class GenerateImageTool implements AgentToolInterface {
           const ct = res.headers.get('content-type')?.split(';')[0] || 'image/png';
           const ext = ct === 'image/jpeg' ? 'jpg' : ct === 'image/webp' ? 'webp' : 'png';
 
+          stage = 'save';
           const adapter = await this._storageService.getLocalAdapterForOrg(org.id, true);
           // Admit against the real byte count BEFORE the object is written.
           // saveFile cannot be the first check: it ran after this write, and a
@@ -103,18 +110,41 @@ export class GenerateImageTool implements AgentToolInterface {
             fileName,
             undefined,
             buffer.byteLength,
+            { saveAttemptKey },
           );
         } catch (err) {
           if (written) {
-            // The object is already stored. A failed row save must not leave it
-            // orphaned — it would consume quota Files cannot show or delete.
-            await written.adapter.removeFile(written.path).catch((cleanupErr) => {
-              this._logger.warn(
-                `Failed to remove orphaned generated image ${written!.path}: ${(cleanupErr as Error).message}`,
-              );
-            });
+            const reconciled = await this._reconcileSaveAttempt(
+              org.id,
+              saveAttemptKey,
+            );
+            // The row committed even though saveFile's response failed. Return
+            // the durable File so its object is preserved and the caller sees
+            // the saved image instead of a false loss.
+            if (reconciled.status === 'committed') {
+              return reconciled.file;
+            }
+            // Delete only when a successful lookup proved no row landed. If the
+            // lookup itself failed, preserve the object: it may be referenced.
+            if (reconciled.status === 'absent') {
+              await written.adapter.removeFile(written.path).catch((cleanupErr) => {
+                this._logger.warn(
+                  `Failed to remove orphaned generated image ${written!.path}: ${(cleanupErr as Error).message}`,
+                );
+              });
+            }
           }
-          await this._notifyPaidLoss(org.id, context, err);
+          const overQuota =
+            err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+          await this._notifyPaidLoss(
+            org.id,
+            context,
+            overQuota
+              ? 'storage-quota'
+              : stage === 'download'
+                ? 'download-failed'
+                : 'save-failed'
+          );
           throw err;
         }
       },
@@ -122,11 +152,36 @@ export class GenerateImageTool implements AgentToolInterface {
   }
 
   /**
+   * Determine whether a rejected saveFile call committed its File row. Only a
+   * successful lookup returning null proves the object is orphaned; a lookup
+   * failure is inconclusive and the caller must preserve the object.
+   */
+  private async _reconcileSaveAttempt(orgId: string, saveAttemptKey: string) {
+    try {
+      const file = await this._fileService.findBySaveAttemptKey(
+        orgId,
+        saveAttemptKey,
+      );
+      if (file) return { status: 'committed' as const, file };
+      return { status: 'absent' as const };
+    } catch (lookupErr) {
+      this._logger.warn(
+        `Failed to reconcile generated image save attempt: ${(lookupErr as Error)?.message}`,
+      );
+      return { status: 'inconclusive' as const };
+    }
+  }
+
+  /**
    * A provider-billed image was discarded. Leave an in-app, requester-targeted
    * record so the loss is visible and retry guidance is clear. Best-effort:
    * never mask the original failure.
    */
-  private async _notifyPaidLoss(orgId: string, context: any, err: unknown) {
+  private async _notifyPaidLoss(
+    orgId: string,
+    context: any,
+    reason: 'storage-quota' | 'download-failed' | 'save-failed'
+  ) {
     let userId: string | undefined;
     try {
       userId = parseUser(context)?.id;
@@ -136,28 +191,12 @@ export class GenerateImageTool implements AgentToolInterface {
     }
     if (!userId) return;
 
-    const overQuota =
-      err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
     try {
-      await this._notificationService.notify({
+      await this._notificationService.notifyGeneratedImageNotSaved(
         orgId,
-        category: 'media',
-        title: overQuota
-          ? 'Generated image not saved — storage is full'
-          : 'Generated image not saved',
-        message: overQuota
-          ? 'Your image was generated and billed, but it could not be saved because this organization has reached its hosted storage limit. Free up space or buy more storage, then generate again.'
-          : 'Your image was generated and billed, but saving it to Files failed, so nothing was kept. Generate again when storage is available.',
-        link: overQuota ? '/billing' : '/files',
-        metadata: {
-          reason: overQuota ? 'storage-quota' : 'save-failed',
-          requestedBy: userId,
-          source: 'chat-generate-image',
-        },
-        channels: { email: false, push: false, inApp: true, comms: false },
-        targetUserIds: [userId],
-        inAppTargetUserId: userId,
-      });
+        userId,
+        reason
+      );
     } catch (notifyErr) {
       this._logger.warn(
         `Generated image loss notification failed: ${(notifyErr as Error).message}`,

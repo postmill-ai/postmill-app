@@ -23,7 +23,7 @@ import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiCreatedResponse, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CustomFileValidationPipe } from '@postmill-ai/nestjs-libraries/upload/custom.upload.validation';
 import { TempUploadCleanupInterceptor } from '@postmill-ai/nestjs-libraries/upload/temp-upload-cleanup.interceptor';
@@ -42,7 +42,7 @@ import { RenameMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/rename.m
 import { UpdateMediaTagsDto } from '@postmill-ai/nestjs-libraries/dtos/file/update.media.tags.dto';
 import { UpdateMediaDescriptionDto } from '@postmill-ai/nestjs-libraries/dtos/file/update.media.description.dto';
 import { BulkDeleteMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.delete.media.dto';
-import { BulkMoveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.move.media.dto';
+import { BulkMoveMediaDto, BulkMoveMediaResponseDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.move.media.dto';
 import { BulkSaveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.save.media.dto';
 import { GetFilesByIdsQueryDto, GetFilesQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/get.files.query.dto';
 import { RecordFileUsageDto } from '@postmill-ai/nestjs-libraries/dtos/file/record.file-usage.dto';
@@ -94,6 +94,33 @@ export function describeSaveMediaFailure(err: unknown): {
   };
 }
 
+type BulkSaveBodyItem = {
+  name: string;
+  path: string;
+  originalName?: string;
+  folderId?: string | null;
+};
+
+type BulkSavePreparedItem = BulkSaveBodyItem & {
+  fileSize?: number;
+  storageConfigId?: string | null;
+  notice?: string;
+  cleanup?: () => Promise<boolean | void>;
+  removeSource?: () => Promise<void>;
+};
+
+type CopyCleanupOutcome = {
+  removed: boolean;
+  path?: string;
+};
+
+type RefusedBulkSaveItem = {
+  index: number;
+  bodyItem: BulkSaveBodyItem;
+  prepared?: BulkSavePreparedItem;
+  copyCleanup?: CopyCleanupOutcome;
+};
+
 @ApiTags('Files')
 @Controller('/files')
 export class FilesController {
@@ -120,13 +147,14 @@ export class FilesController {
    * Best-effort removal of already-exported objects whose save was refused.
    * The service keeps any path a File row still references and never throws;
    * this wrapper only makes sure a cleanup failure cannot replace the refusal.
+   * Returns each item's cleanup outcome so a refusal notice can say whether
+   * its exported object was actually removed.
    */
-  private async _discardUntrackedObjects(
+  private async _discardUntrackedObjectsWithOutcomes<T extends { path: string; folderId?: string | null }>(
     orgId: string,
-    items: Array<{ path: string; folderId?: string | null }>
-  ): Promise<boolean> {
-    let removedAny = false;
-    await Promise.all(
+    items: T[]
+  ): Promise<Array<{ item: T; removed: boolean }>> {
+    return Promise.all(
       items.map(async (item) => {
         try {
           const removed = await this._fileService.discardUntrackedStorageObject(
@@ -134,15 +162,47 @@ export class FilesController {
             item.path,
             item.folderId
           );
-          if (removed) removedAny = true;
+          return { item, removed: Boolean(removed) };
         } catch (cleanupErr) {
           this._logger.warn(
             `Failed to discard stored object ${storagePathForLog(item.path)} for org=${orgId} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
           );
+          return { item, removed: false };
         }
       })
     );
-    return removedAny;
+  }
+
+  private async _discardUntrackedObjects(
+    orgId: string,
+    items: Array<{ path: string; folderId?: string | null }>
+  ): Promise<boolean> {
+    const results = await this._discardUntrackedObjectsWithOutcomes(orgId, items);
+    return results.some((result) => result.removed);
+  }
+
+  /**
+   * Run a cross-provider copy cleanup callback and preserve its outcome so a
+   * refusal notice can name the copied object left in storage. Cleanup stays
+   * best-effort: a rejection is logged and reported as not removed, never
+   * rethrown.
+   */
+  private async _runCopyCleanup(
+    orgId: string,
+    item: { path: string; cleanup?: () => Promise<boolean | void> }
+  ): Promise<CopyCleanupOutcome | undefined> {
+    if (!item.cleanup) return undefined;
+    try {
+      const removed = await item.cleanup();
+      return removed === false
+        ? { removed: false, path: item.path }
+        : { removed: true };
+    } catch (cleanupErr) {
+      this._logger.warn(
+        `Failed to remove copied storage object ${storagePathForLog(item.path)} for org=${orgId} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+      );
+      return { removed: false, path: item.path };
+    }
   }
 
   // ── File CRUD ────────────────────────────────────────────
@@ -425,15 +485,51 @@ export class FilesController {
           body.saveAttemptKey
         );
         if (existing) {
-          await imported.cleanup?.();
+          if (imported.cleanup) {
+            let remainingCopy: string | undefined;
+            try {
+              const copyRemoved = await imported.cleanup();
+              if (copyRemoved === false) {
+                remainingCopy = imported.path ?? body.path;
+              }
+            } catch (cleanupErr) {
+              remainingCopy = imported.path ?? body.path;
+              this._logger.warn(
+                `Failed to discard duplicate copied object ${storagePathForLog(remainingCopy)} for org=${org.id} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+              );
+            }
+            if (remainingCopy) {
+              await this._recordMediaDuplicateCopy(
+                org.id,
+                user?.id,
+                body,
+                remainingCopy
+              );
+            }
+          }
           return existing;
         }
       }
       // A cross-provider import copied the bytes into the folder's provider;
-      // if the row cannot be written, do not leave the copy behind.
-      await imported.cleanup?.();
+      // if the row cannot be written, do not leave the copy behind. Keep track
+      // of a failed removal so the durable notice names the remaining object.
+      const remainingCopyPaths: string[] = [];
+      const copyOutcome = await this._runCopyCleanup(org.id, {
+        path: imported.path ?? body.path,
+        cleanup: imported.cleanup,
+      });
+      if (copyOutcome && !copyOutcome.removed) {
+        remainingCopyPaths.push(copyOutcome.path ?? imported.path ?? body.path);
+      }
       const removed = await this._discardUntrackedObjects(org.id, [body]);
-      await this._recordSaveMediaFailure(org.id, user?.id, body, err, removed);
+      await this._recordSaveMediaFailure(
+        org.id,
+        user?.id,
+        body,
+        err,
+        removed,
+        remainingCopyPaths
+      );
       throw err;
     }
   }
@@ -495,9 +591,14 @@ export class FilesController {
     userId: string | undefined,
     body: SaveMediaDto,
     err: unknown,
-    removed: boolean
+    removed: boolean,
+    remainingPaths: string[] = []
   ) {
     const { status, detail } = describeSaveMediaFailure(err);
+    const remaining = [
+      ...new Set(remainingPaths.filter((value) => Boolean(value))),
+    ];
+    const overallRemoved = removed && remaining.length === 0;
     try {
       await this._notificationService.notifyMediaSaveFailed({
         orgId,
@@ -506,11 +607,42 @@ export class FilesController {
         path: body.path,
         status,
         detail,
-        ...(removed ? { removed: true } : {}),
+        ...(overallRemoved ? { removed: true } : {}),
+        ...(removed && remaining.length > 0
+          ? { sourcePathRemoved: true }
+          : {}),
+        ...(remaining.length > 0 ? { remainingPaths: remaining } : {}),
       });
     } catch (notificationErr) {
       this._logger.warn(
         `Failed to record save-media failure for org=${orgId}: ${(notificationErr as Error)?.message}`
+      );
+    }
+  }
+
+  /**
+   * A concurrent retry already committed the File row, so the save itself
+   * succeeded; persist a durable notice only when this attempt's duplicate
+   * cross-provider copy could not be removed and remains untracked.
+   */
+  private async _recordMediaDuplicateCopy(
+    orgId: string,
+    userId: string | undefined,
+    body: SaveMediaDto,
+    remainingPath: string
+  ) {
+    try {
+      await this._notificationService.notifyMediaSaveFailed({
+        orgId,
+        userId,
+        fileName: body.name,
+        path: remainingPath,
+        duplicateCopy: true,
+        remainingPaths: [remainingPath],
+      });
+    } catch (notificationErr) {
+      this._logger.warn(
+        `Failed to record duplicate save-media copy for org=${orgId}: ${(notificationErr as Error)?.message}`
       );
     }
   }
@@ -668,12 +800,13 @@ export class FilesController {
   }
 
   @Post('/bulk/move')
+  @ApiCreatedResponse({ type: BulkMoveMediaResponseDto })
   @CheckPolicies([AuthorizationActions.Update, Sections.MEDIA])
   @RequirePermission('media', 'update')
   async bulkMove(
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkMoveMediaDto
-  ) {
+  ): Promise<BulkMoveMediaResponseDto> {
     // 1.2: the repository's bulkMove updateMany is NOT org-scoped, so restrict
     // the id set to files the caller's org actually owns before moving. Foreign
     // ids drop out here → they affect 0 rows.
@@ -726,26 +859,84 @@ export class FilesController {
     return this._fileService.getFolderContents(org.id, folderId);
   }
 
+  /**
+   * Persist a per-user in-app notice for a failed or partially failed bulk
+   * save. Saved rows already live in Files and refused exports may remain in
+   * storage, so the notice names both sides and each refused export's cleanup
+   * outcome. Never let notification failure mask the original save error.
+   */
+  private async _notifyMediaBulkSaveFailed(
+    orgId: string,
+    userId: string | undefined,
+    err: unknown,
+    saved: any[],
+    refused: Array<{
+      name: string;
+      path: string;
+      removed: boolean;
+      remainingPaths?: string[];
+    }>
+  ) {
+    if (!userId) return;
+    const { status, detail } = describeSaveMediaFailure(err);
+    try {
+      await this._notificationService.notifyMediaBulkSaveFailed({
+        orgId,
+        userId,
+        saved: saved.map((file: any) =>
+          String(file?.name || file?.originalName || 'file')
+        ),
+        refused: refused.map((item) => ({
+          name: String(item?.name || 'file'),
+          path: String(item?.path || ''),
+          removed: Boolean(item.removed),
+          ...(item.remainingPaths && item.remainingPaths.length > 0
+            ? {
+                remainingPaths: item.remainingPaths.map((part) =>
+                  String(part || '')
+                ),
+              }
+            : {}),
+        })),
+        status,
+        detail,
+      });
+    } catch (notificationErr) {
+      this._logger.warn(
+        `Failed to record bulk save failure for org=${orgId}: ${(notificationErr as Error)?.message}`
+      );
+    }
+  }
+
   @Post('/bulk/save')
-  @CheckPolicies(
-    [AuthorizationActions.Create, Sections.MEDIA],
-    [AuthorizationActions.Create, Sections.STORAGE]
-  )
+  // STORAGE intentionally stays out of the policy list, matching saveMedia:
+  // the guard would 402 before the handler can discard already-exported
+  // objects. FileService's quota checks (importFromPath/saveFile) enforce the
+  // same cap inside the handler, so a refusal still triggers cleanup.
+  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   async bulkSaveFiles(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
     @Body() body: BulkSaveMediaDto
   ) {
+    let saved: any[] = [];
+    const preparedByIndex = new Map<number, BulkSavePreparedItem>();
+    const copyCleanupByIndex = new Map<number, CopyCleanupOutcome>();
+    // Until an outcome says otherwise, the whole batch is refused: an import
+    // failure leaves no row for any item.
+    let refusedEntries: RefusedBulkSaveItem[] = body.items.map(
+      (bodyItem, index) => ({ index, bodyItem })
+    );
     try {
       const settled = await Promise.allSettled(
-        body.items.map(async (item) => {
+        body.items.map(async (item, index) => {
           const imported = await this._fileService.importFromPath(
             org.id,
             item.path,
             item.folderId
           );
-          return {
+          const prepared: BulkSavePreparedItem = {
             ...item,
             path: imported.path ?? item.path,
             fileSize: imported.fileSize,
@@ -761,27 +952,36 @@ export class FilesController {
               ? { removeSource: imported.removeSource }
               : {}),
           };
+          return { index, item: prepared };
         })
       );
+      for (const result of settled) {
+        if (result.status === 'fulfilled') {
+          preparedByIndex.set(result.value.index, result.value.item);
+        }
+      }
       const failure = settled.find((result) => result.status === 'rejected');
       if (failure) {
         // A sibling import can fail after another item already copied its bytes
         // into the destination provider. Those copies have no row to own them,
         // so remove them before surfacing the error. Cleanup is best-effort:
-        // a removal failure must not mask the import error.
-        await Promise.allSettled(
-          settled.flatMap((result) =>
-            result.status === 'fulfilled' && result.value.cleanup
-              ? [result.value.cleanup()]
-              : []
-          )
+        // a removal failure must not mask the import error, and its outcome is
+        // kept so the refusal notice names any copied object left behind.
+        await Promise.all(
+          [...preparedByIndex.entries()]
+            .filter(([, prepared]) => Boolean(prepared.cleanup))
+            .map(async ([index, prepared]) => {
+              const outcome = await this._runCopyCleanup(org.id, prepared);
+              if (outcome) {
+                copyCleanupByIndex.set(index, outcome);
+              }
+            })
         );
         throw failure.reason;
       }
       const items = settled.flatMap((result) =>
-        result.status === 'fulfilled' ? [result.value] : []
+        result.status === 'fulfilled' ? [result.value.item] : []
       );
-      let saved: any[];
       let saveError: unknown;
       if (typeof this._fileService.bulkSaveWithOutcomes === 'function') {
         const outcome = await this._fileService.bulkSaveWithOutcomes(
@@ -790,8 +990,45 @@ export class FilesController {
         );
         saved = outcome.saved;
         saveError = outcome.error;
+        if (Array.isArray(outcome.failed) && outcome.failed.length > 0) {
+          refusedEntries = outcome.failed
+            .map((entry): RefusedBulkSaveItem | null => {
+              const bodyItem = body.items[entry.index];
+              if (!bodyItem) return null;
+              if (entry.cleanup) {
+                copyCleanupByIndex.set(entry.index, entry.cleanup);
+              }
+              return {
+                index: entry.index,
+                bodyItem,
+                prepared: preparedByIndex.get(entry.index),
+                copyCleanup: entry.cleanup,
+              };
+            })
+            .filter((entry): entry is RefusedBulkSaveItem => Boolean(entry));
+        } else if (saveError && outcome.failed === undefined) {
+          // Older service shapes only returned the first error. Treat the
+          // batch as refused rather than claiming rows were saved.
+          refusedEntries = body.items.map((bodyItem, index) => ({
+            index,
+            bodyItem,
+            prepared: preparedByIndex.get(index),
+            copyCleanup: copyCleanupByIndex.get(index),
+          }));
+        }
       } else {
-        saved = await this._fileService.bulkSave(org.id, items);
+        try {
+          saved = await this._fileService.bulkSave(org.id, items);
+        } catch (bulkErr) {
+          saved = [];
+          saveError = bulkErr;
+          refusedEntries = body.items.map((bodyItem, index) => ({
+            index,
+            bodyItem,
+            prepared: preparedByIndex.get(index),
+            copyCleanup: copyCleanupByIndex.get(index),
+          }));
+        }
       }
       const fallbacks = saved.filter((file: any) => file.notice);
       if (fallbacks.length > 0) {
@@ -809,8 +1046,56 @@ export class FilesController {
     } catch (err) {
       // The exports are already in storage: on a refused batch remove the
       // objects that got no row. bulkSave settles every save before it
-      // rejects, so no row can commit after this cleanup runs.
-      await this._discardUntrackedObjects(org.id, body.items);
+      // returns its outcome, so no row can commit after this cleanup runs.
+      // A cross-provider item may also have a copied destination object whose
+      // cleanup outcome came from the service; combine both so the notice
+      // reports removed only when no untracked object remains.
+      const cleanup = await Promise.all(
+        refusedEntries.map(async (entry) => {
+          const [sourceCleanup] = await this._discardUntrackedObjectsWithOutcomes(
+            org.id,
+            [
+              {
+                name: entry.bodyItem.name,
+                path: entry.bodyItem.path,
+                folderId: entry.bodyItem.folderId,
+              },
+            ]
+          );
+          const sourceRemoved = Boolean(sourceCleanup?.removed);
+          const copyCleanup =
+            entry.copyCleanup ?? copyCleanupByIndex.get(entry.index);
+          const copyRemoved = copyCleanup ? copyCleanup.removed : true;
+          const remainingPaths: string[] = [];
+          if (!sourceRemoved) {
+            remainingPaths.push(entry.bodyItem.path);
+          }
+          if (copyCleanup && !copyCleanup.removed) {
+            const copiedPath =
+              copyCleanup.path ??
+              (entry.prepared && entry.prepared.path !== entry.bodyItem.path
+                ? entry.prepared.path
+                : '');
+            if (copiedPath && !remainingPaths.includes(copiedPath)) {
+              remainingPaths.push(copiedPath);
+            }
+          }
+          const removed = sourceRemoved && copyRemoved;
+          return {
+            name: entry.bodyItem.name,
+            path: remainingPaths[0] ?? entry.bodyItem.path,
+            ...(remainingPaths.length > 1 ? { remainingPaths } : {}),
+            removed,
+          };
+        })
+      );
+      await this._notifyMediaBulkSaveFailed(
+        org.id,
+        user?.id,
+        err,
+        saved,
+        cleanup
+      );
       throw err;
     }
   }
@@ -903,8 +1188,12 @@ export class FilesController {
           throw new HttpException(err.message, 402);
         }
         // The org's own storage limits (402 hosted quota, 413 size or BYO
-        // quota) carry fixed messages with nothing from the provider in them.
-        if (err instanceof HttpException && [402, 413].includes(err.getStatus())) {
+        // quota) and a write into an unmounted folder (400) carry fixed
+        // actionable messages with nothing from the provider in them.
+        if (
+          err instanceof HttpException &&
+          [400, 402, 413].includes(err.getStatus())
+        ) {
           throw err;
         }
         if (

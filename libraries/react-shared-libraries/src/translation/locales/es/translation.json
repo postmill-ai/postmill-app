@@ -4063,6 +4063,7 @@
   "designer_label_h": "A",
   "designer_locked": "Bloqueado",
   "designer_layer_locked": "La capa está bloqueada",
+  "designer_slot_layer_missing": "La capa de este espacio ya no está disponible.",
   "designer_unlocked": "Desbloqueado",
   "designer_label_lock": "Bloquear",
   "designer_label_flip": "Voltear",
@@ -5101,6 +5102,9 @@
   "campaign_copy_failed_drafts_many": "{{count}} borradores no se pudieron copiar",
   "campaign_copy_failed_drafts_other": "{{count}} borradores no se pudieron copiar",
   "copy_campaign_unconfirmed": "No pudimos confirmar la copia. Si se completó, puedes encontrarla en tu lista de campañas.",
+  "copy_campaign_unconfirmed_locked": "Esta copia está pendiente de confirmación. Reinténtala con los mismos datos o inicia una nueva copia antes de cambiar las opciones.",
+  "copy_campaign_start_new": "Iniciar nueva copia",
+  "copy_campaign_retry": "Reintentar copia",
   "view_campaigns": "Ver campañas",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -5139,6 +5143,7 @@
   "comment_inbox.no_filtered_results": "Nada coincide con estos filtros",
   "comment_inbox.clear_filters": "Borrar filtros",
   "comment_inbox.load_more": "Cargar más",
+  "comment_inbox.load_more_failed": "No se pudieron cargar más comentarios",
   "comment_inbox.mark_handled": "Marcar como gestionado",
   "comment_inbox.filter_all": "Todos",
   "comment_inbox.filter_needs_reply": "Necesita respuesta",
@@ -9102,5 +9107,11 @@
   "designer_blend_lighter_color": "Color más claro",
   "generator_media_load_failed_title": "No se pudieron cargar los medios generados",
   "generator_media_load_failed_description": "No se pudieron cargar las imágenes adjuntas a esta publicación. Vuelve a intentarlo o continúa sin ellas.",
-  "continue_without_media": "Continuar sin medios"
+  "continue_without_media": "Continuar sin medios",
+  "billing_manager_required_title": "Solo un propietario o un responsable de facturación puede suscribirse",
+  "billing_manager_required_description": "Pide a un propietario o responsable de facturación de este espacio de trabajo que cambie el plan.",
+  "designer_slot_import_saved": "La imagen con licencia se importó y se guardó en Archivos, pero no se pudo rellenar el espacio.",
+  "comment_inbox.mark_handled_failed": "No se pudo marcar este comentario como gestionado — inténtalo de nuevo",
+  "comment_inbox.status_update_failed": "No se pudo actualizar el estado del comentario — inténtalo de nuevo",
+  "comment_inbox.assign_failed": "No se pudo actualizar la asignación del comentario — inténtalo de nuevo"
 }
