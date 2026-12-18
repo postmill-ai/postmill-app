@@ -44,6 +44,7 @@ import { HttpException } from '@nestjs/common';
 import {
   MediaJobLifecycleService,
   MAX_EXTRA_ARTIFACT_BATCH_ATTEMPTS,
+  UnknownCompletionError,
 } from './media-job-lifecycle.service';
 import { AIMediaJob } from '@prisma/client';
 
@@ -1095,6 +1096,109 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
+    it('delivers the ready notice when a committed completion write throws and the first confirmation read fails', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService, budget } = makeService();
+      const job = makeJob({ status: 'processing' });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
+        await applyUpdate(...args);
+        throw new Error('connection dropped after commit');
+      });
+      aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+
+      const ok = await service.completeJob(job, 'https://provider.example.com/out.mp4');
+
+      expect(ok).toBe(true);
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(notificationService.notify).not.toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('failed') }),
+      );
+      expect(budget.creditSpend).not.toHaveBeenCalled();
+    });
+
+    it('delivers the ready notice when confirmation reads stay unavailable after a committed completion', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = makeService();
+      const job = makeJob({ status: 'processing' });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
+        await applyUpdate(...args);
+        throw new Error('connection dropped after commit');
+      });
+      aiSettings.getMediaJobById.mockRejectedValue(new Error('database read unavailable'));
+
+      const ok = await service.completeJob(job, 'https://provider.example.com/out.mp4');
+
+      expect(ok).toBe(true);
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(notificationService.notify).not.toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('failed') }),
+      );
+    });
+
+    it('parks a direct completion with an unresolved unknown state in landing so recovery delivers its ready notice', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = makeService();
+      const job = makeJob({ status: 'pending', artifactUrl: null });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'audio/mpeg', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database unavailable before commit'));
+      aiSettings.getMediaJobById.mockRejectedValue(new Error('database read unavailable'));
+      aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(new Error('database write unavailable'));
+
+      await expect(
+        service.completeJob(job, 'https://provider.example.com/out.mp3'),
+      ).rejects.toBeInstanceOf(UnknownCompletionError);
+
+      expect(jobs.get('job-1')!.status).toBe('landing');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+
+      // Stale-landing recovery finalizes the preserved artifact and sends the notice.
+      aiSettings.getStaleLandingJobs.mockResolvedValue([{ ...jobs.get('job-1')!, updatedAt: new Date(Date.now() - 60 * 60 * 1000) }]);
+      mediaRepository.findGeneratedMediaByJobId.mockResolvedValue({
+        id: 'media-1',
+        path: '/uploads/org-1/artifact.mp4',
+        type: 'audio',
+        metadata: { source: 'ai-media', mediaJobId: 'job-1' },
+      });
+      await service.reclaimStaleLandingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
+
     it('keeps a completed job completed when reading its File row fails afterwards', async () => {
       const { service, jobs, pollJob, mediaRepository, notificationService, storedFiles } = makeService();
       jobs.set('job-1', makeJob());
@@ -1458,6 +1562,27 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
       expect(notificationService.notify).toHaveBeenCalledTimes(1);
       expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
+    });
+
+    it('delivers the ready notice when a committed slideshow write throws and the confirmation read fails', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = slideshowCtx();
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
+        await applyUpdate(...args);
+        throw new Error('connection dropped after commit');
+      });
+      aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('completed');
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
     });
 
     it('is claim-idempotent under concurrent completion', async () => {
@@ -3678,6 +3803,66 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(mediaRepository.deleteFile).toHaveBeenCalledTimes(2);
       expect(mediaRepository.deleteFile).toHaveBeenNthCalledWith(1, 'org-1', 'media-2');
       expect(mediaRepository.deleteFile).toHaveBeenNthCalledWith(2, 'org-1', 'media-1');
+    });
+
+    it('delivers the ready notice when the first confirmation read fails and the fallback sees the completed row', async () => {
+      const { service, job, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = bufferCtx();
+      const applyComplete = aiSettings.completeMediaJobFromArtifact.getMockImplementation()!;
+      aiSettings.completeMediaJobFromArtifact.mockImplementationOnce(
+        async (...args: Parameters<typeof applyComplete>) => {
+          await applyComplete(...args);
+          throw new Error('connection dropped after commit');
+        },
+      );
+      const readJob = aiSettings.getMediaJobById.getMockImplementation()!;
+      let reads = 0;
+      aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        reads++;
+        if (reads === 2) throw new Error('database read unavailable');
+        return readJob(orgId, id);
+      });
+
+      const result = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
+
+      expect(result).toBe('completed');
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
+
+    it('delivers the ready notice when both buffer confirmation reads fail after a committed completion', async () => {
+      const { service, job, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = bufferCtx();
+      const applyComplete = aiSettings.completeMediaJobFromArtifact.getMockImplementation()!;
+      aiSettings.completeMediaJobFromArtifact.mockImplementationOnce(
+        async (...args: Parameters<typeof applyComplete>) => {
+          await applyComplete(...args);
+          throw new Error('connection dropped after commit');
+        },
+      );
+      const readJob = aiSettings.getMediaJobById.getMockImplementation()!;
+      let reads = 0;
+      aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        reads++;
+        if (reads >= 2) throw new Error('database read unavailable');
+        return readJob(orgId, id);
+      });
+
+      const result = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
+
+      expect(result).toBe('completed');
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
     });
 
     it('does not notify when the stale-landing sweep wins the terminal compare-and-set', async () => {
