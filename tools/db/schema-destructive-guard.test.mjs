@@ -856,6 +856,42 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('flags renames whose EXECUTE literals carry COLLATE clauses', () => {
+  // A COLLATE clause and its collation name are expression syntax, not a
+  // runtime value; they must not leave a placeholder that splits the command
+  // string (KAN-2663).
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE' COLLATE \"C\" || ' x RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE \"C\" || ' TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENAME' COLLATE pg_catalog.\"C\") || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE \"My\"\"Collation\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENAME' COLLATE \"S\" . \"C\") || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident('x') COLLATE \"C\" || ' RENAME TO y'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 6, result.stderr);
+});
+
+test('does not treat clean EXECUTE COLLATE expressions as destructive', () => {
+  const sql =
+    "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE \"C\"; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('SELECT 1' COLLATE pg_catalog.\"C\"); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('flags renames whose table name comes from a function call or subquery', () => {
   // A function call or scalar subquery supplies the relation name at run time.
   // Its arguments are values, so the call must flatten to one identifier token

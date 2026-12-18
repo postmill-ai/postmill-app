@@ -631,6 +631,51 @@ function splitArgumentSpans(sql, start, end) {
   return spans;
 }
 
+// Skip the collation name after a `COLLATE` keyword (from `index`, just after
+// the keyword), returning the offset after it or -1 when none follows. A
+// collation is expression syntax, not a run-time value: its name (optionally
+// schema-qualified, quoted, or schema-qualified and quoted) must not be
+// flattened into an identifier placeholder between adjacent literals
+// (`'ALTER TABLE x RENA' COLLATE "C" || 'ME TO y'`). Whitespace and comments
+// around the dots are ignored, matching PostgreSQL's name parser.
+function skipCollationName(sql, index, limit = sql.length) {
+  const skipTrivia = (from) => {
+    const at = skipWhitespaceAndComments(sql, from);
+    return at >= limit ? limit : at;
+  };
+  const readName = (from) => {
+    const at = skipTrivia(from);
+    if (at >= limit) return null;
+    if (sql[at] === '"') {
+      let i = at + 1;
+      while (i < limit) {
+        if (sql[i] === '"') {
+          if (sql[i + 1] === '"') i += 2;
+          else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      return i;
+    }
+    const word = IDENTIFIER_WORD.exec(sql.slice(at, limit));
+    return word ? at + word[0].length : null;
+  };
+
+  let end = readName(index);
+  if (end === null) return -1;
+  for (;;) {
+    const dot = skipTrivia(end);
+    if (dot >= limit || sql[dot] !== '.') return end;
+    const next = readName(dot + 1);
+    if (next === null) return end;
+    end = next;
+  }
+}
+
 // Read a plpgsql `EXECUTE command-string` expression starting at `start` (just
 // after the keyword) and flatten it to the SQL text it builds: string literals
 // and dollar-quoted arguments contribute their contents (with `format`
@@ -642,7 +687,8 @@ function splitArgumentSpans(sql, start, end) {
 // `quote_ident('x')`, `lower('X')`, `(SELECT 'x')`) is flattened to a single
 // identifier placeholder; the arguments of a non-`format` call are data, while
 // a `format` format string stays visible so its `%I`/`%L`/`%s` placeholders
-// stand in for the identifiers and values it interpolates. A trailing
+// stand in for the identifiers and values it interpolates. A `COLLATE`
+// collation name is expression syntax and contributes nothing. A trailing
 // `INTO`/`USING` clause is not part of the command string.
 // Returns { code, map, end }, where map[i] is the source offset of code[i].
 function readExecuteExpression(sql, start, limit = sql.length, { argument = false } = {}) {
@@ -783,6 +829,18 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
     ) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 128));
       if (word) {
+        if (
+          word[0].toUpperCase() === 'COLLATE' &&
+          !IDENTIFIER_CHAR.test(sql[i - 1] ?? '') &&
+          !IDENTIFIER_CHAR.test(sql[i + word[0].length] ?? '')
+        ) {
+          const collationEnd = skipCollationName(sql, i + word[0].length, limit);
+          if (collationEnd !== -1) {
+            flush();
+            i = collationEnd;
+            continue;
+          }
+        }
         // A function call supplies a run-time value. Keep the whole call as one
         // identifier placeholder so its arguments do not split the relation head
         // (`quote_ident('x')`, `lower('X')`, `pg_catalog.format(...)`).
