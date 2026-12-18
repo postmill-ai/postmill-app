@@ -1,13 +1,21 @@
-import { TweetV2, TwitterApi } from 'twitter-api-v2';
+import {
+  TweetV2,
+  TwitterApi,
+  type ITwitterApiClientPlugin,
+  type TwitterApiTokens,
+  type TwitterResponse,
+} from 'twitter-api-v2';
 import { createHmac, randomBytes } from 'crypto';
 import {
   AnalyticsData,
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
+  SocialPublishedPost,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { lookup } from 'mime-types';
@@ -25,8 +33,11 @@ import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.valid
 import { stripLinks as removeLinks } from '@postmill-ai/helpers/utils/strip.links';
 import { XDto } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
-import { getOrgCredential } from '@postmill-ai/provider-kernel';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
+import { runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 @Rules(
@@ -188,7 +199,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     title: 'Auto Repost Posts',
     disabled: !!process.env.DISABLE_X_ANALYTICS,
     description:
-      'When a post reached a certain number of likes, repost it to increase engagement (1 week old posts)',
+      'When a post reaches a certain number of likes, repost it to increase engagement (1 week old posts)',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -204,13 +215,16 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   async autoRepostPost(
     integration: Integration,
     id: string,
-    fields: { likesAmount: string }
+    fields: { likesAmount: string },
+    clientInformation?: ClientInformation
   ) {
     // @ts-ignore
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
-    const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
-    const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
-    const client = new TwitterApi({
+    // Sign as the X app bound to this channel, exactly like posting; the org's
+    // primary app may be a different app (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -240,12 +254,15 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     integration: Integration,
     originalIntegration: Integration,
     postId: string,
-    information: any
+    information: any,
+    clientInformation?: ClientInformation
   ) {
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
-    const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
-    const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
-    const client = new TwitterApi({
+    // The re-posting account signs with the app bound to its channel, matching
+    // posting (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -268,7 +285,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     title: 'Auto plug post',
     disabled: !!process.env.DISABLE_X_ANALYTICS,
     description:
-      'When a post reached a certain number of likes, add another post to it so you followers get a notification about your promotion',
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -276,7 +293,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
         name: 'likesAmount',
         type: 'number',
         placeholder: 'Amount of likes',
-        description: 'The amount of likes to trigger the repost',
+        description: 'The amount of likes to trigger the plug',
         validation: /^\d+$/,
       },
       {
@@ -291,13 +308,15 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   async autoPlugPost(
     integration: Integration,
     id: string,
-    fields: { likesAmount: string; post: string }
+    fields: { likesAmount: string; post: string },
+    clientInformation?: ClientInformation
   ) {
     // @ts-ignore
     const [accessTokenSplit, accessSecretSplit] = integration.token.split(':');
-    const appKey = getOrgCredential(integration.organizationId, 'x', 'clientId') || '';
-    const appSecret = getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '';
-    const client = new TwitterApi({
+    // Sign as the X app bound to this channel, exactly like posting (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -336,7 +355,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   async generateAuthUrl(clientInformation?: ClientInformation) {
     const appKey = clientInformation?.client_id || '';
     const appSecret = clientInformation?.client_secret || '';
-    const client = new TwitterApi({
+    const client = this.twitterApi({
       appKey,
       appSecret,
     });
@@ -363,7 +382,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
     const appKey = clientInformation?.client_id || '';
     const appSecret = clientInformation?.client_secret || '';
-    const startingClient = new TwitterApi({
+    const startingClient = this.twitterApi({
       appKey,
       appSecret,
       accessToken: oauth_token,
@@ -405,9 +424,71 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  // twitter-api-v2 only speaks through Node's https.request and exposes no
+  // dispatcher/fetch option. When a per-channel VPN dispatcher is active,
+  // install a pre-request plugin that hands the library's already-signed
+  // request to SocialAbstract.fetch(), which applies the VPN dispatcher plus the
+  // usual SSRF, timeout and retry posture. With no dispatcher the client is
+  // constructed exactly as before (direct egress, unchanged behaviour).
+  private twitterApi(tokens: TwitterApiTokens): TwitterApi {
+    const dispatcher = this.getVpnDispatcher();
+    if (!dispatcher) {
+      return new TwitterApi(tokens);
+    }
+
+    const plugin: ITwitterApiClientPlugin = {
+      onBeforeRequestConfig: async ({ client, params }) => {
+        const maker = client as unknown as {
+          getHttpRequestArgs: (request: typeof params) => {
+            url: URL;
+            method: string;
+            headers: Record<string, string>;
+            body?: BodyInit | null;
+          };
+        };
+        const request = maker.getHttpRequestArgs(params);
+        const response = await this.fetch(
+          request.url.toString(),
+          {
+            method: request.method,
+            headers: request.headers,
+            body: request.body ?? undefined,
+          },
+          this.identifier
+        );
+        return this.toTwitterResponse(response, request.url.href);
+      },
+    };
+
+    return new TwitterApi(tokens, { plugins: [plugin] });
+  }
+
+  private async toTwitterResponse(
+    response: Response,
+    href: string
+  ): Promise<TwitterResponse<any>> {
+    const raw = await response.text();
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    let data: any;
+    if (contentType.includes('json')) {
+      data = raw ? JSON.parse(raw) : undefined;
+    } else if (href.startsWith('https://api.x.com/oauth/')) {
+      // OAuth 1.0a request/access-token endpoints answer form-urlencoded.
+      data = Object.fromEntries(new URLSearchParams(raw));
+    } else {
+      data = raw || undefined;
+    }
+
+    const headers: Record<string, string> = {};
+    response.headers.forEach((value, key) => {
+      headers[key] = value;
+    });
+    return { data, headers };
+  }
+
   private async getClient(accessToken: string, appKey: string, appSecret: string) {
     const [accessTokenSplit, accessSecretSplit] = accessToken.split(':');
-    return new TwitterApi({
+    return this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -440,14 +521,24 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       oauth_version: '1.0',
     };
 
-    const paramString = Object.keys(params)
+    // OAuth 1.0a signs the request's query parameters together with the oauth_*
+    // values. The POST callers have no query string, but GET lookups such as
+    // mention() do — omitting them makes X reject the signature.
+    const [baseUrl, queryString = ''] = url.split('?');
+    const queryParams: Record<string, string> = {};
+    for (const [key, value] of new URLSearchParams(queryString)) {
+      queryParams[key] = value;
+    }
+
+    const signatureParams = { ...params, ...queryParams };
+    const paramString = Object.keys(signatureParams)
       .sort()
-      .map((k) => `${pct(k)}=${pct(params[k])}`)
+      .map((k) => `${pct(k)}=${pct(signatureParams[k])}`)
       .join('&');
 
     const baseString = [
       method.toUpperCase(),
-      pct(url.split('?')[0]),
+      pct(baseUrl),
       pct(paramString),
     ].join('&');
 
@@ -473,6 +564,9 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       await Promise.all(
         postDetails.flatMap((p) =>
           p?.media?.flatMap(async (m) => {
+            // The query string is not part of the filename: a `clip.mp4?x=1`
+            // URL must be sniffed (and uploaded) as a video.
+            const mediaPath = m.path ? stripUrlQuery(m.path) : '';
             return {
               id: await this.runInConcurrent(
                 async () =>
@@ -480,7 +574,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
                     hasExtension(m.path, 'mp4')
                       ? Buffer.from(await readOrFetch(m.path))
                       : await sharp(await readOrFetch(m.path), {
-                          animated: lookup(m.path) === 'image/gif',
+                          animated: lookup(mediaPath) === 'image/gif',
                         })
                           .resize({
                             width: 1000,
@@ -488,7 +582,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
                           .gif()
                           .toBuffer(),
                     {
-                      media_type: (lookup(m.path) || '') as any,
+                      media_type: (lookup(mediaPath) || '') as any,
                     }
                   ),
                 true
@@ -508,6 +602,21 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
       return acc;
     }, {} as Record<string, string[]>);
+  }
+
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    _integration: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    const client = await this.getClient(
+      accessToken,
+      clientInformation?.client_id || '',
+      clientInformation?.client_secret || ''
+    );
+    return runSocialDelete(() => client.v2.deleteTweet(postDetails.releaseId));
   }
 
   async post(
@@ -685,7 +794,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
     while (pages < maxPageDepth) {
       const tweets = await client.v2.userTimeline(id, {
-        'tweet.fields': ['id'],
+        'tweet.fields': ['id', 'created_at'],
         'user.fields': [],
         'poll.fields': [],
         'place.fields': [],
@@ -716,6 +825,78 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     return allTweets;
   };
 
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<SocialPublishedPost[]> {
+    const client = await this.getClient(
+      accessToken,
+      clientInformation?.client_id || '',
+      clientInformation?.client_secret || ''
+    );
+    const timeline = await client.v2.userTimeline(id, {
+      'tweet.fields': ['created_at', 'text', 'attachments', 'referenced_tweets'],
+      expansions: ['attachments.media_keys'],
+      'media.fields': ['type', 'url', 'preview_image_url', 'variants', 'alt_text'],
+      exclude: ['replies', 'retweets'],
+      start_time: since.toISOString(),
+      max_results: Math.min(Math.max(limit, 5), 100),
+    });
+    const response = timeline.data as any;
+    const mediaByKey = new Map<string, any>(
+      (response?.includes?.media || []).map((media: any) => [media.media_key, media])
+    );
+
+    return (response?.data || [])
+      .filter((tweet: any) => {
+        const publishedAt = dayjs(tweet.created_at);
+        const isReplyOrRepost = (tweet.referenced_tweets || []).some((ref: any) =>
+          ['replied_to', 'retweeted'].includes(ref.type)
+        );
+        return (
+          tweet.id &&
+          publishedAt.isValid() &&
+          !publishedAt.isBefore(dayjs(since)) &&
+          !isReplyOrRepost
+        );
+      })
+      .slice(0, limit)
+      .map((tweet: any) => {
+        const media = (tweet.attachments?.media_keys || [])
+          .map((key: string) => mediaByKey.get(key))
+          .filter(Boolean)
+          .map((item: any) => {
+            const variants = (item.variants || [])
+              .filter((variant: any) => variant.content_type === 'video/mp4' && variant.url)
+              .sort((a: any, b: any) => (b.bit_rate || 0) - (a.bit_rate || 0));
+            const isVideo = item.type === 'video' || item.type === 'animated_gif';
+            const path = isVideo
+              ? variants[0]?.url || item.preview_image_url
+              : item.url;
+            if (!path) return null;
+            return {
+              type: isVideo ? ('video' as const) : ('image' as const),
+              path,
+              alt: item.alt_text || undefined,
+              thumbnail: isVideo ? item.preview_image_url || undefined : undefined,
+            };
+          })
+          .filter(Boolean);
+
+        return {
+          id: tweet.id,
+          url: `https://twitter.com/i/web/status/${tweet.id}`,
+          text: tweet.text || '',
+          publishedAt: dayjs(tweet.created_at).toISOString(),
+          media,
+        };
+      });
+  }
+
   async analytics(
     id: string,
     accessToken: string,
@@ -727,12 +908,18 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     }
 
     const until = dayjs().endOf('day');
-    const since = dayjs().subtract(date > 100 ? 100 : date, 'day');
+    // Start at the beginning of the oldest day. A current-time-of-day `since`
+    // would re-emit that day with only the tweets created after the sweep clock
+    // and permanently replace the full day with a partial count once it leaves
+    // the window.
+    const since = dayjs()
+      .subtract(date > 100 ? 100 : date, 'day')
+      .startOf('day');
 
     const [accessTokenSplit, accessSecretSplit] = accessToken.split(':');
     const appKey = clientInformation?.client_id || '';
     const appSecret = clientInformation?.client_secret || '';
-    const client = new TwitterApi({
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -751,61 +938,122 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       );
 
       if (tweets.length === 0) {
-        return [];
+        // Emit explicit zeroes for every channel flow metric on every day in
+        // the window. A re-backfill then overwrites the inflated rows written
+        // by older versions instead of leaving them in place.
+        return this.emptyAnalyticsWindow(since, until);
       }
 
-      const data = await client.v2.tweets(
-        tweets.map((p) => p.id),
-        {
-          'tweet.fields': ['public_metrics'],
-        }
+      const data = await this.fetchTweetMetrics(
+        client,
+        tweets.map((p) => p.id)
       );
 
-      const metrics = data.data.reduce(
-        (all, current) => {
-          all.impression_count =
-            (all.impression_count || 0) +
-            +current.public_metrics.impression_count;
-          all.bookmark_count =
-            (all.bookmark_count || 0) + +current.public_metrics.bookmark_count;
-          all.like_count =
-            (all.like_count || 0) + +current.public_metrics.like_count;
-          all.quote_count =
-            (all.quote_count || 0) + +current.public_metrics.quote_count;
-          all.reply_count =
-            (all.reply_count || 0) + +current.public_metrics.reply_count;
-          all.retweet_count =
-            (all.retweet_count || 0) + +current.public_metrics.retweet_count;
-
-          return all;
-        },
-        {
-          impression_count: 0,
-          bookmark_count: 0,
-          like_count: 0,
-          quote_count: 0,
-          reply_count: 0,
-          retweet_count: 0,
-        }
+      // X public_metrics are lifetime totals per tweet, not a window total.
+      // Attribute each tweet's current lifetime values to the day it was
+      // published so a later sweep replaces that day instead of adding the
+      // same lifetime counters again at `until`.
+      const createdAtById = new Map(
+        tweets.map((tweet) => [tweet.id, tweet.created_at])
+      );
+      const counters = [
+        'impression_count',
+        'bookmark_count',
+        'like_count',
+        'quote_count',
+        'reply_count',
+        'retweet_count',
+      ] as const;
+      const dates = this.analyticsWindowDates(since, until);
+      const byDate = new Map<string, Record<string, number>>(
+        dates.map((date) => [
+          date,
+          Object.fromEntries(counters.map((key) => [key, 0])),
+        ])
       );
 
-      return Object.entries(metrics).map(([key, value]) => ({
+      for (const current of data) {
+        const createdAt = current.created_at || createdAtById.get(current.id);
+        if (!createdAt) continue;
+
+        const date = dayjs(createdAt).format('YYYY-MM-DD');
+        const totals =
+          byDate.get(date) ||
+          Object.fromEntries(counters.map((key) => [key, 0]));
+        for (const key of counters) {
+          totals[key] += +(current.public_metrics?.[key] || 0);
+        }
+        byDate.set(date, totals);
+      }
+
+      return counters.map((key) => ({
         label: key.replace('_count', '').replace('_', ' ').toUpperCase(),
-        data: [
-          {
-            total: String(0),
-            date: since.format('YYYY-MM-DD'),
-          },
-          {
-            total: String(value),
-            date: until.format('YYYY-MM-DD'),
-          },
-        ],
+        data: dates.map((date) => ({
+          total: String(byDate.get(date)![key]),
+          date,
+        })),
       }));
     } catch (err) {
       Logger.warn(`X analytics error: ${(err as Error)?.message || err}`);
     }
     return [];
+  }
+
+  /**
+   * X's tweet lookup endpoint accepts at most 100 ids per request. Channel
+   * analytics can load up to X_ANALYTICS_MAX_PAGE_DEPTH * 100 tweets, so look
+   * the metrics up in chunks of 100 and merge them.
+   *
+   * Requests are awaited in order, and the first failed chunk rejects the
+   * whole lookup. analytics() then returns [] and the sync writes nothing,
+   * instead of replacing a day's stored rows with partial or zero counts.
+   */
+  private async fetchTweetMetrics(
+    client: TwitterApi,
+    ids: string[]
+  ): Promise<TweetV2[]> {
+    const tweets: TweetV2[] = [];
+
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const response = await client.v2.tweets(ids.slice(offset, offset + 100), {
+        'tweet.fields': ['public_metrics', 'created_at'],
+      });
+      tweets.push(...(response.data || []));
+    }
+
+    return tweets;
+  }
+
+  private analyticsWindowDates(since: dayjs.Dayjs, until: dayjs.Dayjs): string[] {
+    const dates: string[] = [];
+    let cursor = since.startOf('day');
+    const end = until.startOf('day');
+    while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
+      dates.push(cursor.format('YYYY-MM-DD'));
+      cursor = cursor.add(1, 'day');
+    }
+    return dates;
+  }
+
+  private emptyAnalyticsWindow(
+    since: dayjs.Dayjs,
+    until: dayjs.Dayjs
+  ): AnalyticsData[] {
+    const counters = [
+      'impression_count',
+      'bookmark_count',
+      'like_count',
+      'quote_count',
+      'reply_count',
+      'retweet_count',
+    ] as const;
+    return counters.map((key) => ({
+      label: key.replace('_count', '').replace('_', ' ').toUpperCase(),
+      data: this.analyticsWindowDates(since, until).map((date) => ({
+        total: '0',
+        date,
+      })),
+    }));
   }
 
   async postAnalytics(
@@ -824,7 +1072,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     const [accessTokenSplit, accessSecretSplit] = accessToken.split(':');
     const appKey = clientInformation?.client_id || '';
     const appSecret = clientInformation?.client_secret || '';
-    const client = new TwitterApi({
+    const client = this.twitterApi({
       appKey,
       appSecret,
       accessToken: accessTokenSplit,
@@ -895,31 +1143,57 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     return [];
   }
 
-  override async mention(token: string, d: { query: string }, _id?: string, integration?: Integration) {
+  override async mention(
+    token: string,
+    d: { query: string },
+    _id?: string,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
     const [accessTokenSplit, accessSecretSplit] = token.split(':');
-    const appKey = integration ? getOrgCredential(integration.organizationId, 'x', 'clientId') || '' : '';
-    const appSecret = integration ? getOrgCredential(integration.organizationId, 'x', 'clientSecret') || '' : '';
-    const client = new TwitterApi({
-      appKey,
-      appSecret,
-      accessToken: accessTokenSplit,
-      accessSecret: accessSecretSplit,
-    });
+    // Mention search signs as the X app bound to this channel, matching
+    // posting; the org's primary app may be a different app (KAN-1556).
+    const appKey = clientInformation?.client_id || '';
+    const appSecret = clientInformation?.client_secret || '';
 
     try {
-      const data = await client.v2.userByUsername(d.query, {
-        'user.fields': ['username', 'name', 'profile_image_url'],
+      // Resolve the handle through the shared dispatcher-aware fetch. A
+      // twitter-api-v2 client would call node:https directly and ignore the
+      // per-channel VPN dispatcher, so mention lookups egressed from the
+      // server IP even for VPN-pinned channels.
+      const url = `https://api.x.com/2/users/by/username/${encodeURIComponent(
+        d.query
+      )}?user.fields=username,name,profile_image_url`;
+      const response = await this.fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: this.signOAuth1(
+            'GET',
+            url,
+            accessTokenSplit,
+            accessSecretSplit,
+            appKey,
+            appSecret
+          ),
+        },
       });
+      const { data } = (await response.json()) as {
+        data?: {
+          username?: string;
+          name?: string;
+          profile_image_url?: string;
+        };
+      };
 
-      if (!data?.data?.username) {
+      if (!data?.username) {
         return [];
       }
 
       return [
         {
-          id: data.data.username,
-          image: data.data.profile_image_url,
-          label: data.data.name,
+          id: data.username,
+          image: data.profile_image_url || '',
+          label: data.name || '',
         },
       ];
     } catch (err) {
@@ -933,7 +1207,10 @@ export class XProvider extends SocialAbstract implements SocialProvider {
   }
 
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: true };
+    // fetchComments uses v2.search (Recent Search), which only returns posts
+    // from the last seven days. Older replies can therefore never be part of a
+    // response, so sync must not reconcile deletions from it.
+    return { read: true, reply: true, like: true, readWindowDays: 7 };
   }
 
   async fetchComments(
@@ -952,7 +1229,13 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       const result = await client.v2.search(
         `conversation_id:${postId}`,
         {
-          'tweet.fields': ['author_id', 'created_at', 'public_metrics', 'conversation_id'],
+          'tweet.fields': [
+            'author_id',
+            'created_at',
+            'public_metrics',
+            'conversation_id',
+            'referenced_tweets',
+          ],
           'user.fields': ['username', 'name', 'profile_image_url'],
           expansions: ['author_id'],
           max_results: 100,
@@ -970,11 +1253,16 @@ export class XProvider extends SocialAbstract implements SocialProvider {
 
       const comments: SocialCommentDTO[] = (result?.data?.data || []).map((tweet: any) => {
         const user = users[tweet.author_id] || {};
+        const repliedToId = tweet.referenced_tweets?.find(
+          (ref: any) => ref.type === 'replied_to'
+        )?.id;
         return {
           platformCommentId: tweet.id,
-          parentPlatformCommentId: tweet.referenced_tweets?.find(
-            (ref: any) => ref.type === 'replied_to'
-          )?.id,
+          // A reply straight to the post references the post itself as its
+          // parent. That is a top-level reply, not a child of a comment, so it
+          // must not be nested under the (unrendered) post id.
+          parentPlatformCommentId:
+            repliedToId && repliedToId !== postId ? repliedToId : undefined,
           author: {
             id: tweet.author_id || '',
             name: user.name || user.username || '',

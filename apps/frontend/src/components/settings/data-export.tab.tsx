@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useState } from 'react';
-import useSWR from 'swr';
+import useSWR, { type SWRResponse } from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { UtcToLocalDateRender } from '@postmill-ai/react/helpers/utc.date.render';
@@ -37,11 +37,15 @@ export const DataExportTab: React.FC = () => {
     if (!response.ok) throw new Error(t('org_export_load_failed', 'Could not load organization exports.'));
     return response.json() as Promise<ExportJob[]>;
   }, [fetch, t]);
-  const { data: jobs = [], mutate, isLoading } = useSWR<ExportJob[]>(
-    permissions.isResolved && permissions.role === 'owner' ? '/org-portability/jobs' : null,
+  const { data: jobs = [], mutate, isLoading, error: jobsError }: SWRResponse<ExportJob[], Error> = useSWR<ExportJob[], Error>(
+    permissions.isResolved && permissions.isSystem === true && permissions.role === 'owner' ? '/org-portability/jobs' : null,
     load,
     {
-      refreshInterval: (latest) => latest?.some((job) => ['pending', 'processing'].includes(job.status)) ? 2000 : 0,
+      // A pending export polls every 2s. Pause polling on failure instead of
+      // retrying on SWR's timer against a throttled endpoint; the table's
+      // "Try again" action calls mutate(), which resumes polling on success.
+      refreshInterval: (latest) => !jobsError && latest?.some((job) => ['pending', 'processing'].includes(job.status)) ? 2000 : 0,
+      shouldRetryOnError: false,
     },
   );
 
@@ -81,7 +85,7 @@ export const DataExportTab: React.FC = () => {
     }
   };
 
-  if (permissions.isResolved && permissions.role !== 'owner') {
+  if (permissions.isResolved && (permissions.isSystem !== true || permissions.role !== 'owner')) {
     return <EmptyState title={t('org_export_owner_only', 'Only an organization owner can export organization data.')} />;
   }
 
@@ -91,7 +95,7 @@ export const DataExportTab: React.FC = () => {
         title={t('data_export', 'Organization export')}
         description={t('data_export_description', 'Download a restorable archive of your organization, including files and provider credentials protected by your passphrase.')}
       />
-      <form onSubmit={createExport} className="max-w-[560px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
+      <form method="post" onSubmit={createExport} className="max-w-[560px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[16px] flex flex-col gap-[12px]">
         <Input
           name="passphrase"
           type="password"
@@ -145,6 +149,8 @@ export const DataExportTab: React.FC = () => {
         data={jobs}
         keyExtractor={(job) => job.id}
         loading={isLoading}
+        error={jobsError as Error | undefined}
+        onRetry={() => mutate()}
         emptyState={{ title: t('org_export_empty', 'No organization exports yet.') }}
       />
     </div>

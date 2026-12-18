@@ -1,10 +1,11 @@
 import {
+  AnalyticsWindowOptions,
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS,
   PostDetails,
   PostResponse,
-  SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
@@ -15,6 +16,7 @@ import {
 } from '@postmill-ai/provider-kernel';
 import { InstagramDto } from '@postmill-ai/provider-kernel';
 import { InstagramProvider } from '@postmill-ai/provider-kernel';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Integration } from '@prisma/client';
 import { Rules } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
@@ -45,6 +47,7 @@ export class InstagramStandaloneProvider
     'instagram_business_manage_insights',
   ];
     override maxConcurrentJob = 200; // Instagram standalone has stricter limits
+  analyticsMaxWindowDays = INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS;
   dto = InstagramDto;
   private readonly logger = new Logger(InstagramStandaloneProvider.name);
 
@@ -160,7 +163,7 @@ export class InstagramStandaloneProvider
         return 'Trial Reels can only have one video';
       }
       const hasVideo = firstPost?.some(
-        (f) => (f?.path?.indexOf?.('mp4') ?? -1) > -1
+        (f) => hasExtension(f?.path, 'mp4')
       );
       if (!hasVideo) {
         return 'Trial Reels must be a video';
@@ -178,8 +181,11 @@ export class InstagramStandaloneProvider
     return this.instagramProvider.handleErrors(body, status);
   }
 
+  // Instagram comments expose no likes edge (unlike Facebook Page comments), so
+  // the inbox must not offer a Like action that can only fail. Re-enable only if
+  // Meta documents a supported comment-like endpoint.
   override get commentsCapabilities() {
-    return { read: true, reply: true, like: true };
+    return { read: true, reply: true, like: false };
   }
 
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
@@ -325,12 +331,19 @@ export class InstagramStandaloneProvider
     );
   }
 
-  async analytics(id: string, accessToken: string, date: number, clientInformation?: ClientInformation) {
+  async analytics(
+    id: string,
+    accessToken: string,
+    date: number,
+    clientInformation?: ClientInformation,
+    options?: AnalyticsWindowOptions
+  ) {
     return this.instagramProvider.analytics(
       id,
       accessToken,
       date,
-      { ...clientInformation, instanceUrl: 'graph.instagram.com' }
+      { ...clientInformation, instanceUrl: 'graph.instagram.com' },
+      options
     );
   }
 
@@ -355,14 +368,36 @@ export class InstagramStandaloneProvider
     accessToken: string,
     postId: string,
     cursor: string | undefined,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
     return this.instagramProvider.fetchComments(
       id,
       accessToken,
       postId,
       cursor,
-      integration
+      integration,
+      clientInformation,
+      'graph.instagram.com'
+    );
+  }
+
+  async createComment(
+    id: string,
+    accessToken: string,
+    postId: string,
+    message: string,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    return this.instagramProvider.createComment(
+      id,
+      accessToken,
+      postId,
+      message,
+      integration,
+      clientInformation,
+      'graph.instagram.com'
     );
   }
 
@@ -372,7 +407,8 @@ export class InstagramStandaloneProvider
     postId: string,
     parentCommentId: string,
     message: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
     return this.instagramProvider.replyToComment(
       id,
@@ -380,25 +416,9 @@ export class InstagramStandaloneProvider
       postId,
       parentCommentId,
       message,
-      integration
-    );
-  }
-
-  async likeComment(
-    id: string,
-    accessToken: string,
-    postId: string,
-    commentId: string,
-    like: boolean,
-    integration: Integration
-  ) {
-    return this.instagramProvider.likeComment(
-      id,
-      accessToken,
-      postId,
-      commentId,
-      like,
-      integration
+      integration,
+      clientInformation,
+      'graph.instagram.com'
     );
   }
 }

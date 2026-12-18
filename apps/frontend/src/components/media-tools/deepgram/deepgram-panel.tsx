@@ -6,6 +6,12 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
 import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/open-in-designer';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededBody,
+} from '@postmill-ai/frontend/components/media-tools/budget-error';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import type { StudioCustomProps } from '@postmill-ai/frontend/components/media-tools/studio-kit/types';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
@@ -76,6 +82,7 @@ export const DeepgramPanel: React.FC<StudioCustomProps> = ({ onGenerated }) => {
   const [model, setModel] = useState('nova-2');
   const [language, setLanguage] = useState('');
   const [loading, setLoading] = useState(false);
+  const [budgetExceeded, setBudgetExceeded] = useState(false);
   const [result, setResult] = useState<TranscriptResult | null>(null);
   const [transcript, setTranscript] = useState('');
 
@@ -96,20 +103,29 @@ export const DeepgramPanel: React.FC<StudioCustomProps> = ({ onGenerated }) => {
       });
       setResult(null);
       setTranscript('');
+      setBudgetExceeded(false);
     },
   });
 
   const transcribe = useCallback(async () => {
     if (!source?.fileId) return;
     setLoading(true);
+    setBudgetExceeded(false);
     try {
       const res = await fetch('/media/deepgram/transcribe', {
         method: 'POST',
         body: JSON.stringify({ fileId: source.fileId, model, language: language.trim() || undefined }),
       });
       if (!res.ok) {
-        const msg = await res.text().catch(() => '');
-        toaster.show(msg || t('deepgram_transcription_failed', 'Transcription failed'), 'warning');
+        // A budget refusal is a 429 like throttling, so match the body tag.
+        // Never hand the raw envelope to the toast; show the localized budget
+        // copy with a path to raise the cap instead (KAN-1634).
+        const body = await res.json().catch(() => null);
+        if (res.status === 429 && isBudgetExceededBody(body)) {
+          setBudgetExceeded(true);
+          return;
+        }
+        toaster.show(t('deepgram_transcription_failed', 'Transcription failed'), 'warning');
         return;
       }
       const data = (await res.json()) as TranscriptResult;
@@ -153,13 +169,11 @@ export const DeepgramPanel: React.FC<StudioCustomProps> = ({ onGenerated }) => {
     }
     const integrations = await integrationsRes.json();
     const { Composer } = await import('@postmill-ai/frontend/components/composer/composer');
-    const dayjs = (await import('dayjs')).default;
     modal.openModal({
       fullScreen: true,
       removeLayout: true,
       children: (
         <Composer
-          date={dayjs()}
           integrations={integrations}
           allIntegrations={integrations}
           onlyValues={[{ content: transcript, id: 'new', image: [] }]}
@@ -272,6 +286,15 @@ export const DeepgramPanel: React.FC<StudioCustomProps> = ({ onGenerated }) => {
       >
         {loading ? t('deepgram_transcribing', 'Transcribing…') : t('deepgram_transcribe', 'Transcribe')}
       </button>
+
+      {budgetExceeded && (
+        <div role="alert" className="text-[12px] text-dangerText">
+          {t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK)}{' '}
+          <a href={AI_SETUP_HREF} className="underline">
+            {t('provider_error_open_settings', 'Open settings')}
+          </a>
+        </div>
+      )}
 
       {/* Result */}
       {result && (

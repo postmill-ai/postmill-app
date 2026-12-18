@@ -9,8 +9,14 @@ export class EmailActivity {
     private _organizationService: OrganizationService
   ) {}
 
-  async sendEmail(to: string, subject: string, html: string, replyTo?: string) {
-    return this._emailService.sendEmailSync(to, subject, html, replyTo);
+  async sendEmail(
+    to: string,
+    subject: string,
+    html: string,
+    replyTo?: string,
+    deliveryKey?: string,
+  ) {
+    return this._emailService.sendEmailSync(to, subject, html, replyTo, undefined, deliveryKey);
   }
 
   async sendEmailAsync(to: string, subject: string, html: string, sendTo: 'top' | 'bottom', replyTo?: string) {

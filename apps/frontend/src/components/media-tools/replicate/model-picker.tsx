@@ -8,6 +8,8 @@ import { useReplicateStore, ModelSummary } from './replicate.store';
 
 interface ModelPickerProps {
   categoryKey: string;
+  /** Lock the picker while a compact run is in flight so its result can't land under a new selection. */
+  disabled?: boolean;
 }
 
 function useModels(categoryKey: string) {
@@ -25,7 +27,7 @@ function priceLabel(m: ModelSummary, t: (key: string, fallback: string) => strin
 
 // oc-platform-style model dropdown: name + warm/community grouping + price. The
 // selected model's cover art is shown in the hero output "Example" pane, not here.
-export function ModelPicker({ categoryKey }: ModelPickerProps) {
+export function ModelPicker({ categoryKey, disabled = false }: ModelPickerProps) {
   const t = useT();
   const { data: models } = useModels(categoryKey);
   // Individual slice selectors — subscribing to the whole store re-runs effects on
@@ -84,7 +86,8 @@ export function ModelPicker({ categoryKey }: ModelPickerProps) {
         id="replicate-model"
         value={selectedModel?.id || ''}
         onChange={(e) => loadModel(e.target.value)}
-        className="w-full px-3 py-2.5 rounded-lg border border-studioBorder bg-newBgColorInner text-textColor text-sm focus:outline-hidden focus:border-designerAccent"
+        disabled={disabled}
+        className="w-full px-3 py-2.5 rounded-lg border border-studioBorder bg-newBgColorInner text-textColor text-sm focus:outline-hidden focus:border-designerAccent disabled:opacity-60"
       >
         <option value="">{t('select_a_model', 'Select a model…')}</option>
         {warm.length > 0 && (

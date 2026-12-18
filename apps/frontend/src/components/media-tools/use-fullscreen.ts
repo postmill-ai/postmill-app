@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
 
 /**
@@ -30,12 +30,14 @@ import { create } from 'zustand';
  */
 interface FullscreenState {
   expanded: boolean;
+  enter: () => void;
   toggle: () => void;
   exit: () => void;
 }
 
 const useFullscreenStore = create<FullscreenState>((set) => ({
   expanded: false,
+  enter: () => set({ expanded: true }),
   toggle: () => set((s) => ({ expanded: !s.expanded })),
   exit: () => set({ expanded: false }),
 }));
@@ -49,15 +51,34 @@ export function useFullscreen() {
 /** The class applied to an expanded studio root: over everything, under modals (z-200+). */
 const EXPANDED_CLASS = 'fixed inset-0 z-100';
 
+interface FullscreenSurfaceOptions {
+  automatic?: boolean;
+  onEscape?: () => boolean;
+}
+
 /**
  * Root-class hook for a studio surface. Returns `collapsedClass` normally and
- * the expanded overlay class when full screen, and owns the two lifecycle
- * concerns that would otherwise be copy-pasted into all six studio roots:
- * Escape-to-collapse, and resetting on unmount.
+ * the expanded overlay class when full screen, and owns Escape, optional
+ * automatic expansion, and resetting on unmount.
  */
-export function useFullscreenSurface(collapsedClass: string): string {
+export function useFullscreenSurface(
+  collapsedClass: string,
+  { automatic = false, onEscape }: FullscreenSurfaceOptions = {}
+): string {
   const expanded = useFullscreenStore((s) => s.expanded);
+  const enter = useFullscreenStore((s) => s.enter);
   const exit = useFullscreenStore((s) => s.exit);
+  const automaticRef = useRef(false);
+
+  useEffect(() => {
+    if (automatic) {
+      automaticRef.current = true;
+      enter();
+    } else if (automaticRef.current) {
+      automaticRef.current = false;
+      exit();
+    }
+  }, [automatic, enter, exit]);
 
   // Navigating away unmounts the studio; without this the app would stay in the
   // expanded state and the mobile bottom bar would remain hidden on the next page.
@@ -68,27 +89,24 @@ export function useFullscreenSurface(collapsedClass: string): string {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      // Anything modal on screen owns Escape first — the modal manager, and the
-      // studios' own overlays (the Designer start dialog, both command palettes),
-      // which are all marked role="dialog". Collapsing underneath one of them
-      // would fire two actions on a single keypress.
-      if (document.querySelector('[role="dialog"]')) return;
+      // Anything modal or menu-based on screen owns Escape first — the modal
+      // manager, menu bar, and studios' own overlays. Collapsing underneath one
+      // of them would fire two actions on a single keypress.
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
       // Typing surfaces own Escape too: the Designer/Replicate command palettes
       // autofocus an input, and so do inline text editing and layer rename.
       const target = e.target as HTMLElement | null;
       if (target?.closest?.('input, textarea, [contenteditable="true"]')) return;
 
-      // Capture phase + stopPropagation, so one Escape collapses the studio
-      // without also reaching React's delegated handlers (which would clear the
-      // canvas selection at the same time).
       e.preventDefault();
       e.stopPropagation();
+      if (onEscape?.()) return;
       exit();
     };
 
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [expanded, exit]);
+  }, [expanded, exit, onEscape]);
 
   return expanded ? EXPANDED_CLASS : collapsedClass;
 }

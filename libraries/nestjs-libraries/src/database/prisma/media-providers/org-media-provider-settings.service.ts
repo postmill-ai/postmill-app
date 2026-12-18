@@ -5,7 +5,10 @@ import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/provide
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
 import { ProviderKernel } from '@postmill-ai/provider-kernel';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
-import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import {
+  StorageService,
+  VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
+} from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { DefaultsSeedService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-seed.service';
 import { ProviderCredentialLinkService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/provider-credential-link.service';
 import { OrgAiSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.repository';
@@ -244,9 +247,20 @@ export class OrgMediaProviderSettingsService {
       data.storageRootFolderId,
     );
 
+    // `__virtual_local__` is the selection sentinel for the implicit platform LOCAL
+    // provider, not a StorageProviderConfig row. The schema models LOCAL as a NULL
+    // storageProviderId, so persist null (and clear the stale root folder) instead of
+    // writing the sentinel into a foreign-key column.
+    const isVirtualLocal =
+      data.storageProviderId === VIRTUAL_LOCAL_STORAGE_PROVIDER_ID;
+
     await this.upsert(orgId, identifier, {
-      storageProviderId: data.storageProviderId,
-      storageRootFolderId: data.storageRootFolderId,
+      storageProviderId: isVirtualLocal ? null : data.storageProviderId,
+      // Switching to LOCAL must not keep the previous provider's root folder; an
+      // explicitly supplied folder is still validated above and preserved.
+      storageRootFolderId: isVirtualLocal
+        ? data.storageRootFolderId ?? null
+        : data.storageRootFolderId,
     });
 
     this._bustDefaultsCatalogCache(orgId);
@@ -343,8 +357,8 @@ export class OrgMediaProviderSettingsService {
     data: {
       enabled?: boolean;
       credentials?: Record<string, string>;
-      storageProviderId?: string;
-      storageRootFolderId?: string;
+      storageProviderId?: string | null;
+      storageRootFolderId?: string | null;
       version?: string;
     },
   ) {
@@ -356,13 +370,20 @@ export class OrgMediaProviderSettingsService {
     // lifecycle before pinning (deprecated → 400, retired → 410, unknown → 400).
     const version = this._resolution.resolveWriteVersion('media', identifier, data.version);
 
+    // Defence in depth: a sentinel must never reach the foreign-key column even if a
+    // future caller bypasses setStorage's normalization.
+    const storageProviderId =
+      data.storageProviderId === VIRTUAL_LOCAL_STORAGE_PROVIDER_ID
+        ? null
+        : data.storageProviderId;
+
     const result = await this._repository.upsert(
       orgId,
       identifier,
       {
         enabled: data.enabled,
         credentials: encryptedCredentials,
-        storageProviderId: data.storageProviderId,
+        storageProviderId,
         storageRootFolderId: data.storageRootFolderId,
       },
       version,

@@ -49,4 +49,4 @@ From the queue card you can play or preview the result, open it in the [Designer
 - [Settings](../settings) — configuring media providers.
 
 ---
-> Verified against v1.6.0
+> Verified against v2.0.0

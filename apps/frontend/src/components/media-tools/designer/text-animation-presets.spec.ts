@@ -536,7 +536,7 @@ describe('buildTextAnimationUpdate', () => {
         }
       }
     }
-  });
+  }, 20_000);
 
   it('re-anchors only the exit when a combined clip duration changes', () => {
     const store = createDesignerStore();

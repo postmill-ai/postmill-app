@@ -18,6 +18,10 @@ import React, {
 } from 'react';
 import { HexColorPicker } from 'react-colorful';
 import { useUser } from '@postmill-ai/frontend/components/layout/user.context';
+import {
+  storageGet,
+  storageSet,
+} from '@postmill-ai/frontend/lib/safe-storage';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const ACCENT = '#2B5CD3';
@@ -29,7 +33,7 @@ const recentsKey = (orgId?: string | null) =>
 
 const getRecents = (orgId?: string | null): string[] => {
   try {
-    return JSON.parse(localStorage.getItem(recentsKey(orgId)) || '[]');
+    return JSON.parse(storageGet('local', recentsKey(orgId)) || '[]');
   } catch {
     return [];
   }
@@ -42,7 +46,7 @@ const addRecent = (color: string, orgId?: string | null) => {
     normalized,
     ...getRecents(orgId).filter((c) => c !== normalized),
   ].slice(0, MAX_RECENTS);
-  localStorage.setItem(recentsKey(orgId), JSON.stringify(recents));
+  storageSet('local', recentsKey(orgId), JSON.stringify(recents));
 };
 
 /** Default preset swatches offered in the ColorSwatch popover. */
@@ -544,6 +548,8 @@ export interface SegmentedControlProps {
   options: SegmentedOption[];
   onChange: (v: string) => void;
   id?: string;
+  className?: string;
+  optionClassName?: string;
 }
 
 export const SegmentedControl: React.FC<SegmentedControlProps> = ({
@@ -551,6 +557,8 @@ export const SegmentedControl: React.FC<SegmentedControlProps> = ({
   options,
   onChange,
   id,
+  className = '',
+  optionClassName = '',
 }) => {
   const move = (dir: 1 | -1) => {
     const idx = options.findIndex((o) => o.value === value);
@@ -562,7 +570,7 @@ export const SegmentedControl: React.FC<SegmentedControlProps> = ({
     <div
       id={id}
       role="radiogroup"
-      className="inline-flex p-[3px] rounded-[8px] bg-newBgColor border border-studioBorder gap-[3px]"
+      className={`inline-flex p-[3px] rounded-[8px] bg-newBgColor border border-studioBorder gap-[3px] ${className}`}
     >
       {options.map((opt) => {
         const active = opt.value === value;
@@ -587,7 +595,7 @@ export const SegmentedControl: React.FC<SegmentedControlProps> = ({
               active
                 ? 'bg-designerAccent text-white'
                 : 'text-textColor/70 hover:text-textColor hover:bg-newBgColorInner'
-            }`}
+            } ${optionClassName}`}
           >
             {opt.label}
           </button>
@@ -626,11 +634,22 @@ export const Stepper: React.FC<StepperProps> = ({
   const id = useId();
   const clamp = (n: number) => Math.min(max, Math.max(min, n));
   const dirtyRef = useRef(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const commit = () => {
     if (!dirtyRef.current) return;
     dirtyRef.current = false;
     onCommit?.();
   };
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const handleFocusOut = (event: FocusEvent) => {
+      if (container.contains(event.relatedTarget as Node)) return;
+      commit();
+    };
+    container.addEventListener('focusout', handleFocusOut);
+    return () => container.removeEventListener('focusout', handleFocusOut);
+  });
 
   const bump = (dir: 1 | -1) => {
     dirtyRef.current = true;
@@ -640,7 +659,7 @@ export const Stepper: React.FC<StepperProps> = ({
   };
 
   return (
-    <div className={compact ? 'flex' : 'flex flex-col gap-[6px]'}>
+    <div ref={containerRef} className={compact ? 'flex' : 'flex flex-col gap-[6px]'}>
       {label && (
         <label htmlFor={id} className={compact ? 'sr-only' : 'text-[12px] text-textColor/70'}>
           {label}
@@ -672,10 +691,6 @@ export const Stepper: React.FC<StepperProps> = ({
               dirtyRef.current = true;
               onChange(clamp(n));
             }
-          }}
-          onBlur={(e) => {
-            if (e.currentTarget.parentElement?.contains(e.relatedTarget as Node)) return;
-            commit();
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {

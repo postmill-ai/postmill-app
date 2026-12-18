@@ -62,6 +62,7 @@ export const BrandAssetSchema = z.object({
   fileId: z.string(),
   url: z.string().optional(),
   caption: z.string().optional(),
+  kind: z.literal('sticker').optional(),
 });
 
 export const BrandAssetsSchema = z.array(BrandAssetSchema).default([]);

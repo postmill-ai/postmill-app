@@ -22,6 +22,11 @@ export async function raceWithTimeout<T>(
     : `Timed out after ${ms}ms`;
 
   if (signal?.aborted) {
+    // The caller builds the operation promise before calling us, so it is
+    // already in flight. Observe it the way the race below observes every
+    // racer — an unobserved rejection here would surface as an unhandled
+    // rejection, which terminates the process by default.
+    promise.catch(() => undefined);
     throw new Error('Cancelled');
   }
 

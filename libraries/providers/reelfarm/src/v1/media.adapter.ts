@@ -9,6 +9,7 @@ import {
   MediaPollResult,
   MediaInputValue,
   resolveApiKey,
+  resolveSourceUrl,
   redactError,
   isTransientStatus,
   SafeFetchPort,
@@ -70,6 +71,8 @@ export class ReelFarmAdapter implements MediaProviderAdapter {
     bgRemove: false,
     inpaint: false,
     outpaint: false,
+    // Slideshow geometry is a local conversion setting, not a generation input.
+    videoOrientation: false,
   };
 
   private _headers(options?: MediaCredentialOptions): Record<string, string> {
@@ -102,7 +105,11 @@ export class ReelFarmAdapter implements MediaProviderAdapter {
     if (!prompt) throw new Error('Reel.Farm requires a prompt');
 
     const body: Record<string, unknown> = { additional_context: prompt };
-    const images = this._collectImages(options?.input);
+    // A request source arrives as `sourceUrl` on the defaults path; the native
+    // background-image field is `image_1`, collected into the `images` array.
+    const source = resolveSourceUrl(options, ['image_1']);
+    const input = source ? { ...options?.input, image_1: source } : options?.input;
+    const images = this._collectImages(input);
     if (images.length) body.images = images;
 
     const res = await this._fetch(`${BASE}/slideshows/generate`, {

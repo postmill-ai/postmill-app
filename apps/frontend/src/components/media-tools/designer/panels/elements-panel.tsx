@@ -67,6 +67,7 @@ export const ElementsPanel: FC<ElementsPanelProps> = ({ onInsertMedia }) => {
         activeKey={active}
         onSelect={(key) => activate(key as CategoryId)}
         variant="pill"
+        wrap
         semantics="tabs"
         ariaLabel={t('elements_asset_types', 'Asset types')}
         listAriaLabel={t('elements_asset_types', 'Asset types')}

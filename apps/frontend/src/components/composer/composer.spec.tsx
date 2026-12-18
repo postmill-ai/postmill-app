@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExistingDataContextProvider } from '@postmill-ai/frontend/components/launches/helpers/use.existing.data';
 import { Composer } from './composer';
 import { useLaunchStore } from './store';
+import dayjs from 'dayjs';
 
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => vi.fn(),
@@ -14,8 +15,12 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));
 
+const mockManageModal = vi.hoisted(() => vi.fn());
 vi.mock('@postmill-ai/frontend/components/composer/manage.modal', () => ({
-  ManageModal: () => null,
+  ManageModal: (props: any) => {
+    mockManageModal(props);
+    return null;
+  },
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/loading', () => ({
@@ -30,12 +35,30 @@ const channel = {
   editor: 'normal',
 } as any;
 
+const secondChannel = {
+  id: 'channel-2',
+  identifier: 'instagram',
+  name: 'Second channel',
+  additionalSettings: '[]',
+  editor: 'normal',
+} as any;
+
+const linkedinChannel = {
+  id: 'channel-2',
+  identifier: 'linkedin',
+  name: 'LinkedIn channel',
+  additionalSettings: '[]',
+  editor: 'normal',
+} as any;
+
 const existingData = {
+  group: 'group-1',
   integration: channel.id,
   settings: {},
   posts: [
     {
       id: 'post-1',
+      integrationId: channel.id,
       content: 'Loaded existing content',
       delay: 0,
       image: [],
@@ -44,10 +67,99 @@ const existingData = {
   ],
 };
 
-const renderComposer = () =>
+const healthyChannel = {
+  ...channel,
+  id: 'channel-2',
+  name: 'Healthy scheduled channel',
+} as any;
+
+// The group endpoint returns every channel's thread in one payload: the root
+// posts first, then their replies. Only the disconnected channel's thread is a
+// recovery candidate.
+const mixedGroup = {
+  group: 'group-1',
+  integration: channel.id,
+  settings: {},
+  posts: [
+    {
+      id: 'post-1',
+      integrationId: channel.id,
+      integration: { id: channel.id },
+      content: 'Disconnected channel content',
+      delay: 0,
+      image: [],
+      tags: [],
+    },
+    {
+      id: 'post-2',
+      integrationId: healthyChannel.id,
+      integration: { id: healthyChannel.id },
+      content: 'Healthy scheduled content',
+      delay: 0,
+      image: [],
+      tags: [],
+      state: 'QUEUE',
+      publishDate: '2030-01-01T10:00:00.000Z',
+    },
+    {
+      id: 'post-1-reply',
+      integrationId: channel.id,
+      content: 'Disconnected channel reply',
+      delay: 10,
+      image: [],
+      tags: [],
+    },
+    {
+      id: 'post-2-reply',
+      integrationId: healthyChannel.id,
+      content: 'Healthy scheduled reply',
+      delay: 10,
+      image: [],
+      tags: [],
+    },
+  ],
+};
+
+const renderComposer = (intervalInDays?: number) =>
   render(
-    <ExistingDataContextProvider value={existingData}>
+    <ExistingDataContextProvider
+      value={{
+        ...existingData,
+        posts: existingData.posts.map((post) => ({ ...post, intervalInDays })),
+      }}
+    >
       <Composer allIntegrations={[channel]} integrations={[channel]} />
+    </ExistingDataContextProvider>
+  );
+
+const renderNewComposer = (date?: dayjs.Dayjs) =>
+  render(
+    <ExistingDataContextProvider value={{} as any}>
+      <Composer
+        allIntegrations={[channel]}
+        integrations={[channel]}
+        date={date}
+      />
+    </ExistingDataContextProvider>
+  );
+
+const renderTemplateComposer = (inter?: number) =>
+  render(
+    <ExistingDataContextProvider value={{} as any}>
+      <Composer
+        allIntegrations={[channel]}
+        integrations={[channel]}
+        set={{
+          ...(inter === undefined ? {} : { inter }),
+          posts: [
+            {
+              integration: { id: channel.id },
+              settings: {},
+              value: [{ content: 'Template body' }],
+            },
+          ],
+        }}
+      />
     </ExistingDataContextProvider>
   );
 
@@ -69,6 +181,7 @@ const expectLoadedPost = async () => {
 
 describe('Composer existing-data initialization', () => {
   beforeEach(() => {
+    mockManageModal.mockClear();
     useLaunchStore.getState().reset();
   });
 
@@ -84,6 +197,39 @@ describe('Composer existing-data initialization', () => {
     expect(useLaunchStore.getState().selectedIntegrations).toHaveLength(1);
   });
 
+  it('requests an automatic date only when no explicit date is supplied', async () => {
+    renderNewComposer();
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(mockManageModal.mock.lastCall?.[0].autoDate).toBe(true);
+  });
+
+  it('marks an explicit new-post date as authoritative', async () => {
+    renderNewComposer(dayjs('2026-06-02T10:00:00Z'));
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(mockManageModal.mock.lastCall?.[0].autoDate).toBe(false);
+  });
+
+  it('restores a positive repeat interval when opening a template', async () => {
+    renderTemplateComposer(7);
+
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+    );
+    expect(useLaunchStore.getState().repeater).toBe(7);
+  });
+
+  it.each([0, -3])(
+    'loads a template with a nonpositive interval (%i days) as no repeat',
+    async (inter) => {
+      renderTemplateComposer(inter);
+
+      await waitFor(() =>
+        expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+      );
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    }
+  );
+
   it('preserves loaded posts when a stale selection mounts the editor first', async () => {
     useLaunchStore
       .getState()
@@ -97,5 +243,308 @@ describe('Composer existing-data initialization', () => {
         .getState()
         .selectedIntegrations.some((item) => item.integration.id === channel.id)
     ).toBe(true);
+  });
+
+  it('opens a disconnected post as an editable channel-less draft', async () => {
+    render(
+      <ExistingDataContextProvider value={existingData}>
+        <Composer allIntegrations={[]} integrations={[]} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(useLaunchStore.getState().global).toEqual([
+      expect.objectContaining({
+        id: 'post-1',
+        content: '<p>Loaded existing content</p>',
+        media: [],
+      }),
+    ]);
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+  });
+
+  it('recovers only the disconnected channel thread from a mixed group', async () => {
+    render(
+      <ExistingDataContextProvider value={mixedGroup}>
+        <Composer allIntegrations={[healthyChannel]} integrations={[]} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(
+      useLaunchStore.getState().global.map((value) => value.id)
+    ).toEqual(['post-1', 'post-1-reply']);
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+  });
+
+  it('keeps disconnected recovery scope empty when other group channels are connected', async () => {
+    render(
+      <ExistingDataContextProvider value={mixedGroup}>
+        <Composer
+          allIntegrations={[healthyChannel]}
+          integrations={[healthyChannel]}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => expect(mockManageModal).toHaveBeenCalled());
+    expect(
+      useLaunchStore.getState().global.map((value) => value.id)
+    ).toEqual(['post-1', 'post-1-reply']);
+    expect(useLaunchStore.getState().internal).toEqual([]);
+    expect(useLaunchStore.getState().selectedIntegrations).toEqual([]);
+  });
+
+  it('loads every channel of a group and opens the requested one', async () => {
+    const post = (id: string, overrides: Record<string, unknown> = {}) => ({
+      id,
+      parentPostId: null,
+      content: id,
+      delay: 0,
+      image: [],
+      settings: '{}',
+      tags: [],
+      ...overrides,
+    });
+    const groupData = {
+      group: 'group-1',
+      integration: channel.id,
+      settings: {},
+      posts: [
+        post('post-1', { integration: { id: channel.id } }),
+        post('post-2', {
+          integration: { id: secondChannel.id },
+          settings: JSON.stringify({ post_type: 'reel' }),
+        }),
+        post('post-1-thread', { parentPostId: 'post-1' }),
+        post('post-2-thread', { parentPostId: 'post-2' }),
+      ],
+    };
+
+    render(
+      <ExistingDataContextProvider value={groupData}>
+        <Composer
+          allIntegrations={[channel, secondChannel]}
+          integrations={[channel, secondChannel]}
+          focusedChannel={secondChannel.id}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      expect(useLaunchStore.getState().internal).toEqual([
+        expect.objectContaining({
+          integration: channel,
+          integrationValue: [
+            expect.objectContaining({ id: 'post-1' }),
+            expect.objectContaining({ id: 'post-1-thread' }),
+          ],
+        }),
+        expect.objectContaining({
+          integration: secondChannel,
+          integrationValue: [
+            expect.objectContaining({ id: 'post-2' }),
+            expect.objectContaining({ id: 'post-2-thread' }),
+          ],
+        }),
+      ]);
+    });
+    expect(
+      useLaunchStore
+        .getState()
+        .selectedIntegrations.map((item) => item.integration.id)
+    ).toEqual([channel.id, secondChannel.id]);
+    expect(useLaunchStore.getState().current).toBe(secondChannel.id);
+  });
+
+  it('seeds a flat thread for one channel without clearing the channel', async () => {
+    const flatThread = {
+      group: 'group-1',
+      integration: channel.id,
+      settings: {},
+      posts: [
+        {
+          id: 'post-1',
+          parentPostId: null,
+          content: 'First post',
+          delay: 0,
+          image: [],
+          settings: '{}',
+          tags: [],
+          integration: { id: channel.id },
+        },
+        {
+          id: 'post-2',
+          parentPostId: null,
+          content: 'Second post',
+          delay: 0,
+          image: [],
+          settings: '{}',
+          tags: [],
+          integration: { id: channel.id },
+        },
+      ],
+    };
+
+    render(
+      <ExistingDataContextProvider value={flatThread}>
+        <Composer allIntegrations={[channel]} integrations={[channel]} />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      expect(useLaunchStore.getState().internal).toEqual([
+        expect.objectContaining({
+          integration: channel,
+          integrationValue: [
+            expect.objectContaining({ id: 'post-1' }),
+            expect.objectContaining({ id: 'post-2' }),
+          ],
+        }),
+      ]);
+    });
+    expect(
+      useLaunchStore
+        .getState()
+        .selectedIntegrations.map((item) => item.integration.id)
+    ).toEqual([channel.id]);
+    expect(useLaunchStore.getState().current).toBe(channel.id);
+  });
+
+  // Regression (KAN-748): after editing a repeating post and closing the
+  // composer, a brand-new post inherited the repeat interval. `ManageModal`
+  // only adds `inter` to the create payload when the store's `repeater` is
+  // truthy (manage.modal.tsx), so the new post was silently created repeating.
+  it('does not carry the previous post repeat interval into a new post', async () => {
+    const edited = renderComposer(7);
+    await expectLoadedPost();
+    expect(useLaunchStore.getState().repeater).toBe(7);
+
+    // Closing the composer unmounts it and runs the init effect's cleanup.
+    edited.unmount();
+
+    renderNewComposer();
+    await waitFor(() =>
+      expect(useLaunchStore.getState().global.length).toBeGreaterThan(0)
+    );
+    expect(useLaunchStore.getState().repeater).toBeUndefined();
+  });
+
+  it('restores a set’s channels and repeat interval', async () => {
+    render(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          allIntegrations={[channel]}
+          integrations={[channel]}
+          set={{
+            inter: 7,
+            posts: [
+              {
+                integration: { id: channel.id },
+                settings: {},
+                value: [{ content: 'Weekly launch', delay: 0 }],
+              },
+            ],
+          }}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      const state = useLaunchStore.getState();
+      expect(state.selectedIntegrations.map((item) => item.integration.id)).toEqual([
+        channel.id,
+      ]);
+      expect(state.repeater).toBe(7);
+      expect(state.global[0]?.content).toBe('<p>Weekly launch</p>');
+    });
+  });
+
+  it('restores shared content and per-channel overrides from a v2 template', async () => {
+    const template = {
+      version: 2,
+      posts: [
+        {
+          integration: { id: channel.id },
+          settings: {},
+          value: [{ content: '<p>X only</p>', delay: 0, image: [] }],
+        },
+        {
+          integration: { id: linkedinChannel.id },
+          settings: {},
+          value: [{ content: '<p>Shared</p>', delay: 0, image: [] }],
+        },
+      ],
+      global: [{ content: '<p>Shared</p>', delay: 0, image: [] }],
+      internal: [
+        {
+          integration: { id: channel.id },
+          value: [
+            {
+              content: '<p>X only</p>',
+              delay: 10,
+              image: [{ id: 'media-1', path: 'x.jpg' }],
+            },
+          ],
+        },
+      ],
+    };
+
+    render(
+      <ExistingDataContextProvider value={{} as any}>
+        <Composer
+          allIntegrations={[channel, linkedinChannel]}
+          integrations={[channel, linkedinChannel]}
+          set={template}
+        />
+      </ExistingDataContextProvider>
+    );
+
+    await waitFor(() => {
+      expect(
+        useLaunchStore.getState().selectedIntegrations.map(
+          (item) => item.integration.id
+        )
+      ).toEqual([channel.id, linkedinChannel.id]);
+      expect(
+        useLaunchStore.getState().internal.map((item) => item.integration.id)
+      ).toEqual([channel.id]);
+    });
+
+    const state = useLaunchStore.getState();
+    expect(state.global.map((value) => value.content)).toEqual([
+      '<p>Shared</p>',
+    ]);
+    const override = state.internal[0];
+    expect(override.integrationValue).toHaveLength(1);
+    expect(override.integrationValue[0]).toMatchObject({
+      content: '<p>X only</p>',
+      delay: 10,
+      media: [expect.objectContaining({ id: 'media-1', path: 'x.jpg' })],
+    });
+    expect(
+      state.internal.some(
+        (item) => item.integration.id === linkedinChannel.id
+      )
+    ).toBe(false);
+  });
+
+  it.each([-3, 0])(
+    'loads a stored interval of %i days as no repeat',
+    async (intervalInDays) => {
+      renderComposer(intervalInDays);
+
+      await expectLoadedPost();
+      expect(useLaunchStore.getState().repeater).toBeUndefined();
+    }
+  );
+
+  it('preserves a positive stored repeat interval', async () => {
+    renderComposer(7);
+
+    await expectLoadedPost();
+    expect(useLaunchStore.getState().repeater).toBe(7);
   });
 });

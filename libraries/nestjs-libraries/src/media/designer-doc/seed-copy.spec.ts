@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { seedChildren } from './seed-copy';
-import type { DesignerElement } from './designer-doc.schema';
+import { restoreMissingPrimaryElements, seedChildren } from './seed-copy';
+import type { DesignerElement, DesignerOutput } from './designer-doc.schema';
 import { computeMediaDraw } from './media-geometry';
+import { getEnforcedSafeZones } from './safe-zones';
 
 const expectDrawInsideCrop = (
   copy: DesignerElement,
@@ -199,5 +200,104 @@ describe('seedChildren rich-text reflow', () => {
     );
 
     expect(copy.fitMode).toBe('contain');
+  });
+});
+
+describe('seedChildren LinkedIn Banner safe zones', () => {
+  it.each([
+    { width: 1080, height: 1080 },
+    { width: 1584, height: 396 },
+  ])('keeps every content type out of Profile Photo from a $width×$height primary', (source) => {
+    const base = {
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      hidden: false,
+    };
+    const elements = [
+      { ...base, id: 'headline', originId: 'headline', type: 'text', text: 'Holiday travel', fontSize: 48, x: 30, y: 650, width: 500, height: 90 },
+      { ...base, id: 'logo', originId: 'logo', type: 'image', src: '/logo.png', fitMode: 'contain', naturalWidth: 240, naturalHeight: 160, x: 20, y: 500, width: 120, height: 80 },
+      { ...base, id: 'icon', originId: 'icon', type: 'icon', x: 20, y: 200, width: 80, height: 80 },
+      { ...base, id: 'path', originId: 'path', type: 'path', nodes: [{ x: 0, y: 0 }, { x: 90, y: 90 }], x: 30, y: 350, width: 90, height: 90 },
+      { ...base, id: 'folder', originId: 'folder', type: 'group', x: 0, y: 0, width: 0, height: 0 },
+      { ...base, id: 'grouped-icon', originId: 'grouped-icon', type: 'icon', parentId: 'folder', groupId: 'lockup', x: 20, y: 60, width: 60, height: 60 },
+      { ...base, id: 'grouped-path', originId: 'grouped-path', type: 'path', parentId: 'folder', groupId: 'lockup', nodes: [{ x: 0, y: 0 }, { x: 50, y: 50 }], x: 90, y: 60, width: 50, height: 50 },
+    ] as DesignerElement[];
+    const before = structuredClone(elements);
+    const target = { width: 1584, height: 396, formatId: 'linkedin-banner' };
+
+    const copies = seedChildren(elements, source, target, (element) => element.originId);
+    const profilePhoto = getEnforcedSafeZones(target.formatId, target.width, target.height)
+      .find((zone) => zone.kind === 'obstruction' && zone.label === 'Profile Photo')!;
+
+    for (const copy of copies.filter((element) => element.type !== 'group')) {
+      expect(copy.x).toBeGreaterThanOrEqual(0);
+      expect(copy.y).toBeGreaterThanOrEqual(0);
+      expect(copy.x + copy.width).toBeLessThanOrEqual(target.width);
+      expect(copy.y + copy.height).toBeLessThanOrEqual(target.height);
+      const intersectsProfile = copy.x < profilePhoto.x + profilePhoto.width &&
+        copy.x + copy.width > profilePhoto.x &&
+        copy.y < profilePhoto.y + profilePhoto.height &&
+        copy.y + copy.height > profilePhoto.y;
+      expect(intersectsProfile, `${copy.originId} intersects Profile Photo`).toBe(false);
+    }
+    const folder = copies.find((element) => element.originId === 'folder')!;
+    expect(folder).toMatchObject({ x: 0, y: 0, width: 0, height: 0 });
+    const groupedIcon = copies.find((element) => element.originId === 'grouped-icon')!;
+    expect(groupedIcon.parentId).toBe(folder.id);
+    expect(elements).toEqual(before);
+  });
+});
+
+describe('restoreMissingPrimaryElements', () => {
+  const baseElement = (id: string, patch: Partial<DesignerElement> = {}): DesignerElement => ({
+    id, originId: id, type: 'image', src: `/${id}.png`, x: 20, y: 20, width: 100, height: 100,
+    rotation: 0, opacity: 1, locked: false, hidden: false, ...patch,
+  } as DesignerElement);
+  const baseOutput = (id: string, children: DesignerElement[]): DesignerOutput => ({
+    id, formatId: id, name: id, width: 1000, height: 500, background: '#fff',
+    contentLinkGroup: 'linked', children,
+  });
+
+  it('restores only absent origins in primary z-order and preserves existing target geometry', () => {
+    const primary = baseOutput('primary', [
+      baseElement('headline', { type: 'text', text: 'Sale' }),
+      baseElement('qr'),
+      baseElement('logo'),
+    ]);
+    const existing = baseElement('target-headline', {
+      type: 'text', text: 'Sale', originId: 'headline', x: 7, y: 11, width: 333,
+    });
+    const target = baseOutput('target', [existing]);
+    const before = structuredClone(primary);
+
+    const result = restoreMissingPrimaryElements(primary, target);
+
+    expect(result.restored).toBe(2);
+    expect(result.output.children.map((element) => element.originId)).toEqual(['headline', 'qr', 'logo']);
+    expect(result.output.children[0]).toBe(existing);
+    expect(result.output.children[0]).toMatchObject({ x: 7, y: 11, width: 333 });
+    expect(result.output.children.slice(1).map((element) => element.id)).not.toContain('qr');
+    expect(result.output.children.slice(1).map((element) => element.id)).not.toContain('logo');
+    expect(primary).toEqual(before);
+  });
+
+  it('remaps a restored parent and leaves hidden primary elements absent', () => {
+    const primary = baseOutput('primary', [
+      baseElement('headline', { type: 'text', text: 'Sale' }),
+      baseElement('folder', { type: 'group', width: 0, height: 0 }),
+      baseElement('qr', { parentId: 'folder' }),
+      baseElement('hidden', { hidden: true }),
+    ]);
+    const target = baseOutput('target', [
+      baseElement('target-headline', { type: 'text', originId: 'headline' }),
+    ]);
+
+    const result = restoreMissingPrimaryElements(primary, target);
+    const parent = result.output.children.find((element) => element.originId === 'folder')!;
+    const child = result.output.children.find((element) => element.originId === 'qr')!;
+    expect(result.restored).toBe(2);
+    expect(child.parentId).toBe(parent.id);
+    expect(result.output.children.some((element) => element.originId === 'hidden')).toBe(false);
   });
 });

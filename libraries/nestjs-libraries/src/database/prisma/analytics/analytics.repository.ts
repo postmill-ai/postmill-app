@@ -1,5 +1,6 @@
 import { PrismaRepository, PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
+import { PARENT_COMMENT_ANALYTICS_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import { Prisma } from '@prisma/client';
 
 @Injectable()
@@ -29,6 +30,89 @@ export class AnalyticsRepository {
     });
   }
 
+  getSnapshotsByMetric(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    from: Date,
+    to: Date,
+  ) {
+    if (integrationIds.length === 0) return Promise.resolve([]);
+    return this._analyticsSnapshot.model.analyticsSnapshot.findMany({
+      where: {
+        organizationId: orgId,
+        integrationId: { in: integrationIds },
+        metric,
+        date: { gte: from, lte: to },
+      },
+      orderBy: { date: 'asc' },
+    });
+  }
+
+  async getLatestSnapshotsBeforeByMetric(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    before: Date,
+  ): Promise<{ integrationId: string; value: number }[]> {
+    if (integrationIds.length === 0) return [];
+    return this._prisma.$queryRaw<
+      Array<{ integrationId: string; value: number }>
+    >`
+      SELECT DISTINCT ON ("integrationId")
+        "integrationId", "value"
+      FROM "AnalyticsSnapshot"
+      WHERE
+        "organizationId" = ${orgId}
+        AND "integrationId" IN (${Prisma.join(integrationIds)})
+        AND "metric" = ${metric}
+        AND "date" < ${before}
+      ORDER BY "integrationId", "date" DESC
+    `;
+  }
+
+  async getLatestFollowerBaselines(
+    orgId: string,
+    integrationIds: string[],
+    before: Date,
+  ): Promise<{ integrationId: string; value: number }[]> {
+    if (integrationIds.length === 0) return [];
+    return this._prisma.$queryRaw<{ integrationId: string; value: number }[]>`
+      SELECT DISTINCT ON ("integrationId") "integrationId", "value"
+      FROM "AnalyticsSnapshot"
+      WHERE "organizationId" = ${orgId}
+        AND "integrationId" IN (${Prisma.join(integrationIds)})
+        AND "metric" = 'followers'
+        AND "date" < ${before}
+      ORDER BY "integrationId", "date" DESC
+    `;
+  }
+
+  getPublishedPostActivity(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+    to: Date,
+    campaignIds: string[] = [],
+  ) {
+    const campaignScoped = campaignIds.length > 0;
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        publishDate: { gte: from, lte: to },
+        deletedAt: null,
+        state: 'PUBLISHED',
+        ...(campaignScoped
+          ? {
+              campaignId: { in: campaignIds },
+              ...(integrationIds.length > 0 ? { integrationId: { in: integrationIds } } : {}),
+            }
+          : { integrationId: { in: integrationIds } }),
+      },
+      select: { integrationId: true, publishDate: true },
+      orderBy: { publishDate: 'asc' },
+    });
+  }
   getPostSnapshots(
     orgId: string,
     integrationIds: string[],
@@ -108,8 +192,56 @@ export class AnalyticsRepository {
     `;
   }
 
+  private postWindowWhere(
+    from: Date,
+    to: Date,
+    snapshotFrom: Date,
+    snapshotTo: Date,
+  ): Prisma.PostWhereInput {
+    return {
+      releaseId: { not: null },
+      deletedAt: null,
+      OR: [
+        { publishDate: { gte: from, lte: to } },
+        {
+          publishDate: { lt: from },
+          analyticsSnapshots: {
+            some: { date: { gte: snapshotFrom, lte: snapshotTo } },
+          },
+        },
+      ],
+    };
+  }
+
+  // Channel-scoped equivalent of the campaign baseline above: latest level
+  // strictly before `before`, one row per post, for ONE metric. Used by the
+  // weekly digest to difference post levels into that week's contribution.
+  async getLatestPostSnapshotsBeforeByIntegrations(
+    orgId: string,
+    integrationIds: string[],
+    metric: string,
+    before: Date,
+  ): Promise<{ postId: string; metric: string; value: number }[]> {
+    if (integrationIds.length === 0) return [];
+    return this._prisma.$queryRaw<
+      Array<{ postId: string; metric: string; value: number }>
+    >`
+      SELECT DISTINCT ON (pas."postId")
+        pas."postId", pas."metric", pas."value"
+      FROM "PostAnalyticsSnapshot" pas
+      WHERE
+        pas."organizationId" = ${orgId}
+        AND pas."date" < ${before}
+        AND pas."metric" = ${metric}
+        AND pas."integrationId" IN (${Prisma.join(integrationIds)})
+      ORDER BY pas."postId", pas."date" DESC
+    `;
+  }
+
   // Campaign-scoped post list (1.1) — mirrors findPosts but scopes by
-  // Post.campaignId instead of channel.
+  // Post.campaignId instead of channel. An explicit integration filter narrows
+  // the intersection to the selected channels; an empty array means the caller
+  // selected channels but none resolved, so no posts match.
   getPostsByCampaigns(
     orgId: string,
     campaignIds: string[],
@@ -117,16 +249,20 @@ export class AnalyticsRepository {
     to: Date,
     skip?: number,
     take?: number,
+    snapshotFrom: Date = from,
+    snapshotTo: Date = to,
+    publishDateDirection: Prisma.SortOrder = 'desc',
+    integrationIds?: string[],
   ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         campaignId: { in: campaignIds },
-        publishDate: { gte: from, lte: to },
-        deletedAt: null,
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
+        ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
       include: { integration: true },
-      orderBy: { publishDate: 'desc' },
+      orderBy: { publishDate: publishDateDirection },
       ...(skip !== undefined ? { skip } : {}),
       ...(take !== undefined ? { take } : {}),
     });
@@ -138,13 +274,16 @@ export class AnalyticsRepository {
     campaignIds: string[],
     from: Date,
     to: Date,
+    snapshotFrom: Date = from,
+    snapshotTo: Date = to,
+    integrationIds?: string[],
   ) {
     return this._post.model.post.count({
       where: {
         organizationId: orgId,
         campaignId: { in: campaignIds },
-        publishDate: { gte: from, lte: to },
-        deletedAt: null,
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
+        ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
     });
   }
@@ -153,7 +292,7 @@ export class AnalyticsRepository {
     return this._integration.model.integration.findMany({
       where: {
         organizationId: orgId,
-        id: { in: integrationIds },
+        ...(integrationIds.length > 0 ? { id: { in: integrationIds } } : {}),
         deletedAt: null,
         disabled: false,
       },
@@ -192,16 +331,56 @@ export class AnalyticsRepository {
     return rows.map((r) => ({ integrationId: r.integrationId, date: r._max.date }));
   }
 
+  // createdAt is the last time the row was written (upsert update or batch
+  // recreate), bounded to recent metric dates so old weekly rollups cannot win.
+  async getLastSyncedDates(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+  ): Promise<{ integrationId: string; createdAt: Date | null }[]> {
+    if (integrationIds.length === 0) return [];
+    const rows = await this._analyticsSnapshot.model.analyticsSnapshot.groupBy({
+      by: ['integrationId'],
+      where: {
+        organizationId: orgId,
+        integrationId: { in: integrationIds },
+        date: { gte: from },
+      },
+      _max: { createdAt: true },
+    });
+    return rows.map((r) => ({
+      integrationId: r.integrationId,
+      createdAt: r._max.createdAt,
+    }));
+  }
+
   // 90-day published posts + the denormalized engagement counters written by the
   // sweep, in one query (7.4 content-attribute intelligence). image/campaignId
   // ride along for the attribute derivation.
-  getContentInsightPosts(orgId: string, from: Date) {
+  getContentInsightPosts(
+    orgId: string,
+    from: Date,
+    opts: {
+      to?: Date;
+      integrationIds?: string[];
+      campaignIds?: string[];
+    } = {},
+  ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         releaseId: { not: null },
-        publishDate: { gte: from },
+        publishDate: {
+          gte: from,
+          ...(opts.to ? { lte: opts.to } : {}),
+        },
         deletedAt: null,
+        ...(opts.integrationIds !== undefined
+          ? { integrationId: { in: opts.integrationIds } }
+          : {}),
+        ...(opts.campaignIds !== undefined
+          ? { campaignId: { in: opts.campaignIds } }
+          : {}),
       },
       select: {
         id: true,
@@ -250,28 +429,36 @@ export class AnalyticsRepository {
     to: Date,
     skip?: number,
     take?: number,
+    snapshotFrom: Date = from,
+    snapshotTo: Date = to,
+    publishDateDirection: Prisma.SortOrder = 'desc',
   ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         integrationId: { in: integrationIds },
-        publishDate: { gte: from, lte: to },
-        deletedAt: null,
+        ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
       include: { integration: true },
-      orderBy: { publishDate: 'desc' },
+      orderBy: { publishDate: publishDateDirection },
       ...(skip !== undefined ? { skip } : {}),
       ...(take !== undefined ? { take } : {}),
     });
   }
 
-  countPosts(orgId: string, integrationIds: string[], from: Date, to: Date) {
+  countPosts(
+    orgId: string,
+    integrationIds: string[],
+    from: Date,
+    to: Date,
+    snapshotFrom: Date = from,
+    snapshotTo: Date = to,
+  ) {
     return this._post.model.post.count({
       where: {
         organizationId: orgId,
         integrationId: { in: integrationIds },
-        publishDate: { gte: from, lte: to },
-        deletedAt: null,
+        ...this.postWindowWhere(from, to, snapshotFrom, snapshotTo),
       },
     });
   }
@@ -300,6 +487,7 @@ export class AnalyticsRepository {
     metric: string,
     from: Date,
     to: Date,
+    campaignIds?: string[],
   ) {
     return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
       where: {
@@ -307,6 +495,16 @@ export class AnalyticsRepository {
         integrationId: { in: integrationIds },
         metric,
         date: { gte: from, lte: to },
+        // Drill-down rows are clickable, and the post detail read filters
+        // deletedAt — keep soft-deleted posts out of the list instead of
+        // rendering links that 404. Also keeps the weekly digest top post clean.
+        // Campaign metric drill-downs share channels across campaigns, so a
+        // channel/window/metric read alone leaks sibling-campaign posts. Scope
+        // the rows through Post.campaignId when campaign-scoped.
+        post: {
+          deletedAt: null,
+          ...(campaignIds ? { campaignId: { in: campaignIds } } : {}),
+        },
       },
       include: {
         post: { select: { content: true, publishDate: true } },
@@ -341,6 +539,7 @@ export class AnalyticsRepository {
     metric: string,
     dateStart: Date,
     dateEnd: Date,
+    campaignIds?: string[],
   ) {
     return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
       where: {
@@ -348,6 +547,14 @@ export class AnalyticsRepository {
         integrationId: { in: integrationIds },
         metric,
         date: { gte: dateStart, lte: dateEnd },
+        // Same rule as the metric drill-down: never surface a soft-deleted
+        // post in the day panel (its detail read returns 404). Campaign day
+        // drill-downs share channels across campaigns, so scope the rows
+        // through Post.campaignId when campaign-scoped to avoid leaking
+        // sibling-campaign posts.
+        post: campaignIds
+          ? { campaignId: { in: campaignIds }, deletedAt: null }
+          : { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
     });
@@ -371,6 +578,8 @@ export class AnalyticsRepository {
           integrationId: g.integrationId,
           metric: g.metric,
         })),
+        // Anomaly root causes must not attribute a spike to a soft-deleted post.
+        post: { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
     });
@@ -422,6 +631,9 @@ export class AnalyticsRepository {
         integrationId,
         metric,
         date: { gte: from, lte: to },
+        // Channel drill-down rows are clickable; the post detail read filters
+        // deletedAt, so a soft-deleted post would render a 404 link.
+        post: { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
       orderBy: { value: 'desc' },
@@ -447,12 +659,14 @@ export class AnalyticsRepository {
     orgId: string,
     integrationIds: string[],
     dateThreshold: Date,
+    now: Date = new Date(),
   ) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
         integrationId: { in: integrationIds },
-        publishDate: { gte: dateThreshold },
+        state: 'PUBLISHED',
+        publishDate: { gte: dateThreshold, lte: now },
         deletedAt: null,
       },
       select: {
@@ -498,6 +712,8 @@ export class AnalyticsRepository {
 
   // ── AnalyticsActivity extraction (D2): collection-sweep data access ──
 
+  // createdAt is intentionally refreshed on update so it tracks the last sync
+  // time, matching the batch recreate path in upsertChannelSnapshots.
   upsertChannelSnapshot(params: {
     organizationId: string;
     integrationId: string;
@@ -520,7 +736,7 @@ export class AnalyticsRepository {
         value: params.value,
         date: params.date,
       },
-      update: { value: params.value },
+      update: { value: params.value, createdAt: new Date() },
     });
   }
 
@@ -535,13 +751,28 @@ export class AnalyticsRepository {
         organizationId: orgId,
         releaseId: { not: null },
         publishDate: { gte: since },
+        OR: [
+          { parentPostId: null },
+          {
+            integration: {
+              is: {
+                providerIdentifier: {
+                  notIn: PARENT_COMMENT_ANALYTICS_PROVIDER_IDS,
+                },
+              },
+            },
+          },
+        ],
         // Soft-deleted posts must not keep being polled for provider metrics.
         deletedAt: null,
+        // Keyset, not Prisma `cursor` + `skip: 1`: the cursor row can leave the
+        // filter between pages (soft-deleted after page one), and Prisma then
+        // positions relative to it and `skip: 1` drops the next live post.
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       include: { integration: true },
       orderBy: { id: 'asc' },
       take,
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
   }
 
@@ -758,12 +989,24 @@ export class AnalyticsRepository {
     return this._analyticsSnapshot.model.analyticsSnapshot.findMany({
       where: { organizationId: orgId, date: { gte: from } },
       orderBy: { date: 'asc' },
-      select: { integrationId: true, metric: true, value: true, date: true },
+      select: {
+        integrationId: true,
+        metric: true,
+        value: true,
+        date: true,
+        // Freshness signal for anomaly detection: an older provider-lagged day
+        // is fresh while its row was (re)written since the start of yesterday,
+        // because the channel sync may write it after detection ran yesterday.
+        createdAt: true,
+      },
     });
   }
 
-  // Cooldown check (4.3): most recent anomaly for this (integration, metric,
-  // direction) on/after `sinceDate` — null means "outside cooldown, may notify".
+  // Cooldown check (4.3): most recent DELIVERED anomaly for this (integration,
+  // metric, direction) on/after `sinceDate` — null means "outside cooldown,
+  // may notify". Cooldown must key off delivery time, not the metric date:
+  // otherwise an old candidate date falling out of the window makes the same
+  // anomaly notifiable again even though it was alerted seconds ago.
   getRecentAnomaly(
     orgId: string,
     integrationId: string,
@@ -774,8 +1017,14 @@ export class AnalyticsRepository {
     return this._analyticsAnomaly.model.analyticsAnomaly.findFirst({
       // organizationId is defense-in-depth (integration ids are globally-unique
       // PKs), kept for consistency with every sibling org-scoped read.
-      where: { organizationId: orgId, integrationId, metric, direction, date: { gte: sinceDate } },
-      orderBy: { date: 'desc' },
+      where: {
+        organizationId: orgId,
+        integrationId,
+        metric,
+        direction,
+        notifiedAt: { gte: sinceDate },
+      },
+      orderBy: { notifiedAt: 'desc' },
     });
   }
 
@@ -805,12 +1054,29 @@ export class AnalyticsRepository {
 
   listAnomalies(
     orgId: string,
-    opts: { limit?: number; includeDismissed?: boolean } = {},
+    opts: {
+      limit?: number;
+      includeDismissed?: boolean;
+      integrationIds?: string[];
+      from?: Date;
+      to?: Date;
+    } = {},
   ) {
     return this._analyticsAnomaly.model.analyticsAnomaly.findMany({
       where: {
         organizationId: orgId,
         ...(opts.includeDismissed ? {} : { dismissedAt: null }),
+        ...(opts.integrationIds !== undefined
+          ? { integrationId: { in: opts.integrationIds } }
+          : {}),
+        ...(opts.from || opts.to
+          ? {
+              date: {
+                ...(opts.from ? { gte: opts.from } : {}),
+                ...(opts.to ? { lte: opts.to } : {}),
+              },
+            }
+          : {}),
       },
       include: {
         integration: {
@@ -847,7 +1113,18 @@ export class AnalyticsRepository {
 
   getEnabledAlertRules(orgId: string) {
     return this._prisma.analyticsAlertRule.findMany({
-      where: { organizationId: orgId, enabled: true },
+      where: {
+        organizationId: orgId,
+        enabled: true,
+        // Soft-deleted channels keep their retained analytics snapshots, so a
+        // rule pinned to one would otherwise keep evaluating (and firing) after
+        // the channel is gone. The schema's onDelete: Cascade only applies to a
+        // hard delete, which the normal channel-delete route never performs.
+        OR: [
+          { integrationId: null },
+          { integration: { is: { deletedAt: null } } },
+        ],
+      },
     });
   }
 
@@ -893,7 +1170,10 @@ export class AnalyticsRepository {
 
   // M-05: anomaly persistence and rule-last-fired stamping must be atomic so a
   // retry cannot re-notify without stamping (or stamp without persisting).
-  createAnomaliesAndStampRules(
+  // `createManyAndReturn` + skipDuplicates returns ONLY the rows that were
+  // actually inserted, so the caller can suppress side effects for anomalies
+  // that already existed (same @@unique([integrationId, metric, date]) key).
+  async createAnomaliesAndStampRules(
     rows: {
       organizationId: string;
       integrationId: string;
@@ -910,20 +1190,42 @@ export class AnalyticsRepository {
     orgId: string,
     ruleIds: string[],
     lastFiredAt: Date,
-  ) {
+  ): Promise<{
+    created: {
+      integrationId: string;
+      metric: string;
+      date: Date;
+      direction: string;
+    }[];
+    stamped: { count: number };
+  }> {
     if (rows.length === 0 && ruleIds.length === 0) {
-      return Promise.resolve({ created: { count: 0 }, stamped: { count: 0 } });
+      return { created: [], stamped: { count: 0 } };
     }
-    return this._prisma.$transaction([
-      this._analyticsAnomaly.model.analyticsAnomaly.createMany({
+    if (rows.length === 0) {
+      const stamped = await this._prisma.analyticsAlertRule.updateMany({
+        where: { id: { in: ruleIds }, organizationId: orgId },
+        data: { lastFiredAt },
+      });
+      return { created: [], stamped };
+    }
+    const [created, stamped] = await this._prisma.$transaction([
+      this._analyticsAnomaly.model.analyticsAnomaly.createManyAndReturn({
         data: rows,
         skipDuplicates: true,
+        select: {
+          integrationId: true,
+          metric: true,
+          date: true,
+          direction: true,
+        },
       }),
       this._prisma.analyticsAlertRule.updateMany({
         where: { id: { in: ruleIds }, organizationId: orgId },
         data: { lastFiredAt },
       }),
     ]);
+    return { created, stamped };
   }
 
   // Org-scoped delete — deleteMany so a cross-org id deletes 0 rows.
@@ -942,7 +1244,12 @@ export class AnalyticsRepository {
   }
 
   getShareByToken(token: string) {
-    return this._prisma.analyticsShare.findUnique({ where: { token } });
+    // Load the owning organization in the same read: a token whose organization
+    // no longer exists must resolve as unknown rather than generate a report.
+    return this._prisma.analyticsShare.findUnique({
+      where: { token },
+      include: { organization: { select: { id: true } } },
+    });
   }
 
   upsertShare(

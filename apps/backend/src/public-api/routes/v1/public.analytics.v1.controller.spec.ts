@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import 'reflect-metadata';
-import { BadRequestException, ValidationPipe } from '@nestjs/common';
-import { UpdateWatchlistDto } from '@postmill-ai/nestjs-libraries/dtos/analytics/analytics.query.dto';
+import { BadRequestException, ForbiddenException, ValidationPipe } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { UpdateWatchlistDto, AnalyticsPostsQueryDto } from '@postmill-ai/nestjs-libraries/dtos/analytics/analytics.query.dto';
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
 import { REQUIRE_PERMISSION_KEY } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
+import { OrgRbacGuard } from '@postmill-ai/backend/services/auth/rbac/org-rbac.guard';
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import {
   AuthorizationActions,
@@ -20,6 +22,7 @@ vi.mock('@postmill-ai/nestjs-libraries/analytics/analytics.service', () => ({
     getDayDetail = vi.fn();
     getChannelMetric = vi.fn();
     getBestTimeData = vi.fn();
+    getRecommendations = vi.fn();
     exportData = vi.fn();
     getLinksForOrg = vi.fn();
     getAggregatedClicks = vi.fn();
@@ -51,7 +54,6 @@ import {
 import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analytics.service';
 import type {
   AnalyticsDateRangeDto,
-  AnalyticsPostsQueryDto,
   AnalyticsExportQueryDto,
 } from '@postmill-ai/nestjs-libraries/dtos/analytics/analytics.query.dto';
 
@@ -139,6 +141,46 @@ describe('PublicAnalyticsV1Controller', () => {
     expect(service.getPosts).toHaveBeenCalledWith(mockOrg, '2024-01-01', '2024-01-07', [], 'impressions', 'desc', 1, 20, { campaignIds: [] });
   });
 
+  it('getPosts forwards the caller timezone', async () => {
+    (service.getPosts as any).mockResolvedValue({ posts: [], total: 0 });
+
+    await controller.getPosts(
+      mockOrg,
+      dq({ tz: 'America/Los_Angeles' })
+    );
+
+    expect(service.getPosts).toHaveBeenCalledWith(
+      mockOrg,
+      '2024-01-01',
+      '2024-01-07',
+      [],
+      undefined,
+      'desc',
+      1,
+      20,
+      { campaignIds: [], timezone: 'America/Los_Angeles' }
+    );
+  });
+
+  it('accepts tz in the posts query DTO', async () => {
+    const pipe = new ValidationPipe({
+      transform: true,
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+
+    await expect(
+      pipe.transform(
+        {
+          from: '2024-01-01',
+          to: '2024-01-07',
+          tz: 'America/Los_Angeles',
+        },
+        { type: 'query', metatype: AnalyticsPostsQueryDto, data: '' }
+      )
+    ).resolves.toMatchObject({ tz: 'America/Los_Angeles' });
+  });
+
   it('getMetric delegates correctly', async () => {
     (service.getMetricDetail as any).mockResolvedValue({ metric: 'impressions' });
 
@@ -153,6 +195,55 @@ describe('PublicAnalyticsV1Controller', () => {
     await controller.getDay(mockOrg, '2024-01-01', 'impressions', 'i1');
 
     expect(service.getDayDetail).toHaveBeenCalledWith(mockOrg, '2024-01-01', 'impressions', ['i1'], { campaignIds: [] });
+  });
+
+  it('getDay forwards the chart window for percent drill-downs', async () => {
+    (service.getDayDetail as any).mockResolvedValue({ metric: 'upvote_ratio' });
+    const CID = '11111111-1111-4111-8111-111111111111';
+
+    await controller.getDay(
+      mockOrg,
+      '2024-01-02',
+      'upvote_ratio',
+      'i1',
+      CID,
+      '2024-01-01',
+      '2024-01-31'
+    );
+
+    expect(service.getDayDetail).toHaveBeenCalledWith(
+      mockOrg,
+      '2024-01-02',
+      'upvote_ratio',
+      ['i1'],
+      {
+        campaignIds: [CID],
+        from: '2024-01-01',
+        to: '2024-01-31',
+      }
+    );
+  });
+
+  it('getDay rejects a one-sided chart window', async () => {
+    await expect(
+      controller.getDay(mockOrg, '2024-01-02', 'upvote_ratio', 'i1', undefined, '2024-01-01')
+    ).rejects.toThrow(BadRequestException);
+    expect(service.getDayDetail).not.toHaveBeenCalled();
+  });
+
+  it('getDay rejects an inverted chart window', async () => {
+    await expect(
+      controller.getDay(
+        mockOrg,
+        '2024-01-02',
+        'upvote_ratio',
+        'i1',
+        undefined,
+        '2024-02-01',
+        '2024-01-01'
+      )
+    ).rejects.toThrow(BadRequestException);
+    expect(service.getDayDetail).not.toHaveBeenCalled();
   });
 
   it('getDay throws 400 on invalid date', async () => {
@@ -442,6 +533,58 @@ describe('PublicAnalyticsV1Controller', () => {
       await controller.getBestTime(mockOrg, 'i1,i2', undefined, undefined);
       expect(service.getBestTimeData).toHaveBeenCalledWith('test-org-id', ['i1', 'i2'], undefined);
     });
+
+    it('passes the recommendations timezone through', async () => {
+      (service.getRecommendations as any).mockResolvedValue({ recommendations: [] });
+      await controller.getRecommendations(mockOrg, 'Asia/Shanghai');
+      expect(service.getRecommendations).toHaveBeenCalledWith(
+        mockOrg,
+        'Asia/Shanghai',
+      );
+    });
+
+    it('returns the legacy best-time title together with structured data', async () => {
+      const recommendations = [
+        {
+          type: 'best_time',
+          title: 'Best time to post: Wednesday at 12:00',
+          bestTime: { day: 3, hour: 12, tz: 'UTC', sampleSize: 22 },
+        },
+      ];
+      (service.getRecommendations as any).mockResolvedValue({ recommendations });
+
+      const result = await controller.getRecommendations(mockOrg, 'UTC');
+
+      expect(result).toEqual({ recommendations });
+    });
+  });
+
+  describe('recommendations', () => {
+    it('passes the requesting user time zone through', async () => {
+      (service.getRecommendations as any).mockResolvedValue({ recommendations: [] });
+
+      await controller.getRecommendations(mockOrg, 'Asia/Manila');
+
+      expect(service.getRecommendations).toHaveBeenCalledWith(
+        mockOrg,
+        'Asia/Manila'
+      );
+    });
+
+    it('returns the legacy best-time title together with structured data', async () => {
+      const recommendations = [
+        {
+          type: 'best_time',
+          title: 'Best time to post: Wednesday at 12:00',
+          bestTime: { day: 3, hour: 12, tz: 'UTC', sampleSize: 22 },
+        },
+      ];
+      (service.getRecommendations as any).mockResolvedValue({ recommendations });
+
+      const result = await controller.getRecommendations(mockOrg, 'UTC');
+
+      expect(result).toEqual({ recommendations });
+    });
   });
 
   describe('data-health (6.6)', () => {
@@ -475,8 +618,30 @@ describe('PublicAnalyticsV1Controller', () => {
     it('delegates to narrate without a budget gate', async () => {
       (service.narrate as any).mockResolvedValue({ narrative: 'text' });
       const result = await controller.narrate(mockOrg, dq());
-      expect(service.narrate).toHaveBeenCalledWith(mockOrg, '2024-01-01', '2024-01-07');
+      expect(service.narrate).toHaveBeenCalledWith(
+        mockOrg,
+        '2024-01-01',
+        '2024-01-07',
+        [],
+        { campaignIds: [] }
+      );
       expect(result).toEqual({ narrative: 'text' });
+    });
+
+    it('forwards the active channel and campaign scope', async () => {
+      (service.narrate as any).mockResolvedValue({ narrative: 'scoped' });
+      const campaignId = '11111111-1111-4111-8111-111111111111';
+      await controller.narrate(
+        mockOrg,
+        dq({ integrations: 'i1,i2', campaigns: campaignId })
+      );
+      expect(service.narrate).toHaveBeenCalledWith(
+        mockOrg,
+        '2024-01-01',
+        '2024-01-07',
+        ['i1', 'i2'],
+        { campaignIds: [campaignId] }
+      );
     });
 
     it('validates the date range', async () => {
@@ -488,19 +653,37 @@ describe('PublicAnalyticsV1Controller', () => {
     const CID = '11111111-1111-4111-8111-111111111111';
 
     it('returns watched series plus own followers when a range is given', async () => {
-      watchlistService.getSeries.mockResolvedValue({ id: CID, metric: 'followers', series: [{ date: '2024-01-01', value: 10 }] });
+      const watched = {
+        id: CID,
+        provider: 'x',
+        handle: '@rival',
+        displayName: 'Rival Co',
+        metric: 'followers',
+        series: [{ date: '2024-01-01', value: 10 }],
+      };
+      watchlistService.getSeries.mockResolvedValue(watched);
       (service.getFollowerSeries as any).mockResolvedValue([{ date: '2024-01-01', value: 500 }]);
 
       const result = await controller.getWatchlistSeries(mockOrg, CID, undefined, '2024-01-01', '2024-01-07');
 
       expect(watchlistService.getSeries).toHaveBeenCalledWith(CID, 'test-org-id', 'followers');
       expect(service.getFollowerSeries).toHaveBeenCalledWith('test-org-id', '2024-01-01', '2024-01-07');
+      // The controller returns the watched account object (points under .series),
+      // not a bare points array — the frontend contract must match this exactly.
+      expect(result.watched).toEqual(watched);
       expect(result.watched.series).toHaveLength(1);
       expect(result.own).toHaveLength(1);
     });
 
     it('omits own followers (empty) when no range provided', async () => {
-      watchlistService.getSeries.mockResolvedValue({ id: CID, metric: 'followers', series: [] });
+      watchlistService.getSeries.mockResolvedValue({
+        id: CID,
+        provider: 'x',
+        handle: '@rival',
+        displayName: null,
+        metric: 'followers',
+        series: [],
+      });
 
       const result = await controller.getWatchlistSeries(mockOrg, CID);
 
@@ -580,6 +763,48 @@ describe('PublicAnalyticsV1Controller', () => {
     });
   });
 
+  describe('shortlink date validation', () => {
+    it.each(['getShortLinks', 'getShortLinkTimeseries'] as const)(
+      '%s rejects invalid, reversed, and excessive ranges before delegation',
+      async (method) => {
+        const serviceMethod = method === 'getShortLinks'
+          ? service.getShortLinks
+          : service.getShortLinkTimeseries;
+
+        for (const [from, to] of [
+          ['not-a-date', '2024-01-07'],
+          ['2024-01-01', 'not-a-date'],
+          ['2024-01-07', '2024-01-01'],
+          ['2020-01-01', '2024-01-01'],
+        ]) {
+          await expect(controller[method](mockOrg, from, to)).rejects.toThrow(
+            BadRequestException,
+          );
+        }
+        expect(serviceMethod).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['getShortLinks', 'getShortLinkTimeseries'] as const)(
+      '%s preserves defaults for omitted dates',
+      async (method) => {
+        const serviceMethod = method === 'getShortLinks'
+          ? service.getShortLinks
+          : service.getShortLinkTimeseries;
+        (serviceMethod as any).mockResolvedValue([]);
+        const now = new Date().toISOString();
+
+        await controller[method](mockOrg, now, undefined);
+        await controller[method](mockOrg, undefined, now);
+
+        expect(serviceMethod).toHaveBeenCalledTimes(2);
+        expect(serviceMethod).toHaveBeenCalledWith(
+          'test-org-id', expect.any(Date), expect.any(Date),
+        );
+      },
+    );
+  });
+
   describe('getShortLinkTimeseries', () => {
     it('delegates to analytics service and returns daily click timeseries', async () => {
       (service.getShortLinkTimeseries as any).mockResolvedValue([
@@ -644,12 +869,75 @@ describe('AuthZ decorator metadata (R2.1 / R2.2)', () => {
     expect(requirePerm('narrate')).toEqual({ resource: 'analytics', action: 'read' });
   });
 
-  // GET routes stay on the org-scope default (no RequirePermission).
-  it('read routes are not RBAC-gated', () => {
+  it('defaults read routes to analytics:read at the controller level', () => {
+    expect(Reflect.getMetadata(REQUIRE_PERMISSION_KEY, PublicAnalyticsV1Controller)).toEqual({
+      resource: 'analytics',
+      action: 'read',
+    });
     for (const m of ['getOverview', 'getChannel', 'listAnomalies', 'listAlertRules', 'listWatchlist']) {
       expect(requirePerm(m)).toBeUndefined();
     }
   });
+});
+
+describe('analytics cookie RBAC', () => {
+  const makeGuard = (permissions: string[]) => {
+    const rolesService = {
+      getEffectivePermissions: vi.fn().mockResolvedValue({ permissions }),
+    };
+    const audit = { record: vi.fn() };
+    return new OrgRbacGuard(new Reflector(), rolesService as any, audit as any);
+  };
+
+  const makeContext = (handler: string, authSource = 'cookie') => ({
+    getHandler: () => (PublicAnalyticsV1Controller.prototype as any)[handler],
+    getClass: () => PublicAnalyticsV1Controller,
+    switchToHttp: () => ({
+      getRequest: () => ({
+        user: { id: 'user-1' },
+        org: { id: 'org-1' },
+        authSource,
+      }),
+    }),
+  }) as any;
+
+  it.each(['getBestTime', 'getRecommendations', 'getHealth', 'getContentInsights', 'listAnomalies', 'getShortLinks'])(
+    'denies %s to a cookie role without analytics:read',
+    async (handler) => {
+      await expect(makeGuard([]).canActivate(makeContext(handler))).rejects.toThrow(ForbiddenException);
+    }
+  );
+
+  it('allows a cookie role with analytics:read', async () => {
+    await expect(makeGuard(['analytics:read']).canActivate(makeContext('getShortLinks'))).resolves.toBe(true);
+  });
+
+  it('keeps method-level analytics:update overrides', async () => {
+    await expect(makeGuard(['analytics:read']).canActivate(makeContext('refreshChannel'))).rejects.toThrow(ForbiddenException);
+    await expect(makeGuard(['analytics:update']).canActivate(makeContext('refreshChannel'))).resolves.toBe(true);
+  });
+
+  it('enforces current RBAC for public credential authorization', async () => {
+    await expect(makeGuard([]).canActivate(makeContext('getShortLinks', 'api-key'))).rejects.toThrow(ForbiddenException);
+    await expect(makeGuard(['analytics:read']).canActivate(makeContext('getShortLinks', 'api-key'))).resolves.toBe(true);
+  });
+  it.each(['api-key', 'oauth'])(
+    'enforces analytics:read for %s callers without permissions',
+    async (authSource) => {
+      await expect(
+        makeGuard([]).canActivate(makeContext('getShortLinks', authSource))
+      ).rejects.toThrow(ForbiddenException);
+    }
+  );
+
+  it.each(['api-key', 'oauth'])(
+    'allows %s callers with analytics:read',
+    async (authSource) => {
+      await expect(
+        makeGuard(['analytics:read']).canActivate(makeContext('getShortLinks', authSource))
+      ).resolves.toBe(true);
+    }
+  );
 });
 
 describe('parseIntegrations', () => {

@@ -7,17 +7,18 @@ import {
 import type { Request, Response, NextFunction } from 'express';
 import { AuthService } from '@postmill-ai/backend/services/auth/auth.service';
 import { PoliciesGuard } from '@postmill-ai/backend/services/auth/permissions/permissions.guard';
+import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { PermissionsService } from '@postmill-ai/backend/services/auth/permissions/permissions.service';
 import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/integration.manager';
 import { UploadModule } from '@postmill-ai/nestjs-libraries/upload/upload.module';
 import { OpenaiService } from '@postmill-ai/nestjs-libraries/openai/openai.service';
 import { ExtractContentService } from '@postmill-ai/nestjs-libraries/openai/extract.content.service';
-import { CodesService } from '@postmill-ai/nestjs-libraries/services/codes.service';
 import { PublicIntegrationsController } from '@postmill-ai/backend/public-api/routes/v1/public.integrations.controller';
 import { PublicAnalyticsV1Controller } from '@postmill-ai/backend/public-api/routes/v1/public.analytics.v1.controller';
 import { PublicCampaignController } from '@postmill-ai/backend/public-api/routes/public.campaign.controller';
 import { PublicAnalyticsController } from '@postmill-ai/backend/public-api/routes/public.analytics.controller';
 import { PublicDesignShareController } from '@postmill-ai/backend/public-api/routes/public.design-share.controller';
+import { PublicCalendarShareController } from '@postmill-ai/backend/public-api/routes/public.calendar-share.controller';
 import { PublicAuthMiddleware } from '@postmill-ai/backend/services/auth/public.auth.middleware';
 import { CsrfMiddleware } from '@postmill-ai/backend/services/auth/csrf.middleware';
 import { AuthContextResolver } from '@postmill-ai/nestjs-libraries/auth/auth-context.resolver';
@@ -34,7 +35,12 @@ const authenticatedController = [
   PublicIntegrationsController,
   PublicAnalyticsV1Controller,
 ];
-const publicController = [PublicCampaignController, PublicAnalyticsController, PublicDesignShareController];
+const publicController = [
+  PublicCampaignController,
+  PublicAnalyticsController,
+  PublicDesignShareController,
+  PublicCalendarShareController,
+];
 @Module({
   imports: [UploadModule],
   controllers: [...authenticatedController, ...publicController],
@@ -43,8 +49,8 @@ const publicController = [PublicCampaignController, PublicAnalyticsController, P
     OpenaiService,
     ExtractContentService,
     PoliciesGuard,
+    ChannelOAuthGuard,
     PermissionsService,
-    CodesService,
     IntegrationManager,
     AuthContextResolver,
     CsrfMiddleware,
@@ -64,11 +70,12 @@ const publicController = [PublicCampaignController, PublicAnalyticsController, P
 export class PublicApiModule implements NestModule {
   constructor(private _idempotencyFactory: IdempotencyFactory) {}
 
-  // J4 — Idempotency-Key on public mutations. Reuses the Redis-backed MCP
-  // IdempotencyFactory: a repeat with the same key within the TTL replays the
-  // first response instead of re-running the mutation.
+  // J4 — Idempotency-Key on public mutations. Uses the replay middleware,
+  // which holds the claim until the handler finishes and caches the result even
+  // if the client has already disconnected. (The stock library middleware
+  // releases on `close`, which made an aborted request retryable.)
   private _idempotency = (req: Request, res: Response, next: NextFunction) => {
-    const mw = this._idempotencyFactory.getMiddleware();
+    const mw = this._idempotencyFactory.getReplayMiddleware();
     if (!mw) return next();
 
     const rawKey = req.headers['idempotency-key'];
@@ -80,18 +87,6 @@ export class PublicApiModule implements NestModule {
     const orgId = (req as any).org?.id;
     if (orgId) {
       req.headers['idempotency-key'] = `${orgId}:${rawKey}`;
-    }
-
-    // The factory middleware only processes POST/PUT/PATCH. Public DELETEs also
-    // accept the key, so present them under a covered verb for keying, then
-    // restore the real verb so the route still matches on a cache miss.
-    if (req.method === 'DELETE') {
-      const realMethod = req.method;
-      req.method = 'POST';
-      return mw(req, res, (err?: any) => {
-        req.method = realMethod;
-        next(err);
-      });
     }
 
     return mw(req, res, next);
@@ -106,13 +101,18 @@ export class PublicApiModule implements NestModule {
 
     // Auth is applied first (above) so the org is resolved before idempotency
     // keys are namespaced. Scope to the mutating public routes only.
-    consumer.apply(this._idempotency).forRoutes(
-      { path: 'public/v1/upload', method: RequestMethod.POST },
-      { path: 'public/v1/upload-from-url', method: RequestMethod.POST },
-      { path: 'public/v1/posts', method: RequestMethod.POST },
-      { path: 'public/v1/posts/:id', method: RequestMethod.DELETE },
-      { path: 'public/v1/posts/group/:group', method: RequestMethod.DELETE },
-      { path: 'public/v1/integrations/:id', method: RequestMethod.DELETE }
-    );
+    // `POST public/v1/posts` is intentionally absent: its controller owns the
+    // key and `PostsService.validateAndCreatePost` dedups the create itself
+    // (payload-bound 409, 24h replay, pending claim held through the create).
+    // Running both layers would double-namespace the key.
+    consumer
+      .apply(this._idempotency)
+      .forRoutes(
+        { path: 'public/v1/upload', method: RequestMethod.POST },
+        { path: 'public/v1/upload-from-url', method: RequestMethod.POST },
+        { path: 'public/v1/posts/:id', method: RequestMethod.DELETE },
+        { path: 'public/v1/posts/group/:group', method: RequestMethod.DELETE },
+        { path: 'public/v1/integrations/:id', method: RequestMethod.DELETE },
+      );
   }
 }

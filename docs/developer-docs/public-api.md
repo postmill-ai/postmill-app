@@ -30,11 +30,20 @@ Generating constructs the Nest application, so it needs `DATABASE_URL`, `REDIS_U
 
 ## Authentication
 
-Pass the credential in the `Authorization` header as a raw string (no `Bearer` prefix):
+Send the credential in the `Authorization` header. The generated OpenAPI contract declares both an
+HTTP bearer scheme and an API-key scheme on the `Authorization` header, and the middleware accepts
+either presentation:
 
 ```http
+# OAuth access token — HTTP bearer scheme
+Authorization: Bearer pos_xxxxxxxx...
+
+# API key — raw header value for the api-key scheme
 Authorization: pm_live_xxxxxxxx...
 ```
+
+The raw header form (no `Bearer` prefix) remains accepted for OAuth access tokens, and the `Bearer`
+form is accepted for API keys, so clients that already send either raw value keep working.
 
 Two credential types are accepted:
 
@@ -43,9 +52,9 @@ Two credential types are accepted:
 | API key | `pm_live_` | Settings → Developers |
 | OAuth access token | `pos_` | OAuth app authorization flow |
 
-API keys are per-user, per-org. The resolved org and user's role are attached to the request, so RBAC and billing gates still apply. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
+API keys are per-user, per-org. The resolved org and user's role are attached to the request, and decorated routes enforce the granting user's current effective RBAC permissions. Billing entitlements are enforced on public v1 — every route outside `/public/v1/analytics/*` requires the plan's API entitlement, and on the analytics surface every **mutating** route does (reads keep the documented header-credential read parity) — and creating or rotating an API key requires the same entitlement. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
 
-When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have an active subscription; otherwise the request returns `401`.
+When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have a **live** subscription: the row exists, is not soft-deleted, its dunning grace window (if any) has not lapsed, and it is not more than 24 hours past `cancelAt`. Otherwise the request returns `401`. A subscription without the API entitlement (for example **Starter**) returns **`402`** from the gated routes, including API-key creation, rotation, and the mutating analytics routes. Keys created while an org had the entitlement keep their record after a downgrade but get `402` on every route outside `/public/v1/analytics/*` and on analytics mutations; revoking and listing them remains available.
 
 ## Rate limiting
 
@@ -57,7 +66,9 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 ## Pagination
 
-`GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; use the `cursor` offset for paging. `cursor` is `null` on the last page.
+`GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; use the `cursor` offset for paging. `cursor` is `null` on the last page. Channel-less drafts (posts with no integration) are omitted.
+
+A post with a release URL also carries `releaseURLs`, the URL of every destination it published to (several entries for a post to several subreddits, one entry for a single destination), and its `releaseURL` is the first of them. Use that array instead of splitting `releaseURL` on commas. A post without a release URL has no `releaseURLs` field, and its `releaseURL` is returned as stored.
 
 | Param | Description |
 |-------|-------------|
@@ -66,7 +77,7 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 ## Idempotency
 
-Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating the same key within **24 hours** replays the first response instead of re-running the mutation. Keys are scoped per-org, so the same string from a different org is independent. Supported on:
+Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating the same key within **24 hours** replays the first successful response instead of re-running the mutation; a failed response (4xx/5xx) is not stored, so a retry with the same key runs again. Keys are scoped per-org, so the same string from a different org is independent. Supported on:
 
 - `POST /public/v1/posts`
 - `POST /public/v1/upload`
@@ -75,7 +86,7 @@ Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating
 - `DELETE /public/v1/posts/group/:group`
 - `DELETE /public/v1/integrations/:id`
 
-If Redis is unavailable the header is ignored and the request proceeds normally. A concurrent duplicate returns `409`.
+Only successful (2xx/3xx) responses are replayed. A failed request (4xx/5xx) leaves the key free, so a retry with the same key runs again. A retry that arrives while the first request is still running returns `409`, including after the client disconnected from the first request. If the server stops while handling a request, the key is usable again after 15 minutes. Reusing a key with a different request body returns `409`. If Redis is unavailable the header is ignored and the request proceeds normally. On `POST /public/v1/posts`, keys longer than 200 characters return `400`.
 
 ## Posts
 
@@ -94,7 +105,7 @@ Base: `/public/v1`
 
 Creating or scheduling a post validates that every referenced channel is connected and does not need reauthentication. Drafts are allowed on disabled channels so they can be reconnected before promotion.
 
-`POST /public/v1/posts` is gated on `api:create` and `posts_per_month:create` billing policies.
+`POST /public/v1/posts` and `PUT /public/v1/posts/:id/status` are gated on `api:create` and `posts_per_month:create` billing policies, and `GET /public/v1/social/:integration` on `api:create` and `channel:create` (a `?refresh=` of an existing channel is not counted), for every credential type, including API keys and OAuth tokens. A denied policy returns `402`. Every other route on this controller (`GET /posts`, uploads, media generation, notifications, and integration reads/writes) is gated on `api:create`.
 
 ## Media
 
@@ -108,11 +119,15 @@ Base: `/public/v1`
 | GET | `/public/v1/generate-video/:id` | Poll an async video generation job |
 | POST | `/public/v1/video/function` | Call a provider tool, currently only `loadVoices` |
 
-`POST /public/v1/generate-video` accepts `type` (`text-to-video`, `image-to-video`, `video-to-video`) and provider params in `customParams`. Both the POST and the polling GET return the same shape: `{ id, status, artifactUrl, provider, error }`.
+`POST /public/v1/generate-video` accepts `type` (`text-to-video`, `image-to-video`, `video-to-video`), the required `output` orientation (`vertical` or `horizontal`), and provider params in `customParams`. Any other `type` value is rejected with `400` before a provider is invoked. Both the POST and the polling GET return the same shape: `{ id, status, artifactUrl, provider, error, outputOrientationApplied }`.
 
 - If the artifact is returned synchronously, `id` is `null`, `status` is `completed`, and `artifactUrl` is the URL.
 - If a job is queued, `id` is the job id and `status` is `pending`; poll `GET /public/v1/generate-video/:id` with it. The poll normalizes any non-terminal provider status to `pending`.
 - Terminal statuses are `completed` (with `artifactUrl`) and `failed` (with `error` set to the failure reason).
+- `image-to-video` requires `customParams.imageUrl`, and `video-to-video` requires `customParams.videoUrl`. A request missing its matching source URL is rejected with `400` before a provider is invoked.
+- `outputOrientationApplied` reports whether the selected provider and model honoured `output`. It is `true` only when the request was mapped to an aspect/size parameter, and `false` when the output frame cannot be changed:
+  - **Fixed-frame providers** — **D-ID** (the talking-avatar source image fixes the output geometry), **Tavus** (the replica/source frame), **Higgsfield** (DoP and Speak follow the source image), **Stability AI image-to-video** (the output follows the source frame), **Reel.Farm** (slideshow geometry is a local conversion setting, not a generation input), and **MiniMax** (the video API exposes no aspect/size parameter).
+  - **Models or operations without an aspect parameter** — image-to-video on Kling, fal, Wan and Qwen (the source frame fixes the output), and Replicate, ElevenLabs or fal models whose schema does not declare `aspect_ratio`. A Replicate model can also declare `aspect_ratio` for text-to-video while its image-to-video entry omits it or documents that the field is ignored once a source image is supplied (for example `kwaivgi/kling-v2.5-turbo-pro` and `bytedance/seedance-1-pro`); those requests report `false` and send no `aspect_ratio`.
 
 ## Integrations
 
@@ -123,9 +138,9 @@ Base: `/public/v1`
 | GET | `/public/v1/integrations` | List connected integrations |
 | DELETE | `/public/v1/integrations/:id` | Delete a channel integration |
 | GET | `/public/v1/integration-settings/:id` | Get integration rules, max length, settings schema, tools |
-| GET | `/public/v1/social/:integration` | Get OAuth authorization URL for a provider |
+| GET | `/public/v1/social/:integration` | Start a channel connection: the OAuth URL, or the connect state for direct providers |
 | POST | `/public/v1/integration-trigger/:id` | Trigger a dynamic provider tool |
-| GET | `/public/v1/is-connected` | Check whether the org has any active integration |
+| GET | `/public/v1/is-connected` | Check whether the org has at least one active integration (not deleted, not disabled, finished connecting, and not needing reauthentication) |
 
 `GET /public/v1/social/:integration` requires an explicit provider version:
 
@@ -134,11 +149,13 @@ Base: `/public/v1`
 - A bare id without a version is rejected.
 - An unknown or retired version returns `404` or `410`.
 
+Direct-credential providers (for example Bluesky) have no developer app, so this endpoint doesn't need org or environment app credentials for them. For these providers `url` is not a link: it is the connect `state`, which the dashboard's credential form submits with the account credentials. A provider that needs app credentials and has none returns `409` with `reason: "not_configured"`.
+
 ## Analytics
 
 Base: `/public/v1/analytics`
 
-The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route, no RBAC/entitlement gate) and the dashboard (session cookie, RBAC + entitlement enforced, `x-csrf-token` required on mutations). See [Analytics API](./analytics-api.md) for parameters and response details.
+The **full** analytics surface is public — the same routes serve API-key/OAuth clients (throttled 60/min per route; their granting user's RBAC permissions apply, reads retain throttled entitlement-waived parity, and every mutating route requires the API plan entitlement, so a Starter credential gets `402` on mutations) and the dashboard (session cookie, RBAC + route billing policies enforced, not API-entitlement-gated on this surface, `x-csrf-token` required on mutations). Every analytics operation declares both the `api-key` and `bearer` security schemes in the generated OpenAPI document, so generated clients send credentials instead of defaulting to unauthenticated requests. See [Analytics API](./analytics-api.md) for parameters and response details.
 
 | Method | Path | Purpose |
 |--------|------|---------|
@@ -182,7 +199,7 @@ Base: `/public`
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
 | POST | `/public/t` | None | Track analytics/behaviour event |
-| POST | `/public/modify-subscription` | JWT | Modify subscription billing |
+| POST | `/public/modify-subscription` | Provisioning JWT | Modify subscription billing (dedicated `ENTERPRISE_PROVISIONING_SECRET`, `purpose: 'enterprise-provision'`) |
 | GET | `/public/stream` | None | Proxy-stream an external MP4 (SSRF-safe) |
 | GET | `/public/integrations/list` | None | Anonymous integrations catalogue (see below) |
 
@@ -194,6 +211,17 @@ Designer client sharing uses a separate capability-token surface, not an API key
 `POST /public/design-share/:token/comments` and `/approve` accept bounded feedback and first approval
 when the active, unexpired share permits them. These routes never return the editable DesignerDoc.
 See [Designer](./designer.md) and [Security](../operations-guide/security.md#design-sharing).
+
+### Token-scoped client calendars
+
+Client calendar sharing (`CalendarShare`, managed by members with `posts:update` through
+`GET`/`PUT`/`DELETE /calendar-share`) uses the same capability-token pattern:
+`GET /public/calendar-share/:token?startDate=&endDate=` returns the shared campaign, brand or
+whole-organization posts for a range of at most 92 days (60/min). Each post carries an opaque
+per-token `reference` instead of its id. When the share has `approvalsEnabled`,
+`POST /public/calendar-share/:token/posts/:reference/approve` (`{ name }`) and
+`/request-changes` (`{ name, note? }`) record a client decision on a pending campaign draft
+(10/min each). Responses are `Cache-Control: private, no-store`.
 
 ### Integrations catalogue
 
@@ -273,6 +301,7 @@ These routes sit under `/integrations` and are authenticated via cookie session.
 | POST | `/integrations/:id/settings` | `channels:update` | Update provider additional settings |
 | POST | `/integrations/:id/nickname` | `channels:update` | Set nickname and/or avatar |
 | GET | `/integrations/social/:integration` | `channels:create` | Generate OAuth authorization URL |
+| POST | `/integrations/social/:integration/credentials` | `channels:create` | Stage custom-field or browser-extension connect credentials under the OAuth `state` (request body), so they never travel in the callback URL |
 | POST | `/integrations/:id/time` | `channels:update` | Configure posting time slots |
 | POST | `/integrations/mentions` | `channels:update` | Search @mentions across providers |
 | POST | `/integrations/function` | `channels:update` | Call a dynamic provider function |
@@ -297,7 +326,7 @@ These routes sit under `/integrations` and are authenticated via cookie session.
 |--------|------|---------|
 | GET | `/integrations/telegram/updates` | Poll Telegram bot for connect message |
 | POST | `/integrations/moltbook/register` | Register a Moltbook agent |
-| GET | `/integrations/moltbook/status` | Check Moltbook agent claim status |
+| POST | `/integrations/moltbook/status` | Check Moltbook agent claim status (`apiKey` in the JSON body; needs `channels:create`) |
 
 ## No-auth integration endpoints
 
@@ -317,11 +346,11 @@ Used during OAuth callbacks and public provider-page connection.
 Common status codes:
 
 - `400` — Validation error, missing fields, or malformed dates.
-- `401` — Missing or invalid API key/OAuth token, or no active subscription.
+- `401` — Missing or invalid API key/OAuth token, or no live subscription.
 - `403` — Insufficient OAuth scope or RBAC permission.
 - `404` — Unknown resource.
 - `409` — Idempotency conflict.
 - `410` — Requested provider version has been retired.
 - `429` — Rate limit exceeded.
 
-> Verified against v1.6.0
+> Verified against v2.0.0

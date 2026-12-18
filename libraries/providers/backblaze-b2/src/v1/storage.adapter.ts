@@ -8,8 +8,12 @@ export const backblazeb2StorageModule = makeS3StorageModule({
     { key: 'keyId', label: 'Key ID', type: 'password', required: true },
     { key: 'applicationKey', label: 'Application Key', type: 'password', required: true },
   ],
-  resolveEndpoint: (region, endpoint) =>
-    endpoint || `https://s3.${region}.backblazeb2.com`,
+  // B2's vendor terminology differs from the S3 SDK's; translate the declared
+  // credential fields into the client's authentication keys.
+  credentialMap: {
+    accessKeyId: 'keyId',
+    secretAccessKey: 'applicationKey',
+  },
 });
 
 backblazeb2StorageModule.metadata = providerMetadata;

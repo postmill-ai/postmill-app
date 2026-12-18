@@ -2,8 +2,12 @@
 
 import { FC, useEffect, useRef } from 'react';
 import DrawChart from 'chart.js/auto';
+import i18next from 'i18next';
+import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { SeriesPoint } from '../utils';
 import { hexToRgba, resolveCSSVar, useCSSToken } from '../kit/chart-theme';
+import { formatAnalyticsDate } from '../date-range';
+import { ChartDataTable, ChartTableRow } from './chart-data-table';
 
 /** A campaign shaded band drawn over the overview chart (6.5). */
 export interface CampaignBand {
@@ -19,10 +23,12 @@ export interface CampaignBand {
 interface LineChartProps {
   series: SeriesPoint[];
   comparisonSeries?: SeriesPoint[];
+  seriesLabel?: string;
+  comparisonLabel?: string;
   color?: string;
   comparisonColor?: string;
   height?: number;
-  format?: 'number' | 'percent' | 'currency' | 'time';
+  format?: 'number' | 'count' | 'percent' | 'currency' | 'time';
   onPointClick?: (date: string) => void;
   /**
    * Campaign annotations (6.5). Only bands intersecting the visible date range
@@ -30,20 +36,50 @@ interface LineChartProps {
    * none. The tooltip/data are unaffected — this is a pure background layer.
    */
   campaignBands?: CampaignBand[];
+  /**
+   * Optional display formatter for the x-axis ticks and, unless overridden by
+   * `formatTooltipDate`, the tooltip title. Series dates stay ISO `YYYY-MM-DD`
+   * (so the year is never guessed). Defaults to `formatAnalyticsDate`.
+   */
+  formatDate?: (date: string, compact: boolean) => string;
+  /**
+   * Optional year-bearing formatter for labels that need the full date (table
+   * rows and the tooltip title). Defaults to `formatDate`/`formatAnalyticsDate`.
+   */
+  formatTooltipDate?: (date: string) => string;
 }
 
 export const LineChart: FC<LineChartProps> = ({
   series,
   comparisonSeries,
+  seriesLabel,
+  comparisonLabel,
   color = 'var(--chart-1, #2b5cd3)',
   comparisonColor = 'var(--chart-muted, #71767b)',
   height = 300,
   format = 'number',
   onPointClick,
   campaignBands,
+  formatDate,
+  formatTooltipDate,
 }) => {
+  const t = useT();
+  const resolvedSeriesLabel =
+    seriesLabel ?? t('analytics_this_period', 'This period');
+  const resolvedComparisonLabel =
+    comparisonLabel ?? t('analytics_previous_period', 'Previous period');
   const ref = useRef<HTMLCanvasElement>(null);
   const chartRef = useRef<DrawChart | null>(null);
+  useEffect(() => {
+    // Format callback(s) read i18next.resolvedLanguage when invoked, so a
+    // language change only needs to redraw the preserved chart instance —
+    // never destroy/recreate it just to refresh tick/tooltip labels.
+    const handler = () => {
+      chartRef.current?.update();
+    };
+    i18next.on('languageChanged', handler);
+    return () => i18next.off('languageChanged', handler);
+  }, []);
   const resolvedColor = useCSSToken(color, '#2b5cd3');
   const resolvedComparisonColor = useCSSToken(comparisonColor, '#71767b');
   const bgColor = useCSSToken('var(--new-bgColorInner)', '#1a1919');
@@ -55,6 +91,7 @@ export const LineChart: FC<LineChartProps> = ({
     const c = resolveCSSVar('var(--new-table-border)', '#2b2b2b');
     return hexToRgba(c, 0.4);
   })();
+  const countFormat = format === 'number' || format === 'count';
 
   // Keep the latest click handler in a ref so the chart doesn't have to be
   // destroyed/recreated whenever the parent passes a new inline callback.
@@ -62,6 +99,63 @@ export const LineChart: FC<LineChartProps> = ({
   useEffect(() => {
     onPointClickRef.current = onPointClick;
   }, [onPointClick]);
+  // Same for the date formatter: a new formatter must not recreate the chart.
+  const formatDateRef = useRef(formatDate);
+  useEffect(() => {
+    formatDateRef.current = formatDate;
+    chartRef.current?.update();
+  }, [formatDate]);
+  const formatTooltipDateRef = useRef(formatTooltipDate);
+  useEffect(() => {
+    formatTooltipDateRef.current = formatTooltipDate;
+  }, [formatTooltipDate]);
+
+  const displayDate = (date: string) =>
+    formatTooltipDate
+      ? formatTooltipDate(date)
+      : (formatDate ?? formatAnalyticsDate)(date, false);
+
+  // The accessible table is the source of truth for screen-reader users; the
+  // canvas remains the visual rendering. With a comparison series the rows are
+  // the sorted union of both date sets, exactly like the plotted labels.
+  const tableDates =
+    comparisonSeries && comparisonSeries.length
+      ? Array.from(
+          new Set([...series.map((point) => point.date), ...comparisonSeries.map((point) => point.date)])
+        ).sort()
+      : series.map((point) => point.date);
+
+  const formatValue = (value: number | null | undefined) => {
+    if (value === null || value === undefined) return '—';
+    if (format === 'percent') return value.toFixed(1) + '%';
+    if (format === 'currency') {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'USD',
+        minimumFractionDigits: 0,
+      }).format(value);
+    }
+    return new Intl.NumberFormat().format(Math.round(value));
+  };
+
+  const tableRows: ChartTableRow[] = tableDates.map((date) => {
+    const label = displayDate(date);
+    const current = series.find((point) => point.date === date)?.value;
+    const previous = comparisonSeries?.find((point) => point.date === date)?.value;
+    const values = [formatValue(current)];
+    if (comparisonSeries && comparisonSeries.length) values.push(formatValue(previous));
+    const row: ChartTableRow = { label, values };
+    if (onPointClick) {
+      row.action = {
+        label: t('chart_open_row_details', 'Open details for {{label}}', {
+          label,
+          interpolation: { escapeValue: false },
+        }),
+        onClick: () => onPointClickRef.current?.(date),
+      };
+    }
+    return row;
+  });
 
   useEffect(() => {
     if (!ref.current) return;
@@ -86,7 +180,7 @@ export const LineChart: FC<LineChartProps> = ({
 
     if (comparisonSeries && comparisonSeries.length) {
       datasets.push({
-        label: 'Previous period',
+        label: resolvedComparisonLabel,
           data: labels.map(d => comparisonSeries.find(p => p.date === d)?.value ?? null),
           borderColor: resolvedComparisonColor,
           backgroundColor: 'transparent',
@@ -100,7 +194,7 @@ export const LineChart: FC<LineChartProps> = ({
       }
 
       datasets.push({
-        label: 'Current period',
+        label: resolvedSeriesLabel,
         data:
           comparisonSeries && comparisonSeries.length
             ? labels.map(d => series.find(p => p.date === d)?.value ?? null)
@@ -192,6 +286,7 @@ export const LineChart: FC<LineChartProps> = ({
             },
             border: { display: false },
             ticks: {
+              ...(countFormat ? { precision: 0 } : {}),
               color: tableText,
               font: { size: 12 },
               maxTicksLimit: 6,
@@ -199,7 +294,7 @@ export const LineChart: FC<LineChartProps> = ({
                 const v = Number(value);
                 if (v >= 1_000_000) return (v / 1_000_000).toFixed(1) + 'M';
                 if (v >= 1_000) return (v / 1_000).toFixed(1) + 'K';
-                return v.toLocaleString();
+                return countFormat ? Math.round(v).toLocaleString() : v.toLocaleString();
               },
             },
           },
@@ -209,8 +304,17 @@ export const LineChart: FC<LineChartProps> = ({
             ticks: {
               color: tableText,
               font: { size: 12 },
-              maxTicksLimit: labels.length > 120 ? 12 : 8,
+              maxTicksLimit: labels.length > 120 ? 12 : 6,
               maxRotation: 0,
+              callback(value) {
+                const label = labels[Number(value)];
+                return label
+                  ? (formatDateRef.current ?? formatAnalyticsDate)(
+                      label,
+                      (ref.current?.clientWidth || 600) < 500
+                    )
+                  : value;
+              },
             },
           },
         },
@@ -230,6 +334,13 @@ export const LineChart: FC<LineChartProps> = ({
             titleFont: { size: 12, weight: 'normal' },
             bodyFont: { size: 12, weight: 'bold' },
             callbacks: {
+              title(items) {
+                const label = items[0]?.label;
+                if (!label) return '';
+                return formatTooltipDateRef.current
+                  ? formatTooltipDateRef.current(label)
+                  : (formatDateRef.current ?? formatAnalyticsDate)(label, false);
+              },
               label(context) {
                 const label = context.dataset.label || '';
                 const value = context.parsed.y;
@@ -251,8 +362,36 @@ export const LineChart: FC<LineChartProps> = ({
 
     return () => {
       chartRef.current?.destroy();
+      chartRef.current = null;
     };
-  }, [series, comparisonSeries, color, comparisonColor, height, format, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
+  }, [series, comparisonSeries, resolvedSeriesLabel, resolvedComparisonLabel, color, comparisonColor, height, format, countFormat, campaignBands, resolvedColor, resolvedComparisonColor, bgColor, textColor, tableText, gridColor, borderColor, gridDottedColor]);
 
-  return <canvas ref={ref} style={{ width: '100%', height: '100%' }} />;
+  return (
+    <ChartDataTable
+      caption={t('chart_line_caption', 'Line chart data by date')}
+      labelHeader={t('chart_date_column', 'Date')}
+      columns={
+        comparisonSeries && comparisonSeries.length
+          ? [resolvedSeriesLabel, resolvedComparisonLabel]
+          : [t('chart_value_column', 'Value')]
+      }
+      rows={tableRows}
+      toggleLabels={{
+        show: t('chart_data_table_show', 'View data table'),
+        hide: t('chart_data_table_hide', 'Hide data table'),
+      }}
+      actionsLabel={t('chart_actions_column', 'Actions')}
+    >
+      <canvas
+        ref={ref}
+        role="img"
+        aria-label={t(
+          'chart_line_aria_label',
+          'Line chart with {{count}} data points',
+          { count: tableDates.length }
+        )}
+        style={{ width: '100%', height: '100%' }}
+      />
+    </ChartDataTable>
+  );
 };

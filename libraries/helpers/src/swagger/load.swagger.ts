@@ -6,7 +6,7 @@ import { INestApplication } from '@nestjs/common';
 // is what lands in the published openapi.yml. Resolving package.json by relative
 // path from here is not viable — the compiled file sits under
 // apps/backend/dist/libraries/helpers/..., so the path differs from source layout.
-const FALLBACK_VERSION = '1.6.0';
+const FALLBACK_VERSION = '2.0.0';
 
 /**
  * Builds the OpenAPI document. Split out from `loadSwagger` so the generator can
@@ -28,11 +28,23 @@ export const buildSwaggerDocument = (
     // `Authorization` header. The same header also accepts an OAuth bearer token,
     // so both schemes are documented for a usable generated client.
     .addApiKey(
-      { type: 'apiKey', name: 'Authorization', in: 'header' },
+      {
+        type: 'apiKey',
+        name: 'Authorization',
+        in: 'header',
+        description:
+          'Public API key (`pm_live_...`). Send the raw key as the Authorization header value. OAuth access tokens (`pos_...`) are accepted on this header too.',
+      },
       'api-key'
     )
     .addBearerAuth(
-      { type: 'http', scheme: 'bearer', bearerFormat: 'Token' },
+      {
+        type: 'http',
+        scheme: 'bearer',
+        bearerFormat: 'Token',
+        description:
+          'OAuth access token (`pos_...`). Send `Authorization: Bearer pos_...`. The raw `pos_...` header value is also accepted.',
+      },
       'bearer'
     )
     .build();

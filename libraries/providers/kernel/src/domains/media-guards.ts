@@ -36,13 +36,16 @@ const SIGNED_URL_PARAMS = [
   'skoid',
 ];
 
-// Truncate a raw provider error body to a bounded length and redact any signed-token query
-// params inside URLs it embeds. Used everywhere an adapter persists `await res.text()`.
+// Truncate a raw provider error body to a bounded length and redact any signed-token or
+// OAuth-credential query params inside URLs it embeds. Used everywhere an adapter persists
+// `await res.text()` or forwards provider error text to logs/notifications/webhooks.
 export function redactError(body: string, max = 500): string {
   let out = (body || '').slice(0, max);
   // Redact `?param=value` / `&param=value` for sensitive param names (URL-encoded bodies too).
+  // Covers presigned-storage params plus OAuth credentials (client_secret, code,
+  // fb_exchange_token, access/refresh tokens) that Graph/OAuth error URLs can carry.
   out = out.replace(
-    /([?&](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|signature|sig|token|access_token|apikey|api_key|key|se|sp|sr|skoid)=)[^&\s"']+/gi,
+    /([?&](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|signature|sig|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|fb[_-]?exchange[_-]?token|id[_-]?token|authorization|password|secret|code|state|apikey|api_key|key|se|sp|sr|skoid)=)[^&\s"']+/gi,
     '$1[REDACTED]',
   );
   return out;
@@ -56,6 +59,16 @@ export { SIGNED_URL_PARAMS };
 // be fine. Shared to keep the semantics identical across every adapter (MEDIA_REMEDIATION 3.4).
 export const isTransientStatus = (s: number): boolean => s === 429 || s >= 500;
 
+// Typed so callers can map an over-cap response to their own error (e.g. a
+// 400 UploadValidationError) without treating a network/stream failure as a
+// size rejection too.
+export class ResponseSizeLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ResponseSizeLimitError';
+  }
+}
+
 // Read a fetch Response body as a size-capped Buffer, honouring a Content-Length pre-check and
 // aborting the stream once `maxBytes` is exceeded (avoids buffering an unbounded provider
 // payload into memory before base64/upload). Used by the source-image fetch paths (6.1j).
@@ -65,7 +78,9 @@ export async function readCappedArrayBuffer(
 ): Promise<Buffer> {
   const declared = Number(res.headers.get('content-length') || '0');
   if (declared && declared > maxBytes) {
-    throw new Error(`Response too large: ${declared} bytes exceeds cap ${maxBytes}`);
+    throw new ResponseSizeLimitError(
+      `Response too large: ${declared} bytes exceeds cap ${maxBytes}`,
+    );
   }
   const body = res.body as AsyncIterable<Uint8Array> | undefined;
   // Stream when possible so an under-declared Content-Length can't smuggle past the cap.
@@ -75,7 +90,7 @@ export async function readCappedArrayBuffer(
     for await (const chunk of body) {
       total += chunk.length;
       if (total > maxBytes) {
-        throw new Error(`Response exceeded cap ${maxBytes} bytes`);
+        throw new ResponseSizeLimitError(`Response exceeded cap ${maxBytes} bytes`);
       }
       chunks.push(chunk);
     }
@@ -83,7 +98,7 @@ export async function readCappedArrayBuffer(
   }
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length > maxBytes) {
-    throw new Error(`Response exceeded cap ${maxBytes} bytes`);
+    throw new ResponseSizeLimitError(`Response exceeded cap ${maxBytes} bytes`);
   }
   return buf;
 }
