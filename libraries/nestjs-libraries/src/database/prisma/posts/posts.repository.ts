@@ -1,5 +1,5 @@
 import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { Post as PostBody } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import {
   CreationMethod,
@@ -18,11 +18,43 @@ import { v4 as uuidv4 } from 'uuid';
 import { CreateTagDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.tag.dto';
 import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
+import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
+import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
 dayjs.extend(isSameOrAfter);
 dayjs.extend(utc);
+
+// KAN-948: a stale PUBLISHING row that reached the provider, or that predates
+// the claim marker, may have been accepted by the provider (the run can die
+// between `post-social` and `update-post`). Those rows are never re-queued
+// automatically — surface them to an operator. A row that was claimed but never
+// attempted is safe to re-queue.
+export const STALE_PUBLISHING_REVIEW_MESSAGE =
+  'Publish outcome unknown: the publish run ended after claiming this post. Verify the channel before rescheduling.';
+
+// KAN-1084: automatic recovery is age-bounded in both directions. A QUEUE row
+// older than the 2-day window is not dispatched automatically (the user may have
+// re-posted it by hand already), and a PUBLISHING row past the same window can no
+// longer be re-queued safely. Both become retryable ERROR rows instead of staying
+// misleadingly nonterminal forever.
+export const AGED_OUT_QUEUE_ERROR =
+  'This post missed its scheduled time by more than 2 days and was not published automatically. Verify the channel, then retry this post.';
+
+export const AGED_OUT_PUBLISHING_ERROR =
+  'Publishing was interrupted and could not be recovered automatically after 2 days. Verify the channel, then retry this post.';
+
+export interface StalePublishingFlag {
+  id: string;
+  organizationId: string;
+  integrationName: string;
+}
+
+export interface StalePublishingRecovery {
+  reset: number;
+  flagged: StalePublishingFlag[];
+}
 
 @Injectable()
 export class PostsRepository {
@@ -43,6 +75,9 @@ export class PostsRepository {
     const unreadMap = new Map<string, number>();
 
     if (postIds.length > 0) {
+      // Compare against when the comment was first stored (`createdAt`), not the
+      // platform timestamp: comments posted before the post was marked read but
+      // synced afterwards must still show as unread.
       const unreadRows = await this._socialComment.$queryRaw<
         Array<{ post_id: string; unread: number }>
       >`
@@ -56,7 +91,7 @@ export class PostsRepository {
           sc."postId" IN (${Prisma.join(postIds)})
           AND sc."deletedAt" IS NULL
           AND sc."isOwn" = false
-          AND (pcr."lastReadAt" IS NULL OR sc."platformCreatedAt" > pcr."lastReadAt")
+          AND (pcr."lastReadAt" IS NULL OR sc."createdAt" > pcr."lastReadAt")
         GROUP BY sc."postId"
       `;
 
@@ -73,6 +108,7 @@ export class PostsRepository {
   searchForMissingThreeHoursPosts() {
     return this._post.model.post.findMany({
       where: {
+        integrationId: { not: null },
         integration: {
           refreshNeeded: false,
           inBetweenSteps: false,
@@ -87,6 +123,8 @@ export class PostsRepository {
           lt: dayjs.utc().subtract(3, 'hour').toDate(),
         },
         state: 'QUEUE',
+        pausedAt: null,
+        organization: { pausedAt: null },
         deletedAt: null,
         parentPostId: null,
       },
@@ -123,7 +161,7 @@ export class PostsRepository {
         },
         organizationId: orgId,
         publishDate: {
-          lte: dayjs(date).toDate(),
+          lte: dayjs.utc(date).toDate(),
         },
         deletedAt: null,
         parentPostId: null,
@@ -179,7 +217,12 @@ export class PostsRepository {
     });
   }
 
-  async getPosts(orgId: string, query: GetPostsDto, userId?: string) {
+  async getPosts(
+    orgId: string,
+    query: GetPostsDto,
+    userId?: string,
+    options: { complete?: boolean } = {},
+  ) {
     // Use the provided start and end dates directly
     const startDate = dayjs.utc(query.startDate).toDate();
     // 4.3b: clamp the window server-side to ~92 days. A caller-supplied multi-year
@@ -215,16 +258,28 @@ export class PostsRepository {
               },
             ],
           },
+          { publishDate: { not: null } },
+          {
+            OR: [
+              {
+                integration: {
+                  deletedAt: null,
+                  organizationId: orgId,
+                },
+              },
+              { state: State.DRAFT, integration: null },
+            ],
+          },
         ],
-        integration: {
-          deletedAt: null,
-          organizationId: orgId,
-        },
         deletedAt: null,
         parentPostId: null,
       },
-      // 4.3b: bound the base row set feeding the interval expansion.
-      take: 1000,
+      // The public API paginates after expansion and therefore needs the full
+      // window; retain the internal calendar's bounded base query.
+      orderBy: options.complete
+        ? [{ publishDate: 'asc' as const }, { id: 'asc' as const }]
+        : undefined,
+      take: options.complete ? undefined : 1000,
       select: {
         id: true,
         content: true,
@@ -233,10 +288,12 @@ export class PostsRepository {
         releaseId: true,
         state: true,
         error: true,
+        pausedAt: true,
         intervalInDays: true,
         group: true,
         creationMethod: true,
         campaignId: true,
+        campaign: { select: { color: true, deletedAt: true } },
         approvalStatus: true,
         image: true,
         settings: true,
@@ -253,6 +310,8 @@ export class PostsRepository {
           select: {
             id: true,
             providerIdentifier: true,
+            providerConfigId: true,
+            refreshNeeded: true,
             name: true,
             picture: true,
             // Channel handle — the calendar's mini-post cards render it as @handle.
@@ -263,26 +322,48 @@ export class PostsRepository {
     });
 
     const posts = list.reduce((all, post) => {
-      if (!post.intervalInDays) {
+      if (post.intervalInDays == null) {
         return [...all, post];
       }
 
+      if (!Number.isInteger(post.intervalInDays) || post.intervalInDays <= 0) {
+        const publishDate = dayjs.utc(post.publishDate);
+        return publishDate.isSameOrAfter(startDate) && !publishDate.isAfter(endDate)
+          ? [...all, post]
+          : all;
+      }
+
       const addMorePosts = [];
-      let startingDate = dayjs.utc(post.publishDate);
+      const firstDate = dayjs.utc(post.publishDate);
+      const daysToStart = dayjs.utc(startDate).diff(firstDate, 'day', true);
+      const firstOffset = Math.max(
+        0,
+        Math.ceil(daysToStart / post.intervalInDays)
+      );
+      let startingDate = firstDate.add(
+        firstOffset * post.intervalInDays,
+        'days'
+      );
       while (dayjs.utc(endDate).isSameOrAfter(startingDate)) {
-        if (dayjs(startingDate).isSameOrAfter(dayjs.utc(post.publishDate))) {
-          addMorePosts.push({
-            ...post,
-            publishDate: startingDate.toDate(),
-            actualDate: post.publishDate,
-          });
-        }
+        addMorePosts.push({
+          ...post,
+          publishDate: startingDate.toDate(),
+          actualDate: post.publishDate,
+        });
 
         startingDate = startingDate.add(post.intervalInDays, 'days');
       }
 
       return [...all, ...addMorePosts];
     }, [] as any[]);
+
+    if (options.complete) {
+      posts.sort(
+        (a, b) =>
+          dayjs.utc(a.publishDate).valueOf() - dayjs.utc(b.publishDate).valueOf() ||
+          a.id.localeCompare(b.id),
+      );
+    }
 
     if (userId) {
       await this._enrichWithUnreadComments(posts, userId);
@@ -292,7 +373,7 @@ export class PostsRepository {
     // heading colour from `settings`, then strip the raw `image`/`settings` so the
     // calendar payload stays lean.
     return posts.map((post) => {
-      const { image, settings, ...rest } = post;
+      const { image, settings, campaign, ...rest } = post;
       let color: string | null = null;
       if (settings) {
         try {
@@ -305,9 +386,51 @@ export class PostsRepository {
         ...rest,
         mediaType: this._computeMediaType(image),
         color,
+        campaignColor: campaign && !campaign.deletedAt ? campaign.color ?? null : null,
         thumb: this._computeThumb(image),
       };
     });
+  }
+
+  async getUndatedDrafts(orgId: string) {
+    const drafts = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        state: State.DRAFT,
+        publishDate: null,
+        deletedAt: null,
+        parentPostId: null,
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: 100,
+      select: {
+        id: true,
+        content: true,
+        publishDate: true,
+        state: true,
+        group: true,
+        intervalInDays: true,
+        campaignId: true,
+        approvalStatus: true,
+        creationMethod: true,
+        image: true,
+        tags: { select: { tag: true } },
+        integration: {
+          select: {
+            id: true,
+            providerIdentifier: true,
+            name: true,
+            picture: true,
+            profile: true,
+          },
+        },
+      },
+    });
+
+    return drafts.map(({ image, ...draft }) => ({
+      ...draft,
+      mediaType: this._computeMediaType(image),
+    }));
   }
 
   // Lean media preview for the calendar cards: first media item's path plus the
@@ -323,7 +446,12 @@ export class PostsRepository {
         (m: any) => typeof m?.path === 'string' && m.path.length > 0
       );
       if (!first) return null;
-      return { path: first.path, count: arr.length };
+      return {
+        path: isVideoPath(first.path) || !first.thumbnail
+          ? first.path
+          : first.thumbnail,
+        count: arr.length,
+      };
     } catch {
       return null;
     }
@@ -343,7 +471,7 @@ export class PostsRepository {
   }
 
   // Sets the heading colour on every post in a group (stored in `settings` JSON).
-  // A null/empty colour clears it (reverts to the default primary blue).
+  // A null/empty colour clears the post-specific override.
   async setGroupColor(orgId: string, group: string, color: string | null) {
     const posts = await this._post.model.post.findMany({
       where: { organizationId: orgId, group, deletedAt: null },
@@ -392,8 +520,10 @@ export class PostsRepository {
             },
           };
 
+    // Only the scheduled view is upcoming; draft, published and all-states
+    // lists include past rows, so show the newest first.
     const orderDirection: 'asc' | 'desc' =
-      stateFilter === 'published' ? 'desc' : 'asc';
+      stateFilter === 'scheduled' ? 'asc' : 'desc';
 
     const where = {
       AND: [
@@ -406,19 +536,33 @@ export class PostsRepository {
         },
       ],
       ...stateAndDate,
-      // Published posts were already posted (publishDate in the past), so fetch
-      // all of them; everything else stays upcoming. Ordering handles the rest.
-      ...(stateFilter === 'published'
-        ? {}
-        : { publishDate: { gte: dayjs.utc().toDate() } }),
+      // Only scheduled work is upcoming. Drafts, published posts and the
+      // all-states view remain visible after their date passes.
+      ...(stateFilter === 'scheduled'
+        ? { publishDate: { gte: dayjs.utc().toDate() } }
+        : {}),
       deletedAt: null as Date | null,
       parentPostId: null as string | null,
       intervalInDays: null as number | null,
 
-      integration: {
-        deletedAt: null as any,
-        organizationId: orgId,
-      },
+      ...(stateFilter === 'draft'
+        ? {
+            OR: [
+              { integration: null },
+              {
+                integration: {
+                  deletedAt: null as any,
+                  organizationId: orgId,
+                },
+              },
+            ],
+          }
+        : {
+            integration: {
+              deletedAt: null as any,
+              organizationId: orgId,
+            },
+          }),
     };
 
     const [posts, total] = await Promise.all([
@@ -505,6 +649,37 @@ export class PostsRepository {
     return { count, post: posts[0] ?? null, posts };
   }
 
+  /**
+   * Hard-delete imported snapshots in a group. Imported rows hold content and
+   * media URLs obtained from the platform, so legal data-deletion requests must
+   * remove them instead of soft-deleting them (which would keep the payload).
+   *
+   * Dependents without an `onDelete: Cascade` relation are removed first so the
+   * post rows can be deleted; comments/analytics/comment-reads cascade.
+   */
+  async deleteImportedPostsByGroup(orgId: string, group: string) {
+    return this._transaction.model.$transaction(async (tx) => {
+      const posts = await tx.post.findMany({
+        where: {
+          organizationId: orgId,
+          group,
+          creationMethod: CreationMethod.IMPORT,
+        },
+        select: { id: true },
+      });
+      const ids = posts.map((post) => post.id);
+      if (!ids.length) {
+        return { count: 0, ids };
+      }
+
+      await tx.comments.deleteMany({ where: { postId: { in: ids } } });
+      await tx.errors.deleteMany({ where: { postId: { in: ids } } });
+      await tx.tagsPosts.deleteMany({ where: { postId: { in: ids } } });
+      const { count } = await tx.post.deleteMany({ where: { id: { in: ids } } });
+      return { count, ids };
+    });
+  }
+
   // Publish-time delete guard: cheap deletedAt re-read by primary key. A group
   // delete landing after the atomic publish claim (state PUBLISHING) is
   // otherwise never re-checked before postSocial/postComment publish.
@@ -529,12 +704,30 @@ export class PostsRepository {
       },
       include: {
         integration: true,
+        analyticsSnapshots: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { createdAt: true },
+        },
         tags: {
           select: {
             tag: true,
           },
         },
       },
+    }).then((posts) => posts.map(decryptPostIntegrationTokens));
+  }
+
+  getPostsByGroupIncludingDeleted(orgId: string, group: string) {
+    return this._post.model.post.findMany({
+      where: {
+        group,
+        organizationId: orgId,
+      },
+      include: {
+        integration: true,
+      },
+      orderBy: { createdAt: 'asc' },
     }).then((posts) => posts.map(decryptPostIntegrationTokens));
   }
 
@@ -554,6 +747,11 @@ export class PostsRepository {
         ...(includeIntegration
           ? {
               integration: true,
+              analyticsSnapshots: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: { createdAt: true },
+              },
               tags: {
                 select: {
                   tag: true,
@@ -567,7 +765,14 @@ export class PostsRepository {
     return decryptPostIntegrationTokens(post);
   }
 
-  updatePost(id: string, postId: string, releaseURL: string, orgId: string) {
+  updatePost(
+    id: string,
+    postId: string,
+    releaseURL: string,
+    orgId: string,
+    settings?: Record<string, any>,
+    additionalReleases?: PostRelease[]
+  ) {
     return this._post.model.post.update({
       where: {
         id,
@@ -579,6 +784,13 @@ export class PostsRepository {
         state: 'PUBLISHED',
         releaseURL,
         releaseId: postId,
+        ...(settings !== undefined ? { settings: JSON.stringify(settings) } : {}),
+        additionalReleases: additionalReleases?.length
+          ? (additionalReleases.map((release) => ({
+              postId: release.postId,
+              releaseURL: release.releaseURL ?? null,
+            })) as Prisma.InputJsonValue)
+          : Prisma.DbNull,
       },
     });
   }
@@ -594,27 +806,310 @@ export class PostsRepository {
     });
   }
 
-  updateReleaseId(id: string, orgId: string, releaseId: string) {
+  /**
+   * Persist a partial fan-out publish result (some platform targets already
+   * accepted) without flipping the row to PUBLISHED. The row stays in its
+   * current/ERROR state until every target succeeds, while the stored ids and
+   * links are retained so a retry can merge them instead of duplicating work.
+   */
+  savePartialPost(id: string, releaseId: string, releaseURL: string, orgId: string) {
     return this._post.model.post.update({
       where: {
         id,
+        // 4.4a: org scoping is REQUIRED on the publish-path mutators.
         organizationId: orgId,
-        releaseId: 'missing',
       },
       data: {
-        releaseId: String(releaseId),
+        ...(releaseId ? { releaseId } : {}),
+        ...(releaseURL ? { releaseURL } : {}),
       },
     });
+  }
+
+  async updateReleaseId(id: string, orgId: string, releaseId: string) {
+    try {
+      return await this._post.model.post.update({
+        where: {
+          id,
+          organizationId: orgId,
+          releaseId: 'missing',
+        },
+        data: {
+          releaseId: String(releaseId),
+        },
+      });
+    } catch (err: any) {
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002'
+      ) {
+        throw new BadRequestException(
+          'This platform post is already linked to another post'
+        );
+      }
+      throw err;
+    }
+  }
+
+  getFutureQueuedPosts(orgId: string, after: Date) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        state: 'QUEUE',
+        pausedAt: null,
+        publishDate: { gt: after },
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        content: true,
+        publishDate: true,
+        state: true,
+        pausedAt: true,
+        intervalInDays: true,
+        integrationId: true,
+        integration: {
+          select: {
+            name: true,
+            picture: true,
+            providerIdentifier: true,
+            providerVersion: true,
+          },
+        },
+      },
+      orderBy: { publishDate: 'asc' },
+    });
+  }
+
+  getHeldPosts(orgId: string) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        pausedAt: { not: null },
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        content: true,
+        publishDate: true,
+        state: true,
+        pausedAt: true,
+        intervalInDays: true,
+        integrationId: true,
+        integration: {
+          select: {
+            name: true,
+            picture: true,
+            providerIdentifier: true,
+            providerVersion: true,
+          },
+        },
+      },
+      orderBy: { publishDate: 'asc' },
+    });
+  }
+
+  getRecurringPublishedPosts(orgId: string) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        state: 'PUBLISHED',
+        // KAN-635: legacy rows may hold zero or negative intervals; only a
+        // positive interval is a recurring series.
+        intervalInDays: { gt: 0 },
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        publishDate: true,
+        intervalInDays: true,
+        integrationId: true,
+        integration: {
+          select: { providerIdentifier: true, providerVersion: true },
+        },
+      },
+    });
+  }
+
+  async markMissedQueuedPosts(orgId: string, before: Date, pausedAt: Date) {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        organizationId: orgId,
+        state: 'QUEUE',
+        pausedAt: null,
+        publishDate: { lte: before },
+        deletedAt: null,
+        parentPostId: null,
+      },
+      data: { pausedAt },
+    });
+    return count;
+  }
+
+  async markPostPaused(id: string, orgId: string, pausedAt: Date) {
+    const { count } = await this._post.model.post.updateMany({
+      where: { id, organizationId: orgId, pausedAt: null, deletedAt: null },
+      data: { pausedAt },
+    });
+    return count;
   }
 
   // 0.7: atomic publish state-claim. Flips exactly one QUEUE post to PUBLISHING and
   // returns the affected row count — the worker aborts the run when count === 0 so a
   // recovery enqueue racing a live run (or a "post now" during sleep) can't double-post.
   // D2: org-scoped so a leaked id cannot claim another tenant's post.
-  async claimForPublish(id: string, orgId: string): Promise<number> {
+  // KAN-948: the claim and its durable marker are one atomic write. A recovery
+  // sweep that later finds this row stale can tell it was at least claimed and
+  // refuses to put it back on the automatic publish path. `publishAttemptedAt`
+  // is cleared so an attempt stamp from an earlier cycle cannot carry over.
+  async claimForPublish(
+    id: string,
+    orgId: string,
+    runId?: string
+  ): Promise<number> {
     const { count } = await this._post.model.post.updateMany({
-      where: { id, organizationId: orgId, state: 'QUEUE', deletedAt: null },
-      data: { state: 'PUBLISHING' },
+      where: {
+        id,
+        organizationId: orgId,
+        organization: { pausedAt: null },
+        state: 'QUEUE',
+        pausedAt: null,
+        deletedAt: null,
+        publishDate: { not: null },
+        integrationId: { not: null },
+      },
+      data: {
+        state: 'PUBLISHING',
+        publishClaimedAt: new Date(),
+        publishAttemptedAt: null,
+        ...(runId ? { publishRunId: runId } : {}),
+      },
+    });
+    return count;
+  }
+
+  // KAN-948: stamp the row immediately before the provider call. The stamp has
+  // to happen at the attempt, not at the claim: a run can die during
+  // `get-posts-list`, a pause check or a token refresh without ever reaching the
+  // provider, and that row is safe to re-queue.
+  async markPublishAttempt(id: string, orgId: string): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: { id, organizationId: orgId, state: 'PUBLISHING' },
+      data: { publishAttemptedAt: new Date() },
+    });
+    return count;
+  }
+
+  async claimForRepeat(
+    id: string,
+    orgId: string,
+    repeatGeneration: number,
+    occurrenceDate: Date
+  ): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        id,
+        organizationId: orgId,
+        organization: { pausedAt: null },
+        state: 'PUBLISHED',
+        intervalInDays: { not: null },
+        repeatGeneration,
+        deletedAt: null,
+        OR: [
+          { lastRepeatOccurrence: null },
+          { lastRepeatOccurrence: { lt: occurrenceDate } },
+        ],
+      },
+      data: { lastRepeatOccurrence: occurrenceDate },
+    });
+    return count;
+  }
+
+  startRepeatGeneration(id: string, orgId: string) {
+    return this._post.model.post.update({
+      where: {
+        id,
+        organizationId: orgId,
+        state: 'PUBLISHED',
+        intervalInDays: { not: null },
+        deletedAt: null,
+      },
+      data: { repeatGeneration: { increment: 1 }, lastRepeatOccurrence: null },
+      select: { repeatGeneration: true },
+    });
+  }
+
+  // KAN-442: live claim re-read for resume redispatch. A post due right at
+  // resume may be claimed (QUEUE -> PUBLISHING) by its original run between the
+  // pause transition and the resume redispatch; the redispatch must leave it to
+  // that run instead of cancelling it and marking it "Already posted".
+  getPublishState(id: string, orgId: string) {
+    return this._post.model.post.findFirst({
+      where: { id, organizationId: orgId, deletedAt: null },
+      select: { state: true, pausedAt: true },
+    });
+  }
+
+  // KAN-1084: QUEUE rows older than the finder's 2-day window are not recovered
+  // automatically. Surface them as a retryable failure so the user (who may have
+  // re-posted by hand already) decides whether to publish; never dispatch an
+  // unexpected months-old post on the first sweep after an outage or upgrade.
+  async flagAgedOutQueueAsError(): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        state: 'QUEUE',
+        deletedAt: null,
+        integrationId: { not: null },
+        pausedAt: null,
+        organization: { pausedAt: null },
+        parentPostId: null,
+        publishDate: {
+          lt: dayjs.utc().subtract(2, 'day').toDate(),
+        },
+      },
+      data: {
+        state: 'ERROR',
+        error: AGED_OUT_QUEUE_ERROR,
+      },
+    });
+    return count;
+  }
+
+  // KAN-1084: older PUBLISHING rows fall outside recoverStalePublishing's 2-day
+  // floor. They may already have been accepted by the provider, so putting them
+  // back on the automatic publish path would risk a double post. Mark them ERROR
+  // with an actionable message so they stop being misleadingly nonterminal and
+  // the normal Retry path (ERROR only) can reschedule them.
+  //
+  // Staleness is also measured from updatedAt, not only publishDate: the finder
+  // dispatches an overdue row with `postNow: true`, and the claim flips it to
+  // PUBLISHING without changing publishDate. A recovered run can queue behind
+  // per-organization concurrency for a while, so publishDate alone would flag a
+  // live run at the next sweep. `updatedAt` is bumped by the claim and by every
+  // later write, so only rows untouched for the same 3-hour grace the recovery
+  // uses are treated as orphaned.
+  async flagAgedOutPublishingAsError(): Promise<number> {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        state: 'PUBLISHING',
+        deletedAt: null,
+        integrationId: { not: null },
+        pausedAt: null,
+        organization: { pausedAt: null },
+        publishDate: {
+          lt: dayjs.utc().subtract(2, 'day').toDate(),
+        },
+        updatedAt: {
+          lt: dayjs.utc().subtract(3, 'hour').toDate(),
+        },
+      },
+      data: {
+        state: 'ERROR',
+        error: AGED_OUT_PUBLISHING_ERROR,
+      },
     });
     return count;
   }
@@ -622,23 +1117,101 @@ export class PostsRepository {
   // 0.7 follow-up: recover posts orphaned in PUBLISHING by a terminal Inngest run
   // loss *after* the atomic claim (the claim moves QUEUE -> PUBLISHING, but if the
   // run then dies unrecoverably the row is stuck: the missing-post finder only
-  // matches QUEUE). Reset stale PUBLISHING rows (same >3h grace / 2-day floor as the
-  // finder) back to QUEUE so the finder re-enqueues them; the atomic claim on the
-  // re-run — plus the `post/cancel` the recovery sends first — keeps it
-  // double-publish-safe if the original run were somehow still alive.
-  async resetStalePublishingToQueue(): Promise<number> {
-    const { count } = await this._post.model.post.updateMany({
-      where: {
-        state: 'PUBLISHING',
+  // matches QUEUE).
+  //
+  // KAN-948: neither the atomic claim nor a release id is proof the current run
+  // never published. A run can publish, then lose both `update-post` and
+  // `mark-error` (e.g. a long DB outage), leaving the row PUBLISHING with a stale
+  // release id from an earlier cycle. Re-queueing that row republishes it.
+  //
+  // For claimed rows staleness is measured from the claim, not `publishDate`:
+  // a recovery-enqueued run already has an old `publishDate`, and using it would
+  // flag every live run at the next hourly sweep. Rows with no claim marker
+  // (claimed by pre-deploy pods) keep the old `publishDate` clock, so a run that
+  // is still in flight during a rolling deploy is not failed and cancelled. The
+  // 2-day `publishDate` floor stays.
+  //
+  // Partition:
+  //   - claimed but never attempted (publishClaimedAt set, publishAttemptedAt
+  //     null) -> reset to QUEUE so the finder retries
+  //   - attempted or unstamped (no claim marker at all, e.g. rows already
+  //     PUBLISHING at deploy) -> outcome unknown; flag ERROR for review
+  // The flagging pass moves the row out of PUBLISHING, so it is idempotent.
+  async recoverStalePublishing(): Promise<StalePublishingRecovery> {
+    const staleWhere = (ids?: string[]) => {
+      const now = dayjs.utc();
+      return {
+        ...(ids ? { id: { in: ids } } : {}),
+        state: 'PUBLISHING' as const,
         deletedAt: null,
-        publishDate: {
-          gte: dayjs.utc().subtract(2, 'day').toDate(),
-          lt: dayjs.utc().subtract(3, 'hour').toDate(),
-        },
+        integrationId: { not: null },
+        publishDate: { gte: now.subtract(2, 'day').toDate() },
+        OR: [
+          {
+            publishClaimedAt: null,
+            publishDate: { lt: now.subtract(3, 'hour').toDate() },
+          },
+          { publishClaimedAt: { lt: now.subtract(3, 'hour').toDate() } },
+        ],
+      };
+    };
+
+    const stale = await this._post.model.post.findMany({
+      where: staleWhere(),
+      select: {
+        id: true,
+        organizationId: true,
+        publishClaimedAt: true,
+        publishAttemptedAt: true,
+        integration: { select: { name: true } },
       },
-      data: { state: 'QUEUE' },
     });
-    return count;
+
+    const resetIds: string[] = [];
+    const flagRows: StalePublishingFlag[] = [];
+
+    for (const post of stale) {
+      if (post.publishClaimedAt && !post.publishAttemptedAt) {
+        resetIds.push(post.id);
+      } else {
+        flagRows.push({
+          id: post.id,
+          organizationId: post.organizationId,
+          integrationName: post.integration?.name ?? '',
+        });
+      }
+    }
+
+    // Scope every write to the stale state/window again: a live run may have
+    // completed between the read above and these writes.
+    let reset = 0;
+    if (resetIds.length) {
+      ({ count: reset } = await this._post.model.post.updateMany({
+        where: { ...staleWhere(resetIds), publishAttemptedAt: null },
+        data: { state: 'QUEUE' },
+      }));
+    }
+
+    // Flag every eligible row in one atomic statement and report only rows this
+    // pass actually moved. A live run can write PUBLISHED between the read and
+    // the write; that row must not be sent `post/cancel` (it would kill the
+    // run's publish tail). A single batch update also means a mid-batch write
+    // failure cannot commit only a subset of the flags: the retried Inngest
+    // recovery step still sees every row in PUBLISHING and reports all of them
+    // for cancel/review-notice side effects.
+    if (!flagRows.length) {
+      return { reset, flagged: [] };
+    }
+
+    const updated = await this._post.model.post.updateManyAndReturn({
+      where: staleWhere(flagRows.map((row) => row.id)),
+      data: { state: 'ERROR', error: STALE_PUBLISHING_REVIEW_MESSAGE },
+      select: { id: true },
+    });
+    const updatedIds = new Set(updated.map((row) => row.id));
+    const flagged = flagRows.filter((row) => updatedIds.has(row.id));
+
+    return { reset, flagged };
   }
 
   private _redactSensitive(value: string): string {
@@ -659,6 +1232,19 @@ export class PostsRepository {
       result = result.replace(regex2, `$1[REDACTED]`);
     }
     return result;
+  }
+
+  async changePostStatus(id: string, state: State, orgId: string) {
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        id,
+        organizationId: orgId,
+        state: { in: [State.DRAFT, State.QUEUE, State.ERROR] },
+        deletedAt: null,
+      },
+      data: { state },
+    });
+    return count;
   }
 
   async changeState(id: string, state: State, orgId: string, err?: any, body?: any) {
@@ -692,7 +1278,7 @@ export class PostsRepository {
           data: {
             message: safeErr,
             organizationId: update.organizationId,
-            platform: update.integration.providerIdentifier,
+            platform: update.integration?.providerIdentifier ?? 'unknown',
             postId: update.id,
             body: safeBody,
           },
@@ -712,23 +1298,49 @@ export class PostsRepository {
     });
   }
 
+  changeHeldRepeatDate(orgId: string, id: string, date: string) {
+    return this._post.model.post.update({
+      where: {
+        organizationId: orgId,
+        id,
+        state: 'PUBLISHED',
+        pausedAt: { not: null },
+      },
+      data: { publishDate: dayjs.utc(date).toDate(), pausedAt: null },
+    });
+  }
+
   async changeDate(
     orgId: string,
     id: string,
     date: string,
     isDraft: boolean,
-    action: 'schedule' | 'update' = 'schedule'
+    action: 'schedule' | 'update' = 'schedule',
+    isPublished = false
   ) {
+    // Defense-in-depth behind PostsService's published-post guard: never move a
+    // PUBLISHED row back to QUEUE or clear its release metadata. A published
+    // post may only have its date changed, even when reached with
+    // action='schedule' (e.g. by a caller that bypasses the service).
+    const reschedule = action === 'schedule' && !isPublished;
+
     return this._post.model.post.update({
       where: {
         organizationId: orgId,
         id,
+        // Keep the atomic not-published predicate for the schedule path so a
+        // post that becomes published or starts publishing between the service
+        // read and this write is refused instead of re-queued.
+        ...(reschedule
+          ? { state: { notIn: ['PUBLISHED', 'PUBLISHING'] } }
+          : {}),
       },
       data: {
-        publishDate: dayjs(date).toDate(),
+        publishDate: dayjs.utc(date).toDate(),
+        pausedAt: null,
         // schedule: set state to QUEUE (or DRAFT if it was a draft)
         // update: don't change the state
-        ...(action === 'schedule'
+        ...(reschedule
           ? {
               state: isDraft ? 'DRAFT' : 'QUEUE',
               releaseId: null,
@@ -739,10 +1351,89 @@ export class PostsRepository {
     });
   }
 
+  getPostRootsByGroup(orgId: string, group: string) {
+    return this._post.model.post.findMany({
+      where: {
+        group,
+        organizationId: orgId,
+        deletedAt: null,
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+        state: true,
+        publishDate: true,
+        integrationId: true,
+        creationMethod: true,
+        integration: {
+          select: {
+            providerIdentifier: true,
+            providerVersion: true,
+          },
+        },
+      },
+    });
+  }
+
+  async changeGroupDate(
+    orgId: string,
+    posts: { id: string; state: State }[],
+    date: string,
+    action: 'schedule' | 'update'
+  ) {
+    return this._transaction.model.$transaction(async (tx) => {
+      const updated: Post[] = [];
+      for (const post of posts) {
+        updated.push(
+          await tx.post.update({
+            where: {
+              organizationId: orgId,
+              id: post.id,
+              // Keep the atomic not-published predicate for the schedule path so
+              // a root that is claimed by a publish run between the service read
+              // and this write is refused instead of re-queued. One refusal
+              // rolls back the whole group transaction.
+              ...(action === 'schedule'
+                ? { state: { notIn: ['PUBLISHED', 'PUBLISHING'] } }
+                : {}),
+            },
+            data: {
+              publishDate: dayjs.utc(date).toDate(),
+              pausedAt: null,
+              ...(action === 'schedule'
+                ? {
+                    state: post.state === 'DRAFT' ? 'DRAFT' : 'QUEUE',
+                    releaseId: null,
+                    releaseURL: null,
+                  }
+                : {}),
+            },
+          })
+        );
+      }
+      return updated;
+    });
+  }
+
+  countExistingPostsByIds(orgId: string, ids: string[]) {
+    if (!ids.length) {
+      return 0;
+    }
+    return this._post.model.post.count({
+      where: {
+        id: { in: ids },
+        organizationId: orgId,
+        deletedAt: null,
+        state: { in: ['QUEUE', 'PUBLISHED'] },
+      },
+    });
+  }
+
   countPostsFromDay(orgId: string, date: Date) {
     return this._post.model.post.count({
       where: {
         organizationId: orgId,
+        creationMethod: { not: CreationMethod.IMPORT },
         publishDate: {
           gte: date,
         },
@@ -765,17 +1456,84 @@ export class PostsRepository {
     });
   }
 
-  async createOrUpdatePost(
+  async importPublishedPosts(
+    orgId: string,
+    integrationId: string,
+    providerIdentifier: string,
+    posts: SocialPublishedPost[]
+  ): Promise<{ inserted: number; skipped: number }> {
+    const data = posts
+      .filter((post) =>
+        post.id &&
+        post.url &&
+        dayjs(post.publishedAt).isValid()
+      )
+      .slice(0, 50)
+      .map((post) => ({
+        organizationId: orgId,
+        integrationId,
+        content: post.text || '',
+        publishDate: dayjs(post.publishedAt).toDate(),
+        group: uuidv4(),
+        state: State.PUBLISHED,
+        creationMethod: CreationMethod.IMPORT,
+        releaseId: post.id,
+        releaseURL: post.url,
+        image: JSON.stringify(post.media || []),
+        settings: JSON.stringify({ __type: providerIdentifier }),
+      }));
+
+    if (!data.length) {
+      return { inserted: 0, skipped: posts.length };
+    }
+
+    const result = await this._post.model.post.createMany({
+      data,
+      skipDuplicates: true,
+    });
+    return { inserted: result.count, skipped: data.length - result.count };
+  }
+
+  async hasPublishedPostForUpdate(
+    orgId: string,
+    postIds: string[],
+    groups: string[]
+  ) {
+    if (!postIds.length && !groups.length) {
+      return false;
+    }
+    const post = await this._post.model.post.findFirst({
+      where: {
+        organizationId: orgId,
+        state: State.PUBLISHED,
+        deletedAt: null,
+        OR: [
+          ...(postIds.length ? [{ id: { in: postIds } }] : []),
+          ...(groups.length ? [{ group: { in: groups } }] : []),
+        ],
+      },
+      select: { id: true },
+    });
+    return !!post;
+  }
+
+  private async _upsertPostValues(
+    db: {
+      post: any;
+      tagsPosts: any;
+      tags: any;
+    },
     state: 'draft' | 'schedule' | 'now' | 'update',
     orgId: string,
-    date: string,
+    date: string | undefined,
     body: PostBody,
     tags: { value: string; label: string }[],
     creationMethod: CreationMethod,
-    inter?: number,
-    campaignId?: string,
-    brandId?: string,
-    createdById?: string,
+    inter: number | undefined,
+    campaignId: string | undefined,
+    brandId: string | undefined,
+    createdById: string | undefined,
+    group: string,
   ) {
     const posts: Prisma.PostGetPayload<{
       select: {
@@ -790,17 +1548,22 @@ export class PostsRepository {
         };
       };
     }>[] = [];
-    const uuid = uuidv4();
 
     for (const value of body.value) {
       const updateData = (type: 'create' | 'update') => ({
-        publishDate: dayjs(date).toDate(),
-        integration: {
-          connect: {
-            id: body.integration.id,
-            organizationId: orgId,
-          },
-        },
+        publishDate: date ? dayjs.utc(date).toDate() : null,
+        ...(body.integration?.id
+          ? {
+              integration: {
+                connect: {
+                  id: body.integration.id,
+                  organizationId: orgId,
+                },
+              },
+            }
+          : type === 'update'
+          ? { integration: { disconnect: true } }
+          : {}),
         ...(posts?.[posts.length - 1]?.id
           ? {
               parentPost: {
@@ -818,7 +1581,7 @@ export class PostsRepository {
           : {}),
         content: value.content,
         delay: value.delay || 0,
-        group: uuid,
+        group,
         intervalInDays: inter ? +inter : null,
 
         ...(type === 'create' ? { creationMethod } : {}),
@@ -840,7 +1603,7 @@ export class PostsRepository {
       });
 
       posts.push(
-        await this._post.model.post.upsert({
+        await db.post.upsert({
           where: {
             // 0.1: org-scope the upsert key (extendedWhereUnique). A client-supplied
             // `value.id` belonging to another org fails this where and falls through to
@@ -849,10 +1612,20 @@ export class PostsRepository {
             id: value.id || uuidv4(),
             organizationId: orgId,
           },
-          create: { ...updateData('create'), ...(campaignId ? { campaign: { connect: { id: campaignId } } } : {}), ...(brandId ? { brand: { connect: { id: brandId } } } : {}) },
+          create: {
+            ...updateData('create'),
+            ...(campaignId
+              ? { campaign: { connect: { id: campaignId, organizationId: orgId } } }
+              : {}),
+            ...(brandId
+              ? { brand: { connect: { id: brandId, organizationId: orgId } } }
+              : {}),
+          },
           update: {
             ...updateData('update'),
-
+            // A resubmitted id may still be soft-deleted by an older, buggy
+            // per-channel group save. Editing it must bring the row back.
+            deletedAt: null,
           },
           select: {
             id: true,
@@ -869,7 +1642,7 @@ export class PostsRepository {
       );
 
       if (posts.length === 1) {
-        await this._tagsPosts.model.tagsPosts.deleteMany({
+        await db.tagsPosts.deleteMany({
           where: {
             post: {
               id: posts[0].id,
@@ -879,7 +1652,7 @@ export class PostsRepository {
         });
 
         if (tags.length) {
-          const tagsList = await this._tags.model.tags.findMany({
+          const tagsList = await db.tags.findMany({
             where: {
               orgId: orgId,
               deletedAt: null,
@@ -890,7 +1663,7 @@ export class PostsRepository {
           });
 
           if (tagsList.length) {
-            await this._post.model.post.update({
+            await db.post.update({
               where: {
                 id: posts[posts.length - 1].id,
                 organizationId: orgId,
@@ -910,40 +1683,247 @@ export class PostsRepository {
       }
     }
 
-    const previousPost = body.group
-      ? (
-          await this._post.model.post.findFirst({
-            where: {
-              group: body.group,
-              // 0.2: org-scope the group cleanup so a guessed foreign group uuid
-              // can't leak a foreign post id or soft-delete another org's thread.
-              organizationId: orgId,
-              deletedAt: null,
-              parentPostId: null,
-            },
-            select: {
-              id: true,
-            },
-          })
-        )?.id!
-      : undefined;
+    return posts;
+  }
 
-    if (body.group) {
-      await this._post.model.post.updateMany({
+  private async _reconcileGroup(
+    db: { post: any },
+    orgId: string,
+    group: string,
+  ) {
+    const previousPost = (
+      await db.post.findFirst({
         where: {
-          group: body.group,
-          // 0.2: org-scope the group cleanup (see above).
+          group,
+          // 0.2: org-scope the group cleanup so a guessed foreign group uuid
+          // can't leak a foreign post id or soft-delete another org's thread.
           organizationId: orgId,
           deletedAt: null,
-        },
-        data: {
           parentPostId: null,
-          deletedAt: new Date(),
         },
-      });
-    }
+        select: {
+          id: true,
+        },
+      })
+    )?.id;
+
+    await db.post.updateMany({
+      where: {
+        group,
+        // 0.2: org-scope the group cleanup (see above).
+        organizationId: orgId,
+        deletedAt: null,
+      },
+      data: {
+        parentPostId: null,
+        deletedAt: new Date(),
+      },
+    });
+
+    return previousPost;
+  }
+
+  async createOrUpdatePost(
+    state: 'draft' | 'schedule' | 'now' | 'update',
+    orgId: string,
+    date: string | undefined,
+    body: PostBody,
+    tags: { value: string; label: string }[],
+    creationMethod: CreationMethod,
+    inter?: number,
+    campaignId?: string,
+    brandId?: string,
+    createdById?: string,
+  ) {
+    const posts = await this._upsertPostValues(
+      {
+        post: this._post.model.post,
+        tagsPosts: this._tagsPosts?.model?.tagsPosts,
+        tags: this._tags?.model?.tags,
+      },
+      state,
+      orgId,
+      date,
+      body,
+      tags,
+      creationMethod,
+      inter,
+      campaignId,
+      brandId,
+      createdById,
+      uuidv4()
+    );
+
+    const previousPost = body.group
+      ? await this._reconcileGroup(
+          { post: this._post.model.post },
+          orgId,
+          body.group
+        )
+      : undefined;
 
     return { previousPost, posts };
+  }
+
+  /**
+   * Persist every channel body of one edited group together.
+   *
+   * `createOrUpdatePost` mints a fresh group per body and reconciles the old
+   * group after each one. When a group edit arrives as one body per channel,
+   * the first body's reconcile soft-deletes the rows the later bodies are
+   * about to update. Upsert all bodies into one shared group first, then
+   * reconcile the old group exactly once.
+   */
+  async createOrUpdatePostGroup(
+    state: 'draft' | 'schedule' | 'now' | 'update',
+    orgId: string,
+    date: string | undefined,
+    bodies: PostBody[],
+    tags: { value: string; label: string }[],
+    creationMethod: CreationMethod,
+    inter?: number,
+    campaignId?: string,
+    brandId?: string,
+    createdById?: string,
+  ) {
+    const oldGroup = bodies.find((body) => body.group)?.group;
+    const group = uuidv4();
+
+    return this._transaction.model.$transaction(async (tx) => {
+      const results: Prisma.PostGetPayload<{
+        select: {
+          id: true;
+          state: true;
+          integration: {
+            select: {
+              id: true;
+              providerIdentifier: true;
+              providerVersion: true;
+            };
+          };
+        };
+      }>[][] = [];
+
+      for (const body of bodies) {
+        results.push(
+          await this._upsertPostValues(
+            {
+              post: tx.post,
+              tagsPosts: tx.tagsPosts,
+              tags: tx.tags,
+            },
+            state,
+            orgId,
+            date,
+            body,
+            tags,
+            creationMethod,
+            inter,
+            campaignId,
+            brandId,
+            createdById,
+            group
+          )
+        );
+      }
+
+      const previousPost = oldGroup
+        ? await this._reconcileGroup({ post: tx.post }, orgId, oldGroup)
+        : undefined;
+
+      return { previousPost, posts: results.flat(), results };
+    });
+  }
+
+  /**
+   * Persist every selected channel/thread/tag/old-group change for one create
+   * or update request in a single transaction. Either the whole request lands
+   * or none of it does, so callers can dispatch publishing workflows only
+   * after this resolves.
+   */
+  async createOrUpdatePosts(
+    state: 'draft' | 'schedule' | 'now' | 'update',
+    orgId: string,
+    date: string | undefined,
+    bodies: PostBody[],
+    tags: { value: string; label: string }[],
+    creationMethod: CreationMethod,
+    inter?: number,
+    campaignId?: string,
+    brandId?: string,
+    createdById?: string,
+  ) {
+    return this._transaction.model.$transaction(
+      async (tx) => {
+        const db = {
+          post: tx.post,
+          tagsPosts: tx.tagsPosts,
+          tags: tx.tags,
+        };
+
+        // A group edit submits one body per channel. Persisting each body on
+        // its own would mint a separate group and reconcile (soft-delete) the
+        // old group after the first body, dropping the remaining channels.
+        // Bodies that share a group value share one fresh group and reconcile
+        // the old group once, while the whole request stays in one transaction.
+        const groupCounts = new Map<string, number>();
+        for (const body of bodies) {
+          if (body.group) {
+            groupCounts.set(body.group, (groupCounts.get(body.group) || 0) + 1);
+          }
+        }
+        const sharedGroups = new Map<string, string>();
+        for (const [oldGroup, count] of groupCounts) {
+          if (count > 1) {
+            sharedGroups.set(oldGroup, uuidv4());
+          }
+        }
+
+        const oldGroups: string[] = [];
+        const upserted: { posts: any[] }[] = [];
+
+        for (const body of bodies) {
+          const group = (body.group ? sharedGroups.get(body.group) : undefined) || uuidv4();
+          if (body.group && !oldGroups.includes(body.group)) {
+            oldGroups.push(body.group);
+          }
+          const posts = await this._upsertPostValues(
+            db,
+            state,
+            orgId,
+            date,
+            body,
+            tags,
+            creationMethod,
+            inter,
+            campaignId,
+            brandId,
+            createdById,
+            group
+          );
+          upserted.push({ posts });
+        }
+
+        // Reconcile only after every upsert so an old-group cleanup cannot
+        // soft-delete a row that a later body in the same request is updating.
+        const previousByGroup = new Map<string, string | undefined>();
+        for (const oldGroup of oldGroups) {
+          previousByGroup.set(oldGroup, await this._reconcileGroup(db, orgId, oldGroup));
+        }
+
+        const included = new Set<string>();
+        return upserted.map(({ posts }, index) => {
+          const oldGroup = bodies[index].group;
+          let previousPost: string | undefined;
+          if (oldGroup && !included.has(oldGroup)) {
+            previousPost = previousByGroup.get(oldGroup);
+            included.add(oldGroup);
+          }
+          return { previousPost, posts };
+        });
+      },
+      { timeout: 30000, maxWait: 10000 }
+    );
   }
 
   async getPostById(id: string, org: string) {
@@ -951,6 +1931,7 @@ export class PostsRepository {
       where: {
         id,
         organizationId: org,
+        deletedAt: null,
       },
       include: {
         integration: true,
@@ -1012,12 +1993,16 @@ export class PostsRepository {
   async getPostsCountsByDates(
     orgId: string,
     times: number[],
-    date: dayjs.Dayjs
+    date: dayjs.Dayjs,
+    integrationIds?: string[]
   ) {
     const dates = await this._post.model.post.findMany({
       where: {
         deletedAt: null,
         organizationId: orgId,
+        ...(integrationIds
+          ? { integrationId: { in: integrationIds } }
+          : {}),
         publishDate: {
           in: times.map((time) => {
             return date.clone().add(time, 'minutes').toDate();
@@ -1041,9 +2026,39 @@ export class PostsRepository {
     );
   }
 
-  async getComments(postId: string) {
+  async getAvailablePostingDates(
+    orgId: string,
+    candidates: Date[],
+    integrationIds?: string[]
+  ) {
+    if (!candidates.length) return [];
+
+    const dates = await this._post.model.post.findMany({
+      where: {
+        deletedAt: null,
+        organizationId: orgId,
+        ...(integrationIds
+          ? { integrationId: { in: integrationIds } }
+          : {}),
+        publishDate: { in: candidates },
+      },
+      select: { publishDate: true },
+    });
+    const occupied = new Set(
+      dates.map(({ publishDate }) => publishDate.getTime())
+    );
+
+    return candidates.filter(
+      (candidate) =>
+        dayjs.utc(candidate).isAfter(dayjs.utc()) &&
+        !occupied.has(candidate.getTime())
+    );
+  }
+
+  async getComments(orgId: string, postId: string) {
     return this._comments.model.comments.findMany({
       where: {
+        organizationId: orgId,
         postId,
         deletedAt: null,
       },
@@ -1060,6 +2075,35 @@ export class PostsRepository {
         deletedAt: null,
       },
     });
+  }
+
+  async updatePostTags(
+    orgId: string,
+    postId: string,
+    tags: { value: string; label: string }[]
+  ) {
+    const tagList = await this._tags.model.tags.findMany({
+      where: {
+        orgId,
+        deletedAt: null,
+        name: { in: tags.map((tag) => tag.label).filter(Boolean) },
+      },
+      select: { id: true },
+    });
+    const tagIds = [...new Set(tagList.map((tag) => tag.id))];
+
+    await this._transaction.model.$transaction(async (tx) => {
+      await tx.tagsPosts.deleteMany({
+        where: { postId, post: { organizationId: orgId } },
+      });
+      if (tagIds.length) {
+        await tx.tagsPosts.createMany({
+          data: tagIds.map((tagId) => ({ postId, tagId })),
+        });
+      }
+    });
+
+    return this.getPost(postId, orgId, true);
   }
 
   createTag(orgId: string, body: CreateTagDto) {
@@ -1222,7 +2266,10 @@ export class PostsRepository {
         state: State.DRAFT,
         deletedAt: null,
         parentPostId: null,
-        integration: { deletedAt: null, organizationId: orgId },
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
     });
   }
@@ -1301,16 +2348,47 @@ export class PostsRepository {
     });
   }
 
+  /**
+   * Campaign drafts created before the approval flow — or tagged into a campaign
+   * without one — carry no stored approval status. The campaign UI and the
+   * scheduling gate already treat those as pending, so the dashboard must too;
+   * a plain (non-campaign) draft has no approval flow and stays excluded.
+   * Drafts attached to soft-deleted campaigns are also excluded because those
+   * campaigns are no longer listed or actionable under /campaigns.
+   */
+  private _pendingApprovalWhere(orgId: string): Prisma.PostWhereInput {
+    return {
+      organizationId: orgId,
+      state: State.DRAFT,
+      deletedAt: null,
+      parentPostId: null,
+      AND: [
+        {
+          OR: [
+            { integrationId: null },
+            { integration: { deletedAt: null, organizationId: orgId } },
+          ],
+        },
+        {
+          OR: [
+            { campaignId: null },
+            { campaign: { deletedAt: null, organizationId: orgId } },
+          ],
+        },
+        {
+          campaignId: { not: null },
+          OR: [
+            { approvalStatus: 'pending' },
+            { approvalStatus: null },
+          ],
+        },
+      ],
+    };
+  }
+
   getPendingApprovalPosts(orgId: string, limit: number) {
     return this._post.model.post.findMany({
-      where: {
-        organizationId: orgId,
-        state: State.DRAFT,
-        approvalStatus: 'pending',
-        deletedAt: null,
-        parentPostId: null,
-        integration: { deletedAt: null, organizationId: orgId },
-      },
+      where: this._pendingApprovalWhere(orgId),
       orderBy: { createdAt: 'asc' },
       take: limit,
       select: {
@@ -1338,14 +2416,7 @@ export class PostsRepository {
 
   getPendingApprovalPostCount(orgId: string) {
     return this._post.model.post.count({
-      where: {
-        organizationId: orgId,
-        state: State.DRAFT,
-        approvalStatus: 'pending',
-        deletedAt: null,
-        parentPostId: null,
-        integration: { deletedAt: null, organizationId: orgId },
-      },
+      where: this._pendingApprovalWhere(orgId),
     });
   }
 
@@ -1390,21 +2461,42 @@ export class PostsRepository {
     });
   }
 
-  getCampaignDrafts(campaignId: string, orgId: string) {
-    return this._post.model.post.findMany({
+  async getCampaignDrafts(campaignId: string, orgId: string) {
+    const include = {
+      integration: { select: { id: true, name: true, providerIdentifier: true, picture: true } },
+    };
+    // Roots are the drafts attached to the campaign. Follow-ups must be loaded
+    // by thread `group`, not by `campaignId`: editing a campaign draft from the
+    // calendar or attaching a draft via `setPostCampaign` stores the campaign
+    // on the root row only, so child rows can have `campaignId: null`.
+    const roots = await this._post.model.post.findMany({
       where: {
         campaignId,
         organizationId: orgId,
         state: State.DRAFT,
         deletedAt: null,
         parentPostId: null,
-        integration: { deletedAt: null, organizationId: orgId },
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
       orderBy: { publishDate: 'asc' },
-      include: {
-        integration: { select: { id: true, name: true, providerIdentifier: true, picture: true } },
-      },
+      include,
     });
+    if (!roots.length) return roots;
+
+    const followUps = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        deletedAt: null,
+        parentPostId: { not: null },
+        group: { in: [...new Set(roots.map((root) => root.group))] },
+      },
+      orderBy: { createdAt: 'asc' },
+      include,
+    });
+    return [...roots, ...followUps];
   }
 
   getCampaignPosts(campaignId: string, orgId: string) {
@@ -1414,7 +2506,10 @@ export class PostsRepository {
         organizationId: orgId,
         deletedAt: null,
         parentPostId: null,
-        integration: { deletedAt: null, organizationId: orgId },
+        OR: [
+          { integrationId: null },
+          { integration: { deletedAt: null, organizationId: orgId } },
+        ],
       },
       orderBy: { publishDate: 'desc' },
       include: {
@@ -1435,14 +2530,87 @@ export class PostsRepository {
         approvalStatus: status,
         approvedById: status === 'approved' ? approvedById : null,
         approvedAt: status === 'approved' ? new Date() : null,
+        clientApprovedBy: null,
+        clientApprovedAt: null,
+        clientChangesRequestedBy: null,
+        clientChangesRequestedAt: null,
+        clientChangeNote: null,
       },
     });
+  }
+
+  async updatePostMetadata(
+    orgId: string,
+    postId: string,
+    campaignId?: string | null,
+    tagIds?: string[]
+  ) {
+    const root = await this._post.model.post.findFirst({
+      where: {
+        id: postId,
+        organizationId: orgId,
+        parentPostId: null,
+        deletedAt: null,
+      },
+      select: { group: true },
+    });
+    if (!root) {
+      return null;
+    }
+
+    const roots = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        group: root.group,
+        parentPostId: null,
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+    const rootIds = roots.map((post) => post.id);
+    const operations: Prisma.PrismaPromise<any>[] = [];
+
+    if (campaignId !== undefined) {
+      operations.push(
+        this._post.model.post.updateMany({
+          where: { organizationId: orgId, group: root.group, deletedAt: null },
+          data: {
+            campaignId,
+            ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+          },
+        })
+      );
+    }
+
+    if (tagIds !== undefined) {
+      operations.push(
+        this._tagsPosts.model.tagsPosts.deleteMany({
+          where: { postId: { in: rootIds } },
+        })
+      );
+      if (tagIds.length && rootIds.length) {
+        operations.push(
+          this._tagsPosts.model.tagsPosts.createMany({
+            data: rootIds.flatMap((id) => tagIds.map((tagId) => ({ postId: id, tagId }))),
+            skipDuplicates: true,
+          })
+        );
+      }
+    }
+
+    if (operations.length) {
+      await this._transaction.model.$transaction(operations);
+    }
+    return { group: root.group, channels: rootIds.length };
   }
 
   async setPostCampaign(id: string, orgId: string, campaignId: string | null) {
     return this._post.model.post.updateMany({
       where: { id, organizationId: orgId },
-      data: { campaignId },
+      data: {
+        campaignId,
+        ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+      },
     });
   }
 

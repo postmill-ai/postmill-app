@@ -4,7 +4,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { Injectable } from '@nestjs/common';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
-import { parseOrg, requireWrite } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
+import { parseOrg, requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
 export class BrandMemoryReindexTool implements AgentToolInterface {
@@ -31,7 +31,7 @@ export class BrandMemoryReindexTool implements AgentToolInterface {
       },
       execute: async (_inputData, context) => {
         checkAuth(_inputData, context);
-        requireWrite(context);
+        requireToolPermission(context, 'brandMemoryReindex', _inputData);
         const org = parseOrg(context);
         await this._ragService.indexTopPerformingPosts(org.id);
         const status = await this._ragService.getStatus(org.id);

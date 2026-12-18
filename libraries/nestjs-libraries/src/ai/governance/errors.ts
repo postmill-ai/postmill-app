@@ -29,3 +29,16 @@ export class CapabilityNotAvailable extends Error {
     this.name = 'CapabilityNotAvailable';
   }
 }
+
+/**
+ * Permanent AI configuration/resolution failure: the tenant has no active AI
+ * provider, the pinned adapter is not registered, or the provider's required
+ * credentials are missing. Re-resolving cannot change any of these, so the
+ * resolution retry loop must surface them immediately instead of sleeping.
+ */
+export class AiConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AiConfigurationError';
+  }
+}

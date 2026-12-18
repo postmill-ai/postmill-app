@@ -131,6 +131,34 @@ describe('adjustmentScopeCacheKey', () => {
     expect(after).not.toBe(before);
   });
 
+  it.each([
+    ['solid fill', { fill: '#112233' }],
+    ['gradient fill', { fillGradient: {
+      type: 'linear' as const, angle: 45,
+      stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }],
+    } }],
+    ['fill-layer style', { fillStyle: {
+      type: 'gradient' as const,
+      gradient: { type: 'linear' as const, stops: [{ offset: 0, color: '#112233' }, { offset: 1, color: '#FFFFFF' }] },
+    } }],
+  ] as const)('changes when a folded layer’s %s changes', (_name, patch) => {
+    const before = adjustmentScopeCacheKey('bg-pending', [prodImage], ready, 7);
+    const after = adjustmentScopeCacheKey(
+      'bg-pending',
+      [{ ...prodImage, ...patch } as unknown as DesignerElement],
+      ready,
+      7
+    );
+    expect(after).not.toBe(before);
+  });
+
+  it('stays stable when a folded layer keeps the same fill', () => {
+    const filled = { ...prodImage, fill: '#112233' } as DesignerElement;
+    expect(adjustmentScopeCacheKey('bg-pending', [filled], ready, 7)).toBe(
+      adjustmentScopeCacheKey('bg-pending', [filled], ready, 7)
+    );
+  });
+
   it('changes when the gesture-commit geometry generation bumps', () => {
     // A committed drag/transform bumps the nonce once, which is what refreshes
     // the cached scope — Konva never repaints a cached node for a moved

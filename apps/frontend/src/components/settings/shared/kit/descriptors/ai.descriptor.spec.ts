@@ -37,3 +37,21 @@ describe('aiDescriptor base URL handling', () => {
     expect(seeded.credentials).toEqual({});
   });
 });
+
+describe('aiDescriptor setup capability labels', () => {
+  it('uses plain labels in setup without replacing technical Settings labels', () => {
+    expect(aiDescriptor.setupCapabilityMeta).toMatchObject({
+      text: { label: 'Writes posts' },
+      image: { label: 'Makes images' },
+      vision: { label: 'Reads images' },
+    });
+    expect(aiDescriptor.capabilityMeta).toMatchObject({
+      text: { label: 'Text' },
+      image: { label: 'Image' },
+      vision: { label: 'Vision' },
+      embeddings: { label: 'Embeddings' },
+      tools: { label: 'Tools' },
+      hub: { label: 'Hub' },
+    });
+  });
+});

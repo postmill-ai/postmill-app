@@ -25,6 +25,22 @@ const mockFetch = () =>
     throw new Error(`unexpected fetch ${url}`);
   });
 
+describe('InstagramStandaloneProvider comment likes', () => {
+  it('advertises read and reply but not like', () => {
+    const provider = new InstagramStandaloneProvider();
+    expect(provider.commentsCapabilities).toEqual({
+      read: true,
+      reply: true,
+      like: false,
+    });
+  });
+
+  it('does not expose a likeComment method that would call a non-existent edge', () => {
+    const provider = new InstagramStandaloneProvider();
+    expect((provider as any).likeComment).toBeUndefined();
+  });
+});
+
 describe('InstagramStandaloneProvider identities', () => {
   const saved = process.env.FRONTEND_URL;
   beforeEach(() => {
@@ -180,6 +196,42 @@ describe('InstagramStandaloneProvider credentialed fetch identifiers', () => {
         { code: 'CODE', codeVerifier: 'v', refresh: '' },
         credentials as any
       )
+    );
+  });
+});
+
+describe('InstagramStandaloneProvider comment APIs', () => {
+  it('routes comment fetch and reply to graph.instagram.com', async () => {
+    const provider = new InstagramStandaloneProvider();
+    const fetchMock = vi.fn(async (url: string) =>
+      url.includes('/replies') ? json({ id: 'reply-1' }) : json({ data: [], paging: {} })
+    );
+    (provider as any).instagramProvider.fetch = fetchMock;
+
+    await provider.fetchComments('ig-1', 'tok', 'media-1', undefined, {} as any);
+    await provider.replyToComment('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', {} as any);
+
+    const urls = (fetchMock.mock.calls as unknown as [string][]).map(([url]) => url);
+    expect(urls).toHaveLength(2);
+    expect(urls.every((url) => url.startsWith('https://graph.instagram.com/'))).toBe(true);
+    expect(urls[0]).toContain('/v20.0/media-1/comments');
+    expect(urls[1]).toContain('/v20.0/parent-1/replies');
+  });
+
+  it('forwards bounded analytics window options to the shared provider', async () => {
+    const provider = new InstagramStandaloneProvider();
+    const analytics = vi.fn().mockResolvedValue([]);
+    (provider as any).instagramProvider.analytics = analytics;
+
+    await provider.analytics('ig-1', 'tok', 30, undefined, { offsetDays: 30 });
+
+    expect(provider.analyticsMaxWindowDays).toBe(30);
+    expect(analytics).toHaveBeenCalledWith(
+      'ig-1',
+      'tok',
+      30,
+      expect.objectContaining({ instanceUrl: 'graph.instagram.com' }),
+      { offsetDays: 30 }
     );
   });
 });

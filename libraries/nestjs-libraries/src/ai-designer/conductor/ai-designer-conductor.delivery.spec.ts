@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { HttpException } from '@nestjs/common';
 import { AiDesignerConductorService } from './ai-designer-conductor.service';
 
 const ORG_ID = 'org-1';
@@ -458,9 +459,13 @@ describe('AiDesignerConductorService delivery state machine', () => {
     (conductor as any)._composer = {
       reviseByInstructionWithResult: vi.fn().mockResolvedValue({ doc: { layers: [] }, changed: true }),
     };
+    const registerPreviews = vi
+      .fn()
+      .mockImplementation(async (_org: string, _id: string, saved: any) => saved.outputPreviews);
     (conductor as any)._saver = {
       saveDesign: vi.fn().mockResolvedValue(render),
       updateDesign: vi.fn(),
+      registerPreviews,
     };
     (conductor as any)._designService = {
       getDesign: vi.fn().mockResolvedValue({ id: 'design-v1', doc: { layers: [] } }),
@@ -474,7 +479,18 @@ describe('AiDesignerConductorService delivery state machine', () => {
       emitter
     );
 
-    expect(result).toBe(render);
+    expect(result).toEqual(render);
+    expect(registerPreviews).toHaveBeenCalledWith(
+      ORG_ID,
+      'design-v1-revised',
+      render,
+      {
+        name: expect.stringMatching(/^ai-design-revised-/),
+        saveFolderId: null,
+        // The revision replaces design-v1's delivered pages (KAN-2104).
+        supersedesDesignId: 'design-v1',
+      }
+    );
     expect(emitter.progress).toHaveBeenCalledWith(
       'composer',
       'Applying revision',
@@ -483,6 +499,270 @@ describe('AiDesignerConductorService delivery state machine', () => {
     );
     expect(emitter.progress).toHaveBeenCalledWith('composer', 'Saving');
     expect(emitter.preview).toHaveBeenCalledWith(render);
+  });
+
+  it('delivers the saved revision and records a note when preview registration fails', async () => {
+    const emitter = makeEmitter();
+    const sessionState = {
+      ...makeSessionState(),
+      state: 'delivered' as const,
+      activeDesignIds: ['design-v1'],
+      brief: { intent: 'x', skillId: 'meme' },
+    };
+    const render = {
+      designId: 'design-v1-revised',
+      variantId: 'revised-1',
+      // Unregistered delivery state: real transient URL, no File row yet.
+      outputPreviews: [
+        {
+          formatId: 'ig-post',
+          fileId: '',
+          url: '/uploads/org/revised.png',
+        },
+      ],
+    };
+
+    const { conductor } = makeConductor({
+      service: makeSessionService(sessionState),
+    });
+    (conductor as any)._composer = {
+      reviseByInstructionWithResult: vi.fn().mockResolvedValue({ doc: { layers: [] }, changed: true }),
+    };
+    const registerPreviews = vi
+      .fn()
+      .mockRejectedValue(new Error('storage unavailable'));
+    (conductor as any)._saver = {
+      saveDesign: vi.fn().mockResolvedValue(render),
+      updateDesign: vi.fn(),
+      registerPreviews,
+    };
+    (conductor as any)._designService = {
+      getDesign: vi.fn().mockResolvedValue({ id: 'design-v1', doc: { layers: [] } }),
+    };
+
+    const notes: string[] = [];
+    const result = await (conductor as any)._reviseDesign(
+      SESSION_ID,
+      ctx,
+      'design-v1',
+      { instruction: 'make it bigger', scope: 'shared' },
+      emitter,
+      notes
+    );
+
+    // The Design row and its rendered pages were already persisted, so the
+    // registration failure is fail-soft — never a thrown revision.
+    expect(registerPreviews).toHaveBeenCalledTimes(1);
+    expect(result).toBe(render);
+    expect(notes).toEqual([
+      "the revision's previews could not be added to your file library — the design itself is saved",
+    ]);
+    expect(emitter.preview).toHaveBeenCalledWith(render);
+  });
+
+  it('surfaces a failed preview registration on the chat revise path instead of only the generic failure', async () => {
+    const emitter = makeEmitter();
+    const sessionState = {
+      ...makeSessionState(),
+      state: 'delivered' as const,
+      activeDesignIds: ['design-v1'],
+      brief: { intent: 'x', skillId: 'meme' },
+    };
+    const render = {
+      designId: 'design-v1-revised',
+      variantId: 'revised-1',
+      outputPreviews: [
+        {
+          formatId: 'ig-post',
+          fileId: '',
+          url: '/uploads/org/revised.png',
+        },
+      ],
+    };
+
+    const { conductor, service } = makeConductor({
+      service: makeSessionService(sessionState),
+    });
+    (conductor as any)._composer = {
+      reviseByInstructionWithResult: vi.fn().mockResolvedValue({ doc: { layers: [] }, changed: true }),
+    };
+    (conductor as any)._saver = {
+      saveDesign: vi.fn().mockResolvedValue(render),
+      updateDesign: vi.fn(),
+      registerPreviews: vi.fn().mockRejectedValue(new Error('storage unavailable')),
+    };
+    (conductor as any)._designService = {
+      getDesign: vi.fn().mockResolvedValue({ id: 'design-v1', doc: { layers: [] } }),
+    };
+
+    await conductor.handleRevise(
+      SESSION_ID,
+      ctx,
+      { instruction: 'make it bigger', targetDesignId: 'design-v1', nonce: 'n1' },
+      emitter
+    );
+
+    // The finished revision is delivered and becomes the session's active
+    // design — the user is not told to "try again" for a design that exists.
+    expect(sessionState.state).toBe('delivered');
+    expect(sessionState.activeDesignIds).toContain('design-v1-revised');
+    expect(emitter.preview).toHaveBeenCalledWith(render);
+    expect(emitter.error).not.toHaveBeenCalled();
+
+    const messages = (
+      service.appendMessage as ReturnType<typeof vi.fn>
+    ).mock.calls.map((call) => call[0]);
+    const headsUp = messages.find(
+      (message) =>
+        message.kind === 'markdown' &&
+        typeof message.content?.md === 'string' &&
+        message.content.md.startsWith('Heads up')
+    );
+    expect(headsUp?.content.md).toContain(
+      "the revision's previews could not be added to your file library — the design itself is saved"
+    );
+    expect(
+      messages.some(
+        (message) =>
+          message.content?.text ===
+          'I hit a problem while working on this — please try again.'
+      )
+    ).toBe(false);
+  });
+
+  it('delivers the saved revision with a storage-limit note when registration trips the hosted cap', async () => {
+    const emitter = makeEmitter();
+    const sessionState = {
+      ...makeSessionState(),
+      state: 'delivered' as const,
+      activeDesignIds: ['design-v1'],
+      brief: { intent: 'x', skillId: 'meme' },
+    };
+    const render = {
+      designId: 'design-v1-revised',
+      variantId: 'revised-1',
+      // Unregistered delivery state: real transient URL, no File row yet.
+      outputPreviews: [
+        {
+          formatId: 'ig-post',
+          fileId: '',
+          url: '/uploads/org/revised.png',
+        },
+      ],
+    };
+
+    const { conductor } = makeConductor({
+      service: makeSessionService(sessionState),
+    });
+    (conductor as any)._composer = {
+      reviseByInstructionWithResult: vi.fn().mockResolvedValue({ doc: { layers: [] }, changed: true }),
+    };
+    const registerPreviews = vi.fn().mockRejectedValue(
+      new HttpException(
+        'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+        402
+      )
+    );
+    (conductor as any)._saver = {
+      saveDesign: vi.fn().mockResolvedValue(render),
+      updateDesign: vi.fn(),
+      registerPreviews,
+    };
+    (conductor as any)._designService = {
+      getDesign: vi.fn().mockResolvedValue({ id: 'design-v1', doc: { layers: [] } }),
+    };
+
+    const notes: string[] = [];
+    const result = await (conductor as any)._reviseDesign(
+      SESSION_ID,
+      ctx,
+      'design-v1',
+      { instruction: 'make it bigger', scope: 'shared' },
+      emitter,
+      notes
+    );
+
+    // The revision is already persisted — the storage cap only prevents its
+    // library rows, never the delivery.
+    expect(registerPreviews).toHaveBeenCalledTimes(1);
+    expect(result).toBe(render);
+    expect(notes).toEqual([
+      "the revision's previews could not be added to your file library because the workspace's hosted storage limit was reached — the design itself is saved; free up space or upgrade the plan to add it to Files",
+    ]);
+    expect(emitter.preview).toHaveBeenCalledWith(render);
+  });
+
+  it('surfaces the hosted storage limit on the chat revise path instead of only the generic failure', async () => {
+    const emitter = makeEmitter();
+    const sessionState = {
+      ...makeSessionState(),
+      state: 'delivered' as const,
+      activeDesignIds: ['design-v1'],
+      brief: { intent: 'x', skillId: 'meme' },
+    };
+    const render = {
+      designId: 'design-v1-revised',
+      variantId: 'revised-1',
+      outputPreviews: [
+        {
+          formatId: 'ig-post',
+          fileId: '',
+          url: '/uploads/org/revised.png',
+        },
+      ],
+    };
+
+    const { conductor, service } = makeConductor({
+      service: makeSessionService(sessionState),
+    });
+    (conductor as any)._composer = {
+      reviseByInstructionWithResult: vi.fn().mockResolvedValue({ doc: { layers: [] }, changed: true }),
+    };
+    (conductor as any)._saver = {
+      saveDesign: vi.fn().mockResolvedValue(render),
+      updateDesign: vi.fn(),
+      registerPreviews: vi.fn().mockRejectedValue(
+        new HttpException(
+          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+          402
+        )
+      ),
+    };
+    (conductor as any)._designService = {
+      getDesign: vi.fn().mockResolvedValue({ id: 'design-v1', doc: { layers: [] } }),
+    };
+
+    await conductor.handleRevise(
+      SESSION_ID,
+      ctx,
+      { instruction: 'make it bigger', targetDesignId: 'design-v1', nonce: 'n1' },
+      emitter
+    );
+
+    // The persisted revision is delivered and becomes the session's active
+    // design; the user learns the storage cap was the reason, not "try again".
+    expect(sessionState.state).toBe('delivered');
+    expect(sessionState.activeDesignIds).toContain('design-v1-revised');
+    expect(emitter.preview).toHaveBeenCalledWith(render);
+    expect(emitter.error).not.toHaveBeenCalled();
+
+    const messages = (
+      service.appendMessage as ReturnType<typeof vi.fn>
+    ).mock.calls.map((call) => call[0]);
+    const headsUp = messages.find(
+      (message) =>
+        message.kind === 'markdown' &&
+        typeof message.content?.md === 'string' &&
+        message.content.md.startsWith('Heads up')
+    );
+    expect(headsUp?.content.md).toContain('hosted storage limit was reached');
+    expect(
+      messages.some(
+        (message) =>
+          message.content?.text ===
+          'I hit a problem while working on this — please try again.'
+      )
+    ).toBe(false);
   });
 });
 

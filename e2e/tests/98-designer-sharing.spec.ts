@@ -33,7 +33,7 @@ async function installSharingMocks(page: Page) {
     const pathname = url.pathname.startsWith('/api/') ? url.pathname.slice(4) : url.pathname;
     if (url.hostname.endsWith('.ingest.us.sentry.io')) return json(route, {});
     if (method === 'GET' && pathname === '/user/self') {
-      return json(route, { id: 'e2e-user', email: 'qa@example.test', orgId: 'e2e-org', role: 'owner', isSuperAdmin: true, activated: true, setupCompleted: true, profile: {} });
+      return json(route, { id: 'e2e-user', email: 'qa@example.test', orgId: 'e2e-org', role: 'owner', tier: 'TEAM', isSuperAdmin: true, activated: true, setupCompleted: true, profile: {} });
     }
     if (method === 'GET' && pathname === '/settings/roles/me') return json(route, { role: 'owner', permissions: [], isSuperAdmin: true });
     if (method === 'GET' && pathname === '/user/organizations') return json(route, [{ id: 'e2e-org', name: 'E2E Org', users: [{ disabled: false }] }]);
@@ -94,6 +94,7 @@ async function installSharingMocks(page: Page) {
 }
 
 test('team view links and account-free client feedback work from Share design', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const state = await installSharingMocks(page);
   await page.goto(`/media/designer?designId=${DESIGN_ID}`);
   await expect(page.getByRole('textbox', { name: 'Design name' })).toHaveValue('Client campaign', { timeout: 60_000 });

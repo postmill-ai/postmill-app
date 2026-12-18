@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { estimate, ReplicateCostService } from './replicate-cost';
+import {
+  estimate,
+  estimateBillableCost,
+  ReplicateCostService,
+} from './replicate-cost';
 
 describe('Replicate cost estimation', () => {
   it('multiplies per-image price by num_outputs', () => {
@@ -57,6 +61,19 @@ describe('Replicate cost estimation', () => {
       basis: 'per-video-sec',
       approximate: false,
     });
+  });
+
+  it('uses a priced estimate for the spend row when the model is priced', () => {
+    expect(
+      estimateBillableCost('black-forest-labs/flux-dev', { num_outputs: 2 }, 'image'),
+    ).toBe(0.05);
+  });
+
+  it('falls back to the media facade per-operation default for unpriced models', () => {
+    expect(estimateBillableCost('meta/musicgen', { prompt: 'ambient' }, 'audio')).toBe(0.1);
+    expect(estimateBillableCost('nightmareai/real-esrgan', undefined, 'image')).toBe(0.04);
+    expect(estimateBillableCost('openai/whisper', undefined, 'stt')).toBe(0.01);
+    expect(estimateBillableCost('lucataco/rembg-video', undefined, 'video')).toBe(0.5);
   });
 
   describe('ReplicateCostService', () => {

@@ -1,6 +1,6 @@
 # Glossary
 
-> Verified against v1.6.0
+> Verified against v2.0.0
 
 Terminology reference for the Postmill platform.
 
@@ -29,7 +29,7 @@ An execution model where job state is persisted on every step. Inngest provides 
 ## Post lifecycle
 
 **Post**
-A scheduled content item. Has content (text, media, poll settings), a target set of channels, a scheduled date/time, and optional campaign, first-comment, and signature settings.
+A scheduled content item. Has content (text, media, poll settings), a target set of channels, a scheduled date/time, and optional campaign, first-comment, and signature settings. A draft may be undated and channel-less (`Post.publishDate` / `Post.integrationId` are nullable); those are listed by `GET /posts/drafts/undated`.
 
 **Posts** (previously Schedule/Launches/Calendar)
 The post scheduling interface at `/posts`. A grid/calendar view where users create, schedule, and manage posts.
@@ -38,7 +38,7 @@ The post scheduling interface at `/posts`. A grid/calendar view where users crea
 The Inngest `post-publish` function that executes post publishing. It handles: preflight validation, media upload, post creation per channel, optional first comment, and state management (draft → publishing → published / failed).
 
 **First Comment**
-An auto-posted comment that follows immediately after a successful publish. Configured per-post via `settings.firstComment`. Idempotent (records `firstCommentPostedAt` so retries cannot double-post). Gated on `providerCapabilities.firstComment`.
+An auto-posted comment that follows immediately after a successful publish. Configured per-post via `settings.firstComment`. Idempotent per occurrence (records `firstCommentPostedAt` and `firstCommentOccurrenceDate` so retries of the same occurrence cannot double-post, while a recurring post comments on every occurrence). Gated on `providerCapabilities.firstComment`.
 
 **Preflight**
 Pre-publish validation that checks content limits, media formats, poll option validity, provider capability constraints, and platform-specific requirements. Runs client-side in the composer and server-side in the workflow before any publish attempt.
@@ -73,7 +73,7 @@ A daily aggregated metric row per channel/provider. Collected by the Inngest `an
 A daily aggregated metric row per individual post. Contains views, likes, comments, shares, and other post-specific engagement data.
 
 **Rollup**
-Daily `AnalyticsSnapshot` rows older than ~18 months (configurable via `ANALYTICS_DAILY_RETENTION_DAYS`) are rolled up into one weekly row per (integration, metric, ISO week). Flow metrics are summed; stock metrics keep the week's latest value. `PostAnalyticsSnapshot` rows are pruned after 90 days (`ANALYTICS_POST_RETENTION_DAYS`).
+Daily `AnalyticsSnapshot` rows older than ~18 months (configurable via `ANALYTICS_DAILY_RETENTION_DAYS`) are rolled up into one weekly row per (integration, metric, ISO week); only complete ISO weeks are compacted. Count flow metrics are summed, percent flow metrics (`avg_view_percentage`, `pin_click_rate`) are averaged over the week's daily rows, and stock metrics keep the week's latest value. `PostAnalyticsSnapshot` rows are pruned after 90 days (`ANALYTICS_POST_RETENTION_DAYS`).
 
 **Watchlist**
 Competitor account monitoring. `WatchedAccount` rows track public metrics for competitor accounts, collected during the same analytics sweep. Probe failures (403/unsupported) auto-disable the capability. Gated on `providerCapabilities.watchlist`.
@@ -120,7 +120,7 @@ A synced platform comment from a social provider. Stored in the `SocialComment` 
 Per-user read-state tracking for the comment inbox. Records which comments each user has seen, enabling unread counts and the unified inbox.
 
 **Comment Inbox**
-The unified cross-channel comment view at `/replies` (the older `/comments` URL redirects there). Filters by unread, assigned, and status. Supports bulk mark-read, quick replies, and sentiment/priority badges.
+The unified cross-channel comment view at `/replies` (labelled **Inbox** in the navigation; the older `/comments` URL redirects there). Replies are grouped under their post. Filters by unread, assigned, status, and brand. Supports bulk mark-read, quick replies, org- or brand-scoped saved replies (`InboxSavedReply`), AI reply drafts, a Needs reply / Done audit (`SocialComment.handledById` / `handledAt`), and sentiment/priority badges.
 
 **Plug**
 An automation hook attached to a social provider. Auto plugs run on a schedule; post plugs run once immediately after a successful publish.
@@ -179,7 +179,7 @@ A billing backend in the `payments` kernel domain (`payments/stripe@v1`, PayPal,
 First-party SSO federation ("Sign in with Postmill"): first-party apps authenticate a Postmill instance's users via public-client PKCE and receive scope-gated identity claims. Grants are stored as `FederationGrant` rows. See [Postmill ID](./postmill-id.md).
 
 **Organization portability**
-Owner-only move of an organization between instances. An owner exports a passphrase-protected `postmill.org-export` archive from `/settings/data` (`POST /org-portability/exports`); on the destination, a new owner imports it from the `/setup` **Import** step before setup is completed. Jobs are `OrgPortabilityJob` rows processed by the `org-portability-export` / `org-portability-import` Inngest functions; archives expire and are purged hourly by `org-portability-expiry`. See [Organization export](../user-guide/organization-export.md).
+Owner/admin move of an organization between instances. An owner exports a passphrase-protected `postmill.org-export` archive from `/settings/data` (`POST /org-portability/exports`); on the destination, an owner or admin imports it from the `/setup` **Import** modal before setup is completed. Jobs are `OrgPortabilityJob` rows processed by the `org-portability-export` / `org-portability-import` Inngest functions; archives expire and are purged hourly by `org-portability-expiry`. See [Organization export](../user-guide/organization-export.md).
 
 **Content Pack**
 A premium, BYOK stock-media provider (Adobe Stock, Envato Elements, Magnific, Vecteezy) configured per organization. Resolved per capability; falls back to the free stock provider for any capability the active pack does not cover.

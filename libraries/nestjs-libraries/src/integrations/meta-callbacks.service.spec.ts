@@ -58,7 +58,7 @@ describe('MetaCallbacksService', () => {
       postAnalyticsSnapshot: { deleteMany: vi.fn((a) => ({ op: 'postAnalyticsSnapshot', ...a })) },
       analyticsSnapshot: { deleteMany: vi.fn((a) => ({ op: 'analyticsSnapshot', ...a })) },
       analyticsAnomaly: { deleteMany: vi.fn((a) => ({ op: 'analyticsAnomaly', ...a })) },
-      analyticsAlertRule: { updateMany: vi.fn((a) => ({ op: 'analyticsAlertRule', ...a })) },
+      analyticsAlertRule: { deleteMany: vi.fn((a) => ({ op: 'analyticsAlertRule', ...a })) },
       integration: { update: vi.fn((a) => ({ op: 'integration', ...a })) },
     };
     integrationRepository = { findByMetaUser: vi.fn().mockResolvedValue([]) };
@@ -67,7 +67,10 @@ describe('MetaCallbacksService', () => {
       getPostsForChannel: vi.fn().mockResolvedValue([]),
     };
     integrationManager = { invalidateIntegrationListCache: vi.fn().mockResolvedValue(undefined) };
-    postsService = { deletePost: vi.fn().mockResolvedValue(undefined) };
+    postsService = {
+      deletePost: vi.fn().mockResolvedValue({ error: false }),
+      deletePostForDataDeletion: vi.fn().mockResolvedValue({ error: false }),
+    };
     usersRepository = { getUserByProvider: vi.fn().mockResolvedValue(null) };
     authProviderRepository = { findByProvider: vi.fn().mockResolvedValue(null) };
     encryption = { decrypt: vi.fn((v: string) => v.replace(/^enc:/, '')) };
@@ -170,8 +173,9 @@ describe('MetaCallbacksService', () => {
 
       expect(result.confirmation_code).toMatch(/^[A-Z2-9]{12}$/);
       expect(result.url).toBe(`https://app.example/integrations/social/meta/data-deletion?code=${result.confirmation_code}`);
-      expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'g1');
-      expect(postsService.deletePost).toHaveBeenCalledWith('org-1', 'g2');
+      expect(postsService.deletePostForDataDeletion).toHaveBeenCalledWith('org-1', 'g1');
+      expect(postsService.deletePostForDataDeletion).toHaveBeenCalledWith('org-1', 'g2');
+      expect(postsService.deletePost).not.toHaveBeenCalled();
 
       const ops = prisma.$transaction.mock.calls[0][0].map((o: any) => o.op);
       expect(ops).toEqual([
@@ -179,7 +183,7 @@ describe('MetaCallbacksService', () => {
       ]);
       const where = { organizationId: 'org-1', integrationId: 'int-1' };
       expect(prisma.socialComment.deleteMany).toHaveBeenCalledWith({ where });
-      expect(prisma.analyticsAlertRule.updateMany).toHaveBeenCalledWith({ where, data: { integrationId: null } });
+      expect(prisma.analyticsAlertRule.deleteMany).toHaveBeenCalledWith({ where });
       expect(prisma.integration.update).toHaveBeenCalledWith({
         where: { id: 'int-1', organizationId: 'org-1' },
         data: expect.objectContaining({
@@ -205,6 +209,35 @@ describe('MetaCallbacksService', () => {
       expect(await service.deletionStatus(result.confirmation_code)).toMatchObject({ status: 'completed', channels: 1 });
     });
 
+    it('deletes only rules scoped to the purged channel, leaving other channels and org-wide rules', async () => {
+      integrationRepository.findByMetaUser.mockResolvedValue([integration({ id: 'int-1' })]);
+      const rules = [
+        { id: 'scoped', organizationId: 'org-1', integrationId: 'int-1' },
+        { id: 'other-channel', organizationId: 'org-1', integrationId: 'int-2' },
+        { id: 'org-wide', organizationId: 'org-1', integrationId: null },
+        { id: 'other-org', organizationId: 'org-2', integrationId: 'int-1' },
+      ];
+      // Apply the deleteMany `where` to a rule table so the assertion covers
+      // the outcome, not just that the call was made.
+      prisma.analyticsAlertRule.deleteMany.mockImplementation(async ({ where }: any) => {
+        let count = 0;
+        for (let i = rules.length - 1; i >= 0; i--) {
+          if (
+            rules[i].organizationId === where.organizationId &&
+            rules[i].integrationId === where.integrationId
+          ) {
+            rules.splice(i, 1);
+            count++;
+          }
+        }
+        return { count };
+      });
+
+      await service.requestDeletion('facebook', 'fbuser-1');
+
+      expect(rules.map((rule) => rule.id)).toEqual(['other-channel', 'org-wide', 'other-org']);
+    });
+
     it('still issues a completed status (0 channels) when nothing matches — Meta needs a code either way', async () => {
       const result = await service.requestDeletion('threads', 'nobody');
       expect(result.status).toMatchObject({ status: 'completed', channels: 0 });
@@ -224,13 +257,70 @@ describe('MetaCallbacksService', () => {
       expect(usersRepository.getUserByProvider).not.toHaveBeenCalled();
     });
 
-    it('a failing post deletion does not abort the purge', async () => {
-      integrationRepository.findByMetaUser.mockResolvedValue([integration({})]);
+    it('removes imported snapshots through the data-deletion path and reports completed', async () => {
+      integrationRepository.findByMetaUser.mockResolvedValue([integration({ providerIdentifier: 'threads' })]);
       integrationService.getPostsForChannel.mockResolvedValue([{ group: 'g1' }]);
-      postsService.deletePost.mockRejectedValue(new Error('inngest down'));
-      const result = await service.requestDeletion('facebook', 'fbuser-1');
-      expect(result.status.channels).toBe(1);
+      const remaining = new Set(['g1']);
+      postsService.deletePostForDataDeletion.mockImplementation(async (_org: string, group: string) => {
+        remaining.delete(group);
+        return { error: false };
+      });
+
+      const result = await service.requestDeletion('threads', 'th-1');
+
+      expect(remaining.size).toBe(0);
+      expect(postsService.deletePostForDataDeletion).toHaveBeenCalledWith('org-1', 'g1');
+      expect(postsService.deletePost).not.toHaveBeenCalled();
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(result.status).toMatchObject({ status: 'completed', channels: 1 });
+      expect(result.status.completedAt).toEqual(expect.any(String));
+    });
+
+    it('includes soft-deleted channels so preserved imported snapshots are still purged', async () => {
+      integrationRepository.findByMetaUser.mockResolvedValue([
+        integration({ providerIdentifier: 'threads', deletedAt: new Date() }),
+      ]);
+      integrationService.getPostsForChannel.mockResolvedValue([{ group: 'g1' }]);
+
+      const result = await service.requestDeletion('threads', 'th-1');
+
+      expect(integrationRepository.findByMetaUser).toHaveBeenCalledWith(
+        ['threads'],
+        'th-1',
+        { includeDeleted: true },
+      );
+      expect(postsService.deletePostForDataDeletion).toHaveBeenCalledWith('org-1', 'g1');
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(result.status).toMatchObject({ status: 'completed', channels: 1 });
+    });
+
+    it('reports failed, keeps the channel for retry, and attempts every group when a deletion fails', async () => {
+      integrationRepository.findByMetaUser.mockResolvedValue([integration({})]);
+      integrationService.getPostsForChannel.mockResolvedValue([{ group: 'g1' }, { group: 'g2' }]);
+      postsService.deletePostForDataDeletion
+        .mockRejectedValueOnce(new Error('inngest down'))
+        .mockResolvedValueOnce({ error: false });
+
+      const result = await service.requestDeletion('facebook', 'fbuser-1');
+
+      expect(postsService.deletePostForDataDeletion).toHaveBeenCalledTimes(2);
+      // The channel must stay discoverable so a retried callback can finish.
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(result.status).toMatchObject({ status: 'failed', channels: 1 });
+      expect(result.status.completedAt).toBeUndefined();
+      expect(result.status.notes?.join(' ')).toContain('Retry the data deletion request from Meta');
+      expect(await service.deletionStatus(result.confirmation_code)).toMatchObject({ status: 'failed' });
+    });
+
+    it('reports failed when the channel purge itself fails', async () => {
+      integrationRepository.findByMetaUser.mockResolvedValue([integration({})]);
+      prisma.$transaction.mockRejectedValueOnce(new Error('db down'));
+
+      const result = await service.requestDeletion('facebook', 'fbuser-1');
+
+      expect(result.status).toMatchObject({ status: 'failed', channels: 1 });
+      expect(result.status.completedAt).toBeUndefined();
+      expect(auditService.create).not.toHaveBeenCalled();
     });
   });
 

@@ -32,7 +32,12 @@ import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prism
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { isAllowedReturnUrl } from '@postmill-ai/nestjs-libraries/security/return-url.validator';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
-import { instagramOAuthErrorDetail } from '@postmill-ai/provider-kernel';
+import {
+  instagramOAuthErrorDetail,
+  redactError,
+} from '@postmill-ai/provider-kernel';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import { Integration } from '@prisma/client';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -43,8 +48,18 @@ export class NoAuthIntegrationsController {
     private _integrationService: IntegrationService,
     private _refreshIntegrationService: RefreshIntegrationService,
     private _organizationService: OrganizationService,
-    private _campaignTagService: CampaignTagService
+    private _campaignTagService: CampaignTagService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
+
+  private _runWithChannelEgress<T>(
+    integration: Integration,
+    operation: () => Promise<T> | T
+  ) {
+    return this._channelEgressService
+      ? this._channelEgressService.run(integration, operation)
+      : operation();
+  }
 
   @Post('/social-connect/:integration')
   @CheckPolicies([AuthorizationActions.Create, Sections.CHANNEL])
@@ -77,6 +92,27 @@ export class NoAuthIntegrationsController {
         organization
       );
 
+    // Direct-connect, browser-extension, and staged-code channels (Moltbook's
+    // agent API key, Warpcast's Neynar signer payload) submit credentials to
+    // /integrations/social/:provider/credentials (a request body) before the
+    // callback. Prefer that server-side one-time blob; fall back to the legacy
+    // body payload so in-flight clients and the inline settings connect keep
+    // working. Credentials are never read from the callback URL itself.
+    if (
+      integrationProvider.customFields ||
+      integrationProvider.isChromeExtension ||
+      integrationProvider.usesStagedConnectCode
+    ) {
+      const storedCode =
+        await this._integrationManager.consumeChannelCredentials(
+          body.state,
+          integration
+        );
+      if (storedCode) {
+        body.code = storedCode;
+      }
+    }
+
     const getCodeVerifier = integrationProvider.customFields
       ? 'none'
       : await ioRedis.get(`login:${body.state}`);
@@ -101,10 +137,14 @@ export class NoAuthIntegrationsController {
       await ioRedis.del(`external:${body.state}`);
     }
 
-    const refresh = await ioRedis.get(`refresh:${body.state}`);
-    if (refresh) {
+    const refreshKey = await ioRedis.get(`refresh:${body.state}`);
+    if (refreshKey) {
       await ioRedis.del(`refresh:${body.state}`);
     }
+    const refreshRow = refreshKey
+      ? await this._integrationService.getIntegrationById(org.id, refreshKey)
+      : null;
+    const refresh = refreshRow?.internalId ?? refreshKey;
 
     // F11: the OAuth state is a single-use capability key — consume it so a
     // second POST with the same state is rejected for every provider
@@ -127,6 +167,13 @@ export class NoAuthIntegrationsController {
     if (providerConfigId) {
       await ioRedis.del(`config:${body.state}`);
     }
+
+    const egressIntegration = {
+      id: providerConfigId || integration,
+      organizationId: org.id,
+      providerConfigId: providerConfigId || null,
+      providerIdentifier: integration,
+    } as Integration;
 
     const clientInformation = await this._integrationManager.requireClientInformation(
       integration,
@@ -163,13 +210,15 @@ export class NoAuthIntegrationsController {
       AuthTokenDetails & { expectedAuthorizationError?: boolean }
     >(async (res) => {
       try {
-        const auth = await integrationProvider.authenticate(
-          {
-            code: body.code,
-            codeVerifier: getCodeVerifier,
-            refresh: body.refresh,
-          },
-          authClientInformation
+        const auth = await this._runWithChannelEgress(egressIntegration, () =>
+          integrationProvider.authenticate(
+            {
+              code: body.code,
+              codeVerifier: getCodeVerifier,
+              refresh: body.refresh,
+            },
+            authClientInformation
+          )
         );
 
         if (typeof auth === 'string') {
@@ -188,15 +237,19 @@ export class NoAuthIntegrationsController {
         if (refresh && integrationProvider.reConnect) {
           this._logger.log('reconnect');
           try {
-            const newAuth = await integrationProvider.reConnect(
-              auth.id,
-              refresh,
-              auth.accessToken
+            const newAuth = await this._runWithChannelEgress(
+              egressIntegration,
+              () =>
+                integrationProvider.reConnect!(
+                  auth.id,
+                  refresh,
+                  auth.accessToken
+                )
             );
             return res({ ...newAuth, refreshToken: body.refresh });
           } catch (err: any) {
             return res({
-              error: err.message,
+              error: redactError(err?.message || String(err), 500),
               accessToken: '',
               id: '',
               name: '',
@@ -211,7 +264,7 @@ export class NoAuthIntegrationsController {
       } catch (err) {
         if (err instanceof NotEnoughScopes) {
           return res({
-            error: err.message,
+            error: redactError(err.message, 500),
             expectedAuthorizationError: err.expected,
             accessToken: '',
             id: '',
@@ -235,7 +288,8 @@ export class NoAuthIntegrationsController {
           `social-connect authentication failed: provider=${integration} organization=${org.id} providerConfig=${
             providerConfigId || 'platform'
           } expected=${Boolean(providerMessage)} detail=${
-            providerMessage || (err as Error)?.message || String(err)
+            providerMessage ||
+            redactError((err as Error)?.message || String(err), 500)
           }`
         );
 
@@ -265,6 +319,13 @@ export class NoAuthIntegrationsController {
         'Please refresh the channel that needs to be refreshed'
       );
     }
+
+    // A refresh or a plain re-add of the same account goes through the upsert's
+    // update branch, which must keep the row's stored pin instead of repinning
+    // it to the credential source's version (the env app's `v1` default in
+    // particular). Only a brand-new row takes the credential source's version.
+    const pinnedProviderVersion =
+      await this._integrationService.getProviderVersion(org.id, String(id));
 
     let validName = name;
     if (!validName) {
@@ -315,7 +376,7 @@ export class NoAuthIntegrationsController {
             )
           : undefined,
         providerConfigId || undefined,
-        (clientInformation as any)?.version ?? 'v1',
+        pinnedProviderVersion ?? (clientInformation as any)?.version ?? 'v1',
         rootId ? String(rootId) : undefined
       );
 
@@ -364,8 +425,10 @@ export class NoAuthIntegrationsController {
             : null;
 
         if (fetchMethod) {
-          // @ts-ignore - dynamic method call
-          pages = await integrationProvider[fetchMethod](accessToken);
+          pages = await this._runWithChannelEgress(createUpdate, () =>
+            // @ts-ignore - dynamic method call
+            integrationProvider[fetchMethod](accessToken)
+          );
         }
       } catch (err) {
         this._logger.warn(
@@ -420,6 +483,7 @@ export class NoAuthIntegrationsController {
 
     return {
       ...safeIntegration,
+      providerName: this._integrationManager.getSocialProviderName(integration),
       onboarding: onboarding === 'true',
       pages,
       ...(returnURL ? { returnURL } : {}),
@@ -464,13 +528,27 @@ export class NoAuthIntegrationsController {
       organizationId,
       integrationId
     );
-    if (!integration || integration.internalId !== internalId) {
+    if (
+      !integration ||
+      integration.deletedAt ||
+      integration.internalId !== internalId
+    ) {
       throw new HttpException('Integration not found', 404);
     }
 
+    // This refreshes an already-connected channel: resolve the stored provider
+    // version without the new-connection enablement gate, matching the other
+    // token-refresh paths. Skool has no env app, so the gated lookup would 404
+    // before authenticate ever ran.
     const integrationProvider =
-      await this._integrationManager.getSocialIntegration(provider);
-    if (!integrationProvider?.isChromeExtension) {
+      this._integrationManager.getSocialIntegrationUnchecked(
+        integration.providerIdentifier,
+        integration.providerVersion
+      );
+    if (!integrationProvider) {
+      throw new HttpException('Integration not found', 404);
+    }
+    if (!integrationProvider.isChromeExtension) {
       throw new HttpException('Not a Chrome extension integration', 400);
     }
 
@@ -479,10 +557,15 @@ export class NoAuthIntegrationsController {
       integration.organizationId
     ).catch(() => undefined);
 
-    const authResult = await integrationProvider.authenticate({
-      code: body.cookies,
-      codeVerifier: '',
-    }, clientInformation);
+    const authResult = await this._runWithChannelEgress(integration, () =>
+      integrationProvider.authenticate(
+        {
+          code: body.cookies,
+          codeVerifier: '',
+        },
+        clientInformation
+      )
+    );
 
     if (typeof authResult === 'string') {
       throw new HttpException(authResult, 400);
@@ -512,9 +595,11 @@ export class NoAuthIntegrationsController {
       false,
       undefined,
       undefined,
-      AuthService.signJWT(
-        JSON.parse(Buffer.from(body.cookies, 'base64').toString())
-      )
+      AuthService.fixedEncryption(
+        Buffer.from(body.cookies, 'base64').toString()
+      ),
+      undefined,
+      integration.providerVersion ?? undefined
     );
 
     return { success: true };

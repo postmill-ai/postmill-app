@@ -14,6 +14,18 @@ import { metadata as providerMetadata } from './metadata';
 const SLACK_API = 'https://slack.com/api';
 const SIGNATURE_MAX_SKEW_SECONDS = 300;
 
+// Slack parses mrkdwn, so a literal `<!channel>`, `<!here>` or `<@U…>` in a
+// post title or agent reply would ping the room. Escape the three characters
+// Slack treats as control syntax; it renders the entities as the literal text.
+const SLACK_TEXT_ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+};
+
+export const escapeSlackText = (text: string): string =>
+  text.replace(/[&<>]/g, (char) => SLACK_TEXT_ESCAPES[char]);
+
 const CAPABILITIES: CommsAdapterCapabilities = {
   webhookInbound: true,
   pollInbound: false,
@@ -24,8 +36,9 @@ const CAPABILITIES: CommsAdapterCapabilities = {
 /**
  * Slack comms adapter — DMs via the bot token, inbound via the Events API
  * (signed with the app's signing secret). The Slack app needs the bot scopes
- * `chat:write`, `im:write`, `im:history` and the `message.im` event
- * subscription in addition to the posting scopes.
+ * `chat:write`, `im:write`, `im:history`, `app_mentions:read` and the
+ * `message.im` + `app_mention` event subscriptions in addition to the posting
+ * scopes.
  */
 export class SlackCommsAdapter implements CommsCapability {
   readonly name = 'slack';
@@ -55,14 +68,29 @@ export class SlackCommsAdapter implements CommsCapability {
 
   async sendDirectMessage(params: CommsSendParams): Promise<CommsSendResult> {
     let channel = params.externalChannelId;
-    if (!channel) {
+    // A plain send is personal delivery, so it must land in a DM. Rows
+    // corrupted before KAN-1545 may still hold a shared channel id (C…/G…);
+    // re-open the DM rather than posting the notification into that room. A
+    // threaded reply (`replyToMessageId`) is explicitly allowed to target the
+    // channel where the mention happened.
+    const storedIsSharedChannel =
+      channel && !params.replyToMessageId && !/^D/.test(channel);
+    if (!channel || storedIsSharedChannel) {
       const opened = await this._api('conversations.open', {
         users: params.externalUserId,
       });
       channel = opened.channel?.id;
     }
-    const text = params.link ? `${params.text}\n${params.link}` : params.text;
-    const posted = await this._api('chat.postMessage', { channel, text });
+    const text = escapeSlackText(
+      params.link ? `${params.text}\n${params.link}` : params.text,
+    );
+    const posted = await this._api('chat.postMessage', {
+      channel,
+      text,
+      ...(params.replyToMessageId
+        ? { thread_ts: params.replyToMessageId }
+        : {}),
+    });
     return { messageId: posted.ts, externalChannelId: posted.channel || channel };
   }
 
@@ -104,6 +132,15 @@ export class SlackCommsAdapter implements CommsCapability {
     if (event.bot_id || event.subtype || !event.user || !event.text) {
       return [{ kind: 'ignore' }];
     }
+    // A DM event carries channel_type "im"; app_mention only exists in
+    // shared channels. Older/newer event shapes may omit channel_type, so
+    // fall back to Slack's D-prefixed DM channel ids.
+    const isDirectMessage =
+      event.type === 'message' &&
+      (event.channel_type
+        ? event.channel_type === 'im'
+        : /^D/.test(String(event.channel ?? '')));
+    const threadTs = event.thread_ts || event.ts;
     return [
       {
         kind: 'message',
@@ -111,6 +148,10 @@ export class SlackCommsAdapter implements CommsCapability {
         externalChannelId: event.channel,
         text: event.text,
         messageId: payload.event_id || event.ts,
+        isDirectMessage,
+        // Channel mentions reply in-thread so the bot does not spam the room.
+        replyToMessageId:
+          !isDirectMessage && threadTs ? String(threadTs) : undefined,
       },
     ];
   }
@@ -176,7 +217,7 @@ export const slackCommsModule: ProviderModule<any, any> = {
     portalUrl: 'https://api.slack.com/apps',
     portalLabel: 'Slack API: Your Apps',
     webhookInstructions:
-      'In your Slack app → Event Subscriptions, enable events, paste the webhook URL as the Request URL, and subscribe to the message.im bot event.',
+      'In your Slack app → Event Subscriptions, enable events, paste the webhook URL as the Request URL, and subscribe to the message.im (DMs) and app_mention (channel mentions) bot events.',
     setupSteps: [
       'Open the Slack API portal and create an app from scratch (or pick an existing one).',
       'Under OAuth & Permissions → Bot Token Scopes, add: chat:write, im:write, im:history, app_mentions:read.',
@@ -184,10 +225,10 @@ export const slackCommsModule: ProviderModule<any, any> = {
       'Copy the Signing Secret from Basic Information → App Credentials into the field below.',
       'Under App Home → Show Tabs, enable the Messages tab and tick "Allow users to send Slash commands and messages from the messages tab" — otherwise Slack shows "Sending messages to this app has been turned off" and nobody can DM the bot.',
       'Under Settings → Socket Mode, make sure it is OFF — with Socket Mode on, Slack never calls the Request URL and every DM is silently dropped.',
-      'Under Event Subscriptions, enable events, paste the webhook URL as the Request URL (it must show Verified), and subscribe to the message.im bot event.',
+      'Under Event Subscriptions, enable events, paste the webhook URL as the Request URL (it must show Verified), and subscribe to the message.im and app_mention bot events.',
     ],
     setupNotes:
-      'Enable Event Subscriptions with the webhook URL below and subscribe to the message.im bot event. One Postmill organization per Slack app.',
+      'Enable Event Subscriptions with the webhook URL below and subscribe to the message.im and app_mention bot events. One Postmill organization per Slack app.',
   },
   create: (ctx) => new SlackCommsAdapter(ctx),
 };

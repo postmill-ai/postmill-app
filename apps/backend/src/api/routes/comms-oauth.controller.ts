@@ -1,6 +1,6 @@
 import { Controller, Get, Query, Res } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { CommsConfigService } from '@postmill-ai/nestjs-libraries/comms/comms-config.service';
 
@@ -24,16 +24,27 @@ export class CommsOauthController {
 
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   @Get('/slack/callback')
+  @ApiQuery({
+    name: 'code',
+    required: false,
+    description: 'Authorization code returned by Slack on approval.',
+  })
+  @ApiQuery({ name: 'state', type: String, required: false })
+  @ApiQuery({
+    name: 'error',
+    required: false,
+    description: 'Error returned by Slack when access is denied.',
+  })
   async slackCallback(
-    @Query('code') code: string,
-    @Query('state') state: string,
-    @Query('error') error: string,
+    @Query('code') code: string | undefined,
+    @Query('state') state: string | string[] | undefined,
+    @Query('error') error: string | undefined,
     @Res() res: Response,
   ) {
     const settingsUrl = (params: string) =>
       `${(process.env.FRONTEND_URL || '').replace(/\/+$/, '')}/settings/comms${params}`;
 
-    if (error || !code || !state) {
+    if (error || !code || typeof state !== 'string' || !state) {
       return res.redirect(
         settingsUrl(`?error=${encodeURIComponent(error || 'missing_code')}`),
       );

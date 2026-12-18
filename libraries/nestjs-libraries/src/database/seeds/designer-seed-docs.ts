@@ -122,8 +122,8 @@ export const SYSTEM_DESIGN_TEMPLATES: SystemTemplateSpec[] = [
         align: 'left',
         lineHeight: 1.1,
       }),
-      rect('r-cta', [100, 1720, 500, 120], '#f59e0b'),
-      text('t-cta', [100, 1752, 500, 60], 'Learn more', {
+      rect('r-cta', [100, 1660, 500, 120], '#f59e0b'),
+      text('t-cta', [100, 1692, 500, 60], 'Learn more', {
         fontSize: 40,
         fontWeight: 700,
         fill: '#111827',
@@ -152,7 +152,7 @@ export const SYSTEM_DESIGN_TEMPLATES: SystemTemplateSpec[] = [
   {
     name: 'Title Card — X Post',
     category: 'Social',
-    doc: doc('o-title', 'x-post', 'X (Twitter) Post', 1200, 675, '#f8fafc', [
+    doc: doc('o-title', 'x-post', 'X Post', 1200, 675, '#f8fafc', [
       rect('r-bar', [0, 0, 12, 675], '#6366f1'),
       text('t-title', [90, 210, 1020, 180], 'How we cut build times in half', {
         fontSize: 68,

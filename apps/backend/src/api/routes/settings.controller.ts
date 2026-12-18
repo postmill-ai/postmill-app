@@ -19,8 +19,8 @@ export class SettingsController {
   ) {}
 
   @Get('/team')
-  @RequirePermission('settings', 'read')
-  @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS])
+  @RequirePermission('members', 'read')
+  @CheckPolicies([AuthorizationActions.Read, Sections.TEAM_MEMBERS])
   async getTeam(@GetOrgFromRequest() org: Organization) {
     return this._organizationService.getTeam(org.id);
   }
@@ -38,7 +38,7 @@ export class SettingsController {
 
   @Put('/team/:id/role')
   @RequirePermission('members', 'manage')
-  @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS])
+  @CheckPolicies([AuthorizationActions.Update, Sections.TEAM_MEMBERS])
   changeTeamMemberRole(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -75,12 +75,13 @@ export class SettingsController {
 
   @Delete('/team/:id')
   @RequirePermission('members', 'manage')
-  @CheckPolicies([AuthorizationActions.Create, Sections.TEAM_MEMBERS])
+  @CheckPolicies([AuthorizationActions.Delete, Sections.TEAM_MEMBERS])
   deleteTeamMember(
     @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
     @Param('id') id: string
   ) {
-    return this._organizationService.deleteTeamMember(org, id);
+    return this._organizationService.deleteTeamMember(org, id, user.id);
   }
 
   @Get('/shortlink')

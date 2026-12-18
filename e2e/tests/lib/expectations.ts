@@ -41,11 +41,10 @@ export interface FeatureExpectation {
 export const FEATURE_EXPECTATIONS: FeatureExpectation[] = [
   // ---- The user's canonical example: Teams is incomplete/wrong ----
   {
-    area: 'Settings → Teams',
-    route: '/settings',
-    openTab: /^teams$/i,
+    area: 'Settings → Team',
+    route: '/settings/team',
     controls: [
-      { what: 'Invite member control (button or email input)', name: /invite|add member|add team/i, mustBeEnabled: true },
+      { what: 'Invite member control (button or email input)', role: 'button', name: /invite|add member|add team/i, mustBeEnabled: true },
       { what: 'Email input to invite', role: 'textbox', name: /email/i, soft: true },
       { what: 'Role selector for invited member', role: 'combobox', soft: true },
       { what: 'At least one existing team member listed', text: /member|owner|admin|@/i, soft: true },
@@ -54,8 +53,7 @@ export const FEATURE_EXPECTATIONS: FeatureExpectation[] = [
   },
   {
     area: 'Settings → Webhooks',
-    route: '/settings',
-    openTab: /^webhooks$/i,
+    route: '/settings/webhooks',
     controls: [
       { what: 'Add webhook', name: /add|create|new webhook/i, mustBeEnabled: true },
       { what: 'Webhook URL input', role: 'textbox', soft: true },
@@ -63,16 +61,14 @@ export const FEATURE_EXPECTATIONS: FeatureExpectation[] = [
   },
   {
     area: 'Settings → Developers (API keys)',
-    route: '/settings',
-    openTab: /developers|api/i,
+    route: '/settings/developers',
     controls: [
       { what: 'Generate/create API key', name: /generate|create|new key|add key/i, mustBeEnabled: true, soft: true },
     ],
   },
   {
-    area: 'Settings → Global (profile)',
-    route: '/settings',
-    openTab: /global settings|profile/i,
+    area: 'Settings → Profile',
+    route: '/user/me',
     controls: [
       { what: 'Name input', role: 'textbox', soft: true },
       { what: 'Save', name: /save|update/i, mustBeEnabled: true },
@@ -83,16 +79,18 @@ export const FEATURE_EXPECTATIONS: FeatureExpectation[] = [
     area: 'Campaigns',
     route: '/campaigns',
     controls: [
-      { what: 'Campaign name input', role: 'textbox', name: /name|campaign/i, soft: true },
-      { what: 'Save/create campaign', name: /save|create|add/i, mustBeEnabled: true },
+      // KAN-95 moved creation into the New campaign dialog; the page entry point is New.
+      { what: 'New campaign control', role: 'button', name: /^new$/i, mustBeEnabled: true },
+      { what: 'Campaign name input (in the New campaign dialog)', role: 'textbox', name: /name|campaign/i, soft: true },
     ],
   },
   // ---- Composer entry ----
   {
-    area: 'Calendar → Create Post',
-    route: '/launches',
+    area: 'Calendar → Create new post',
+    route: '/posts',
     controls: [
-      { what: 'Create Post button', name: /create post|create a post/i, mustBeEnabled: true },
+      // Header create action renamed from Create Post to Create new in v1.7.0.
+      { what: 'Create new button', role: 'button', name: /create new/i, mustBeEnabled: true },
     ],
   },
   // ---- Comments inbox ----

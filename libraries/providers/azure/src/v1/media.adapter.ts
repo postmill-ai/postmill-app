@@ -1,4 +1,5 @@
 import { metadata as providerMetadata } from './metadata';
+import { AZURE_RESOURCE_NAME_PATTERN } from './resource-name';
 import {
   AiSdkMediaAdapter,
   MediaProviderCapabilities,
@@ -29,6 +30,8 @@ export class AzureMediaAdapter extends AiSdkMediaAdapter {
     { key: 'apiKey', label: 'API Key', type: 'password', required: true },
     { key: 'resourceName', label: 'Resource Name', type: 'string', required: true, placeholder: 'my-resource' },
     { key: 'apiVersion', label: 'API Version (optional)', type: 'string', required: false, placeholder: '2024-10-21' },
+    // Azure image generation also targets a tenant-defined deployment, not the model id.
+    { key: 'imageDeploymentName', label: 'Image Deployment Name (optional)', type: 'string', required: false, placeholder: 'dall-e-3 (defaults to model ID)' },
   ];
 
   // Free auth check: GET {resource}.openai.azure.com/openai/models is Azure OpenAI's
@@ -41,7 +44,7 @@ export class AzureMediaAdapter extends AiSdkMediaAdapter {
     if (!creds.resourceName) return { ok: false, message: 'Azure OpenAI resource name is required' };
     // The resource name becomes the request HOST — pin it to a DNS label so a hostile value
     // can't steer the fetch at an arbitrary URL.
-    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(creds.resourceName)) {
+    if (!AZURE_RESOURCE_NAME_PATTERN.test(creds.resourceName)) {
       return { ok: false, message: 'Azure OpenAI resource name is invalid' };
     }
     if (!this._fetch) return { ok: false, message: 'Azure OpenAI connection test is unavailable (no HTTP client)' };

@@ -4,9 +4,9 @@
  * menus, the options bar and the keyboard resolver all read from here; nothing
  * else should hard-code a tool id.
  *
- * Modelled on Photoshop: tools are organised into GROUPS that share one rail
- * slot and one shortcut letter. The slot shows whichever tool in the group was
- * used last, and Shift+letter cycles within the group.
+ * Legacy groups preserve their shortcut letters and Shift-cycling. A separate
+ * eight-slot visual registry controls the rail and mobile sheet; both share the
+ * same tool objects and last-used store action.
  */
 
 import type { FC } from 'react';
@@ -18,11 +18,13 @@ export type ToolMode = 'image';
 
 export interface DesignerTool {
   id: string;
-  /** Group id — tools sharing a group share a rail slot and a shortcut. */
+  /** Legacy shortcut group; visual rail membership is defined separately. */
   group: string;
   label: string;
   /** English fallback for the tooltip; translated via useT at the call site. */
   labelKey: string;
+  hint: string;
+  hintKey: string;
   /** Glyph shown in the rail slot and the flyout row. */
   icon: FC<IconProps>;
   /** CSS cursor used while this tool is active over the canvas. */
@@ -42,6 +44,59 @@ export interface DesignerToolGroup {
   tools: DesignerTool[];
 }
 
+export interface DesignerRailGroup {
+  id: string;
+  tools: DesignerTool[];
+}
+
+const TOOL_HINTS: Record<string, string> = {
+  move: 'Drag layers to position them.',
+  artboard: 'Drag to create an artboard.',
+  'type-horizontal': 'Click the canvas to place horizontal text.',
+  'type-vertical': 'Click the canvas to place vertical text.',
+  'shape-rect': 'Drag to draw a rectangle.',
+  'shape-ellipse': 'Drag to draw an ellipse.',
+  'shape-triangle': 'Drag to draw a triangle.',
+  'shape-polygon': 'Drag to draw a polygon; set sides in Options.',
+  'shape-star': 'Drag to draw a star; set points in Options.',
+  'shape-line': 'Drag to draw a line.',
+  'shape-custom': 'Drag to place the SVG path entered in Options.',
+  pen: 'Click to add anchors; drag to shape curves.',
+  'pen-freeform': 'Drag to draw a freeform path.',
+  'pen-curvature': 'Click to add smooth curve points.',
+  'pen-add-anchor': 'Click a path segment to add an anchor.',
+  'pen-delete-anchor': 'Click an anchor to remove it.',
+  'pen-convert-point': 'Click or drag an anchor to change its curve.',
+  crop: 'Drag the crop handles, then choose Done or Cancel.',
+  'crop-perspective': 'Perspective Crop is not available yet.',
+  'marquee-rect': 'Drag from grey canvas space to select pixels in a rectangle.',
+  'marquee-ellipse': 'Drag from grey canvas space to select pixels in an ellipse.',
+  'marquee-row': 'Drag from grey canvas space to select a single pixel row.',
+  'marquee-column': 'Drag from grey canvas space to select a single pixel column.',
+  'lasso-polygonal': 'Click points around pixels; close the shape to select them.',
+  'lasso-magnetic': 'Drag around an edge to snap the selection to it.',
+  'lasso-free': 'Drag freehand around pixels to select them.',
+  'lasso-brush': 'Paint over pixels to include them in the selection.',
+  'object-select': 'Click an image to create an AI object mask.',
+  'quick-select': 'Drag over an image to select similar pixels.',
+  brush: 'Drag to paint soft brush strokes on a raster layer.',
+  pencil: 'Drag to paint hard-edged strokes on a raster layer.',
+  eraser: 'Drag to erase pixels from a raster layer.',
+  gradient: 'Choose colors and stops, then drag across a supported layer.',
+  'paint-bucket': 'Click a raster area to fill similar colors.',
+  'clone-stamp': 'Alt-click a source, then paint to clone it.',
+  blur: 'Drag over a raster layer to soften pixels.',
+  sharpen: 'Drag over a raster layer to sharpen pixels.',
+  smudge: 'Drag across a raster layer to smear pixels.',
+  dodge: 'Paint over a raster layer to lighten pixels.',
+  burn: 'Paint over a raster layer to darken pixels.',
+  sponge: 'Paint over a raster layer to change saturation.',
+  'path-select': 'Click a path to select or move the whole path.',
+  'direct-select': 'Click a path anchor to edit that point.',
+  hand: 'Drag to pan the canvas.',
+  'rotate-view': 'Drag to rotate the canvas view.',
+};
+
 const tool = (
   id: string,
   group: string,
@@ -50,14 +105,22 @@ const tool = (
   icon: FC<IconProps>,
   cursor: string,
   extra: Partial<DesignerTool> = {}
-): DesignerTool => ({ id, group, label, labelKey, icon, cursor, ...extra });
+): DesignerTool => ({
+  id,
+  group,
+  label,
+  labelKey,
+  hint: TOOL_HINTS[id],
+  hintKey: `tool_hint_${id.replaceAll('-', '_')}`,
+  icon,
+  cursor,
+  ...extra,
+});
 
 /**
- * The 16 groups, in rail order. The first tool of each group is its default.
- *
- * Rail order is usage-based for the social-media design persona (arrange,
- * type, shapes and pen first; pixel-retouch tools further down), not
- * Photoshop's canonical order — every id, shortcut and label is unchanged.
+ * The 16 legacy shortcut groups. The first available tool of each group is its
+ * default; visual rail order and membership live in RAIL_GROUPS below.
+ * Every id, shortcut and label remains unchanged.
  *
  * Pruned deliberately (agreed with the product owner): Slice and Slice Select
  * (1990s HTML-table export, nothing here consumes slices), both Type Mask tools
@@ -111,7 +174,7 @@ export const TOOL_GROUPS: DesignerToolGroup[] = [
     shortcut: 'c',
     tools: [
       tool('crop', 'crop', 'Crop', 'tool_crop', I.CropToolIcon, 'crosshair'),
-      tool('crop-perspective', 'crop', 'Perspective Crop', 'tool_crop_perspective', I.CropPerspectiveIcon, 'crosshair'),
+      tool('crop-perspective', 'crop', 'Perspective Crop', 'tool_crop_perspective', I.CropPerspectiveIcon, 'crosshair', { pending: true }),
     ],
   },
   {
@@ -228,7 +291,36 @@ export const getTool = (id: string): DesignerTool | undefined => TOOL_BY_ID.get(
 
 export const getGroup = (id: string): DesignerToolGroup | undefined => GROUP_BY_ID.get(id);
 
-/** The group a tool belongs to, or undefined for an unknown id. */
+/** Storage key for a rail group's last-used tool, namespaced so it never
+ * collides with a legacy shortcut group id. */
+export const railMemoryKey = (railGroupId: string) => `rail:${railGroupId}`;
+
+const railGroup = (id: string, toolIds: string[]): DesignerRailGroup => ({
+  id,
+  tools: toolIds.map((toolId) => TOOL_BY_ID.get(toolId)!),
+});
+
+export const RAIL_GROUPS: DesignerRailGroup[] = [
+  railGroup('move', ['move', 'artboard', 'path-select', 'direct-select']),
+  // Crop shares the Select flyout so it stays reachable on mobile (where the
+  // selection toolbar is hidden) while KAN-22 keeps it off the top-level rail.
+  railGroup('select', [
+    'marquee-rect', 'marquee-ellipse', 'marquee-row', 'marquee-column',
+    'lasso-polygonal', 'lasso-magnetic', 'lasso-free', 'lasso-brush',
+    'object-select', 'quick-select', 'crop', 'crop-perspective',
+  ]),
+  railGroup('type', ['type-horizontal', 'type-vertical']),
+  railGroup('shape', ['shape-rect', 'shape-ellipse', 'shape-triangle', 'shape-polygon', 'shape-star', 'shape-line', 'shape-custom']),
+  railGroup('pen', ['pen', 'pen-freeform', 'pen-curvature', 'pen-add-anchor', 'pen-delete-anchor', 'pen-convert-point']),
+  railGroup('paint', ['brush', 'pencil', 'eraser', 'paint-bucket']),
+  railGroup('retouch', ['blur', 'sharpen', 'smudge', 'dodge', 'burn', 'sponge', 'clone-stamp']),
+  railGroup('hand', ['hand', 'rotate-view']),
+];
+
+export const railGroupOfTool = (toolId: string): DesignerRailGroup | undefined =>
+  RAIL_GROUPS.find((group) => group.tools.some((tool) => tool.id === toolId));
+
+/** The legacy shortcut group a tool belongs to, or undefined for an unknown id. */
 export const groupOfTool = (toolId: string): DesignerToolGroup | undefined => {
   const t = TOOL_BY_ID.get(toolId);
   return t ? GROUP_BY_ID.get(t.group) : undefined;
@@ -240,26 +332,34 @@ export const groupOfTool = (toolId: string): DesignerToolGroup | undefined => {
  * A bare letter selects the group's last-used tool (falling back to its first);
  * Shift+letter advances to the next tool in the group, wrapping — Photoshop's
  * cycling behaviour. Returns null when the key isn't a tool shortcut.
+ *
+ * AI-only tools (requiresAi) are skipped when the org has no active AI
+ * provider — the same gate the rail and mobile sheet apply, so a shortcut can
+ * never activate a tool the UI hides.
  */
 export const resolveToolShortcut = (
   key: string,
   shiftKey: boolean,
   activeToolId: string,
-  lastToolPerGroup: Record<string, string>
+  lastToolPerGroup: Record<string, string>,
+  aiAvailable = true
 ): string | null => {
   const letter = key.toLowerCase();
   const group = TOOL_GROUPS.find((g) => g.shortcut === letter);
   if (!group) return null;
 
+  const tools = group.tools.filter((tool) => !tool.pending && (!tool.requiresAi || aiAvailable));
+  if (!tools.length) return null;
+
   if (!shiftKey) {
     const remembered = lastToolPerGroup[group.id];
-    const valid = remembered && group.tools.some((t) => t.id === remembered);
-    return valid ? remembered : group.tools[0].id;
+    const valid = remembered && tools.some((t) => t.id === remembered);
+    return valid ? remembered : tools[0].id;
   }
 
   // Shift cycles. If the group isn't already active, start from its first tool
   // rather than jumping into the middle of it.
-  const currentIndex = group.tools.findIndex((t) => t.id === activeToolId);
-  if (currentIndex === -1) return group.tools[0].id;
-  return group.tools[(currentIndex + 1) % group.tools.length].id;
+  const currentIndex = tools.findIndex((t) => t.id === activeToolId);
+  if (currentIndex === -1) return tools[0].id;
+  return tools[(currentIndex + 1) % tools.length].id;
 };

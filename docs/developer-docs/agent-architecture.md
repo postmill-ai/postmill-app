@@ -5,7 +5,7 @@ Postmill's chat agent is a Mastra/CopilotKit agent that lives at `/agents`. It u
 > For the end-user view of what the agent can do, see [Agent User Guide](../user-guide/agent.md).
 > For the MCP/A2A surfaces that expose the same tools to external clients, see [MCP Server](./mcp.md).
 
-> Verified against v1.6.0
+> Verified against v2.0.0
 
 ---
 
@@ -74,14 +74,14 @@ All tools live under `libraries/nestjs-libraries/src/chat/tools/` and are regist
 | `integrationList` | `IntegrationListTool` | read | no | no |
 | `integrationSchema` | `IntegrationValidationTool` | read | no | no |
 | `triggerTool` | `IntegrationTriggerTool` | read | no | no |
-| `schedulePostTool` | `IntegrationSchedulePostTool` | write | yes | via composer modal |
+| `schedulePostTool` | `IntegrationSchedulePostTool` | write | yes | server-held draft + approval card |
 | `generatePostContent` | `GenerateContentTool` | read/AI | no | no |
-| `runGenerator` | `RunGeneratorTool` | read/AI | no | no |
+| `runGenerator` | `RunGeneratorTool` | read/AI | no | server-held draft + approval card |
 | `runContentPipeline` | `RunContentPipelineTool` | read/AI | no | no |
-| `generateImageTool` | `GenerateImageTool` | write/AI | yes | no |
-| `generateVideoTool` | `GenerateVideoTool` | write/AI | yes | no |
-| `uploadFromUrlTool` | `UploadFromUrlTool` | write | yes | no |
-| `designerDesign` | `DesignerDesignTool` | write | yes | no |
+| `generateImageTool` | `GenerateImageTool` | write/AI | yes | server-held draft + approval card |
+| `generateVideoTool` | `GenerateVideoTool` | write/AI | yes | server-held draft + approval card |
+| `uploadFromUrlTool` | `UploadFromUrlTool` | write | yes | server-held draft + approval card |
+| `designerDesign` | `DesignerDesignTool` | write | yes | server-held draft + approval card |
 | `analyticsOverview` | `AnalyticsOverviewTool` | read | no | no |
 | `bestTime` | `AnalyticsBestTimeTool` | read | no | no |
 | `recommendations` | `AnalyticsRecommendationsTool` | read | no | no |
@@ -89,25 +89,25 @@ All tools live under `libraries/nestjs-libraries/src/chat/tools/` and are regist
 | `watchlist` | `AnalyticsWatchlistTool` | read | no | no |
 | `listMediaProviders` | `ListMediaProvidersTool` | read | no | no |
 | `listMediaModels` | `ListMediaModelsTool` | read | no | no |
-| `mediaStudioGenerate` | `MediaStudioGenerateTool` | write/AI | yes | yes |
+| `mediaStudioGenerate` | `MediaStudioGenerateTool` | write/AI | yes | typed draft card |
 | `mediaJobStatus` | `MediaJobStatusTool` | read | no | no |
-| `campaignCreate` | `CampaignCreateTool` | write | yes | yes |
-| `campaignUpdate` | `CampaignUpdateTool` | write | yes | yes |
+| `campaignCreate` | `CampaignCreateTool` | write | yes | server-held draft + approval card |
+| `campaignUpdate` | `CampaignUpdateTool` | write | yes | server-held draft + approval card |
 | `campaignDashboard` | `CampaignDashboardTool` | read | no | no |
-| `campaignTag` | `CampaignTagTool` | write | yes | yes |
+| `campaignTag` | `CampaignTagTool` | write | yes | server-held draft + approval card |
 | `commentsInbox` | `CommentsInboxTool` | read | no | no |
-| `commentReply` | `CommentReplyTool` | write | yes | yes |
+| `commentReply` | `CommentReplyTool` | write | yes | typed draft card |
 | `listPosts` | `PostsListTool` | read | no | no |
 | `getPost` | `PostsGetTool` | read | no | no |
-| `reschedulePost` | `PostsRescheduleTool` | write | yes | yes |
-| `deletePost` | `PostsDeleteTool` | write | yes | yes |
-| `approveDraft` | `PostsApproveTool` | write | yes | yes |
+| `reschedulePost` | `PostsRescheduleTool` | write | yes | server-held draft + approval card |
+| `deletePost` | `PostsDeleteTool` | write | yes | server-held draft + approval card |
+| `approveDraft` | `PostsApproveTool` | write | yes | server-held draft + approval card |
 | `filesSearch` | `FilesSearchTool` | read | no | no |
 | `stockSearch` | `StockSearchTool` | read | no | no |
 | `ragSearch` | `RagSearchTool` | read | no | no |
 | `brandMemorySearch` | `BrandMemorySearchTool` | read | no | no |
 | `brandProfile` | `BrandProfileTool` | read | no | no |
-| `brandMemoryReindex` | `BrandMemoryReindexTool` | write | yes | no |
+| `brandMemoryReindex` | `BrandMemoryReindexTool` | write | yes | server-held draft + approval card |
 
 ---
 
@@ -119,12 +119,17 @@ All tools live under `libraries/nestjs-libraries/src/chat/tools/` and are regist
 
 ## Human-in-the-loop
 
-When the request originates from the UI (`/agents`), the frontend intercepts outward actions with `useCopilotAction`/`renderAndWaitForResponse` and shows a confirmation card before the action is finalized:
+### Browser agent (`/agents`): server-held approval
 
-* `schedulePostTool` — opens the composer modal pre-filled with the draft.
-* `commentReply` — shows the draft message + post/comment id; calls the social comments API directly on approval.
-* `mediaStudioGenerate` — shows provider, operation, model, and prompt; calls `POST /media/studio/:provider/generate` on approval.
-* `campaignCreate`, `campaignUpdate`, `campaignTag`, `reschedulePost`, `deletePost`, `approveDraft` — show a confirmation card with the proposed change.
+When the request originates from the UI (`ui = 'true'`, `access.mode = 'user'`), **every non-read-only tool** is **structurally gated in code**, not by prompt wording. `CommsConfirmationGate` wraps each non-read-only tool outside the firewall and parks the exact call in Redis (`ui:pending:<confirmationId>`, 15 min) on its first invocation. The tool returns a non-executing `{ needsConfirmation: true, confirmationId, summary, draft }` with the **full** (untruncated) summary; the model must not retry or claim success. The gate is fail-closed: a newly added write tool is parked without being added to a list.
+
+The only exemptions are the two tools that own a typed frontend draft and REST dispatch, `commentReply` and `mediaStudioGenerate` (see below). Their cards are the human click.
+
+The frontend renders a confirmation card from the result (top-level or nested under a delegated specialist). Approving calls `POST /copilot/confirmations/:id`; the endpoint is authenticated + CSRF-protected + RBAC-gated, resolves the approving member's current effective permissions, consumes the one-shot, org/user-scoped record **before** execution, and re-runs the parked tool through the full wrapper chain with `ui = 'false'`. Rejecting does nothing server-side; the record expires. There is no model-settable bypass and no way for the acting LLM to mint a confirmation id. After success the card shows the approved call's result (generated file, design, campaign, or scheduled post links), not just a toast.
+
+`commentReply` and `mediaStudioGenerate` keep their typed frontend cards and REST dispatch: they already return a draft in UI mode and their cards approve through `POST /posts/:id/social-comments…` and `POST /media/studio/:provider/generate` respectively.
+
+* `manualPosting` is a frontend-only action that opens the composer modal pre-filled with the draft.
 
 MCP/headless callers do not get a UI card; they rely on tool annotations (`readOnlyHint`, `destructiveHint`, etc.) and the `mcp:posts:write` scope.
 
@@ -132,8 +137,8 @@ MCP/headless callers do not get a UI card; they rely on tool annotations (`readO
 
 Turns that arrive from Slack/Telegram/Discord/Matrix/LINE (`access.mode = 'comms'`, `ui = 'false'`) have no cards either, so the confirmation is enforced in code, not by the model:
 
-* `CommsConfirmationGate` (`chat/tools/comms-confirmation.gate.ts`) wraps every tool that is not `readOnlyHint: true`, **outside** the tool firewall. In comms mode the first call does not execute: the exact call (`toolId` + args) is parked in Redis under `comms:pending:<threadId>` (15 min, one per thread) and the model receives `{ needsConfirmation: true, summary, instructions }` — a one-line human summary from `comms-action-summary.ts` it must relay, ending with "Reply YES to confirm or NO to cancel." (`CommsInboundService` appends that line if the model forgets.)
-* The user's next message is inspected **before** any LLM turn: a literal yes/ok/confirm/approve/… consumes the parked record first (an Inngest retry can never run it twice) and re-invokes the same wrapped tool with `access.confirmed = <id>`, so the confirmed run still passes the firewall and schema validation. no/cancel/stop drops it. Anything else is a normal turn; the prompt is told a confirmation is still pending.
+* `CommsConfirmationGate` (`chat/tools/comms-confirmation.gate.ts`) wraps every tool that is not `readOnlyHint: true`, **outside** the tool firewall. In comms mode the first call does not execute: the exact call (`toolId` + args) is parked in Redis under `comms:pending:<threadId>` (15 min, one per thread) and the model receives `{ needsConfirmation: true, summary, instructions }`. The summary uses the same **full** (untruncated) rule as the browser card from `comms-action-summary.ts`, so a long post's tail, comments, attachments, link destinations and settings are all visible before YES; `CommsInboundService` splits it across messages when a provider limit requires it and appends "Reply YES to confirm or NO to cancel." if the model forgets. A summary above the hard delivery ceiling is refused (nothing parked) with a pointer to approve in the web app instead. If a split delivery fails part-way the parked action is dropped, the drop is written to the thread memory, and one short notice is attempted to tell the user to retry or use the web app (if even that notice cannot be sent, the memory records that the user was not notified so the next model turn can tell them). The same gate also parks every browser-agent non-read-only tool except the two typed-draft tools under `ui:pending:<confirmationId>`; see the browser section above.
+* The user's next message is inspected **before** any LLM turn: a literal yes/ok/confirm/approve/… consumes the parked record first (an Inngest retry can never run it twice) and re-invokes the same wrapped tool with `access.confirmed = <id>`, so the confirmed run still passes the firewall and schema validation. no/cancel/stop drops it. Anything else is a normal turn; the prompt is told a confirmation is still pending. If the chat app rejects the outcome message for a confirmed action (429, outage), the result is not left silent: a persistent in-app `agent` notification tells the linked user whether the action completed, and the thread memory records what was delivered so the next turn does not assume the chat reply landed — the user must never retry a post or paid media job that already ran. The receipt is transactional (`notify` with `override: true`, in-app only, addressed to the linked user via `inAppTargetUserId`) so the default-off `agent` category cannot suppress it and other members cannot see it; thread memory only claims an in-app notice when `notify` reports the row was stored.
 * The prompt's "Conversation surface" block (`LoadToolsService._conversationSurface`) is emitted only for comms turns; web UI and MCP prompts are unchanged.
 
 ---
@@ -185,17 +190,17 @@ The `ToolFirewallService` wraps every execution, so budget, guardrail, and permi
 
 ## Access model & governance
 
-Every entrypoint stamps an **access mode** into the tool request context, and each tool enforces it in `execute` (defense-in-depth beyond the HTTP scope check):
+Every entrypoint stamps an **access mode** into the tool request context, and each tool enforces it in `execute` through `requireToolPermission` (defense-in-depth beyond the HTTP check):
 
 | Mode | Set by | Read allowed | Write allowed |
 |---|---|---|---|
-| `user` | CopilotKit (`/copilot/*`) | yes | yes |
+| `user` | CopilotKit (`/copilot/*`) | with the tool's RBAC permission | with the tool's RBAC permission, and every non-read-only tool except `commentReply`/`mediaStudioGenerate` is parked for an approval card (`POST /copilot/confirmations/:id`) |
 | `mcp` | `/mcp*`, `/sse` | with `mcp:read` | with `mcp:posts:write` |
 | `headless` | weekly digest | yes | **never** (hard invariant) |
-| `comms` | chat-app turn for a connect-code-verified org member (`CommsAgentActivity`) | yes | yes, but every non-read-only tool is parked by `CommsConfirmationGate` until the user replies YES in chat |
+| `comms` | chat-app turn for a connect-code-verified org member (`CommsAgentActivity`) | with the tool's RBAC permission | with the tool's RBAC permission, and every non-read-only tool is parked by `CommsConfirmationGate` until the user replies YES in chat |
 
-- `requireRead(context)` / `requireWrite(context)` (in `tool.helpers.ts`) gate every registered tool. A test (`tools/__tests__/guard-coverage.spec.ts`) asserts the guard is present **and precedes the first `await this._`** (so a commented-out or post-spend guard fails), for every tool in `tool.list.ts`.
-- **Text generation stays on `requireRead`; only artifact-spend is `requireWrite`.** The artifact tools that create durable media (`generateImageTool`, `generateVideoTool`, `designerDesign`, `mediaStudioGenerate`) require write scope because an `mcp:read` token must not spend money on a stored artifact. The text-spend tools (`generatePostContent`, `runGenerator`, and `runContentPipeline`'s text path) deliberately stay on `requireRead`: ephemeral text is the core utility of a read-scoped chat session, it is already bounded by the org `agent` budget cap, and "write" scope means *outward / durable side effects*, which transient text is not.
+- `requireToolPermission(context, toolName, input)` (in `tool.helpers.ts`) gates every registered tool against its `TOOL_PERMISSIONS` entry (`tools/tool-permissions.ts`). In `user` and `comms` mode it requires the entry's resource/action (or `resource:manage`) from the acting member's effective role permissions, which `CopilotController` and `CommsAgentActivity` resolve once per turn; platform super-admins bypass it on `/copilot/agent` only. In `mcp` and `headless` mode it applies the entry's `access` class (`read`/`write`) to the table above. A tool with no entry, or a turn with no resolved permission set, is denied. A test (`tools/__tests__/guard-coverage.spec.ts`) asserts that every tool in `tool.list.ts` has an entry and calls the guard with its own name **before the first `await this._`** (so a commented-out or post-spend guard fails).
+- **Text generation stays on the `read` access class; only artifact-spend is `write`.** The artifact tools that create durable media (`generateImageTool`, `generateVideoTool`, `designerDesign`, `mediaStudioGenerate`) require write scope because an `mcp:read` token must not spend money on a stored artifact. The text-spend tools (`generatePostContent`, `runGenerator`, and `runContentPipeline`'s text path) deliberately stay on `read`: ephemeral text is the core utility of a read-scoped chat session, it is already bounded by the org `agent` budget cap, and "write" scope means *outward / durable side effects*, which transient text is not.
 - **Org context is fail-closed**: `parseOrg` throws when the resolved org has no `.id`, and `checkAuth` unwraps the MCP auth wrapper (`{ org, userId, role }`) to the bare org — otherwise `where: { organizationId: undefined }` would run cross-tenant queries.
 - **Budget scope is unified onto `agent`**: MCP/A2A entrypoints, CopilotKit, and the LangGraph `/posts/generator` run all gate on `checkBudget('agent', orgId)` and record spend under `scope: 'agent'`. The generator run is budget-gated up-front (before the first `res.write`, so a capped org gets a clean 4xx, not a truncated stream) and records spend against its **real resolved provider/model**.
 - **OAuth `pos_` tokens**: expired-but-unrevoked tokens are rejected (`findByAccessToken` checks `tokenExpiresAt`), and the persisted `scope` string is mapped to MCP scopes (granted write scopes now honoured; `mcp:read` floor).
@@ -210,7 +215,7 @@ Every entrypoint stamps an **access mode** into the tool request context, and ea
 | `AGENT_DIGEST_ENABLED` | unset (off) | Weekly headless AI digest per org (requires `USE_INNGEST=true` + a member opting into the `agent` notification category). Skips cleanly for orgs with no active AI provider. |
 | `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` | `300000` | Overall wall-clock deadline for a `runContentPipeline` run (checked between stages). |
 | `BACKEND_URL` | falls back to `NEXT_PUBLIC_BACKEND_URL` | Server-side backend URL for the MCP surface; `start.mcp.ts` fails fast at boot if neither is set. |
-| `MEDIA_MCP_AUDIT_LOG_PATH` | `/tmp/media-mcp-audit.log` | File path for the media-MCP audit logger. |
+| `MEDIA_MCP_ARTIFACTS_PATH` | `./artifacts` | Relative path the pinned media MCP server uses for local artifact storage. |
 | `DEV_DISABLE_AGENT` | unset | When set, `/copilot/agent` and `/copilot/chat` return 422/empty and MCP skips the agent surface. |
 
 > **Content-pipeline timeout is a caller-wait bound, not a hard cancel.** The `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` `Promise.race` bounds only how long the caller **waits**; it does not abort in-flight agent-mesh work or its spend (no `AbortSignal` reaches `dispatchToAgent`). The deadline is re-checked **between** stages, so a stage already dispatched runs to completion even past the deadline — the run just rejects before starting the next one. Plumbing a real `AbortSignal` through agent-mesh is a tracked follow-up.

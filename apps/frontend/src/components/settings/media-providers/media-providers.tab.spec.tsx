@@ -133,4 +133,24 @@ describe('MediaProvidersTab (F2)', () => {
     });
     expect(screen.getByText('Try again')).toBeTruthy();
   });
+
+  it('shows the error state when only the config request fails', async () => {
+    mockFetchFn.mockImplementation((url: string) =>
+      url === '/settings/media/config'
+        ? Promise.resolve({ ok: false })
+        : Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(providersResponse),
+          }),
+    );
+    render(<MediaProvidersTab />, { wrapper });
+
+    await waitFor(() => {
+      expect(screen.getByText('Failed to load settings')).toBeTruthy();
+    });
+    expect(screen.getByText('Try again')).toBeTruthy();
+    // The catalog must not be rendered as authoritative unconfigured state.
+    expect(screen.queryByText('OpenAI')).toBeNull();
+    expect(screen.queryByText('ElevenLabs')).toBeNull();
+  });
 });

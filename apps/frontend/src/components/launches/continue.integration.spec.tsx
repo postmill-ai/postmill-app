@@ -14,6 +14,15 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => mockFetch,
 }));
 
+vi.mock('@postmill-ai/frontend/components/shared/use-social-provider-catalog', () => ({
+  useSocialProviderCatalog: () => ({
+    data: [
+      { identifier: 'facebook', providerName: 'Facebook' },
+      { identifier: 'linkedin-page', providerName: 'LinkedIn Page' },
+    ],
+  }),
+}));
+
 const mockPush = vi.fn();
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),

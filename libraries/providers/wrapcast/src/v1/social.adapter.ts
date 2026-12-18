@@ -7,7 +7,6 @@ import {
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
-import { getOrgCredential } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import {
   SocialAbstract,
@@ -18,6 +17,7 @@ import { Integration } from '@prisma/client';
 import { FarcasterDto } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
 import { Rules } from '@postmill-ai/provider-kernel';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 
 import { socialMetadata as providerMetadata } from './metadata';
 @Rules(
@@ -31,6 +31,8 @@ export class FarcasterProvider
   name = 'Farcaster';
   isBetweenSteps = false;
   isWeb3 = true;
+  // The Neynar login payload carries the signer_uuid — stage it, never URL it.
+  usesStagedConnectCode = true;
   scopes = [] as string[];
   override maxConcurrentJob = 3; // Farcaster has moderate limits
   editor = 'normal' as const;
@@ -79,7 +81,7 @@ export class FarcasterProvider
   ): Promise<string | true> {
     if (
       list?.some((item) =>
-        item?.some((field) => (field?.path?.indexOf?.('mp4') ?? -1) > -1)
+        item?.some((field) => hasExtension(field?.path, 'mp4'))
       )
     ) {
       return 'Can only accept images';
@@ -166,8 +168,9 @@ export class FarcasterProvider
         ? [undefined]
         : firstPost?.settings?.subreddit;
 
+    let published = false;
     for (const channel of channels) {
-      const data = await this.getClient(clientInformation?.client_secret || '').publishCast({
+      const publish = () => this.getClient(clientInformation?.client_secret || '').publishCast({
         embeds: (firstPost?.media?.map((media) => ({
           url: media.path,
         })) || []) as any,
@@ -175,6 +178,12 @@ export class FarcasterProvider
         text: firstPost.message,
         ...(channel?.value?.id ? { channelId: channel?.value?.id } : {}),
       });
+      // Only the first cast may surface a retriable failure: once a cast is
+      // live, retrying the step would publish the earlier channels again.
+      const data = published
+        ? await this.fetchAfterWrite(publish)
+        : await publish();
+      published = true;
 
       ids.push({
         // @ts-ignore
@@ -208,8 +217,9 @@ export class FarcasterProvider
     // postId can be comma-separated if posted to multiple channels
     const parentIds = (lastCommentId || postId).split(',');
 
+    let published = false;
     for (const parentHash of parentIds) {
-      const data = await this.getClient(clientInformation?.client_secret || '').publishCast({
+      const publish = () => this.getClient(clientInformation?.client_secret || '').publishCast({
         embeds: (commentPost?.media?.map((media) => ({
           url: media.path,
         })) || []) as any,
@@ -217,6 +227,12 @@ export class FarcasterProvider
         text: commentPost.message,
         parent: parentHash,
       });
+      // Only the first reply may surface a retriable failure: once a comment is
+      // live, retrying the step would publish the earlier parents again.
+      const data = published
+        ? await this.fetchAfterWrite(publish)
+        : await publish();
+      published = true;
 
       ids.push({
         // @ts-ignore
@@ -243,14 +259,14 @@ export class FarcasterProvider
     accessToken: string,
     data: any,
     id: string,
-    integration: Integration
+    integration: Integration,
+    clientInformation?: ClientInformation
   ) {
-    // Channel search authenticates with the Neynar app's API key (env platform
-    // app: NEYNAR_SECRET_KEY, gap-filled into the org credential cache), NOT
-    // the integration token — that's the user's signer UUID.
-    const apiKey =
-      getOrgCredential(integration.organizationId, 'wrapcast', 'clientSecret') ||
-      '';
+    // Channel search authenticates with the Neynar app's API key, NOT the
+    // integration token (the user's signer UUID). Resolve it from the channel's
+    // bound config, matching posting; an unbound channel falls back to the env
+    // platform app through IntegrationManager.getClientInformation (KAN-1556).
+    const apiKey = clientInformation?.client_secret || '';
     const search = await this.getClient(apiKey).searchChannels({
       q: data.word,
       limit: 10,

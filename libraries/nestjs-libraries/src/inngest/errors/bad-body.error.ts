@@ -9,7 +9,8 @@ export class BadBodyError extends NonRetriableError {
     public identifier: string,
     public json: string,
     public body: BodyInit,
-    message = ''
+    message = '',
+    public status?: number
   ) {
     super(message);
     this.name = 'BadBodyError';
