@@ -1,3 +1,4 @@
+import { HttpException } from '@nestjs/common';
 import { inject } from 'vitest';
 import { PrismaClient } from '@prisma/client';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
@@ -446,6 +447,151 @@ describe('DeletionService.deleteUser membership race (integration)', () => {
       });
       await prisma.organization.deleteMany({ where: { id: orgId ?? '__none__' } });
       await prisma.user.deleteMany({ where: { email: { in: emails } } });
+      await Promise.all([
+        prisma.$disconnect(),
+        gate.$disconnect(),
+        observer.$disconnect(),
+        writer.$disconnect(),
+      ]);
+    }
+  });
+
+  it('rolls back a sole-member organization when the shared-org owner check rejects the same deletion', async () => {
+    const dbUrl = inject('dbUrl');
+    const prisma = getTestPrisma(dbUrl);
+    const gate = getTestPrisma(dbUrl);
+    const observer = getTestPrisma(dbUrl);
+    const writer = getTestPrisma(dbUrl);
+    const service = new DeletionService(
+      prisma as unknown as PrismaService,
+      { create: async () => ({}), createInTransaction: async () => ({}) } as any,
+      {
+        queueOrganizationObjects: async () => ({
+          queued: 0,
+          unreachable: [] as string[],
+        }),
+        processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
+      } as any
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const emails = [
+      `deleting-${suffix}@deletion-combined-race.int`,
+      `coowner-${suffix}@deletion-combined-race.int`,
+    ];
+    let soleOrgId: string | undefined;
+    let sharedOrgId: string | undefined;
+    let roleId: string | undefined;
+    let deletion: Promise<{ id: string }> | undefined;
+
+    try {
+      const ownerRole = await prisma.appRole.create({
+        data: { key: 'owner', name: 'Owner', isSystem: true },
+      });
+      roleId = ownerRole.id;
+      const deleting = await prisma.user.create({
+        data: { email: emails[0], providerName: 'LOCAL' },
+      });
+      const coowner = await prisma.user.create({
+        data: { email: emails[1], providerName: 'LOCAL' },
+      });
+      const soleOrg = await prisma.organization.create({
+        data: { name: `Sole org ${suffix}` },
+      });
+      soleOrgId = soleOrg.id;
+      const sharedOrg = await prisma.organization.create({
+        data: { name: `Shared org ${suffix}` },
+      });
+      sharedOrgId = sharedOrg.id;
+      await prisma.userOrganization.createMany({
+        data: [
+          {
+            userId: deleting.id,
+            organizationId: soleOrg.id,
+            roleId: ownerRole.id,
+          },
+          {
+            userId: deleting.id,
+            organizationId: sharedOrg.id,
+            roleId: ownerRole.id,
+          },
+          {
+            userId: coowner.id,
+            organizationId: sharedOrg.id,
+            roleId: ownerRole.id,
+          },
+        ],
+      });
+      await prisma.design.create({
+        data: {
+          organizationId: soleOrg.id,
+          name: 'Sole org content that must survive',
+          doc: {},
+          createdById: deleting.id,
+        },
+      });
+
+      await gate.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${soleOrg.id}))::text`;
+        deletion = service.deleteUser(deleting.id);
+        await waitForAdvisoryWaiter(observer);
+
+        // The unlocked pre-check saw this co-owner. Demote them while account
+        // deletion waits on the sole-member organization's membership lock.
+        await writer.userOrganization.update({
+          where: {
+            userId_organizationId: {
+              userId: coowner.id,
+              organizationId: sharedOrg.id,
+            },
+          },
+          data: { roleId: null },
+        });
+      });
+
+      const error = await deletion!.catch((err) => err);
+      expect(error).toBeInstanceOf(HttpException);
+      expect(error.getStatus()).toBe(409);
+      expect(error.message).toMatch(/last owner/i);
+
+      // The shared-org rejection rolled back the sole-member organization too.
+      expect(
+        await prisma.organization.findUnique({ where: { id: soleOrg.id } })
+      ).not.toBeNull();
+      expect(
+        await prisma.organization.findUnique({ where: { id: sharedOrg.id } })
+      ).not.toBeNull();
+      expect(
+        await prisma.design.count({ where: { organizationId: soleOrg.id } })
+      ).toBe(1);
+      expect(
+        await prisma.user.findUnique({ where: { id: deleting.id } })
+      ).not.toBeNull();
+      expect(
+        await prisma.userOrganization.count({ where: { userId: deleting.id } })
+      ).toBe(2);
+    } finally {
+      await deletion?.catch(() => undefined);
+      const orgIds = [soleOrgId, sharedOrgId].filter(
+        (id): id is string => !!id
+      );
+      await prisma.design.deleteMany({
+        where: { organizationId: { in: orgIds } },
+      });
+      await prisma.userOrganization.deleteMany({
+        where: {
+          OR: [
+            { user: { email: { in: emails } } },
+            { organizationId: { in: orgIds } },
+          ],
+        },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: { in: orgIds } },
+      });
+      await prisma.user.deleteMany({ where: { email: { in: emails } } });
+      if (roleId) {
+        await prisma.appRole.deleteMany({ where: { id: roleId } });
+      }
       await Promise.all([
         prisma.$disconnect(),
         gate.$disconnect(),
