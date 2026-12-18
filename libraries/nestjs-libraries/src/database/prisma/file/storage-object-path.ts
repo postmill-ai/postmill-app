@@ -2,6 +2,29 @@ import { posix as pathPosix } from 'path';
 
 const HTTP_URL = /^https?:\/\//i;
 
+// RFC 3986 path pchar, plus brackets (WHATWG URLs leave them literal in paths).
+// Literal characters such as `+` and `@` must stay literal: org-mounted
+// S3-family adapters read the URL pathname verbatim as the object key, so
+// escaping them would change the key. Configured prefixes must use this same
+// encoding so they match persisted canonical paths.
+const STORAGE_PATH_SAFE_CHAR = /^[A-Za-z0-9\-._~!$&'()*+,;=:@[\]]$/;
+
+function encodeStoragePathSegment(segment: string): string {
+  return Array.from(segment)
+    .map((char) => {
+      // `%` is the escape marker itself; `?`/`#` would change the URL's
+      // query/fragment boundary; whitespace/control/non-ASCII get encoded.
+      if (char === '%') return '%25';
+      if (STORAGE_PATH_SAFE_CHAR.test(char)) return char;
+      return encodeURIComponent(char);
+    })
+    .join('');
+}
+
+function encodeStoragePathSegments(pathname: string): string {
+  return pathname.split('/').map(encodeStoragePathSegment).join('/');
+}
+
 function stripQueryStringAndFragment(value: string): string {
   const hashIndex = value.indexOf('#');
   const withoutHash = hashIndex === -1 ? value : value.slice(0, hashIndex);
@@ -63,7 +86,7 @@ function normalizePathSegments(
     } else if (decoded === '.' || decoded === '..') {
       return null;
     }
-    segments.push(encodeURIComponent(decoded));
+    segments.push(encodeStoragePathSegment(decoded));
   }
 
   return { segments, trailingSlash };
@@ -185,29 +208,6 @@ function normalizeStoragePath(filePath: string): string {
   return `${origin}${normalizedPath}`;
 }
 
-// RFC 3986 path pchar, plus brackets (WHATWG URLs leave them literal in paths).
-// Literal characters such as `+` and `@` must stay literal: org-mounted
-// S3-family adapters read the URL pathname verbatim as the object key, so
-// escaping them with encodeURIComponent would change the key.
-const STORAGE_PATH_SAFE_CHAR = /^[A-Za-z0-9\-._~!$&'()*+,;=:@[\]]$/;
-
-function encodeStoragePathSegments(pathname: string): string {
-  return pathname
-    .split('/')
-    .map((segment) =>
-      Array.from(segment)
-        .map((char) => {
-          // `%` is the escape marker itself; `?`/`#` would change the URL's
-          // query/fragment boundary; whitespace/control/non-ASCII get encoded.
-          if (char === '%') return '%25';
-          if (STORAGE_PATH_SAFE_CHAR.test(char)) return char;
-          return encodeURIComponent(char);
-        })
-        .join('')
-    )
-    .join('/');
-}
-
 /**
  * Canonical adapter-resolved spelling of a storage path. This is the value a
  * File row should persist: trim surrounding whitespace/C0 controls (WHATWG URL
@@ -311,8 +311,9 @@ export function storagePathVariants(filePath: string): string[] {
  * Derive the canonical storage-object identity used by the storage adapters
  * from a client-supplied path or public URL: strip query/fragment, decode
  * percent-encoded path segments once, reject traversal/ambiguous segment
- * shapes, and re-encode each segment with the same encoding the platform
- * storage URLs use.
+ * shapes, and re-encode each segment with the same pchar-preserving encoding
+ * `canonicalStoragePath` uses (keeping RFC 3986 pchar characters such as `@`
+ * and `&` literal).
  *
  * Prefixes use the same normalization with a trailing slash allowed.
  */
@@ -325,6 +326,23 @@ export function canonicalizeStorageObjectPath(
     options.allowTrailingSlash ?? false,
     false,
   );
+}
+
+/**
+ * Canonical directory-boundary form of a configured storage public-URL prefix:
+ * trim surrounding whitespace, normalize the origin/segments with the shared
+ * storage-object canonicalizer, and ensure a trailing slash.
+ */
+export function canonicalizeStoragePrefix(
+  rawPrefix: string | null | undefined,
+): string | null {
+  const trimmed = rawPrefix?.trim();
+  if (!trimmed) return null;
+  const canonical = canonicalizeStorageObjectPath(trimmed, {
+    allowTrailingSlash: true,
+  });
+  if (!canonical) return null;
+  return canonical.endsWith('/') ? canonical : `${canonical}/`;
 }
 
 /**

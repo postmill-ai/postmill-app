@@ -11,7 +11,10 @@ import { AIMediaJob } from '@prisma/client';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
-import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import {
+  StorageService,
+  VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
+} from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
@@ -190,8 +193,16 @@ export class MediaStudioService {
     // must be refused before the billable provider call. The REST route carries
     // this as a billing policy, but the headless MCP/A2A tool calls this service
     // directly and would otherwise bill the provider only to have the save-time
-    // quota check drop the artifact.
-    await this._storage.assertStorageHeadroom(orgId);
+    // quota check drop the artifact. The preflight is destination-aware: a
+    // provider bound to an entitled BYO destination writes to the org's own
+    // bucket, not hosted storage, so the hosted meter is waived for it. Normalize
+    // the synthetic virtual-local selection to null (platform storage), matching
+    // MediaJobLifecycleService's actual write destination.
+    const boundStorageProviderId =
+      config?.storageProviderId === VIRTUAL_LOCAL_STORAGE_PROVIDER_ID
+        ? null
+        : config?.storageProviderId ?? null;
+    await this._storage.assertHostedStorageHeadroom(orgId, boundStorageProviderId);
 
     const adapter = this._resolution.resolveMedia(provider, {
       version: config.version,

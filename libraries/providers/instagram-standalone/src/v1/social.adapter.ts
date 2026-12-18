@@ -191,7 +191,9 @@ export class InstagramStandaloneProvider
   async refreshToken(refresh_token: string): Promise<AuthTokenDetails> {
     const { access_token } = await (
       await this.fetch(
-        `https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=${refresh_token}`
+        `https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=${refresh_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -203,7 +205,9 @@ export class InstagramStandaloneProvider
       profile_picture_url = '',
     } = await (
       await this.fetch(
-        `https://graph.instagram.com/v21.0/me?fields=id,user_id,username,name,profile_picture_url&access_token=${access_token}`
+        `https://graph.instagram.com/v21.0/me?fields=id,user_id,username,name,profile_picture_url&access_token=${access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -254,10 +258,14 @@ export class InstagramStandaloneProvider
     formData.append('code', params.code);
 
     const getAccessToken = await (
-      await this.fetch('https://api.instagram.com/oauth/access_token', {
-        method: 'POST',
-        body: formData,
-      })
+      await this.fetch(
+        'https://api.instagram.com/oauth/access_token',
+        {
+          method: 'POST',
+          body: formData,
+        },
+        this.identifier
+      )
     ).json();
 
     const { access_token, expires_in, ...all } = await (
@@ -266,7 +274,9 @@ export class InstagramStandaloneProvider
           '?grant_type=ig_exchange_token' +
           `&client_id=${clientInformation?.client_id || ''}` +
           `&client_secret=${clientInformation?.client_secret || ''}` +
-          `&access_token=${getAccessToken.access_token}`
+          `&access_token=${getAccessToken.access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -277,7 +287,9 @@ export class InstagramStandaloneProvider
     // data-deletion callbacks — keep both.
     const { id, user_id, name, username, profile_picture_url } = await (
       await this.fetch(
-        `https://graph.instagram.com/v21.0/me?fields=id,user_id,username,name,profile_picture_url&access_token=${access_token}`
+        `https://graph.instagram.com/v21.0/me?fields=id,user_id,username,name,profile_picture_url&access_token=${access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 

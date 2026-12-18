@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpException,
   Param,
   Post,
   Put,
@@ -80,6 +81,9 @@ export class OrgAiSettingsController {
       const result = await this._orgAiSettings.setActive(org.id, identifier, body.version);
       return { identifier, isActive: result.isActive };
     } catch (err) {
+      if (err instanceof HttpException) {
+        throw err;
+      }
       throw new BadRequestException((err as Error).message);
     }
   }

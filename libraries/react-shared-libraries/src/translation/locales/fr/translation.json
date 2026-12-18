@@ -4063,6 +4063,7 @@
   "designer_label_h": "H",
   "designer_locked": "Verrouillé",
   "designer_layer_locked": "Le calque est verrouillé",
+  "designer_slot_layer_missing": "Le calque de cet emplacement n'est plus disponible.",
   "designer_unlocked": "Déverrouillé",
   "designer_label_lock": "Verrouiller",
   "designer_label_flip": "Retourner",
@@ -9104,5 +9105,6 @@
   "generator_media_load_failed_description": "Les images associées à cette publication n'ont pas pu être chargées. Réessayez ou continuez sans elles.",
   "continue_without_media": "Continuer sans médias",
   "billing_manager_required_title": "Seul un propriétaire ou un responsable de la facturation peut s'abonner",
-  "billing_manager_required_description": "Demandez à un propriétaire ou à un responsable de la facturation de cet espace de travail de modifier l'offre."
+  "billing_manager_required_description": "Demandez à un propriétaire ou à un responsable de la facturation de cet espace de travail de modifier l'offre.",
+  "designer_slot_import_saved": "L’image sous licence a été importée et enregistrée dans Fichiers, mais l’emplacement n’a pas pu être rempli."
 }

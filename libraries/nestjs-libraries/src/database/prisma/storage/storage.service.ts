@@ -19,6 +19,7 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
+import { canonicalizeStoragePrefix } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
 
 // Synthetic id presented for the implicit platform LOCAL provider when the org has no
@@ -306,10 +307,11 @@ export class StorageService {
     },
     userId?: string
   ) {
+    const publicUrl = data.publicUrl?.trim();
     await this.#assertSafeStorageUrls(
       data.type,
       data.endpoint,
-      data.publicUrl
+      publicUrl
     );
 
     const encrypted = data.credentials
@@ -344,7 +346,7 @@ export class StorageService {
       region: data.region,
       bucket: data.bucket,
       endpoint: data.endpoint,
-      publicUrl: data.publicUrl,
+      publicUrl,
       quotaBytes: data.quotaBytes,
       accountFingerprint: fp,
       version,
@@ -525,10 +527,11 @@ export class StorageService {
       };
     }
 
+    const publicUrl = data.publicUrl?.trim();
     await this.#assertSafeStorageUrls(
       config.type,
       data.endpoint !== undefined ? data.endpoint : config.endpoint,
-      data.publicUrl !== undefined ? data.publicUrl : config.publicUrl
+      publicUrl !== undefined ? publicUrl : config.publicUrl
     );
 
     const updateData: any = {};
@@ -566,7 +569,7 @@ export class StorageService {
     if (data.region !== undefined) updateData.region = data.region;
     if (data.bucket !== undefined) updateData.bucket = data.bucket;
     if (data.endpoint !== undefined) updateData.endpoint = data.endpoint;
-    if (data.publicUrl !== undefined) updateData.publicUrl = data.publicUrl;
+    if (publicUrl !== undefined) updateData.publicUrl = publicUrl;
     if (data.quotaBytes !== undefined) updateData.quotaBytes = data.quotaBytes;
     if (data.version !== undefined) {
       // 3.6(b): route the version through the lifecycle gate. This is an
@@ -592,8 +595,7 @@ export class StorageService {
         region: data.region !== undefined ? data.region : config.region,
         bucket: data.bucket !== undefined ? data.bucket : config.bucket,
         endpoint: data.endpoint !== undefined ? data.endpoint : config.endpoint,
-        publicUrl:
-          data.publicUrl !== undefined ? data.publicUrl : config.publicUrl,
+        publicUrl: publicUrl !== undefined ? publicUrl : config.publicUrl,
       });
       if (!testResult.ok) {
         throw new HttpException(
@@ -1556,6 +1558,18 @@ export class StorageService {
   }
 
   /**
+   * Canonical form of a configured storage URL prefix: trim surrounding
+   * whitespace, lowercase the URL origin, normalize repeated/trailing slashes
+   * and ensure a directory-boundary trailing slash. Client paths are compared
+   * after WHATWG normalization (canonicalStoragePath), so uncanonicalized
+   * configured spellings (uppercase hosts, trailing whitespace) would never
+   * match them.
+   */
+  #storagePrefix(rawUrl: string | null | undefined): string | null {
+    return canonicalizeStoragePrefix(rawUrl);
+  }
+
+  /**
    * Map every public URL prefix an org's storage objects may use to the
    * provider that owns it. A `null` config means the platform base adapter
    * (platform S3, or local disk under FRONTEND_URL/uploads).
@@ -1569,28 +1583,32 @@ export class StorageService {
   private async getOrgStoragePathOwners(
     orgId: string
   ): Promise<StoragePathOwner[]> {
-    const owners: StoragePathOwner[] = [
-      { prefix: `/uploads/${orgId}/`, config: null },
-    ];
+    const owners: StoragePathOwner[] = [];
+    const addOwner = (
+      rawPrefix: string | null | undefined,
+      config: StorageConfigRow | null
+    ) => {
+      const prefix = this.#storagePrefix(rawPrefix);
+      if (prefix) owners.push({ prefix, config });
+    };
+
+    addOwner(`/uploads/${orgId}/`, null);
     const frontendUrl = (process.env.FRONTEND_URL || '').replace(/\/+$/, '');
     if (frontendUrl) {
-      owners.push({
-        prefix: `${frontendUrl}/uploads/${orgId}/`,
-        config: null,
-      });
+      addOwner(`${frontendUrl}/uploads/${orgId}/`, null);
     }
 
     const platform = getPlatformStorageConfig();
     if (platform.provider === 's3') {
-      owners.push({
-        prefix: `${platform.publicUrl.replace(/\/+$/, '')}/${orgId}/`,
-        config: null,
-      });
+      addOwner(
+        `${platform.publicUrl.replace(/\/+$/, '')}/${orgId}/`,
+        null
+      );
     } else if (process.env.S3_PUBLIC_URL) {
-      owners.push({
-        prefix: `${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/${orgId}/`,
-        config: null,
-      });
+      addOwner(
+        `${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/${orgId}/`,
+        null
+      );
     }
 
     const configs = await this._storageRepository.findByOrg(orgId);
@@ -1600,10 +1618,7 @@ export class StorageService {
       if (config.type === StorageProviderType.LOCAL) continue;
 
       if (config.publicUrl) {
-        owners.push({
-          prefix: config.publicUrl.replace(/\/$/, '') + '/',
-          config: config as StorageConfigRow,
-        });
+        addOwner(config.publicUrl, config as StorageConfigRow);
         continue;
       }
       if (
@@ -1623,10 +1638,7 @@ export class StorageService {
       try {
         const prefix = this.#buildAdapter(config).getFileUrl('');
         if (/^https?:\/\//i.test(prefix)) {
-          owners.push({
-            prefix: prefix.endsWith('/') ? prefix : `${prefix}/`,
-            config: config as StorageConfigRow,
-          });
+          addOwner(prefix, config as StorageConfigRow);
         }
       } catch {
         // A config that cannot derive a public reference never persists one.

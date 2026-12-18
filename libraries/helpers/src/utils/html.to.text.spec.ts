@@ -140,6 +140,88 @@ describe('htmlToText', () => {
     expect(htmlToText('&lt;script&gt;alert(1)&lt;/script&gt;')).not.toContain(
       '<'
     );
+    expect(htmlToText('&lt;script&gt;alert(1)&lt;/script&gt;')).toBe('');
+    expect(htmlToText('safe &lt;script')).toBe('safe script');
+    expect(htmlToText('&lt;style&gt;p{}&lt;/style&gt;ok')).toBe('ok');
+    expect(htmlToText('&lt;img src=x onerror=alert(1)&gt;ok')).toBe('ok');
+    expect(htmlToText('&lt;input disabled checked&gt;ok')).toBe('ok');
+    expect(htmlToText('&lt;img alt="a &gt; b" src=x&gt;ok')).toBe('ok');
+    expect(htmlToText('&lt;b&gt;bold&lt;/b&gt;')).toBe('bold');
+  });
+
+  it('preserves legitimate less-than text decoded from entities', () => {
+    expect(htmlToText('I &lt;3 this')).toBe('I <3 this');
+    expect(htmlToText('Use &lt;T&gt; for generics')).toBe(
+      'Use <T> for generics'
+    );
+    expect(htmlToText('1 &lt; 2 &amp;&amp; 3 &gt; 2')).toBe(
+      '1 < 2 && 3 > 2'
+    );
+    expect(htmlToText('List&lt;string&gt; and Map&lt;K, V&gt;')).toBe(
+      'List<string> and Map<K, V>'
+    );
+    expect(htmlToText('Array&lt;Map&lt;K, V&gt;&gt;')).toBe(
+      'Array<Map<K, V>>'
+    );
+  });
+
+  it('preserves decoded comparisons that collide with HTML tag names', () => {
+    expect(htmlToText('if a &lt; b &amp;&amp; c &gt; d')).toBe(
+      'if a < b && c > d'
+    );
+    expect(htmlToText('if a &lt;b and c&gt; d')).toBe('if a <b and c> d');
+    expect(htmlToText('if a &lt;code, b&gt; c')).toBe('if a <code, b> c');
+  });
+
+  it('preserves decoded generics whose type names are HTML tag names', () => {
+    expect(htmlToText('Array&lt;object&gt; and Map&lt;data&gt;')).toBe(
+      'Array<object> and Map<data>'
+    );
+    expect(
+      htmlToText('Array&lt;b&gt; Foo&lt;code&gt; Bar&lt;var&gt; Baz&lt;map&gt;')
+    ).toBe('Array<b> Foo<code> Bar<var> Baz<map>');
+    expect(htmlToText('Map&lt;data, string&gt;')).toBe('Map<data, string>');
+    expect(htmlToText('Array&lt;b, code&gt;')).toBe('Array<b, code>');
+  });
+
+  it('neutralizes deeply nested split entity-encoded markup', () => {
+    for (const depth of [20, 40]) {
+      const nested =
+        '&lt;scr' +
+        '&lt;b'.repeat(depth) +
+        '&gt;'.repeat(depth) +
+        'ipt&gt;';
+      const result = htmlToText(nested);
+      expect(result).not.toContain('<');
+      expect(result).not.toMatch(/script/i);
+    }
+  });
+
+  it('preserves decoded comparisons containing multiple less-than signs', () => {
+    expect(htmlToText('if a &lt;b and c &lt;d')).toBe('if a <b and c <d');
+    expect(htmlToText('x &lt;y and z &lt;w')).toBe('x <y and z <w');
+  });
+
+  it('neutralizes an unbalanced dangerous split tag without truncating text', () => {
+    const result = htmlToText('&lt;scr&lt;b&gt;ipt&gt;');
+    expect(result).not.toContain('<');
+    expect(result).not.toMatch(/script/i);
+  });
+
+  it('preserves raw plain-text less-than characters that are not markup', () => {
+    expect(htmlToText('I <3 this')).toBe('I <3 this');
+    expect(htmlToText('1 < 2')).toBe('1 < 2');
+  });
+
+  it('handles repeated decoded unbalanced tag fragments in linear time', () => {
+    const start = performance.now();
+    for (const fragment of ['&lt;!', '&lt;?', '&lt;/']) {
+      const input = fragment.repeat(20_000);
+      expect(htmlToText(input)).toBe(decodeHtmlEntities(input));
+    }
+    const hyphenated = '&lt;a-'.repeat(20_000);
+    expect(htmlToText(hyphenated)).toBe('a-'.repeat(20_000));
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 
   it('handles 100 KB of adversarial markup without quadratic blow-up', () => {
@@ -148,6 +230,8 @@ describe('htmlToText', () => {
       '<script'.repeat(14_000),
       '<script>'.repeat(11_000),
       '<a>'.repeat(25_000),
+      '&lt;a"'.repeat(14_000),
+      '&lt;img alt="'.repeat(7_000),
     ];
     const start = performance.now();
     for (const input of inputs) {
