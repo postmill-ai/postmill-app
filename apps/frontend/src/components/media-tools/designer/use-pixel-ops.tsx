@@ -443,12 +443,14 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           );
           return;
         }
-        store.getState().updateElement(elementId, {
+        const state = store.getState();
+        const accepted = state.updateElement(elementId, {
           src: result.src,
           fileId: result.fileId,
           qr: el.qr,
         });
-        store.getState().pushHistory();
+        if (accepted) state.pushHistory();
+        else reconcileBuffersWithDoc(state.doc);
       } finally {
         if (isCurrentRun(elementId, run)) setBaking(null);
       }
