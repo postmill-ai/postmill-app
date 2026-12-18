@@ -5,6 +5,7 @@ import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/fi
 import {
   canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
+  storageObjectCandidateFlatKeyScopes,
   storageObjectIdentityKeys,
   unresolvedStorageIdentityKey,
 } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
@@ -487,11 +488,51 @@ export class StorageCleanupService {
    */
   private async _isReferencedByAnotherRow(task: PendingTask): Promise<boolean> {
     const canonicalPath = canonicalizeStoredStorageObjectPath(task.path);
+    // Only org-mounted flat-key adapters (non-base S3-family/R2/MediaLocker)
+    // resolve objects by basename. Platform local/S3 and LOCAL configs keep the
+    // tenant/path-relative key, so a basename from another namespace must never
+    // match. Flat-key candidates are scoped to the concrete bucket/endpoint
+    // from the task snapshot (not the bare origin) so two buckets sharing one
+    // endpoint origin never alias; directory aliases within the same bucket
+    // still match.
+    const usesFlatKey =
+      !task.baseStorage && task.providerType !== StorageProviderType.LOCAL;
+    const candidatePath = canonicalPath ?? task.path;
+    let bucket = task.bucket ?? null;
+    let endpoint = task.endpoint ?? null;
+    let pathOrigin: string | null = null;
+    if (/^https?:\/\//i.test(candidatePath)) {
+      try {
+        const parsed = new URL(candidatePath);
+        pathOrigin = parsed.origin;
+        const segments = parsed.pathname.split('/').filter(Boolean);
+        if (!bucket && segments.length >= 2) {
+          bucket = decodeURIComponent(segments[0]);
+          if (!endpoint && !task.publicUrl && !task.region) {
+            endpoint = pathOrigin;
+          }
+        }
+        if (bucket && !endpoint && !task.publicUrl && !task.region) {
+          endpoint = pathOrigin;
+        }
+      } catch {
+        // Leave the snapshot metadata as provided; canonical identities still
+        // include the exact path.
+      }
+    }
     const identityKeys = new Set<string>([
       ...storageObjectIdentityKeys(task.path, [], task.organizationId, {
-        flatKey: true,
+        flatKey: usesFlatKey,
         resolveDotSegments: true,
-        includeAllSuffixes: true,
+        flatKeyScopes: usesFlatKey
+          ? storageObjectCandidateFlatKeyScopes(candidatePath, null, {
+              type: task.providerType,
+              bucket,
+              endpoint,
+              publicUrl: task.publicUrl,
+              region: task.region,
+            })
+          : undefined,
       }),
       unresolvedStorageIdentityKey(),
     ]);
