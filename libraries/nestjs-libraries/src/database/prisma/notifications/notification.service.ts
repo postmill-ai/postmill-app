@@ -1088,6 +1088,15 @@ export class NotificationService {
     path?: string;
     detail?: string;
     removed?: boolean;
+    /** Whether the reported path itself was removed while another untracked
+     * path remains (for example a cross-provider copy cleanup failure). */
+    sourcePathRemoved?: boolean;
+    /** Other saved objects still in storage despite best-effort cleanup, such
+     * as a cross-provider copy whose destination removal failed. */
+    remainingPaths?: string[];
+    /** A concurrent save attempt already committed the row, but this retry's
+     * duplicate cross-provider copy remains in storage. */
+    duplicateCopy?: boolean;
   }): Promise<void> {
     if (Array.isArray(params.files)) {
       if (params.files.length === 0) return;
@@ -1121,25 +1130,75 @@ export class NotificationService {
       return;
     }
 
-    const { orgId, userId, status, removed } = params;
+    const { orgId, userId, status } = params;
     const fileName = (params.fileName || 'file').slice(0, 255);
     const path = (params.path || '').slice(0, 1024);
+    const remainingPaths = [
+      ...new Set(
+        (params.remainingPaths ?? [])
+          .map((value) => (value || '').trim().slice(0, 1024))
+          .filter((value) => value.length > 0)
+      ),
+    ];
+
+    if (params.duplicateCopy) {
+      const remaining =
+        remainingPaths.length > 0 ? remainingPaths : path ? [path] : [];
+      const duplicatePath = path || remaining[0] || '';
+      await this.notify({
+        orgId,
+        category: 'media',
+        title: 'A duplicate upload copy was not removed',
+        message:
+          `"${fileName}" was saved, but a duplicate copy from a concurrent save could not be removed from storage.` +
+          (remaining.length > 0
+            ? ` The duplicate copy remains in storage at ${remaining.join(', ')}.`
+            : ''),
+        link: '/files',
+        metadata: {
+          fileName,
+          path: duplicatePath,
+          reason: 'save-media-duplicate',
+          ...(status === undefined ? {} : { status }),
+          ...(remaining.length > 0 ? { remainingPaths: remaining } : {}),
+        },
+        targetUserIds: userId ? [userId] : undefined,
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+      return;
+    }
+
     const detail = (params.detail || 'the save request was refused').slice(0, 300);
+    const otherRemaining = remainingPaths.filter((value) => value !== path);
+    // If cleanup of the reported path itself is also listed as remaining, the
+    // notice must not claim it was removed.
+    const sourceRemoved =
+      Boolean(params.sourcePathRemoved ?? params.removed) &&
+      !remainingPaths.includes(path);
+    const overallRemoved = sourceRemoved && remainingPaths.length === 0;
+    const copiedRemains =
+      otherRemaining.length === 0
+        ? ''
+        : otherRemaining.length === 1
+          ? ` The copied destination object remains in storage at ${otherRemaining[0]}.`
+          : ` The copied destination objects remain in storage at ${otherRemaining.join(', ')}.`;
 
     await this.notify({
       orgId,
       category: 'media',
       title: 'A finished upload was not added to Files',
-      message: removed
-        ? `"${fileName}" finished uploading but could not be added to your media library (${detail}). The unsaved object at ${path} was removed from storage.`
-        : `"${fileName}" finished uploading but could not be added to your media library (${detail}). The finished file remains in storage at ${path}.`,
+      message: sourceRemoved
+        ? `"${fileName}" finished uploading but could not be added to your media library (${detail}). The unsaved object at ${path} was removed from storage.${copiedRemains}`
+        : `"${fileName}" finished uploading but could not be added to your media library (${detail}). The finished file remains in storage at ${path}.${copiedRemains}`,
       link: '/files',
       metadata: {
         fileName,
         path,
         reason: 'save-media',
         ...(status === undefined ? {} : { status }),
-        ...(removed ? { removed: true } : {}),
+        ...(overallRemoved ? { removed: true } : {}),
+        ...(remainingPaths.length > 0 ? { remainingPaths } : {}),
       },
       targetUserIds: userId ? [userId] : undefined,
       inAppTargetUserId: userId,

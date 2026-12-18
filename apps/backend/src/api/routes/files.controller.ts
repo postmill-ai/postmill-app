@@ -117,6 +117,30 @@ export class FilesController {
   }
 
   /**
+   * Run a cross-provider copy cleanup callback and preserve its outcome so a
+   * notice can name the copied object left in storage. Cleanup stays
+   * best-effort: a rejection is logged and reported as not removed, never
+   * rethrown.
+   */
+  private async _cleanupImportedCopy(
+    orgId: string,
+    imported: { path?: string; cleanup?: () => Promise<boolean | void> },
+    fallbackPath: string
+  ): Promise<string | undefined> {
+    if (!imported.cleanup) return undefined;
+    const copiedPath = imported.path ?? fallbackPath;
+    try {
+      const removed = await imported.cleanup();
+      return removed === false ? copiedPath : undefined;
+    } catch (cleanupErr) {
+      this._logger.warn(
+        `Failed to discard copied object ${storagePathForLog(copiedPath)} for org=${orgId} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+      );
+      return copiedPath;
+    }
+  }
+
+  /**
    * Best-effort removal of already-exported objects whose save was refused.
    * The service keeps any path a File row still references and never throws;
    * this wrapper only makes sure a cleanup failure cannot replace the refusal.
@@ -425,15 +449,39 @@ export class FilesController {
           body.saveAttemptKey
         );
         if (existing) {
-          await imported.cleanup?.();
+          const remainingCopy = await this._cleanupImportedCopy(
+            org.id,
+            imported,
+            body.path
+          );
+          if (remainingCopy) {
+            await this._recordMediaDuplicateCopy(
+              org.id,
+              user?.id,
+              body,
+              remainingCopy
+            );
+          }
           return existing;
         }
       }
       // A cross-provider import copied the bytes into the folder's provider;
-      // if the row cannot be written, do not leave the copy behind.
-      await imported.cleanup?.();
+      // if the row cannot be written, do not leave the copy behind. Keep track
+      // of a failed removal so the durable notice names the remaining object.
+      const remainingCopy = await this._cleanupImportedCopy(
+        org.id,
+        imported,
+        body.path
+      );
       const removed = await this._discardUntrackedObjects(org.id, [body]);
-      await this._recordSaveMediaFailure(org.id, user?.id, body, err, removed);
+      await this._recordSaveMediaFailure(
+        org.id,
+        user?.id,
+        body,
+        err,
+        removed,
+        remainingCopy ? [remainingCopy] : []
+      );
       throw err;
     }
   }
@@ -495,9 +543,14 @@ export class FilesController {
     userId: string | undefined,
     body: SaveMediaDto,
     err: unknown,
-    removed: boolean
+    removed: boolean,
+    remainingPaths: string[] = []
   ) {
     const { status, detail } = describeSaveMediaFailure(err);
+    const remaining = [
+      ...new Set(remainingPaths.filter((value) => Boolean(value))),
+    ];
+    const overallRemoved = removed && remaining.length === 0;
     try {
       await this._notificationService.notifyMediaSaveFailed({
         orgId,
@@ -506,11 +559,42 @@ export class FilesController {
         path: body.path,
         status,
         detail,
-        ...(removed ? { removed: true } : {}),
+        ...(overallRemoved ? { removed: true } : {}),
+        ...(removed && remaining.length > 0
+          ? { sourcePathRemoved: true }
+          : {}),
+        ...(remaining.length > 0 ? { remainingPaths: remaining } : {}),
       });
     } catch (notificationErr) {
       this._logger.warn(
         `Failed to record save-media failure for org=${orgId}: ${(notificationErr as Error)?.message}`
+      );
+    }
+  }
+
+  /**
+   * A concurrent retry already committed the File row, so the save itself
+   * succeeded; persist a durable notice only when this attempt's duplicate
+   * cross-provider copy could not be removed and remains untracked.
+   */
+  private async _recordMediaDuplicateCopy(
+    orgId: string,
+    userId: string | undefined,
+    body: SaveMediaDto,
+    remainingPath: string
+  ) {
+    try {
+      await this._notificationService.notifyMediaSaveFailed({
+        orgId,
+        userId,
+        fileName: body.name,
+        path: remainingPath,
+        duplicateCopy: true,
+        remainingPaths: [remainingPath],
+      });
+    } catch (notificationErr) {
+      this._logger.warn(
+        `Failed to record duplicate save-media copy for org=${orgId}: ${(notificationErr as Error)?.message}`
       );
     }
   }
