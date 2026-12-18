@@ -6,12 +6,14 @@ function makeRepo() {
   const post = {
     model: {
       post: {
+        findFirst: vi.fn().mockResolvedValue({ campaignId: null }),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
     },
   };
   return {
     repo: new CampaignItemRepository(item as any, post as any),
+    findFirst: post.model.post.findFirst,
     updateMany: post.model.post.updateMany,
   };
 }
@@ -29,12 +31,47 @@ describe('CampaignItemRepository.setPostCampaign', () => {
   });
 
   it('returns the match count so callers can detect missing/foreign/deleted targets', async () => {
-    const { repo, updateMany } = makeRepo();
+    const { repo, findFirst, updateMany } = makeRepo();
+    findFirst.mockResolvedValue(null);
     updateMany.mockResolvedValue({ count: 0 });
 
     const result = await repo.setPostCampaign('org1', 'foreign-p', 'c1');
 
     expect(result).toEqual({ count: 0 });
+  });
+
+  it('resets campaign approval state when tagging a post onto another campaign', async () => {
+    const { repo, findFirst, updateMany } = makeRepo();
+    findFirst.mockResolvedValue({ campaignId: 'c1' });
+
+    await repo.setPostCampaign('org1', 'p1', 'c2');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', organizationId: 'org1', deletedAt: null },
+      data: {
+        campaignId: 'c2',
+        approvalStatus: 'pending',
+        approvedById: null,
+        approvedAt: null,
+        clientApprovedBy: null,
+        clientApprovedAt: null,
+        clientChangesRequestedBy: null,
+        clientChangesRequestedAt: null,
+        clientChangeNote: null,
+      },
+    });
+  });
+
+  it('keeps campaign approval state when re-tagging onto the same campaign', async () => {
+    const { repo, findFirst, updateMany } = makeRepo();
+    findFirst.mockResolvedValue({ campaignId: 'c1' });
+
+    await repo.setPostCampaign('org1', 'p1', 'c1');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', organizationId: 'org1', deletedAt: null },
+      data: { campaignId: 'c1' },
+    });
   });
 
   it('clears campaign approval state when detaching a post', async () => {
