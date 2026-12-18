@@ -2755,6 +2755,67 @@ describe('AnalyticsService', () => {
       expect(r.topPosts[0]).not.toHaveProperty('metrics');
     });
 
+    it('ranks topPosts by in-window contribution, not lifetime level', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getSnapshots as any).mockResolvedValueOnce([]);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue([
+        { postId: 'p-old', integrationId: 'i1', metric: 'impressions', value: 1001, date: du(2024, 1, 3), post: { content: 'Old post', publishDate: d(2023, 1, 1) } },
+        { postId: 'p-new', integrationId: 'i1', metric: 'impressions', value: 500, date: du(2024, 1, 3), post: { content: 'New post', publishDate: d(2024, 1, 2) } },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations as any).mockResolvedValue([
+        { postId: 'p-old', metric: 'impressions', value: 1000 },
+      ]);
+
+      const r = await service.getMetricDetail(
+        mockOrg as any, 'impressions', from, to, ['i1'], false
+      );
+
+      expect(r.topPosts.map((p: any) => [p.postId, p.value])).toEqual([
+        ['p-new', 500],
+        ['p-old', 1],
+      ]);
+      expect(r.topPosts[0]).toMatchObject({
+        content: 'New post',
+        publishedAt: d(2024, 1, 2).toISOString(),
+        integrationId: 'i1',
+      });
+      expect(
+        analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations
+      ).toHaveBeenCalledWith('org1', ['i1'], 'impressions', expect.any(Date));
+      expect(analyticsRepository.getMetricDetailTopPosts).toHaveBeenCalledWith(
+        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date)
+      );
+    });
+
+    it('campaign scope: ranks topPosts by in-window delta and keeps campaign filter', async () => {
+      (analyticsRepository.getPostSnapshotsByCampaigns as any).mockResolvedValue([
+        { postId: 'p-new', integrationId: 'i1', metric: 'impressions', value: 500, date: du(2024, 1, 3) },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns as any).mockResolvedValue([
+        { postId: 'p-old', metric: 'impressions', value: 1000 },
+      ]);
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getMetricDetailTopPosts as any).mockResolvedValue([
+        { postId: 'p-old', integrationId: 'i1', metric: 'impressions', value: 1001, date: du(2024, 1, 3), post: { content: 'Old post', publishDate: d(2023, 1, 1) } },
+        { postId: 'p-new', integrationId: 'i1', metric: 'impressions', value: 500, date: du(2024, 1, 3), post: { content: 'New post', publishDate: d(2024, 1, 2) } },
+      ]);
+
+      const r = await service.getMetricDetail(
+        mockOrg as any, 'impressions', from, to, [], false, { campaignIds: ['A'] }
+      );
+
+      expect(r.topPosts.map((p: any) => [p.postId, p.value])).toEqual([
+        ['p-new', 500],
+        ['p-old', 1],
+      ]);
+      expect(analyticsRepository.getMetricDetailTopPosts).toHaveBeenCalledWith(
+        'org1', ['i1'], 'impressions', expect.any(Date), expect.any(Date), ['A']
+      );
+      expect(
+        analyticsRepository.getLatestPostSnapshotsBeforeByCampaigns
+      ).toHaveBeenCalledWith('org1', ['A'], expect.any(Date), undefined);
+    });
+
     it('getTopPostContributions ranks posts by in-window delta, not lifetime level', async () => {
       (analyticsRepository.getDayPostSnapshots as any).mockResolvedValue([
         { postId: 'p-old', integrationId: 'i1', metric: 'impressions', value: 1001, date: d(2024, 1, 3), post: { content: 'Old', publishDate: d(2023, 1, 1) } },
@@ -3178,6 +3239,37 @@ describe('AnalyticsService', () => {
         { postId: 'p1', value: 50, integrationId: 'i1', metric: 'impressions', post: { content: 'Hello', publishDate: d(2024, 1, 2) } },
       ]);
       expect((await service.getChannelMetric(mockOrg as any, 'i1', 'impressions', from, to, false)).topPosts).toHaveLength(1);
+    });
+
+    it('ranks topPosts by in-window contribution, not lifetime level', async () => {
+      (analyticsRepository.getIntegrations as any).mockResolvedValue([mockIntegration]);
+      (analyticsRepository.getChannelAnalyticsSnapshots as any).mockResolvedValue([]);
+      (analyticsRepository.getChannelPostSnapshots as any).mockResolvedValue([
+        { postId: 'p-old', integrationId: 'i1', metric: 'impressions', value: 1001, date: du(2024, 1, 3), post: { content: 'Old post', publishDate: d(2023, 1, 1) } },
+        { postId: 'p-new', integrationId: 'i1', metric: 'impressions', value: 500, date: du(2024, 1, 3), post: { content: 'New post', publishDate: d(2024, 1, 2) } },
+      ]);
+      (analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations as any).mockResolvedValue([
+        { postId: 'p-old', metric: 'impressions', value: 1000 },
+      ]);
+
+      const r = await service.getChannelMetric(
+        mockOrg as any, 'i1', 'impressions', from, to, false
+      );
+
+      expect(r.topPosts.map((p: any) => [p.postId, p.value])).toEqual([
+        ['p-new', 500],
+        ['p-old', 1],
+      ]);
+      expect(r.topPosts[0]).toMatchObject({
+        content: 'New post',
+        publishedAt: d(2024, 1, 2).toISOString(),
+      });
+      expect(
+        analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations
+      ).toHaveBeenCalledWith('org1', ['i1'], 'impressions', expect.any(Date));
+      expect(analyticsRepository.getChannelPostSnapshots).toHaveBeenCalledWith(
+        'org1', 'i1', 'impressions', expect.any(Date), expect.any(Date)
+      );
     });
 
     it('handles live fallback when coverage < threshold', async () => {
