@@ -114,6 +114,18 @@ describe('readErrorMessage', () => {
     ).resolves.toBe('Image provider is rate limited');
   });
 
+  it('falls back for generic framework reason phrases regardless of case', async () => {
+    await expect(
+      readErrorMessage(
+        res({ statusCode: 500, message: 'Internal server error' }, 500),
+        'fallback'
+      )
+    ).resolves.toBe('fallback');
+    await expect(
+      readErrorMessage(res({ statusCode: 400, error: 'Bad Request' }, 400), 'fallback')
+    ).resolves.toBe('fallback');
+  });
+
   it('maps a 429 BudgetExceeded envelope to localized budget copy, not the raw code', async () => {
     const expected = i18next.t(
       'ai_budget_exceeded',
