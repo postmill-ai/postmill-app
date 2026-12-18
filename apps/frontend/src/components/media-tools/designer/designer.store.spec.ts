@@ -700,6 +700,36 @@ describe('video canvas backgrounds', () => {
     expect(store.getState().doc).toBe(before);
     expect(store.getState().history).toHaveLength(historyDepth);
   });
+
+  it('writes a scoped background edit to the requested output after the active format changes', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addOutput({ formatId: 'x-post', name: 'Format B', width: 400, height: 400 });
+    expect(store.getState().currentOutput).toBe(1);
+
+    const accepted = store.getState().setOutputBackgroundAt(0, { type: 'color', color: '#123456' });
+
+    expect(accepted).toBe(true);
+    expect(store.getState().doc.outputs[0].bg).toEqual({ type: 'color', color: '#123456' });
+    expect((store.getState().doc.outputs[1] as any).bg).toBeUndefined();
+  });
+
+  it('rejects a scoped background edit when the target output is frozen', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addOutput({ formatId: 'x-post', name: 'Format B', width: 400, height: 400 });
+    store.getState().setCurrentOutput(0);
+    store.getState().setOutputFrozen(0, true);
+    store.getState().setCurrentOutput(1);
+    const before = store.getState().doc;
+    const historyDepth = store.getState().history.length;
+
+    const accepted = store.getState().setOutputBackgroundAt(0, { type: 'color', color: '#123456' });
+
+    expect(accepted).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyDepth);
+  });
 });
 
 describe('migrateDoc', () => {
