@@ -52,6 +52,10 @@ const mockSubscriptionService = {
 
 const mockFileRepository = {
   getStorageBytes: vi.fn().mockResolvedValue(0),
+  findReferencedStoragePaths: vi.fn().mockResolvedValue({
+    referencedPaths: new Set<string>(),
+    guard: null,
+  }),
 };
 
 function makeStorageService(
@@ -607,7 +611,101 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(res.failed).toBe(0);
     expect(res.done).toBe(true);
     expect(repo.updateMediaLocation).toHaveBeenCalledWith('org-1', 'm1', 'new-path', null, null);
+    expect(mockFileRepository.findReferencedStoragePaths).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      ['p1']
+    );
     expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
+  });
+
+  it('preserves a source object still referenced by another row in the same org', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    mockFileRepository.findReferencedStoragePaths.mockResolvedValueOnce({
+      referencedPaths: new Set(['p1']),
+      guard: null,
+    });
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10))
+      .mockResolvedValueOnce(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith('org-1', 'm1', 'new-path', null, null);
+    expect(mockFileRepository.findReferencedStoragePaths).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      ['p1']
+    );
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
+  });
+
+  it('preserves a source object shared with another organization in the bucket', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    mockFileRepository.findReferencedStoragePaths.mockResolvedValueOnce({
+      referencedPaths: new Set(['p1']),
+      guard: null,
+    });
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10))
+      .mockResolvedValueOnce(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
+  });
+
+  it('preserves the source object while the global reference guard is unresolved', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    mockFileRepository.findReferencedStoragePaths.mockResolvedValueOnce({
+      referencedPaths: new Set<string>(),
+      guard: { fileId: 'legacy-row', reason: 'stale-identity' },
+    });
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10))
+      .mockResolvedValueOnce(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
+  });
+
+  it('preserves the source object when the reference check fails', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    mockFileRepository.findReferencedStoragePaths.mockRejectedValueOnce(
+      new Error('reference lookup unavailable')
+    );
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10))
+      .mockResolvedValueOnce(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
   });
 
   it('passes the stored document MIME rather than the File.type category', async () => {

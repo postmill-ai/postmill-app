@@ -1562,12 +1562,35 @@ export class FileService {
       throw err;
     }
 
+    // Another File row (same org or another tenant sharing the bucket) may
+    // reference the same source object through its path, thumbnail, poster, or
+    // an equivalent storage identity alias. Only remove the source when the
+    // global guard confirms nothing else references it; fail closed if the
+    // check cannot be evaluated.
+    let sourceStillReferenced = true;
     try {
-      await source.adapter.removeFile(file.path);
+      const references = await this._fileRepository.findReferencedStoragePaths(
+        org,
+        file.id,
+        [file.path]
+      );
+      sourceStillReferenced =
+        references.guard !== null ||
+        references.referencedPaths.has(file.path);
     } catch (err) {
       this._logger?.warn?.(
-        `Could not remove source storage object for file ${file.id}: ${(err as Error).message}`
+        `Could not check storage references for source object of file ${file.id}; keeping ${storagePathForLog(file.path)}: ${redactErrorForTelemetry(err)}`
       );
+    }
+
+    if (!sourceStillReferenced) {
+      try {
+        await source.adapter.removeFile(file.path);
+      } catch (err) {
+        this._logger?.warn?.(
+          `Could not remove source storage object for file ${file.id}: ${(err as Error).message}`
+        );
+      }
     }
 
     return moved;

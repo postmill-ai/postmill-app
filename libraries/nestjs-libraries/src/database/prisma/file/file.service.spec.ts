@@ -2438,6 +2438,165 @@ describe('FileService — cross-provider move', () => {
     expect(result).toEqual(expect.objectContaining({ path: 'new-path' }));
   });
 
+  it('keeps the source object when another row in the same org shares it', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: 'old-path',
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'dst-folder',
+      path: 'new-path',
+    });
+    mockStorageReferenceRows(model, [
+      { id: 'other-file', organizationId: 'org-1', path: 'old-path' },
+    ]);
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    const result = await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(model.file.update).toHaveBeenCalled();
+    expect(result).toEqual(expect.objectContaining({ path: 'new-path' }));
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the source object when another tenant references it through a poster alias', async () => {
+    const sharedPath = 'https://app.example.com/uploads/org-1/shared.png';
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: sharedPath,
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'dst-folder',
+      path: 'new-path',
+    });
+    mockStorageReferenceRows(model, [
+      {
+        id: 'other-tenant-file',
+        organizationId: 'org-2',
+        path: 'https://byo.example.com/org-2/video.mp4',
+        metadata: { generatedPosterUrl: sharedPath },
+      },
+    ]);
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(model.file.update).toHaveBeenCalled();
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the source object when a cross-tenant row uses an equivalent path alias', async () => {
+    const sharedPath = 'https://app.example.com/uploads/org-1/shared.png';
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: sharedPath,
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'dst-folder',
+      path: 'new-path',
+    });
+    mockStorageReferenceRows(model, [
+      {
+        id: 'other-tenant-file',
+        organizationId: 'org-2',
+        path: 'https://app.example.com/uploads/org-1/./shared.png?cache=1',
+      },
+    ]);
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(model.file.update).toHaveBeenCalled();
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the source object while the global reference guard is unresolved', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: 'old-path',
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'dst-folder',
+      path: 'new-path',
+    });
+    model.file.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.NOT) return { id: 'legacy-row' };
+      return undefined;
+    });
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(model.file.update).toHaveBeenCalled();
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the source object when the reference lookup fails', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: 'old-path',
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'dst-folder',
+      path: 'new-path',
+    });
+    model.file.findFirst.mockImplementation(async (args: any) => {
+      if (args?.where?.OR) throw new Error('reference lookup unavailable');
+      return undefined;
+    });
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(model.file.update).toHaveBeenCalled();
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it('a failed DB repoint removes the untracked destination and keeps the source', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockResolvedValue({ id: 'f-1', folderId: 'src-folder', path: 'old-path' });
@@ -2608,6 +2767,36 @@ describe('FileService — cross-provider move', () => {
     expect(result).toEqual({ count: 0, failedIds: ['b'] });
     expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
     expect(dstAdapter.removeFile).toHaveBeenCalledWith('new-path');
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('bulkMove: keeps a shared source object referenced by another tenant', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({
+      id: 'b',
+      folderId: 'src-folder',
+      path: 'p-b',
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({
+      id: 'b',
+      folderId: 'dst-folder',
+      path: 'new-path-b',
+    });
+    mockStorageReferenceRows(model, [
+      { id: 'other-tenant-file', organizationId: 'org-2', path: 'p-b' },
+    ]);
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    const result = await service.bulkMove('org-1', ['b'], 'dst-folder');
+
+    expect(result).toEqual({ count: 1, failedIds: [] });
+    expect(model.file.update).toHaveBeenCalled();
     expect(srcAdapter.removeFile).not.toHaveBeenCalled();
   });
 });

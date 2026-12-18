@@ -19,7 +19,10 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
-import { canonicalizeStoragePrefix } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
+import {
+  canonicalizeStoragePrefix,
+  storagePathForLog,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
 
 // Synthetic id presented for the implicit platform LOCAL provider when the org has no
@@ -1343,14 +1346,36 @@ export class StorageService {
         continue;
       }
 
-      // The row now points at newPath. A source-delete failure is post-commit
-      // and warn-only: the move itself already succeeded.
+      // The row now points at newPath. Another File row (in this org or another
+      // tenant sharing the bucket) may share the source object through its
+      // path, thumbnail, poster, or an equivalent storage identity alias.
+      // Never remove bytes that are still referenced; fail closed if the guard
+      // cannot be evaluated. A source-delete failure is post-commit and
+      // warn-only: the move itself already succeeded.
+      let sourceStillReferenced = true;
       try {
-        await sourceAdapter.removeFile(media.path);
+        const references =
+          await this._fileRepository.findReferencedStoragePaths(
+            orgId,
+            media.id,
+            [media.path]
+          );
+        sourceStillReferenced =
+          references.guard !== null ||
+          references.referencedPaths.has(media.path);
       } catch (err) {
         this._logger.warn(
-          `Storage migration: repointed media ${media.id} but could not remove source object ${media.path}: ${(err as Error).message}`
+          `Storage migration: could not check storage references for media ${media.id}; keeping source object ${storagePathForLog(media.path)}: ${(err as Error).message}`
         );
+      }
+      if (!sourceStillReferenced) {
+        try {
+          await sourceAdapter.removeFile(media.path);
+        } catch (err) {
+          this._logger.warn(
+            `Storage migration: repointed media ${media.id} but could not remove source object ${storagePathForLog(media.path)}: ${(err as Error).message}`
+          );
+        }
       }
       migrated++;
     }
