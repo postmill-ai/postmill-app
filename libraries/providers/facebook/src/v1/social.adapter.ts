@@ -1018,9 +1018,17 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       );
 
       const json = await response.json() as any;
+      if (!json?.id) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(json),
+          '{}',
+          'Facebook replyToComment returned no comment id'
+        );
+      }
 
       return {
-        platformCommentId: json.id || '',
+        platformCommentId: json.id,
         parentPlatformCommentId: parentCommentId,
         author: {
           id: integration.internalId,
@@ -1038,17 +1046,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
           500
         )}`
       );
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration?.internalId || '',
-          name: integration?.name || '',
-          username: integration?.profile || '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      throw err;
     }
   }
 
