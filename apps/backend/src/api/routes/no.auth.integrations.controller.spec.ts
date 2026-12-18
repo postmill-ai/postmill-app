@@ -785,6 +785,36 @@ describe('NoAuthIntegrationsController — OAuth state replay (F11)', () => {
     expect(warn.mock.calls[0][0]).not.toContain('state-ig-error');
   });
 
+  it('redacts OAuth credentials from the log when authenticate fails with a transport error', async () => {
+    const warn = vi
+      .spyOn((controller as any)._logger, 'warn')
+      .mockImplementation(() => {});
+    const provider = makeProvider({
+      authenticate: vi.fn().mockRejectedValue(
+        new Error(
+          'Outbound request to https://graph.facebook.com/v20.0/oauth/access_token?client_id=app&client_secret=topsecret&code=authcode&fb_exchange_token=exchange-token timed out after 30000ms'
+        )
+      ),
+      handleErrors: vi.fn(),
+    });
+    getSocialIntegration.mockResolvedValue(provider);
+    getAllowedSocialsIntegrations.mockReturnValue(['testprovider']);
+    redisStore.set('login:state-transport-error', 'verifier');
+    redisStore.set('organization:state-transport-error', 'org-1');
+
+    const err = await controller
+      .connectSocialMedia('testprovider', body('state-transport-error'))
+      .catch((error) => error);
+
+    expect(err.message).toBe('Authentication failed');
+    expect(err.expected).toBe(false);
+    const logged = warn.mock.calls[0][0];
+    expect(logged).not.toContain('topsecret');
+    expect(logged).not.toContain('authcode');
+    expect(logged).not.toContain('exchange-token');
+    expect(logged).toContain('client_secret=[REDACTED]');
+  });
+
   it('keeps an opaque provider exception unexpected so the frontend still reports it', async () => {
     const provider = makeProvider({
       authenticate: vi.fn().mockRejectedValue(new TypeError('provider bug')),
