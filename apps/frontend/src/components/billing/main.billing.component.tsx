@@ -330,7 +330,7 @@ export const MainBillingComponent: FC<{
   const t = useT();
   const permissions = usePermissions();
   const canManageBilling =
-    !permissions.isResolved || permissions.hasPermission('billing', 'manage');
+    permissions.isResolved && permissions.hasPermission('billing', 'manage');
   const queryParams = useSearchParams();
   const [finishTrial, setFinishTrial] = useState(
     !!queryParams.get('finishTrial')

@@ -63,8 +63,9 @@ function splitRagSecrets(rag?: Record<string, any> | null): {
   for (const field of RAG_SECRET_FIELDS) {
     const value = settings[field];
     delete settings[field];
-    // An explicit empty string is a clear, matching PUT /rag/settings.
-    if (typeof value === 'string') secrets[field] = value;
+    // An explicit null or empty string is a clear, matching PUT /rag/settings.
+    if (value === null) secrets[field] = '';
+    else if (typeof value === 'string') secrets[field] = value;
   }
   return { settings, secrets };
 }

@@ -755,3 +755,118 @@ describe('ThreadsProvider plug metadata', () => {
     ).toBe('The amount of likes to trigger the plug');
   });
 });
+
+describe('ThreadsProvider.replyToComment — KAN-2449', () => {
+  const portsWith = (undiciFetch: any) =>
+    ({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: NonRetriableBadBodyError,
+      timer: async () => undefined,
+      sharp: undefined,
+      readOrFetch: async () => Buffer.from(''),
+      safeFetch: vi.fn() as any,
+    }) as any;
+
+  const timeoutError = () =>
+    Object.assign(new Error('The operation was aborted'), {
+      name: 'TimeoutError',
+    });
+
+  const replyCases: Array<{
+    stage: string;
+    matches: (url: string, init?: RequestInit) => boolean;
+  }> = [
+    {
+      stage: 'container creation',
+      matches: (url, init) =>
+        init?.method === 'POST' && url.endsWith('/threads'),
+    },
+    {
+      stage: 'container status check',
+      matches: (url) => url.includes('fields=status,error_message'),
+    },
+    {
+      stage: 'container publish',
+      matches: (url) => url.includes('/threads_publish?'),
+    },
+  ];
+
+  it.each(replyCases)(
+    'passes a credential-free identifier through $stage so timeout errors cannot leak the token',
+    async ({ matches }) => {
+      vi.useFakeTimers();
+      try {
+        const undiciFetch = vi.fn(async (url: string, init?: RequestInit) => {
+          if (matches(url, init)) {
+            throw timeoutError();
+          }
+          if (url.includes('fields=status,error_message')) {
+            return new Response(JSON.stringify({ status: 'FINISHED' }), {
+              status: 200,
+            });
+          }
+          return new Response(JSON.stringify({ id: 'container-1' }), {
+            status: 200,
+          });
+        });
+        setSocialFetchPorts(portsWith(undiciFetch));
+        const provider = new ThreadsProvider();
+        const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+        const promise = provider
+          .replyToComment(
+            'user-1',
+            'secret-token',
+            'post-1',
+            'comment-1',
+            'hi',
+            {} as any
+          )
+          .catch((e) => e);
+        await vi.advanceTimersByTimeAsync(2500);
+        const err = await promise;
+
+        expect(undiciFetch).toHaveBeenCalled();
+        expect(err).toBeInstanceOf(Error);
+        expect(err.name).toBe('TimeoutError');
+        expect(err.message).toContain('Outbound request to threads timed out');
+        expect(err.message).not.toContain('secret-token');
+        expect(loggerError).toHaveBeenCalledTimes(1);
+        expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('redacts credentials in logged errors and rethrows the original error', async () => {
+    const provider = new ThreadsProvider();
+    const original = new Error(
+      'request failed: https://graph.threads.net/v1.0/container-1?access_token=secret-token'
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw original;
+    });
+    const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+    const err = await provider
+      .replyToComment(
+        'user-1',
+        'secret-token',
+        'post-1',
+        'comment-1',
+        'hi',
+        {} as any
+      )
+      .catch((e) => e);
+
+    expect(err).toBe(original);
+    expect(loggerError).toHaveBeenCalledTimes(1);
+    expect(loggerError.mock.calls[0][0]).toContain('access_token=[REDACTED]');
+    expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+  });
+});

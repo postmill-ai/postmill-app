@@ -124,7 +124,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds seventy-three migrations since v1.6.0. They are schema-additive or
+- **Migrations.** v2.0.0 adds seventy-five migrations since v1.6.0. They are schema-additive or
   scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
   without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
   before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
@@ -289,9 +289,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `false`) and creates `NotificationDelivery` for staged per-recipient in-app delivery while
     legacy `NotificationRead` rows stay readable across mixed-version deploys. Boot reconciliation
     materializes delivery rows for legacy notifications.
-  - `20261217140000_add_digest_delivery_claim_lease` adds nullable
+  - `20261217140100_add_digest_delivery_claim_lease` adds nullable
     `NotificationDigestQueue.deliveryClaimToken` and `deliveryLeaseUntil` for the single-owner
     digest delivery claim lease.
+  - `20261217140000_file_purge_claimed_at` adds nullable `File.purgeClaimedAt` so a purge claim
+    is persisted before storage objects are deleted.
   - Twelve index-only migrations use `CREATE INDEX CONCURRENTLY`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
@@ -509,7 +511,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   `STORAGE_PROVIDER=local`). Hosted-storage quota is enforced before generated artifacts and
   synchronous voiceovers are written, and a BYO storage waiver applies only to files written into
   that connected bucket. See [Storage Setup](./storage.md).
-- **Session invalidation.** Logout now revokes only the current device's session. Password reset
+- **Session invalidation.** Logout revokes all of the user's sessions; while a super-admin is
+  impersonating another user, logout revokes only the administrator's current session (all of the
+  administrator's sessions if the current one cannot be identified) and never touches the
+  impersonated user's sessions. Password reset
   revokes every session, and password change keeps only the identified current session. Purpose-scoped
   reset/activation tokens can no longer act as login sessions, and OAuth refresh tokens without an
   expiry are rejected.

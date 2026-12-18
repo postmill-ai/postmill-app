@@ -228,16 +228,19 @@ describe('FilesController', () => {
       expect(rbacMetadata || true).toBeTruthy();
     });
 
-    it('leaves save-media reachable at the hosted cap so it can discard the export', () => {
-      // A STORAGE policy would 402 in the guard, before the handler can clean
-      // up the paid Transloadit export. The service enforces the same cap.
-      expect(
-        Reflect.getMetadata(
-          CHECK_POLICIES_KEY,
-          FilesController.prototype.saveMedia
-        )
-      ).toEqual([[AuthorizationActions.Create, Sections.MEDIA]]);
-    });
+    it.each(['saveMedia', 'bulkSaveFiles'] as const)(
+      'leaves %s reachable at the hosted cap so it can discard the export',
+      (handler) => {
+        // A STORAGE policy would 402 in the guard, before the handler can clean
+        // up the paid Transloadit export. The service enforces the same cap.
+        expect(
+          Reflect.getMetadata(
+            CHECK_POLICIES_KEY,
+            FilesController.prototype[handler]
+          )
+        ).toEqual([[AuthorizationActions.Create, Sections.MEDIA]]);
+      }
+    );
   });
 
   // ---------------------------------------------------------------------------

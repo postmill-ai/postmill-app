@@ -1005,6 +1005,7 @@ describe('DesignerCanvas stock drops', () => {
     });
 
     expect(onInsertMedia).not.toHaveBeenCalled();
+    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
   });
   it('replaces a compatible target directly without also inserting', async () => {
     const store = imageStore();
@@ -1078,6 +1079,61 @@ describe('DesignerCanvas stock drops', () => {
       naturalWidth: 1600, naturalHeight: 800,
     });
     expect(onInsertMedia).not.toHaveBeenCalled();
+  });
+
+  it('shows a persistent Files notice when the format freezes during a content-pack drop replacement', async () => {
+    const store = imageStore();
+    const onInsertMedia = vi.fn().mockResolvedValue(undefined);
+    let resolveImport!: (value: Record<string, unknown>) => void;
+    mediaImportMocks.importStock.mockReturnValue(new Promise((resolve) => {
+      resolveImport = resolve;
+    }));
+    const stage = await renderCanvas(store, onInsertMedia);
+    const node = stage.findOne('#target-image')!;
+    vi.spyOn(stage, 'getIntersection').mockReturnValue(node);
+    const data = new Map<string, string>();
+    writeStockMediaDrag({ setData: (mime, value) => data.set(mime, value) }, 'image', {
+      id: 'vecteezy-1', url: 'https://cdn.example.test/preview.png', width: 1600, height: 800,
+      type: 'image', source: 'vecteezy', stockType: 'photo',
+    });
+
+    await act(async () => {
+      fireEvent.drop(document.querySelector('.designer-canvas-container')!, {
+        clientX: 100,
+        clientY: 100,
+        dataTransfer: {
+          getData: (mime: string) => data.get(mime) || '',
+          files: [],
+        },
+      });
+    });
+    expect(mediaImportMocks.importStock).toHaveBeenCalledTimes(1);
+    act(() => store.getState().setOutputFrozen(0, true));
+
+    await act(async () => {
+      resolveImport({
+        source: 'file', url: '/uploads/licensed.png', fileId: 'licensed-1',
+        width: 1600, height: 800, type: 'image',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(store.getState().doc.outputs[0].children[0]).toMatchObject({
+      id: 'target-image', src: '/old.png', fileId: 'old-file',
+    });
+    expect(toasterShow).toHaveBeenCalledWith(
+      'This format is frozen. Unfreeze it to edit. Saved to Files',
+      'warning',
+      '/files?highlight=licensed-1',
+      'Open Files',
+      true
+    );
+    expect(toasterShow).not.toHaveBeenCalledWith(
+      'That image replacement could not be applied',
+      'warning'
+    );
   });
 
   it('leaves the target untouched when a content-pack replacement import fails', async () => {
