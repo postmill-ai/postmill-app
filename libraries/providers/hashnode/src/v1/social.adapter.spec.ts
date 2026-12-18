@@ -5,6 +5,26 @@ import { HashnodeProvider } from './social.adapter';
 const encodeCallback = (payload: Record<string, unknown>) =>
   Buffer.from(JSON.stringify(payload)).toString('base64');
 
+class TestRefreshTokenError extends Error {
+  constructor() {
+    super('refresh token expired');
+    this.name = 'RefreshTokenError';
+  }
+}
+
+class TestBadBodyError extends Error {
+  constructor(
+    public identifier: string,
+    public json: string,
+    public body: unknown,
+    message = '',
+    public status?: number,
+  ) {
+    super(message);
+    this.name = 'BadBodyError';
+  }
+}
+
 beforeEach(() => {
   setSocialFetchPorts({
     safeFetch: vi.fn(async () => ({
@@ -15,8 +35,8 @@ beforeEach(() => {
     getVpnDispatcher: () => undefined,
     ssrfSafeDispatcher: {},
     undiciFetch: vi.fn(),
-    RefreshTokenError: Error,
-    BadBodyError: Error,
+    RefreshTokenError: TestRefreshTokenError,
+    BadBodyError: TestBadBodyError,
     timer: (ms: number) => new Promise((r) => setTimeout(r, ms)),
     sharp: vi.fn(),
     readOrFetch: vi.fn(),
@@ -103,6 +123,102 @@ describe('HashnodeProvider.createComment', () => {
       contentMarkdown: 'hello',
     });
     expect(result.platformCommentId).toBe('comment-1');
+  });
+
+  it('rejects GraphQL errors instead of returning an empty-id DTO', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        errors: [{ message: 'Comment content is required' }],
+      }),
+    }));
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('Comment content is required');
+    expect(error.message).toContain('Check the post on Hashnode before trying again');
+  });
+
+  it('rejects a missing comment id with check-before-retrying guidance', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: { addComment: { comment: { id: '' } } } }),
+    }));
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('did not return the new comment id');
+    expect(error.message).toContain('Check the post on Hashnode before trying again');
+  });
+
+  it('treats a malformed mutation response as ambiguous', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+    }));
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('did not confirm whether the comment was posted');
+    expect(error.message).toContain('Check the post on Hashnode before trying again');
+  });
+
+  it('treats a transport failure as ambiguous after the mutation may have been sent', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => {
+      throw new Error('socket hang up');
+    });
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('Check the post on Hashnode before trying again');
+  });
+
+  it('preserves a typed credential error so the service can refresh the channel', async () => {
+    const provider = new HashnodeProvider();
+    const refreshError = new TestRefreshTokenError();
+    (provider as any).fetch = vi.fn(async () => {
+      throw refreshError;
+    });
+
+    await expect(
+      provider.createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any),
+    ).rejects.toBe(refreshError);
   });
 });
 
