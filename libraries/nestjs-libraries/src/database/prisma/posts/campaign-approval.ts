@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client';
+import type { Prisma, State } from '@prisma/client';
 
 // Campaign draft approval state has no meaning once a post leaves its
 // campaign. Every detach path clears these fields alongside campaignId so a
@@ -14,7 +14,7 @@ export const DETACHED_CAMPAIGN_APPROVAL_RESET = {
   clientChangeNote: null,
 } satisfies Prisma.PostUpdateManyMutationInput;
 
-// Moving a post between two campaigns invalidates the old campaign's review:
+// Moving a draft between two campaigns invalidates the old campaign's review:
 // the destination's reviewers have not approved it yet, so every internal and
 // client reviewer field is cleared and the draft returns to pending review.
 export const MOVED_CAMPAIGN_APPROVAL_RESET = {
@@ -24,19 +24,25 @@ export const MOVED_CAMPAIGN_APPROVAL_RESET = {
 
 /**
  * Approval-field reset for a campaign assignment change. Detaching clears the
- * whole approval state; moving from one campaign to a different one returns
- * the draft to pending and clears its reviewer fields. Attaching a detached
- * post (null -> campaign) and saving the same campaign keep the current state.
+ * whole approval state; moving a draft from one campaign to a different one
+ * returns it to pending and clears its reviewer fields. Moving a non-draft
+ * post clears approval state to null instead: approval only applies to drafts,
+ * and a published/queued/failed post must not become displayable as pending
+ * approval. Attaching a detached post (null -> campaign) and saving the same
+ * campaign keep the current state.
  */
 export function campaignChangeApprovalReset(
   previousCampaignId: string | null | undefined,
-  nextCampaignId: string | null
+  nextCampaignId: string | null,
+  state: State | null | undefined
 ): Prisma.PostUpdateManyMutationInput {
   if (nextCampaignId === null) {
     return DETACHED_CAMPAIGN_APPROVAL_RESET;
   }
   if (previousCampaignId && previousCampaignId !== nextCampaignId) {
-    return MOVED_CAMPAIGN_APPROVAL_RESET;
+    return state === 'DRAFT'
+      ? MOVED_CAMPAIGN_APPROVAL_RESET
+      : DETACHED_CAMPAIGN_APPROVAL_RESET;
   }
   return {};
 }

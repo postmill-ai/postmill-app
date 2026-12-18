@@ -355,4 +355,111 @@ describe('PostsRepository metadata (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('clears approval state without setting pending when moving published and queued posts', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      new PrismaRepository<'tags'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tagsPosts'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      {} as any,
+      new PrismaTransaction(prisma as unknown as PrismaService)
+    );
+    const orgId = 'metadata-non-draft-move-org';
+    const campaignA = 'metadata-non-draft-move-a';
+    const campaignB = 'metadata-non-draft-move-b';
+    const publishedId = 'metadata-non-draft-move-published';
+    const queuedId = 'metadata-non-draft-move-queued';
+    const approvalFields = {
+      approvalStatus: 'approved',
+      approvedById: 'user-1',
+      approvedAt: new Date('2026-02-01T10:00:00.000Z'),
+      clientApprovedBy: 'Client One',
+      clientApprovedAt: new Date('2026-02-02T10:00:00.000Z'),
+      clientChangesRequestedBy: 'Client Two',
+      clientChangesRequestedAt: new Date('2026-02-03T10:00:00.000Z'),
+      clientChangeNote: 'Old note',
+    };
+
+    try {
+      await prisma.organization.create({
+        data: { id: orgId, name: 'Metadata non-draft move test org' },
+      });
+      await prisma.campaign.createMany({
+        data: [
+          { id: campaignA, organizationId: orgId, name: 'Campaign A' },
+          { id: campaignB, organizationId: orgId, name: 'Campaign B' },
+        ],
+      });
+      await prisma.post.createMany({
+        data: [
+          {
+            id: publishedId,
+            organizationId: orgId,
+            campaignId: campaignA,
+            group: 'metadata-non-draft-published-group',
+            content: 'Published content',
+            state: 'PUBLISHED',
+            ...approvalFields,
+          },
+          {
+            id: queuedId,
+            organizationId: orgId,
+            campaignId: campaignA,
+            group: 'metadata-non-draft-queued-group',
+            content: 'Queued content',
+            state: 'QUEUE',
+            publishDate: new Date('2030-01-01T09:00:00.000Z'),
+            ...approvalFields,
+          },
+        ],
+      });
+
+      await repository.updatePostMetadata(orgId, publishedId, campaignB);
+      await repository.setPostCampaign(queuedId, orgId, campaignB);
+
+      const moved = await prisma.post.findMany({
+        where: { id: { in: [publishedId, queuedId] } },
+      });
+      expect(moved).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: publishedId,
+            campaignId: campaignB,
+            state: 'PUBLISHED',
+            approvalStatus: null,
+            approvedById: null,
+            approvedAt: null,
+            clientApprovedBy: null,
+            clientApprovedAt: null,
+            clientChangesRequestedBy: null,
+            clientChangesRequestedAt: null,
+            clientChangeNote: null,
+          }),
+          expect.objectContaining({
+            id: queuedId,
+            campaignId: campaignB,
+            state: 'QUEUE',
+            approvalStatus: null,
+            approvedById: null,
+            approvedAt: null,
+            clientApprovedBy: null,
+            clientApprovedAt: null,
+            clientChangesRequestedBy: null,
+            clientChangesRequestedAt: null,
+            clientChangeNote: null,
+          }),
+        ])
+      );
+    } finally {
+      await prisma.post.deleteMany({ where: { organizationId: orgId } });
+      await prisma.campaign.deleteMany({ where: { organizationId: orgId } });
+      await prisma.organization.deleteMany({ where: { id: orgId } });
+      await prisma.$disconnect();
+    }
+  });
 });

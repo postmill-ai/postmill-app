@@ -2569,7 +2569,7 @@ export class PostsRepository {
         parentPostId: null,
         deletedAt: null,
       },
-      select: { group: true, campaignId: true },
+      select: { group: true, campaignId: true, state: true },
     });
     if (!root) {
       return null;
@@ -2593,7 +2593,11 @@ export class PostsRepository {
           where: { organizationId: orgId, group: root.group, deletedAt: null },
           data: {
             campaignId,
-            ...campaignChangeApprovalReset(root.campaignId, campaignId),
+            ...campaignChangeApprovalReset(
+              root.campaignId,
+              campaignId,
+              root.state
+            ),
           },
         })
       );
@@ -2627,13 +2631,17 @@ export class PostsRepository {
         ? null
         : await this._post.model.post.findFirst({
             where: { id, organizationId: orgId },
-            select: { campaignId: true },
+            select: { campaignId: true, state: true },
           });
     return this._post.model.post.updateMany({
       where: { id, organizationId: orgId },
       data: {
         campaignId,
-        ...campaignChangeApprovalReset(current?.campaignId, campaignId),
+        ...campaignChangeApprovalReset(
+          current?.campaignId,
+          campaignId,
+          current?.state
+        ),
       },
     });
   }

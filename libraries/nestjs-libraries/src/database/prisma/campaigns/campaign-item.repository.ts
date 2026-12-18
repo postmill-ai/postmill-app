@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { CampaignEntityType } from '@prisma/client';
+import { CampaignEntityType, State } from '@prisma/client';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { campaignChangeApprovalReset } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 
@@ -113,16 +113,32 @@ export class CampaignItemRepository {
     postId: string,
     campaignId: string | null
   ) {
-    const currentCampaignId =
+    const current =
       campaignId === null
         ? null
-        : await this.getPostCampaignId(organizationId, postId);
+        : await this.getPostCampaignAssignment(organizationId, postId);
     return this._post.model.post.updateMany({
       where: { id: postId, organizationId, deletedAt: null },
       data: {
         campaignId,
-        ...campaignChangeApprovalReset(currentCampaignId, campaignId),
+        ...campaignChangeApprovalReset(
+          current?.campaignId,
+          campaignId,
+          current?.state
+        ),
       },
+    });
+  }
+
+  async getPostCampaignAssignment(
+    organizationId: string,
+    postId: string
+  ): Promise<{ campaignId: string | null; state: State } | null> {
+    // `deletedAt: null` matches every other post/campaign read: a soft-deleted
+    // post has no visible campaign, so it must not report one to the untag path.
+    return this._post.model.post.findFirst({
+      where: { id: postId, organizationId, deletedAt: null },
+      select: { campaignId: true, state: true },
     });
   }
 
@@ -130,12 +146,7 @@ export class CampaignItemRepository {
     organizationId: string,
     postId: string
   ): Promise<string | null> {
-    // `deletedAt: null` matches every other post/campaign read: a soft-deleted
-    // post has no visible campaign, so it must not report one to the untag path.
-    const post = await this._post.model.post.findFirst({
-      where: { id: postId, organizationId, deletedAt: null },
-      select: { campaignId: true },
-    });
+    const post = await this.getPostCampaignAssignment(organizationId, postId);
     return post?.campaignId ?? null;
   }
 }
