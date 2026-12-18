@@ -170,7 +170,7 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 | Brands | `AIBrandProfile`, `BrandHashtagSet`, `AIContentIndex` |
 | Provider configs | `AIOrgProviderConfig`, `MediaProviderConfig`, `StorageProviderConfig`, `OrgShortLinkConfig`, `OrgVpnConfig`, `ContentPackConfig`, `AuthProviderConfig`, `CommsProviderConfig` (+ per-user `CommsUserLink`) |
 | Billing | `Subscription`, `SubscriptionCancellationFeedback`, `Credits` |
-| Notifications | `Notifications`, `NotificationRead`, `NotificationPreference`, `NotificationDigestQueue` |
+| Notifications | `Notifications`, `NotificationRead`, `NotificationPreference`, `NotificationDigestQueue`, `NotificationDigestDelivery` |
 | Analytics | `AnalyticsSnapshot`, `PostAnalyticsSnapshot`, `AnalyticsAnomaly`, `AnalyticsAlertRule`, `AnalyticsShare` |
 | Webhooks | `Webhooks` |
 

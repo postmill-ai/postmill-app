@@ -230,7 +230,7 @@ export class OrgShortLinkSettingsService {
 
   async getActiveProvider(orgId: string) {
     const config = await this._repository.getActive(orgId);
-    if (!config) return null;
+    if (!config || !config.enabled) return null;
 
     const adapter = this._adapterFor(config.identifier, config.version ?? 'v1');
     if (!adapter) return null;

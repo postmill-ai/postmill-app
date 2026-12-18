@@ -39,6 +39,18 @@ test('evaluateSentryEnv skips when Sentry is disabled', () => {
   assert.equal(evaluateSentryEnv({}).status, 'skip');
 });
 
+test('evaluateSentryEnv skips when DEV_DISABLE_SENTRY is true or 1, even with a DSN and no release', () => {
+  for (const disabled of ['true', '1']) {
+    const result = evaluateSentryEnv({
+      NEXT_PUBLIC_SENTRY_DSN: 'https://x',
+      DEV_DISABLE_SENTRY: disabled,
+    });
+
+    assert.equal(result.status, 'skip', disabled);
+    assert.match(result.detail, /DEV_DISABLE_SENTRY/);
+  }
+});
+
 test('evaluateSentryEnv fails when the DSN is set but SENTRY_RELEASE is missing', () => {
   const result = evaluateSentryEnv({ NEXT_PUBLIC_SENTRY_DSN: 'https://x' });
 
@@ -124,6 +136,14 @@ test('parseArgs rejects unknown flags and missing values', () => {
   assert.throws(() => parseArgs(['--expect-sha']), /requires a value/);
 });
 
+test('parseArgs tracks whether --render-image was explicitly supplied', () => {
+  assert.equal(parseArgs([]).renderImageExplicit, false);
+
+  const explicit = parseArgs(['--render-image', 'localhost/explicit-render:release']);
+  assert.equal(explicit.renderImageExplicit, true);
+  assert.equal(explicit.renderImage, 'localhost/explicit-render:release');
+});
+
 function fakeDeps(overrides = {}) {
   const calls = [];
   const files = new Map();
@@ -157,8 +177,10 @@ function fakeDeps(overrides = {}) {
 
 test('verifyDeploy passes render/image, env-file Sentry and skips import', async () => {
   const deps = fakeDeps();
-  deps.env = { VIDEO_RENDER_PODMAN_ENABLED: 'true' };
-  deps.files.set('/tmp/backend.env', 'NEXT_PUBLIC_SENTRY_DSN=https://x\nSENTRY_RELEASE=abc123\n');
+  deps.files.set(
+    '/tmp/backend.env',
+    'NEXT_PUBLIC_SENTRY_DSN=https://x\nSENTRY_RELEASE=abc123\nVIDEO_RENDER_PODMAN_ENABLED=true\n',
+  );
   deps.responses.set('git rev-parse HEAD', () => ({ status: 0, stdout: 'abc123\n' }));
   deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
   deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
@@ -183,13 +205,36 @@ test('verifyDeploy passes render/image, env-file Sentry and skips import', async
   assert.equal(summary.gitSha, 'abc123');
 });
 
+test('verifyDeploy skips the render check when Podman rendering is disabled', async () => {
+  for (const value of [undefined, 'false', '0']) {
+    const deps = fakeDeps();
+    const lines = ['NODE_ENV=production'];
+    if (value !== undefined) lines.push(`VIDEO_RENDER_PODMAN_ENABLED=${value}`);
+    deps.files.set('/tmp/backend.env', `${lines.join('\n')}\n`);
+    deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({
+      status: null,
+      error: new Error('spawnSync podman ENOENT'),
+    }));
+
+    const summary = await verifyDeploy(
+      { ...parseArgs([]), envFile: '/tmp/backend.env', skipSentry: true, skipImport: true },
+      deps,
+    );
+
+    assert.equal(summary.ok, true, String(value));
+    assert.equal(summary.checks.render.status, 'skip', String(value));
+    assert.match(summary.checks.render.detail, /in-process renderer/, String(value));
+    assert.ok(!deps.calls.some((call) => call.startsWith('podman ')), String(value));
+  }
+});
+
 test('verifyDeploy fails when the render image is missing and no build was requested', async () => {
   const deps = fakeDeps();
-  deps.env = { VIDEO_RENDER_PODMAN_ENABLED: 'true' };
+  deps.files.set('/tmp/backend.env', 'VIDEO_RENDER_PODMAN_ENABLED=true\n');
   deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 1 }));
 
   const summary = await verifyDeploy(
-    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    { ...parseArgs([]), envFile: '/tmp/backend.env', skipSentry: true, skipImport: true },
     deps,
   );
 
@@ -221,6 +266,7 @@ test('verifyDeploy rebuilds an existing render image when asked', async () => {
 
 test('verifyDeploy fails when podman image inspect exits nonzero', async () => {
   const deps = fakeDeps();
+  deps.files.set('/tmp/backend.env', 'VIDEO_RENDER_PODMAN_ENABLED=true\n');
   deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
   deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
     status: 125,
@@ -228,7 +274,7 @@ test('verifyDeploy fails when podman image inspect exits nonzero', async () => {
   }));
 
   const summary = await verifyDeploy(
-    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    { ...parseArgs([]), envFile: '/tmp/backend.env', skipSentry: true, skipImport: true },
     deps,
   );
 
@@ -240,6 +286,7 @@ test('verifyDeploy fails when podman image inspect exits nonzero', async () => {
 
 test('verifyDeploy fails when podman image inspect returns an error', async () => {
   const deps = fakeDeps();
+  deps.files.set('/tmp/backend.env', 'VIDEO_RENDER_PODMAN_ENABLED=true\n');
   deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
   deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
     status: null,
@@ -247,7 +294,7 @@ test('verifyDeploy fails when podman image inspect returns an error', async () =
   }));
 
   const summary = await verifyDeploy(
-    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    { ...parseArgs([]), envFile: '/tmp/backend.env', skipSentry: true, skipImport: true },
     deps,
   );
 
@@ -258,6 +305,7 @@ test('verifyDeploy fails when podman image inspect returns an error', async () =
 
 test('verifyDeploy fails when podman image inspect returns no image ID', async () => {
   const deps = fakeDeps();
+  deps.files.set('/tmp/backend.env', 'VIDEO_RENDER_PODMAN_ENABLED=true\n');
   deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
   deps.responses.set('podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest', () => ({
     status: 0,
@@ -265,7 +313,7 @@ test('verifyDeploy fails when podman image inspect returns no image ID', async (
   }));
 
   const summary = await verifyDeploy(
-    { ...parseArgs([]), skipSentry: true, skipImport: true },
+    { ...parseArgs([]), envFile: '/tmp/backend.env', skipSentry: true, skipImport: true },
     deps,
   );
 
@@ -298,9 +346,9 @@ test('verifyDeploy lets the process environment override repo .env values', asyn
   assert.match(summary.checks.sentry.source, /\/\.env$/);
 });
 
-test('verifyDeploy builds a missing render image only when asked', async () => {
+test('verifyDeploy builds when asked even if Podman rendering is disabled', async () => {
   const deps = fakeDeps();
-  deps.env = { VIDEO_RENDER_PODMAN_ENABLED: 'true' };
+  deps.files.set('/tmp/backend.env', 'VIDEO_RENDER_PODMAN_ENABLED=false\n');
   let existsCalls = 0;
   deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({
     status: existsCalls++ === 0 ? 1 : 0,
@@ -315,13 +363,138 @@ test('verifyDeploy builds a missing render image only when asked', async () => {
   }));
 
   const summary = await verifyDeploy(
-    { ...parseArgs([]), buildRenderImage: true, skipSentry: true, skipImport: true },
+    {
+      ...parseArgs([]),
+      envFile: '/tmp/backend.env',
+      buildRenderImage: true,
+      skipSentry: true,
+      skipImport: true,
+    },
     deps,
   );
 
   assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.status, 'pass');
   assert.ok(deps.calls.some((call) => call.startsWith('podman build ')));
   assert.equal(existsCalls, 2);
+});
+
+test('verifyDeploy checks the backend env-file render image when the default is absent', async () => {
+  const deps = fakeDeps();
+  deps.files.set(
+    '/tmp/backend.env',
+    'VIDEO_RENDER_PODMAN_ENABLED=true\nVIDEO_RENDER_IMAGE=localhost/custom-render:release\n',
+  );
+  deps.responses.set('podman image exists localhost/custom-render:release', () => ({ status: 0 }));
+  deps.responses.set(
+    'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/custom-render:release',
+    () => ({ status: 0, stdout: 'customimageid|2026-12-11T00:00:00Z|1234\n' }),
+  );
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 1 }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), envFile: '/tmp/backend.env', skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.status, 'pass');
+  assert.equal(summary.checks.render.image, 'localhost/custom-render:release');
+  assert.ok(deps.calls.includes('podman image exists localhost/custom-render:release'));
+  assert.ok(
+    deps.calls.includes(
+      'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/custom-render:release',
+    ),
+  );
+  assert.ok(!deps.calls.some((call) => call.includes('localhost/postmill-render:latest')));
+});
+
+test('verifyDeploy fails when the backend env-file render image is absent even if the default exists', async () => {
+  const deps = fakeDeps();
+  deps.files.set(
+    '/tmp/backend.env',
+    'VIDEO_RENDER_PODMAN_ENABLED=true\nVIDEO_RENDER_IMAGE=localhost/custom-render:release\n',
+  );
+  deps.responses.set('podman image exists localhost/custom-render:release', () => ({ status: 1 }));
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
+  deps.responses.set(
+    'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest',
+    () => ({ status: 0, stdout: 'defaultimageid|2026-12-11T00:00:00Z|1234\n' }),
+  );
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), envFile: '/tmp/backend.env', skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.render.status, 'fail');
+  assert.match(summary.checks.render.detail, /localhost\/custom-render:release is missing/);
+  assert.ok(!deps.calls.some((call) => call.includes('localhost/postmill-render:latest')));
+});
+
+test('verifyDeploy builds and inspects the backend env-file render image', async () => {
+  const deps = fakeDeps();
+  deps.files.set(
+    '/tmp/backend.env',
+    'VIDEO_RENDER_PODMAN_ENABLED=true\nVIDEO_RENDER_IMAGE=localhost/custom-render:release\n',
+  );
+  let existsCalls = 0;
+  deps.responses.set('podman image exists localhost/custom-render:release', () => ({
+    status: existsCalls++ === 0 ? 1 : 0,
+  }));
+  deps.responses.set(
+    'podman build -f docker/Containerfile.render -t localhost/custom-render:release .',
+    () => ({ status: 0 }),
+  );
+  deps.responses.set(
+    'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/custom-render:release',
+    () => ({ status: 0, stdout: 'customimageid|2026-12-11T00:00:00Z|1234\n' }),
+  );
+
+  const summary = await verifyDeploy(
+    {
+      ...parseArgs([]),
+      envFile: '/tmp/backend.env',
+      buildRenderImage: true,
+      skipSentry: true,
+      skipImport: true,
+    },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.status, 'pass');
+  assert.equal(summary.checks.render.image, 'localhost/custom-render:release');
+  assert.ok(deps.calls.includes('podman build -f docker/Containerfile.render -t localhost/custom-render:release .'));
+  assert.ok(!deps.calls.some((call) => call.includes('localhost/postmill-render:latest')));
+});
+
+test('verifyDeploy lets an explicit --render-image override the backend render image', async () => {
+  const deps = fakeDeps();
+  deps.files.set(
+    '/tmp/backend.env',
+    'VIDEO_RENDER_PODMAN_ENABLED=true\nVIDEO_RENDER_IMAGE=localhost/custom-render:release\n',
+  );
+  deps.responses.set('podman image exists localhost/explicit-render:release', () => ({ status: 0 }));
+  deps.responses.set(
+    'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/explicit-render:release',
+    () => ({ status: 0, stdout: 'explicitimageid|2026-12-11T00:00:00Z|1234\n' }),
+  );
+
+  const summary = await verifyDeploy(
+    {
+      ...parseArgs(['--render-image', 'localhost/explicit-render:release']),
+      envFile: '/tmp/backend.env',
+      skipSentry: true,
+      skipImport: true,
+    },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.image, 'localhost/explicit-render:release');
+  assert.ok(!deps.calls.some((call) => call.includes('localhost/custom-render:release')));
 });
 
 test('formatHuman summarises every check', () => {

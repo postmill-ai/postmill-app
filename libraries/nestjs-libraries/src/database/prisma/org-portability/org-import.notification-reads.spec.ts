@@ -71,6 +71,135 @@ describe('OrgImportService notification delivery rows', () => {
     expect(notificationReadRows[0].deletedAt).toBeUndefined();
   });
 
+  it.each([
+    [
+      'deleted before live',
+      [
+        {
+          notificationId: 'src-n1',
+          userId: 'src-member-a',
+          readAt: '2026-01-02T00:00:00.000Z',
+          deletedAt: '2026-01-03T00:00:00.000Z',
+        },
+        {
+          notificationId: 'src-n1',
+          userId: 'src-member-b',
+          readAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+    ],
+    [
+      'live before deleted',
+      [
+        {
+          notificationId: 'src-n1',
+          userId: 'src-member-a',
+          readAt: '2026-01-02T00:00:00.000Z',
+        },
+        {
+          notificationId: 'src-n1',
+          userId: 'src-member-b',
+          readAt: '2026-01-02T00:00:00.000Z',
+          deletedAt: '2026-01-03T00:00:00.000Z',
+        },
+      ],
+    ],
+  ])('keeps a collapsed legacy notification read when any recipient kept it live (%s)', async (_label, rows) => {
+    vi.mocked(readOrgDomainRows).mockImplementation(async (_extraction, domain) => {
+      if (domain === 'notificationRead') return rows as any;
+      return [] as any;
+    });
+    const { service, createManyModel } = makeService();
+
+    await (service as any)._importRelations({} as any, extraction, maps);
+
+    const notificationReadRows = createManyModel.mock.calls
+      .filter(([, model]) => model === 'notificationRead')
+      .flatMap(([, , data]) => data);
+
+    expect(notificationReadRows).toHaveLength(1);
+    expect(notificationReadRows[0]).toMatchObject({
+      notificationId: 'n1',
+      userId: 'dest-owner',
+      readAt: new Date('2026-01-02T00:00:00.000Z'),
+      deletedAt: undefined,
+    });
+  });
+
+  it('keeps a collapsed legacy notification read visible when another recipient has only an unread row', async () => {
+    vi.mocked(readOrgDomainRows).mockImplementation(async (_extraction, domain) => {
+      if (domain === 'notificationRead') {
+        return [
+          {
+            notificationId: 'src-n1',
+            userId: 'src-member-a',
+            readAt: '2026-01-02T00:00:00.000Z',
+            deletedAt: '2026-01-03T00:00:00.000Z',
+          },
+          {
+            notificationId: 'src-n1',
+            userId: 'src-member-b',
+            readAt: null,
+            deletedAt: null,
+          },
+        ] as any;
+      }
+      return [] as any;
+    });
+    const { service, createManyModel } = makeService();
+
+    await (service as any)._importRelations({} as any, extraction, maps);
+
+    const notificationReadRows = createManyModel.mock.calls
+      .filter(([, model]) => model === 'notificationRead')
+      .flatMap(([, , data]) => data);
+
+    expect(notificationReadRows).toHaveLength(1);
+    expect(notificationReadRows[0]).toMatchObject({
+      notificationId: 'n1',
+      userId: 'dest-owner',
+      readAt: new Date('2026-01-02T00:00:00.000Z'),
+      deletedAt: undefined,
+    });
+  });
+
+  it('retains a collapsed legacy read tombstone when every recipient deleted it', async () => {
+    vi.mocked(readOrgDomainRows).mockImplementation(async (_extraction, domain) => {
+      if (domain === 'notificationRead') {
+        return [
+          {
+            notificationId: 'src-n1',
+            userId: 'src-member-a',
+            readAt: '2026-01-02T00:00:00.000Z',
+            deletedAt: '2026-01-03T00:00:00.000Z',
+          },
+          {
+            notificationId: 'src-n1',
+            userId: 'src-member-b',
+            readAt: '2026-01-04T00:00:00.000Z',
+            deletedAt: '2026-01-05T00:00:00.000Z',
+          },
+        ] as any;
+      }
+      return [] as any;
+    });
+    const { service, createManyModel } = makeService();
+
+    await (service as any)._importRelations({} as any, extraction, maps);
+
+    const notificationReadRows = createManyModel.mock.calls
+      .filter(([, model]) => model === 'notificationRead')
+      .flatMap(([, , data]) => data);
+
+    expect(notificationReadRows).toHaveLength(1);
+    expect(notificationReadRows[0]).toMatchObject({
+      notificationId: 'n1',
+      userId: 'dest-owner',
+      readAt: new Date('2026-01-02T00:00:00.000Z'),
+      deletedAt: new Date('2026-01-03T00:00:00.000Z'),
+    });
+  });
+
   it('round-trips delivery tombstones and collapses recipient state onto the owner', async () => {
     vi.mocked(readOrgDomainRows).mockImplementation(async (_extraction, domain) => {
       if (domain === 'notificationDelivery') {

@@ -563,7 +563,7 @@ describe('FileRepository — storage reference tracking', () => {
       expect.arrayContaining([
         'path:https://cdn.example.com/org-1/clip.mp4',
         'path:https://cdn.example.com/org-1/2026/01/15/poster.jpg',
-        'flat:poster.jpg',
+        'key:org-1:2026/01/15/poster.jpg',
       ])
     );
   });
@@ -1407,9 +1407,9 @@ describe('FileRepository — design metadata backfill', () => {
     });
     expect(data.storageIdentityKeys).toEqual(
       expect.arrayContaining([
-        'storage-identity:v2',
+        'storage-identity:v4',
         'path:https://cdn.example.com/org-1/2026/01/15/poster.jpg',
-        'flat:poster.jpg',
+        'key:org-1:2026/01/15/poster.jpg',
         'path:https://cdn.example.com/org-1/clip.mp4',
         'path:https://cdn.example.com/org-1/thumb.jpg',
       ])
@@ -1721,8 +1721,8 @@ describe('FileRepository — referenced storage paths', () => {
           storageIdentityKeys: {
             hasSome: expect.arrayContaining([
               `path:${canonical}`,
-              'flat:image.png',
-              'key:2026/01/15/image.png',
+              'flat:url:https://app.example.com|image.png',
+              'key:org-1:2026/01/15/image.png',
             ]),
           },
         },
@@ -1842,5 +1842,61 @@ describe('FileRepository — referenced storage paths', () => {
       guard: null,
     });
     expect(model.file.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('FileRepository — storage identity metadata fail-closed (KAN-2486)', () => {
+  it('persists the unresolved guard without the v4 marker when config metadata lookup rejects', async () => {
+    const model = makeModel();
+    const storageRepository = {
+      findByOrg: vi.fn().mockRejectedValue(new Error('metadata unavailable')),
+    };
+    const repo = new FileRepository(
+      { model } as any,
+      { model } as any,
+      undefined,
+      storageRepository as any,
+    );
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveFile(
+      'org-1',
+      'file.png',
+      'https://acct.r2.cloudflarestorage.com/bucket-a/dir/file.png',
+      'file.png',
+      undefined,
+      100,
+      undefined,
+      'Q',
+    );
+
+    const keys = model.file.create.mock.calls[0][0].data.storageIdentityKeys;
+    expect(keys).toEqual(['unresolved']);
+    expect(keys).not.toContain(STORAGE_IDENTITY_KEYS_SCHEMA_KEY);
+  });
+
+  it('persists the unresolved guard when the owning config is missing from metadata', async () => {
+    const model = makeModel();
+    const storageRepository = {
+      findByOrg: vi.fn().mockResolvedValue([]),
+    };
+    const repo = new FileRepository(
+      { model } as any,
+      { model } as any,
+      undefined,
+      storageRepository as any,
+    );
+    model.file.create.mockResolvedValue({ id: 'file-1' });
+
+    await repo.saveGeneratedMedia('org-1', {
+      name: 'poster.png',
+      path: 'https://acct.r2.cloudflarestorage.com/bucket-a/dir/poster.png',
+      type: 'image',
+      storageProviderId: 'Q',
+    });
+
+    expect(model.file.create.mock.calls[0][0].data.storageIdentityKeys).toEqual([
+      'unresolved',
+    ]);
   });
 });
