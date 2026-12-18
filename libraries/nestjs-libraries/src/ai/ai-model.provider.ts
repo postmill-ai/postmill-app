@@ -2805,15 +2805,18 @@ export class AIModelProvider {
 
         let retainReservation = false;
         try {
-          const rawInput = this._extractInputText(args);
-          const checkedInput = await this._guardrails.checkInput(rawInput, { orgId });
-
           const model = adapter.createLanguageModel(creds, effectiveModel, {
             temperature: args.temperature,
           });
 
-          let promptPayload = args.messages;
+          let promptPayload = args.messages
+            ? await this._guardPrompt(args.messages, orgId)
+            : undefined;
           if (!promptPayload) {
+            const checkedInput = await this._guardrails.checkInput(
+              this._extractInputText(args),
+              { orgId },
+            );
             const content: any[] = [{ type: 'text', text: checkedInput }];
             // LanguageModelV2 file parts — the legacy {type:'image'} shape from
             // SDK v1 serializes into an invalid provider message
@@ -2939,9 +2942,6 @@ export class AIModelProvider {
 
         let retainReservation = false;
         try {
-          const rawInput = this._extractInputText(args);
-          const checkedInput = await this._guardrails.checkInput(rawInput, { orgId });
-
           const model = adapter.createLanguageModel(creds, effectiveModel, {
             temperature: args.temperature,
           });
@@ -2949,10 +2949,23 @@ export class AIModelProvider {
           // Same LanguageModelV2 shapes as generateTextWithModel: system is a
           // string, user content is a parts array (a bare string used to be
           // iterated character-by-character by the providers).
-          const promptPayload = args.messages || [
-            ...(args.system ? [{ role: 'system', content: args.system }] : []),
-            { role: 'user', content: [{ type: 'text', text: checkedInput }] },
-          ];
+          const promptPayload = args.messages
+            ? await this._guardPrompt(args.messages, orgId)
+            : [
+                ...(args.system ? [{ role: 'system', content: args.system }] : []),
+                {
+                  role: 'user',
+                  content: [
+                    {
+                      type: 'text',
+                      text: await this._guardrails.checkInput(
+                        this._extractInputText(args),
+                        { orgId },
+                      ),
+                    },
+                  ],
+                },
+              ];
           let result: any;
           try {
             result = await (model as any).doGenerate({
