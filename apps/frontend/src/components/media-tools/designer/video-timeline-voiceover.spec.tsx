@@ -150,4 +150,49 @@ describe('VideoTimeline generateVoiceover design switch', () => {
       'warning'
     );
   }, 10_000);
+
+  it('toasts localized budget copy with a settings link on 429 BudgetExceeded', async () => {
+    const store = makeStore();
+    fetchMock.mockImplementation((url: string) => {
+      if (url.startsWith('/dashboard/media-jobs')) return Promise.resolve(okJson({ jobs: [] }));
+      if (url === '/media/text-to-speech') {
+        return Promise.resolve({
+          ok: false,
+          status: 429,
+          clone() {
+            return this;
+          },
+          json: async () => ({
+            statusCode: 429,
+            error: 'BudgetExceeded',
+            message: 'org_budget_exceeded',
+          }),
+        } as unknown as Response);
+      }
+      return Promise.resolve(okJson({}));
+    });
+
+    render(<VideoTimeline store={store} />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/dashboard/media-jobs?designId=design-a')
+    ));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Voiceover' }));
+    const generate = openModal.mock.calls[0][0].children.props.onGenerate as (
+      text: string,
+      voiceId: string
+    ) => Promise<void>;
+
+    await act(async () => {
+      await generate('Hello world', 'voice-1');
+    });
+
+    expect(showMock).toHaveBeenCalledWith(
+      'AI budget exceeded — contact your admin to increase limits.',
+      'warning',
+      '/settings/ai/llm-providers',
+      'Open settings'
+    );
+    expect(showMock).not.toHaveBeenCalledWith('org_budget_exceeded', 'warning');
+  }, 10_000);
 });

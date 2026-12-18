@@ -366,6 +366,10 @@ export const MediaSelectorModal: React.FC<MediaSelectorModalProps> = ({
     folderHref: myFilesFolderHref,
     active: open,
     cancelOnUnmount: false,
+    // Both onUploadSuccess and onLateSavedMedia record the durable
+    // /notifications/upload-complete notice for saved rows, including a
+    // partially failed Transloadit batch.
+    hostReportsUploadComplete: true,
     preserveFilesOnError: true,
     validateBeforeAdd: true,
     onUploadSuccess: (files) => {

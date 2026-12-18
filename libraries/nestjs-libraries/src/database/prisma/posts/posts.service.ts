@@ -57,6 +57,7 @@ import {
 } from '@postmill-ai/helpers/utils/posts.list.minify';
 import sharp from 'sharp';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import { Readable } from 'stream';
 import { OpenaiService } from '@postmill-ai/nestjs-libraries/openai/openai.service';
 dayjs.extend(utc);
@@ -239,6 +240,20 @@ export class PostsService {
 
   updatePostSettings(id: string, settings: string, orgId: string) {
     return this._postRepository.updatePostSettings(id, settings, orgId);
+  }
+
+  savePartialPost(
+    id: string,
+    releaseId: string,
+    releaseURL: string,
+    orgId: string
+  ) {
+    return this._postRepository.savePartialPost(
+      id,
+      releaseId,
+      releaseURL,
+      orgId
+    );
   }
 
   async getMissingContent(
@@ -764,7 +779,7 @@ export class PostsService {
     try {
       const prefixes =
         (await this._storageService?.getOrgStoragePublicPrefixes?.(orgId)) || [];
-      return prefixes.some((prefix) => url.startsWith(prefix));
+      return isStoragePathWithinPrefixes(url, prefixes);
     } catch {
       return false;
     }

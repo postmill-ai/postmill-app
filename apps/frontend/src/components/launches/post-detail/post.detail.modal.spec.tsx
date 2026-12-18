@@ -1467,6 +1467,71 @@ describe('PostDetailModal', () => {
       expect(mockCloseCurrentFn).not.toHaveBeenCalled();
     });
 
+    it('does not overwrite the shared rate-limit notice on a 429', async () => {
+      mockFetchFn.mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        json: async () => ({
+          statusCode: 429,
+          message: 'ThrottlerException: Too Many Requests',
+        }),
+      });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByTestId('schedule-draft'));
+      await waitFor(() =>
+        expect(mockFetchFn).toHaveBeenCalledWith('/posts/post-1/status', {
+          method: 'PUT',
+          body: JSON.stringify({ status: 'schedule' }),
+        })
+      );
+      expect(mockToastShowFn).not.toHaveBeenCalledWith(
+        'ThrottlerException: Too Many Requests',
+        'warning',
+      );
+      expect(mockCloseCurrentFn).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the localized message for generic server errors', async () => {
+      mockFetchFn.mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => ({ message: 'Internal server error' }),
+      });
+      stubData({
+        postData: draftPostData({
+          posts: [
+            {
+              ...draftPostData().posts[0],
+              publishDate: dayjs().add(1, 'day').toISOString(),
+            },
+          ],
+        }),
+      });
+      render(<PostDetailModal postId="post-1" />);
+      fireEvent.click(screen.getByTestId('schedule-draft'));
+      await waitFor(() =>
+        expect(mockToastShowFn).toHaveBeenCalledWith(
+          'Failed to schedule draft',
+          'warning',
+        ),
+      );
+      expect(mockToastShowFn).not.toHaveBeenCalledWith(
+        'Internal server error',
+        'warning',
+      );
+      expect(mockCloseCurrentFn).not.toHaveBeenCalled();
+    });
+
     it('surfaces the server validation message when scheduling is rejected', async () => {
       mockFetchFn.mockResolvedValueOnce({
         ok: false,

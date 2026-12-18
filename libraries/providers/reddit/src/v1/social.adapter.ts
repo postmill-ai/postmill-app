@@ -20,6 +20,7 @@ import {
   RefreshToken,
   SocialAbstract,
   SocialCommentPartialError,
+  SocialPostPartialError,
   SocialRateLimitError,
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
@@ -648,15 +649,39 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       };
 
       // Only the first comment may surface a retriable throttle. Once one is
-      // live, a retry would comment on that subreddit again, so fence the rest.
-      valueArray.push(
-        valueArray.length
+      // live, a retry would comment on that subreddit again, so fence the rest
+      // and carry the already-created comments on a partial failure.
+      try {
+        const created = valueArray.length
           ? await this.fetchAfterWrite(
               createComment,
               'Reddit published the comment on an earlier subreddit, but a later one failed'
             )
-          : await createComment()
-      );
+          : await createComment();
+        valueArray.push(created);
+      } catch (err) {
+        if (!valueArray.length) {
+          throw err;
+        }
+        const status =
+          err instanceof SocialRateLimitError
+            ? err.status
+            : (err as { status?: number })?.status;
+        const detail =
+          err instanceof Error &&
+          err.message &&
+          err.message !== 'Unknown Error' &&
+          !/published the comment on an earlier subreddit/i.test(err.message)
+            ? `: ${err.message}`
+            : '';
+        throw new SocialPostPartialError(
+          this.identifier,
+          valueArray,
+          postIds.length,
+          status,
+          `Reddit published the comment on an earlier subreddit, but a later one failed (${valueArray.length} of ${postIds.length} subreddits succeeded)${detail}`
+        );
+      }
     }
 
     return [
