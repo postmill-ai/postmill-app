@@ -874,6 +874,36 @@ test('keeps detecting EXECUTE after plpgsql statement boundaries', () => {
   assert.match(result.stderr, /\[RENAME TABLE\] \(line 10\)/);
 });
 
+test('keeps detecting dynamic EXECUTE in every plpgsql command context', () => {
+  // Regression for KAN-2655 review: dynamic EXECUTE can run its command string
+  // after RETURN QUERY, FOR ... IN, OPEN ... FOR and a statement label, not only
+  // after BEGIN/THEN/ELSE/LOOP or a semicolon.
+  const sql =
+    'CREATE FUNCTION f() RETURNS SETOF text AS $$\n' +
+    'BEGIN\n' +
+    "  RETURN QUERY EXECUTE 'ALTER TABLE a RENAME TO b';\n" +
+    'END $$ LANGUAGE plpgsql;\n' +
+    'DO $$\n' +
+    'BEGIN\n' +
+    "  FOR r IN EXECUTE 'ALTER TABLE c RENAME TO d' LOOP\n" +
+    '    NULL;\n' +
+    '  END LOOP;\n' +
+    '  OPEN "my cursor" FOR EXECUTE \'ALTER TABLE e RENAME TO f\';\n' +
+    "  <<lbl>> EXECUTE 'ALTER TABLE g RENAME TO h';\n" +
+    '  <<other>>\n' +
+    "    EXECUTE 'ALTER TABLE i RENAME COLUMN old TO new';\n" +
+    'END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 10\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 11\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 13\)/);
+});
+
 test('does not flag commented or string-literal rename text inside a code body', () => {
   // A comment or a non-executed literal inside a DO block or function body is
   // data; only the code around it and EXECUTE arguments run at migration time.
