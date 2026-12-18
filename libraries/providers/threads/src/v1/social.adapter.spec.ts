@@ -870,3 +870,64 @@ describe('ThreadsProvider.replyToComment — KAN-2449', () => {
     expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
   });
 });
+
+describe('ThreadsProvider media container timeout redaction', () => {
+  const timeoutError = () =>
+    Object.assign(new Error('The operation was aborted due to timeout'), {
+      name: 'TimeoutError',
+    });
+
+  const installFetch = (undiciFetch: any) => {
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch,
+      RefreshTokenError: class RefreshTokenError extends Error {} as any,
+      BadBodyError: class BadBodyError extends Error {} as any,
+      timer: async () => undefined,
+      sharp: undefined,
+      readOrFetch: async () => Buffer.from(''),
+      safeFetch: vi.fn() as any,
+    });
+  };
+
+  it('does not leak the access token when a single-media container request times out', async () => {
+    installFetch(vi.fn(async () => { throw timeoutError(); }));
+    const provider = new ThreadsProvider();
+
+    const err = await (provider as any)
+      .createSingleMediaContent('user-1', 'SECRET_ACCESS_TOKEN', { path: 'https://cdn.example.com/a.jpg' }, 'hello')
+      .catch((e: Error) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toMatch(/Outbound request to threads timed out after/);
+    expect(err.message).not.toContain('SECRET_ACCESS_TOKEN');
+    expect(err.message).not.toContain('access_token');
+  });
+
+  it('does not leak the access token when a carousel container request times out', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'child-1' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'child-2' }), { status: 200 }))
+      .mockRejectedValueOnce(timeoutError());
+    installFetch(undiciFetch);
+    const provider = new ThreadsProvider();
+    (provider as any).checkLoaded = vi.fn(async () => true);
+
+    const err = await (provider as any)
+      .createCarouselContent(
+        'user-1',
+        'SECRET_ACCESS_TOKEN',
+        [{ path: 'https://cdn.example.com/a.jpg' }, { path: 'https://cdn.example.com/b.jpg' }],
+        'hello'
+      )
+      .catch((e: Error) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toMatch(/Outbound request to threads timed out after/);
+    expect(err.message).not.toContain('SECRET_ACCESS_TOKEN');
+    expect(err.message).not.toContain('access_token');
+  });
+});

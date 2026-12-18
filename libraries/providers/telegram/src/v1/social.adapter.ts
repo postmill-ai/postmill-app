@@ -27,6 +27,7 @@ import { metadata as providerMetadata } from './metadata';
 import {
   getTelegramUpdateReader,
   StagedRepliesBatch,
+  TelegramBotUpdateReader,
 } from './update-reader';
 
 // Telegram answers 409 "Conflict: can't use getUpdates method while webhook is
@@ -268,6 +269,9 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         reader.releaseConnect(match.update_id);
         throw err;
       }
+      // The private-chat command is handled (as a misfire); persist the
+      // settled cursor so other replicas do not replay it.
+      await this._settleConnectCursor(reader, options.persistReplies);
       // Keep polling: the command in a DM is not a channel to connect.
       return {};
     }
@@ -328,11 +332,27 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
         reader.releaseConnect(match.update_id);
         throw err;
       }
+      // The connect is handled: persist the settled cursor (including any
+      // replies staged on the same page) before releasing the bot lease so no
+      // other replica replays this command.
+      await this._settleConnectCursor(reader, options.persistReplies);
     }
 
     // No chat yet: the dialog keeps polling. There is deliberately no cursor
     // in the response — advancement is owned by the reader (see update-reader).
     return chatId ? { chatId } : {};
+  }
+
+  private async _settleConnectCursor(
+    reader: TelegramBotUpdateReader,
+    persistReplies?: (batch: StagedRepliesBatch) => Promise<void>
+  ): Promise<void> {
+    if (!persistReplies) return;
+    const batch = reader.takeReplies();
+    if (batch.updates.length > 0 || batch.nextCursor !== undefined) {
+      await persistReplies(batch);
+      reader.confirmRepliesPersisted();
+    }
   }
 
   private processMedia(mediaFiles: PostDetails['media']) {

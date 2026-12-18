@@ -94,6 +94,7 @@ describe('ReplicateRunnerService', () => {
         path: 'uploads/file.png',
         folderId: 'folder-1',
         organizationId: 'org1',
+        fileSize: 1234,
       }),
     };
 
@@ -460,6 +461,112 @@ describe('ReplicateRunnerService', () => {
       expect(mockBudget.releaseReservation).not.toHaveBeenCalled();
     });
 
+    it('KAN-2494: retries a transient sync job create failure and charges the tracked job', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-sync', status: 'starting' }),
+      );
+      mockAiSettings.createMediaJob
+        .mockRejectedValueOnce(new Error('connection reset'))
+        .mockResolvedValueOnce({ id: 'job-sync' });
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(result).toEqual({ status: 'pending', kind: 'image', jobId: 'job-sync' });
+      expect(mockAiSettings.createMediaJob).toHaveBeenCalledTimes(2);
+      const calls = mockAiSettings.createMediaJob.mock.calls;
+      expect(calls[0][0].id).toBeTruthy();
+      expect(calls[0][0].id).toBe(calls[1][0].id);
+      expect(calls[0][0].artifactUrl).toBe('pending://pred-sync');
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'media-charge-job-sync',
+          reservationId: 'res-1',
+        }),
+      );
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('KAN-2494: recovers the committed sync job after a duplicate-id error', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-sync-dup', status: 'starting' }),
+      );
+      let createdJobId: string | undefined;
+      mockAiSettings.createMediaJob.mockImplementationOnce(async (data: any) => {
+        createdJobId = data.id;
+        mockAiSettings.getMediaJobById.mockResolvedValueOnce({ id: data.id });
+        throw Object.assign(new Error('unique constraint'), { code: 'P2002' });
+      });
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(result).toEqual({
+        status: 'pending',
+        kind: 'image',
+        jobId: createdJobId,
+      });
+      expect(mockAiSettings.createMediaJob).toHaveBeenCalledTimes(1);
+      expect(mockAiSettings.getMediaJobById).toHaveBeenCalledWith('org1', createdJobId);
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ id: `media-charge-${createdJobId}` }),
+      );
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('KAN-2494: charges and preserves the prediction id when sync job creation keeps failing', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-sync-fail', status: 'starting' }),
+      );
+      mockAiSettings.createMediaJob.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        runner.runSync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toThrow(/pred-sync-fail/);
+
+      expect(mockAiSettings.createMediaJob).toHaveBeenCalledTimes(3);
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(1);
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: expect.stringMatching(/^media-charge-replicate-/),
+          costUsd: 0.025,
+          reservationId: 'res-1',
+        }),
+      );
+      expect(mockAiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('KAN-2494: keeps the lease when sync job creation and spend recording both fail', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-sync-leased', status: 'starting' }),
+      );
+      mockAiSettings.createMediaJob.mockRejectedValue(new Error('db down'));
+      mockBudget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      await expect(
+        runner.runSync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toThrow(/pred-sync-leased/);
+
+      expect(mockAiSettings.createMediaJob).toHaveBeenCalledTimes(3);
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(mockBudget.releaseReservation).not.toHaveBeenCalled();
+    });
+
     it('resolves fileId inputs to public https URLs', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({
@@ -662,6 +769,101 @@ describe('ReplicateRunnerService', () => {
       });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('Replicate job cost write failed'));
       expect(warn.mock.calls[0][0]).not.toContain('token=secret');
+      warn.mockRestore();
+    });
+
+    it('KAN-2494: retries a transient provider attach failure and charges the tracked job', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-attach-retry', status: 'starting' }),
+      );
+      mockLifecycle.attachProviderJob
+        .mockRejectedValueOnce(new Error('connection reset'))
+        .mockResolvedValueOnce(undefined);
+
+      const result = await runner.runAsync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(result).toEqual({ jobId: 'job-1' });
+      expect(mockLifecycle.attachProviderJob).toHaveBeenCalledTimes(2);
+      expect(mockLifecycle.attachProviderJob).toHaveBeenLastCalledWith(
+        'job-1',
+        'pred-attach-retry',
+        'org1',
+      );
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'media-charge-job-1', reservationId: 'res-1' }),
+      );
+      expect(mockLifecycle.failJob).not.toHaveBeenCalled();
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('KAN-2494: records the charge and fails the untracked job when provider attach keeps failing', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-attach-fail', status: 'starting' }),
+      );
+      const warn = vi.spyOn((runner as any)._logger, 'warn').mockImplementation(() => undefined);
+      mockLifecycle.attachProviderJob.mockRejectedValue(
+        new Error('db down at https://db.example.com/attach?token=secret'),
+      );
+
+      await expect(
+        runner.runAsync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toThrow(/pred-attach-fail/);
+
+      expect(mockLifecycle.attachProviderJob).toHaveBeenCalledTimes(3);
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'media-charge-job-1',
+          costUsd: 0.025,
+          reservationId: 'res-1',
+        }),
+      );
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.025,
+      });
+      expect(mockLifecycle.failJob).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1' }),
+        expect.stringContaining('pred-attach-fail'),
+        { reverseSpend: false },
+      );
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+      expect(
+        warn.mock.calls.some(([msg]) => String(msg).includes('token=secret')),
+      ).toBe(false);
+      warn.mockRestore();
+    });
+
+    it('KAN-2494: keeps the lease and still fails the untracked job when attach and spend both fail', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-attach-leased', status: 'starting' }),
+      );
+      const warn = vi.spyOn((runner as any)._logger, 'warn').mockImplementation(() => undefined);
+      mockLifecycle.attachProviderJob.mockRejectedValue(new Error('db down'));
+      mockBudget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      await expect(
+        runner.runAsync('org1', 'user-1', {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'cat' },
+          operation: 'image',
+        }),
+      ).rejects.toThrow(/pred-attach-leased/);
+
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(mockAiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(mockLifecycle.failJob).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'job-1' }),
+        expect.stringContaining('pred-attach-leased'),
+        { reverseSpend: false },
+      );
+      expect(mockBudget.releaseReservation).not.toHaveBeenCalled();
       warn.mockRestore();
     });
 
@@ -1296,6 +1498,7 @@ describe('ReplicateRunnerService', () => {
         path: 'uploads/file.png',
         folderId: 'folder-1',
         storageProviderId: null,
+        fileSize: 1234,
       });
     });
 

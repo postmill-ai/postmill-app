@@ -37,7 +37,25 @@ export function useProviderSurface<Meta = any>(
         body: JSON.stringify(version ? { version } : {}),
       });
       if (!res.ok) {
-        const err = await res.text();
+        let err = '';
+        try {
+          const data = await res.clone().json();
+          if (typeof data?.message === 'string' && data.message) {
+            err = data.message;
+          } else if (typeof data?.error === 'string' && data.error) {
+            err = data.error;
+          }
+        } catch {
+          /* non-JSON body — fall through to the text read below */
+        }
+        if (!err) {
+          try {
+            const text = (await res.text()).trim();
+            if (text && !text.startsWith('<')) err = text;
+          } catch {
+            /* unreadable body — keep the generic message */
+          }
+        }
         toaster.show(
           err || t('set_active_failed', 'Failed to set active provider'),
           'warning',
@@ -128,10 +146,20 @@ export function useProviderSurface<Meta = any>(
         try {
           const data = await res.clone().json();
           if (data && data.ok === false) ok = false;
-          if (data && typeof data.error === 'string' && data.error) {
-            error = data.error;
-          } else if ((!res.ok || data?.ok === false) && typeof data?.message === 'string' && data.message) {
-            error = data.message;
+          if (!res.ok) {
+            // NestJS error bodies put the specific reason in `message` and a
+            // generic status label ("Not Found") in `error`, so prefer `message`.
+            if (typeof data?.message === 'string' && data.message) {
+              error = data.message;
+            } else if (typeof data?.error === 'string' && data.error) {
+              error = data.error;
+            }
+          } else if (data) {
+            if (typeof data.error === 'string' && data.error) {
+              error = data.error;
+            } else if (data.ok === false && typeof data.message === 'string' && data.message) {
+              error = data.message;
+            }
           }
         } catch {
           /* non-JSON body — fall through to the text read below */

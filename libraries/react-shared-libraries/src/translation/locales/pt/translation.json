@@ -4063,6 +4063,7 @@
   "designer_label_h": "A",
   "designer_locked": "Bloqueado",
   "designer_layer_locked": "A camada está bloqueada",
+  "designer_slot_layer_missing": "A camada deste slot não está mais disponível.",
   "designer_unlocked": "Desbloqueado",
   "designer_label_lock": "Bloquear",
   "designer_label_flip": "Espelhar",
@@ -5101,6 +5102,9 @@
   "campaign_copy_failed_drafts_many": "{{count}} rascunhos não puderam ser copiados",
   "campaign_copy_failed_drafts_other": "{{count}} rascunhos não puderam ser copiados",
   "copy_campaign_unconfirmed": "Não foi possível confirmar a cópia. Se ela foi concluída, você pode encontrá-la na lista de campanhas.",
+  "copy_campaign_unconfirmed_locked": "Esta cópia está aguardando confirmação. Tente novamente com os mesmos detalhes ou inicie uma nova cópia antes de alterar as opções.",
+  "copy_campaign_start_new": "Iniciar nova cópia",
+  "copy_campaign_retry": "Tentar copiar novamente",
   "view_campaigns": "Ver campanhas",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -5139,6 +5143,7 @@
   "comment_inbox.no_filtered_results": "Nada corresponde a estes filtros",
   "comment_inbox.clear_filters": "Limpar filtros",
   "comment_inbox.load_more": "Carregar mais",
+  "comment_inbox.load_more_failed": "Não foi possível carregar mais comentários",
   "comment_inbox.mark_handled": "Marcar como tratado",
   "comment_inbox.filter_all": "Todos",
   "comment_inbox.filter_needs_reply": "Precisa de resposta",
@@ -9105,5 +9110,8 @@
   "continue_without_media": "Continuar sem mídia",
   "billing_manager_required_title": "Apenas um proprietário ou gestor de faturação pode subscrever",
   "billing_manager_required_description": "Peça a um proprietário ou gestor de faturação nesta área de trabalho para alterar o plano.",
-  "designer_slot_import_saved": "A imagem licenciada foi importada e salva em Arquivos, mas o espaço não pôde ser preenchido."
+  "designer_slot_import_saved": "A imagem licenciada foi importada e salva em Arquivos, mas o espaço não pôde ser preenchido.",
+  "comment_inbox.mark_handled_failed": "Não foi possível marcar este comentário como tratado — tente novamente",
+  "comment_inbox.status_update_failed": "Não foi possível atualizar o status do comentário — tente novamente",
+  "comment_inbox.assign_failed": "Não foi possível atualizar a atribuição do comentário — tente novamente"
 }

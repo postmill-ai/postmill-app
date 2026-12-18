@@ -18,7 +18,7 @@ import { IMAGE_SETTINGS_KEYS } from '@postmill-ai/nestjs-libraries/ai/defaults/d
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { OrgAiSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.repository';
 import { EncryptionService } from '@postmill-ai/nestjs-libraries/encryption/encryption.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { BudgetService } from './budget.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -1773,7 +1773,17 @@ export class AiMediaService {
           if (submission.artifactUrl) {
             // Synchronous provider — complete immediately (download + store + notify).
             await chargeAcceptedJob();
-            await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            try {
+              await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            } catch (err) {
+              if (err instanceof UnknownCompletionError) {
+                this._logger.warn(
+                  `Media job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+                );
+                return { artifact: job.id, orientationApplied };
+              }
+              throw err;
+            }
             const finished = await this._lifecycle.getJob(job.id, options.orgId!);
             return { artifact: finished?.artifactUrl || job.id, orientationApplied };
           }
@@ -2757,7 +2767,17 @@ export class AiMediaService {
           };
           if (submission.artifactUrl) {
             await chargeAcceptedJob();
-            await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            try {
+              await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            } catch (err) {
+              if (err instanceof UnknownCompletionError) {
+                this._logger.warn(
+                  `Media job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+                );
+                return job.id;
+              }
+              throw err;
+            }
             const finished = await lifecycle.getJob(job.id, orgId);
             return finished?.artifactUrl || job.id;
           }
@@ -2876,7 +2896,17 @@ export class AiMediaService {
           };
           if (submission.artifactUrl) {
             await chargeAcceptedJob();
-            await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            try {
+              await lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
+            } catch (err) {
+              if (err instanceof UnknownCompletionError) {
+                this._logger.warn(
+                  `Media job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+                );
+                return job.id;
+              }
+              throw err;
+            }
             const finished = await lifecycle.getJob(job.id, orgId);
             return finished?.artifactUrl || job.id;
           }

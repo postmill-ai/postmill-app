@@ -1,6 +1,6 @@
 # Data Model
 
-108 Prisma models and 9 enums in a single schema at `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. This page lists every model grouped by domain with a one-line purpose and key relationships.
+109 Prisma models and 9 enums in a single schema at `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. This page lists every model grouped by domain with a one-line purpose and key relationships.
 
 ---
 
@@ -20,7 +20,7 @@
 
 ---
 
-## Org Content Helpers (11)
+## Org Content Helpers (12)
 
 | Model | Purpose | Key Relationships |
 |---|---|---|
@@ -29,9 +29,11 @@
 | `Sets` | Named, reusable post templates (serialized composer payload) | FK → `Organization` |
 | `Signatures` | Per-org post signatures — content, channel scope (`channels[]`), auto-add, usage count, optional logo/sticker | FK → `Organization`, FK → `File` (`pictureId`) |
 | `Notifications` | Per-org notification feed entries | FK → `Organization` |
-| `NotificationRead` | Per-recipient delivery, read and dismissal state for notification feed entries | FK → `Notifications`, `User` |
+| `NotificationDelivery` | Per-recipient delivery, read and dismissal state for notification feed entries (nullable `readAt` / `deletedAt`) | Unique on `(notificationId, userId)`; FK → `Notifications`, `User` (both cascade) |
+| `NotificationRead` | Legacy per-user read/dismissal marker table for notification feed entries | Unique on `(notificationId, userId)`; FK → `Notifications`, `User` (both cascade) |
 | `NotificationPreference` | Per-user master channel toggles + category toggles for Notifications V2 | FK → `User` (unique) |
-| `NotificationDigestQueue` | Queued digest entries waiting to be flushed | FK → `User`, `Organization` |
+| `NotificationDigestQueue` | Unclaimed digest entries waiting to be flushed (kept readable by v1.7.0 workers) | FK → `User`, `Organization` |
+| `NotificationDigestDelivery` | Claimed digest batches staged out of the legacy queue for single-owner delivery and mixed-version safety | FK → `User`, `Organization` |
 | `PushToken` | Mobile/push notification tokens per user | FK → `User` |
 | `Errors` | Post-publish errors with platform and message | FK → `Organization`, `Post` |
 | `Announcement` | System-wide announcements (info/warning/error) | Standalone |
@@ -194,7 +196,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 | `SubscriptionCancellationFeedback` | Optional cancellation reason + free-text feedback with the cancelled `plan` tier (`reason` defaults to `other`) | FK → `Organization`, `User` (both cascade) |
 | `PaymentEvent` (table `StripeEvent`) | Deduplication ledger for payment-provider webhooks | Unique on `id` (the vendor event id); `provider` column |
 | `Credits` | AI credit balance per org (type: `ai_images`/`ai_videos`) | FK → `Organization` |
-| `UsedCodes` | Used promo/referral codes per org | FK → `Organization` (cascade) |
+| `UsedCodes` | Legacy-visible lifetime-code receipt; detached (`orgId` null) when its org is deleted, and inserts are mirrored into `RedeemedLifetimeCode` by a trigger | FK → `Organization` (cascade; nullable, detached on delete) |
 | `RedeemedLifetimeCode` | Permanent tombstone of every lifetime code ever redeemed; has no organization link, so it survives org deletion | Unique on `code` |
 
 ---
@@ -270,7 +272,7 @@ columns and associations; `20261119000000_designer_recent_opens` creates `Design
 `20261119024500_add_design_batches` creates `DesignBatch` and nullable `Design.batchId`; and
 `20261119162000_add_design_sharing` creates `DesignShare` plus `DesignShareComment`.
 
-The v1.7.0 and v2.0.0 migrations (seventy-five since v1.6.0) are backward-compatible. New tables
+The v1.7.0 and v2.0.0 migrations (seventy-eight since v1.6.0) are backward-compatible. New tables
 include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261204172758_template_store_pairing`), `TemplateStoreSubmission`
 (`20261204182512_template_store_submissions`), `BrandHashtagSet`
@@ -278,7 +280,8 @@ include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261207022459_add_subscription_cancellation_feedback`), `FileUsageEvent`
 (`20261207123621_add_file_usage`), `CalendarShare` plus the `CalendarShareScope` enum
 (`20261207161542_add_calendar_share`), `InboxSavedReply` (`20261208222653_inbox_phase1`),
-`RedeemedLifetimeCode` (`20261211170000_redeemed_lifetime_code`), `AIRagSourceVersion`
+`RedeemedLifetimeCode` (`20261211170000_redeemed_lifetime_code`), the legacy-visible `UsedCodes`
+receipt change (`20261218130000_lifetime_code_legacy_receipt`), `AIRagSourceVersion`
 (`20261212000001_ai_rag_source_version`), `StorageCleanupTask`
 (`20261212000003_storage_cleanup_tasks`), `AIBudgetReservation`
 (`20261212120002_add_ai_budget_reservations`) and `NotificationDelivery`
@@ -290,7 +293,7 @@ client-approval/publish/repeat/resume fields and `additionalReleases`, `SocialCo
 `handledAt`, `Organization.pausedAt` / `pausedById` and digest/resume stamps, `Post.pausedAt`,
 `Campaign.brandId` and copy-idempotency fields, `AIBrandProfile.timezone`,
 `Integration.commentsRefreshNeeded`, `OAuthAuthorization.previousRefreshToken`,
-`NotificationDigestQueue` delivery/claim-lease fields,
+`NotificationDigestQueue` delivery/claim-lease fields, the staged `NotificationDigestDelivery` claim table,
 `TemplateStoreSubmission` cleanup/destination/reserved fields, `Notifications.targetUserId`,
 `Subscription.providerSubscriptionRef`,
 `Subscription.staleStripeCheckedAt`, `Subscription.pendingPeriod` / `pendingApprovalTier` /
@@ -303,7 +306,9 @@ client-approval/publish/repeat/resume fields and `additionalReleases`, `SocialCo
 `20261212120001_notification_recipients` only adds nullable `NotificationRead.deletedAt` (`readAt`
 stays `NOT NULL` with its default), with per-recipient delivery staged in `NotificationDelivery` and
 materialized for legacy notifications by `BackfillService` on boot;
-`20261214100000_audit_log_org_deletion_tombstone` makes `AuditLog.organizationId` nullable. Partial
+`20261214100000_audit_log_org_deletion_tombstone` makes `AuditLog.organizationId` nullable;
+`20261217140200_social_comment_platform_comment_id_idx` adds a concurrent index on
+`SocialComment.platformCommentId`. Partial
 unique indexes enforce one active provider config per org, one canonical system role key, and one
 user per provider identity; `UsedCodes.code` becomes unique after deduplication.
 See `docs/operations-guide/upgrading.md` § v2.0.0 for the data repairs and indexes on the large
