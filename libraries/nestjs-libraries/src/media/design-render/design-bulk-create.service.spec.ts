@@ -100,7 +100,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   safeFetch: mockSafeFetch,
 }));
 
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { DesignerDocService } from '../designer-doc/designer-doc.service';
@@ -236,6 +236,11 @@ const makeService = () => {
     deleteFile: vi.fn(async () => undefined),
     getFileById: vi.fn(async (_org: string, id: string) =>
       id === existingFile.id ? existingFile : remoteFiles.get(id) ?? null
+    ),
+    getFileRecordsByIds: vi.fn(async (_org: string, ids: string[]) =>
+      ids
+        .map((id) => (id === existingFile.id ? existingFile : remoteFiles.get(id) ?? null))
+        .filter(Boolean)
     ),
     getFileByPath: vi.fn(async () => null),
     saveGeneratedMedia: vi.fn(async (_org: string, data: any) => ({ id: `file-${++fileNumber}`, ...data })),
@@ -807,6 +812,12 @@ describe('DesignBulkCreateService processing', () => {
       '"name","image"\r\n"Ada","https://cdn.example.test/a.png"\r\n"Grace","https://cdn.example.test/b.png"'
     );
     expect(readFile.mock.calls.filter(([path]) => path === '/uploads/org/existing.png').length).toBe(1);
+    // Shared template assets keep their File metadata in the batch bundle cache:
+    // each new asset id is looked up once across all rows and the source bundle.
+    expect(fileService.getFileRecordsByIds.mock.calls.map(([, ids]) => ids)).toEqual([
+      ['existing-file', 'remote-a'],
+      ['remote-b'],
+    ]);
     expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
       'org-1',
       'job-1',
@@ -1021,8 +1032,8 @@ describe('DesignBulkCreateService processing', () => {
       name: 'local-portrait.png', originalName: 'local-portrait.png', fileSize: PORTRAIT_BYTES.length,
     };
     fileService.getFileByPath.mockResolvedValue(localFile);
-    fileService.getFileById.mockImplementation(async (_org: string, id: string) =>
-      id === localFile.id ? localFile : null
+    fileService.getFileRecordsByIds.mockImplementation(async (_org: string, ids: string[]) =>
+      ids.filter((id) => id === localFile.id).map(() => localFile)
     );
     readFile.mockResolvedValue(PORTRAIT_BYTES);
     seedPayload([{ name: 'Local', image: localFile.path }]);
@@ -1047,8 +1058,8 @@ describe('DesignBulkCreateService processing', () => {
       id: 'file-1', folderId: null, path: '/uploads/org/artifact-1',
       name: 'legacy.png', originalName: 'legacy.png', fileSize: PORTRAIT_BYTES.length,
     };
-    fileService.getFileById.mockImplementation(async (_org: string, id: string) =>
-      id === imported.id ? imported : null
+    fileService.getFileRecordsByIds.mockImplementation(async (_org: string, ids: string[]) =>
+      ids.filter((id) => id === imported.id).map(() => imported)
     );
     readFile.mockResolvedValue(PORTRAIT_BYTES);
     seedPayload([
@@ -2025,6 +2036,156 @@ describe('DesignBulkCreateService snapshot read failures (KAN-2496)', () => {
     expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
     expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'preview-1');
     expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(queuedCleanup()).toHaveLength(0);
+    expectBatchRedisStateCleared();
+  });
+});
+
+describe('DesignBulkCreateService deletion failures (KAN-2580)', () => {
+  const error = 'Export exceeded its wall-clock budget with no live runner';
+  const queuedCleanup = () => [...(redisSets.get('design-bulk:sweep-cleanup') ?? [])];
+  const seedBatchRedisState = () => {
+    seedPayload();
+    redis.set('design-bulk:claim:job-1', 'claim-token');
+    redis.set('design-bulk:progress:job-1', JSON.stringify({ done: 1, total: 2 }));
+  };
+  const expectBatchRedisStateKept = () => {
+    expect(redis.get('design-bulk:payload:job-1')).toBeDefined();
+    expect(redis.get('design-bulk:claim:job-1')).toBe('claim-token');
+    expect(redis.get('design-bulk:progress:job-1')).toBeDefined();
+  };
+  const expectBatchRedisStateCleared = () => {
+    expect(redis.get('design-bulk:payload:job-1')).toBeUndefined();
+    expect(redis.get('design-bulk:claim:job-1')).toBeUndefined();
+    expect(redis.get('design-bulk:progress:job-1')).toBeUndefined();
+  };
+  const seedSnapshot = (
+    designService: any,
+    fileService: any,
+  ) => {
+    designService.getBatch.mockResolvedValue({
+      id: 'batch-1', name: 'Launch', designs: [{ id: 'design-1' }] as any[],
+    });
+    designService.getDesign.mockResolvedValue({
+      id: 'design-1', previewFileId: 'preview-1',
+    } as any);
+    fileService.getFilesByJobId.mockResolvedValue([{ id: 'file-1' }]);
+  };
+
+  it('keeps the batch, Redis state, and cleanup marker when design deletion rejects, then retries with one notice', async () => {
+    const { service, designService, fileService, notificationService, job } = makeService();
+    job.status = 'processing';
+    seedBatchRedisState();
+    seedSnapshot(designService, fileService);
+    designService.deleteDesign.mockRejectedValueOnce(new Error('design delete failed'));
+
+    await expect(service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    )).resolves.toBe(true);
+
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'preview-1');
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'file-1');
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
+    expect(fileService.deleteFolder).not.toHaveBeenCalled();
+    expect(designService.deleteBatch).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+    expectBatchRedisStateKept();
+    expect(queuedCleanup()).toHaveLength(1);
+
+    await expect(service.resumeStuckBulkCreateCleanups()).resolves.toBe(1);
+
+    expect(designService.deleteDesign).toHaveBeenCalledTimes(2);
+    expect(fileService.deleteFolder).toHaveBeenCalledWith('org-1', 'batch-folder');
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(queuedCleanup()).toHaveLength(0);
+    expectBatchRedisStateCleared();
+  });
+
+  it('keeps a design and the batch metadata when its preview deletion rejects, then retries cleanly', async () => {
+    const { service, designService, fileService, notificationService, job } = makeService();
+    job.status = 'processing';
+    seedBatchRedisState();
+    seedSnapshot(designService, fileService);
+    fileService.deleteFile.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await expect(service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    )).resolves.toBe(true);
+
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'preview-1');
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'file-1');
+    // A soft-deleted design no longer appears in the next snapshot, so its
+    // preview failure must not hide it from a later retry.
+    expect(designService.deleteDesign).not.toHaveBeenCalled();
+    expect(fileService.deleteFolder).not.toHaveBeenCalled();
+    expect(designService.deleteBatch).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+    expectBatchRedisStateKept();
+    expect(queuedCleanup()).toHaveLength(1);
+
+    await expect(service.resumeStuckBulkCreateCleanups()).resolves.toBe(1);
+
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
+    expect(fileService.deleteFolder).toHaveBeenCalledWith('org-1', 'batch-folder');
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(queuedCleanup()).toHaveLength(0);
+    expectBatchRedisStateCleared();
+  });
+
+  it('keeps the batch metadata and cleanup marker when batch deletion rejects, then retries with one notice', async () => {
+    const { service, designService, fileService, notificationService, job } = makeService();
+    job.status = 'processing';
+    seedBatchRedisState();
+    seedSnapshot(designService, fileService);
+    designService.deleteBatch.mockRejectedValueOnce(new Error('batch metadata delete failed'));
+
+    await expect(service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    )).resolves.toBe(true);
+
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
+    expect(fileService.deleteFolder).toHaveBeenCalledWith('org-1', 'batch-folder');
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(notificationService.notify).not.toHaveBeenCalled();
+    expectBatchRedisStateKept();
+    expect(queuedCleanup()).toHaveLength(1);
+
+    await expect(service.resumeStuckBulkCreateCleanups()).resolves.toBe(1);
+
+    expect(designService.deleteBatch).toHaveBeenCalledTimes(2);
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(queuedCleanup()).toHaveLength(0);
+    expectBatchRedisStateCleared();
+  });
+
+  it('treats already-absent artifacts on retry as deleted and finishes with one notice', async () => {
+    const { service, designService, fileService, notificationService, job } = makeService();
+    job.status = 'processing';
+    seedBatchRedisState();
+    seedSnapshot(designService, fileService);
+    designService.deleteBatch.mockRejectedValueOnce(new Error('batch metadata delete failed'));
+
+    await expect(service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    )).resolves.toBe(true);
+    expect(queuedCleanup()).toHaveLength(1);
+
+    designService.deleteDesign.mockRejectedValue(
+      Object.assign(new Error('Record to update not found'), { code: 'P2025' }),
+    );
+    fileService.deleteFile.mockRejectedValue(new HttpException('File not found', 404));
+    fileService.deleteFolder.mockRejectedValue(new HttpException('Folder not found', 404));
+
+    await expect(service.resumeStuckBulkCreateCleanups()).resolves.toBe(1);
+
+    expect(designService.deleteBatch).toHaveBeenCalledTimes(2);
     expect(notificationService.notify).toHaveBeenCalledTimes(1);
     expect(queuedCleanup()).toHaveLength(0);
     expectBatchRedisStateCleared();

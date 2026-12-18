@@ -185,14 +185,14 @@ export class IntegrationsController {
 
         // Resolve the bot token from the channel's bound config, the same way
         // posting does — the org's primary Discord app may be a different bot.
+        // A failed lookup must abort the rename: continuing with no token would
+        // let the provider reject the call while the local row is still updated.
         const clientInformation = manager.changeNickname
-          ? await this._integrationManager
-              .requireClientInformation(
-                integration.providerIdentifier,
-                org.id,
-                integration.providerConfigId
-              )
-              .catch(() => undefined)
+          ? await this._integrationManager.requireClientInformation(
+              integration.providerIdentifier,
+              org.id,
+              integration.providerConfigId
+            )
           : undefined;
 
         const { name } = manager.changeNickname

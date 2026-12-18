@@ -523,6 +523,45 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('createOrUpdateIntegration — oneTimeToken propagation', () => {
+    it('limits shared-token propagation to the same organization and provider', async () => {
+      mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+      mockIntegration.findFirst.mockResolvedValue({
+        rootInternalId: 'linkedin-person',
+      });
+
+      await repository.createOrUpdateIntegration(
+        undefined,
+        true,
+        'org-1',
+        'LinkedIn',
+        undefined,
+        'social',
+        'linkedin-person',
+        'linkedin',
+        'new-access-token',
+        'new-refresh-token',
+        3600,
+        'user'
+      );
+
+      expect(mockIntegration.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: { not: 'int-1' },
+          organizationId: 'org-1',
+          providerIdentifier: 'linkedin',
+          rootInternalId: 'linkedin-person',
+        },
+        data: {
+          token: expect.stringMatching(/^v2:/),
+          refreshToken: expect.stringMatching(/^v2:/),
+          refreshNeeded: false,
+          tokenExpiration: expect.any(Date),
+        },
+      });
+    });
+  });
+
   describe('createOrUpdateIntegration — Pinterest display name', () => {
     const connect = (provider: string, name: string) =>
       repository.createOrUpdateIntegration(

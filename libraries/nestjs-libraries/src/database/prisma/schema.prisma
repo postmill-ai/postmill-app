@@ -193,13 +193,23 @@ model User {
   @@index([lastOnline])
 }
 
+/// Legacy-visible lifetime-code receipt. v1.7.0 replicas check only this table
+/// during a rolling upgrade, so organization deletion detaches the row
+/// (`orgId` becomes NULL) instead of removing it: DeletionService updates
+/// `orgId` in its teardown and the database triggers added in
+/// 20261218130000_lifetime_code_legacy_receipt turn any direct or cascaded
+/// delete while `orgId` is non-null into the same detach, and mirror every
+/// insert into `RedeemedLifetimeCode` so legacy-written receipts also get a
+/// permanent tombstone. Detached rows may be cleaned up only after all v1.7.0
+/// replicas are drained; `RedeemedLifetimeCode` remains the permanent
+/// tombstone.
 model UsedCodes {
-  id           String       @id @default(uuid())
+  id           String        @id @default(uuid())
   code         String
-  orgId        String
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
-  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orgId        String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  organization Organization? @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@unique([code])
 }

@@ -5095,6 +5095,9 @@
   "campaign_copy_failed_drafts_one": "{{count}} concept kon niet worden gekopieerd",
   "campaign_copy_failed_drafts_other": "{{count}} concepten konden niet worden gekopieerd",
   "copy_campaign_unconfirmed": "We konden de kopie niet bevestigen. Als deze is voltooid, vind je hem in je campagnelijst.",
+  "copy_campaign_unconfirmed_locked": "Deze kopie wacht op bevestiging. Probeer opnieuw met dezelfde gegevens of start een nieuwe kopie voordat je de opties wijzigt.",
+  "copy_campaign_start_new": "Nieuwe kopie starten",
+  "copy_campaign_retry": "Kopie opnieuw proberen",
   "view_campaigns": "Campagnes bekijken",
   "ai_org_budget_title": "Organisatiebudget",
   "ai_org_budget_help": "Een harde bovengrens voor de totale AI-uitgaven over alle providers. Zodra die is bereikt worden aanroepen geweigerd, ongeacht limieten per provider.",
@@ -9098,5 +9101,8 @@
   "continue_without_media": "Doorgaan zonder media",
   "billing_manager_required_title": "Alleen een eigenaar of factuurbeheerder kan een abonnement afsluiten",
   "billing_manager_required_description": "Vraag een eigenaar of factuurbeheerder in deze werkruimte om het abonnement te wijzigen.",
-  "designer_slot_import_saved": "De gelicentieerde afbeelding is geïmporteerd en opgeslagen in Bestanden, maar de slot kon niet worden gevuld."
+  "designer_slot_import_saved": "De gelicentieerde afbeelding is geïmporteerd en opgeslagen in Bestanden, maar de slot kon niet worden gevuld.",
+  "comment_inbox.mark_handled_failed": "Kon deze reactie niet als behandeld markeren — probeer het opnieuw",
+  "comment_inbox.status_update_failed": "Kon de reactiestatus niet bijwerken — probeer het opnieuw",
+  "comment_inbox.assign_failed": "Kon de reactietoewijzing niet bijwerken — probeer het opnieuw"
 }

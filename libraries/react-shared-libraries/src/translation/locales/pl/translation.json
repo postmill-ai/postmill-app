@@ -5155,6 +5155,9 @@
   "campaign_copy_failed_drafts_many": "Nie udało się skopiować {{count}} szkiców",
   "campaign_copy_failed_drafts_other": "Nie udało się skopiować {{count}} szkicu",
   "copy_campaign_unconfirmed": "Nie udało się potwierdzić kopiowania. Jeśli zostało ukończone, znajdziesz je na liście kampanii.",
+  "copy_campaign_unconfirmed_locked": "Ta kopia oczekuje na potwierdzenie. Spróbuj ponownie z tymi samymi danymi lub rozpocznij nową kopię przed zmianą opcji.",
+  "copy_campaign_start_new": "Rozpocznij nową kopię",
+  "copy_campaign_retry": "Ponów kopiowanie",
   "view_campaigns": "Zobacz kampanie",
   "ai_org_budget_title": "Budżet organizacji",
   "ai_org_budget_help": "Sztywny limit łącznych wydatków na AI u wszystkich dostawców. Po jego osiągnięciu wywołania są odrzucane, niezależnie od limitów poszczególnych dostawców.",
@@ -9278,5 +9281,8 @@
   "continue_without_media": "Kontynuuj bez multimediów",
   "billing_manager_required_title": "Subskrypcję może kupić tylko właściciel lub menedżer rozliczeń",
   "billing_manager_required_description": "Poproś właściciela lub menedżera rozliczeń w tej przestrzeni roboczej o zmianę planu.",
-  "designer_slot_import_saved": "Licencjonowany obraz został zaimportowany i zapisany w Plikach, ale nie udało się wypełnić pola."
+  "designer_slot_import_saved": "Licencjonowany obraz został zaimportowany i zapisany w Plikach, ale nie udało się wypełnić pola.",
+  "comment_inbox.mark_handled_failed": "Nie udało się oznaczyć tego komentarza jako obsłużonego — spróbuj ponownie",
+  "comment_inbox.status_update_failed": "Nie udało się zaktualizować statusu komentarza — spróbuj ponownie",
+  "comment_inbox.assign_failed": "Nie udało się zaktualizować przypisania komentarza — spróbuj ponownie"
 }

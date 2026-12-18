@@ -309,8 +309,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
   Read-only members still receive the initial document and peers' updates, but their outbound
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
-- Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
-  member who loses read access, or whose design is deleted, is closed with `4003`.
+- Access is re-checked every 60 seconds: the collaboration handshake's authentication inputs are
+  re-resolved through `AuthContextResolver`, so a revoked/expired session, deactivated account, or
+  disabled membership closes the socket with `4002`. A member who loses `media:update` stops
+  writing, and a member who loses read access, or whose design is deleted, is closed with `4003`.
 - WebSocket messages and the complete merged Yjs document are both capped at 8 MiB. The frame cap
   equals the document cap because a joining client pushes its full state; `ws` `maxPayload` closes
   oversized frames with `1009`. A document above the ceiling is checked without mutating the live
@@ -347,10 +349,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
   Read-only members still receive the initial document and peers' updates, but their outbound
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
-- Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
-  member who loses read access, or whose design is deleted, is closed with `4003`.
-  Enforcement: `CollaborationGateway._authorizeRoom` and its message handler in
-  `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
+- Access is re-checked every 60 seconds: the handshake authentication inputs are re-resolved,
+  closing with `4002` when the session/account is no longer valid. A member who loses
+  `media:update` stops writing, and a member who loses read access, or whose design is deleted, is
+  closed with `4003`.
+  Enforcement: `CollaborationGateway._handleConnection`, `CollaborationGateway._authorizeRoom`,
+  and its message handler in `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 - A failed identity, membership, or design lookup during the initial handshake closes with `1011`
   (temporary error), not `4002`/`4003`, so the Designer retries with exponential backoff (2 s → 30 s).
   `1009` and `4001`–`4005` are permanent refusals: the Designer stops reconnecting. An oversized
@@ -501,9 +505,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   array.
 - `CsrfMiddleware` (`apps/backend/src/services/auth/csrf.middleware.ts`): unsafe
   methods only (POST/PUT/PATCH/DELETE, :14); only when auth came from the `auth`
-  cookie (:20-30) — header/API-key clients are exempt; double-submit compare of
-  `csrf_token` cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch
-  → 403.
+  cookie (:20-30) — header/API-key/OAuth clients are exempt (on the public API,
+  `PublicAuthMiddleware` selects `Authorization` and stamps `authSource`
+  `api-key`/`oauth` before this middleware runs, so an ambient dashboard cookie
+  does not impose CSRF on that request); double-submit compare of `csrf_token`
+  cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch → 403.
+  Cookie-selected sessions still require the token even if an unused
+  `Authorization` header is present.
 - `/auth/login`, `/auth/register`, `/auth/activate`, and
   `/auth/oauth/:provider/exists` are origin-checked before credentials, invites,
   activation codes, OAuth exchanges, or cookies are processed: they call
