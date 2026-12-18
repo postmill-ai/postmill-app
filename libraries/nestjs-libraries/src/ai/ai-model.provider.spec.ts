@@ -10,6 +10,7 @@ import { BudgetExceeded, CapabilityNotAvailable, GuardrailViolation, AiConfigura
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 import { circuitBreakerKey } from './governance/circuit-breaker.service';
 import { createChaosEngine, createStandardInjectors, TimeoutInjector } from '@reaatech/agent-chaos-core';
+import { truncateContent } from '@reaatech/context-window-planner';
 
 // AI SDK V2 result shape: text lives in a `content` array of parts, and usage uses
 // `inputTokens`/`outputTokens` (NOT the V1 `text` / `promptTokens` / `completionTokens`).
@@ -717,6 +718,7 @@ describe('AIModelProvider', () => {
     // 40k chars ≈ 10k tokens: over the 8000-token unknown-model default, well
     // under gpt-4o's 128000.
     const prompt = 'x'.repeat(40000);
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
     it('resolves hub-prefixed model IDs via the unprefixed tail', () => {
       expect((provider as any)._enforceContextWindow(prompt, 'openai/gpt-4o')).toBe(prompt);
@@ -728,6 +730,71 @@ describe('AIModelProvider', () => {
 
     it('still truncates unknown models at the 8000-token default', () => {
       expect((provider as any)._enforceContextWindow(prompt, 'unknown-model')).not.toBe(prompt);
+    });
+
+    it('truncates emoji and astral CJK at a surrogate-pair boundary without leaving lone surrogates', () => {
+      // 20000 emoji = 40000 UTF-16 code units; the 90% target lands on an odd
+      // code-unit index, exactly between a high and low surrogate.
+      const emoji = '😀'.repeat(20000);
+      const truncatedEmoji = (provider as any)._enforceContextWindow(emoji, 'unknown-model');
+      expect(truncatedEmoji.endsWith('…')).toBe(true);
+      expect(truncatedEmoji).not.toMatch(loneSurrogate);
+
+      const astralCjk = '𠀀'.repeat(20000);
+      const truncatedCjk = (provider as any)._enforceContextWindow(astralCjk, 'unknown-model');
+      expect(truncatedCjk.endsWith('…')).toBe(true);
+      expect(truncatedCjk).not.toMatch(loneSurrogate);
+    });
+
+    it('handles an empty truncateContent result from a zero token budget', async () => {
+      const limit = vi.spyOn(provider as any, '_contextWindowLimit').mockReturnValue(0);
+      try {
+        expect((provider as any)._enforceContextWindow('hello world', 'zero-budget-model')).toBe('');
+        const { messages, truncatedPrompt, truncatedSystem } = await (provider as any)._buildMessages(
+          { modelId: 'zero-budget-model' },
+          'hello world',
+          'system prompt',
+        );
+        expect(truncatedPrompt).toBe('');
+        expect(truncatedSystem).toBe('');
+        expect(messages).toEqual([{ role: 'user', content: [{ type: 'text', text: '' }] }]);
+      } finally {
+        limit.mockRestore();
+      }
+    });
+  });
+
+  describe('truncateContent (real @reaatech/context-window-planner)', () => {
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+    it('keeps emoji surrogate pairs intact when the cut lands mid-pair', () => {
+      // 'abc😀def' has 8 UTF-16 code units; 9/14 puts the cut at index 4 —
+      // after the high surrogate of 😀.
+      const result = truncateContent('abc😀def', 14, 9);
+      expect(result).toBe('abc…');
+      expect(result).not.toMatch(loneSurrogate);
+    });
+
+    it('keeps CJK code points intact and within well-formed UTF-16', () => {
+      const bmp = '你好世界'.repeat(20);
+      const bmpResult = truncateContent(bmp, 200, 25);
+      expect(bmpResult.endsWith('…')).toBe(true);
+      expect(bmpResult).not.toMatch(loneSurrogate);
+      for (const ch of Array.from(bmpResult.slice(0, -1))) {
+        expect(Array.from(bmp)).toContain(ch);
+      }
+
+      // CJK Extension B (U+20000) is a surrogate pair too; force a mid-pair cut.
+      const astral = 'a𠀀b𠀁c';
+      const astralResult = truncateContent(astral, 7, 3);
+      expect(astralResult).toBe('a…');
+      expect(astralResult).not.toMatch(loneSurrogate);
+    });
+
+    it('returns empty for a zero target budget', () => {
+      const result = truncateContent('hello world', 10, 0);
+      expect(result).toBe('');
+      expect(result.length).toBe(0);
     });
   });
 
