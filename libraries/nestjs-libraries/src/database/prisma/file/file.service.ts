@@ -1235,6 +1235,18 @@ export class FileService {
     return this._fileRepository.findGeneratedMediaPendingReadyNotice(limit);
   }
 
+  claimGeneratedMediaReadyNoticePending(org: string, fileId: string) {
+    return this._fileRepository.claimGeneratedMediaReadyNoticePending(org, fileId);
+  }
+
+  releaseGeneratedMediaReadyNotice(org: string, fileId: string, token: string) {
+    return this._fileRepository.releaseGeneratedMediaReadyNotice(org, fileId, token);
+  }
+
+  finalizeGeneratedMediaReadyNotice(org: string, fileId: string, token: string) {
+    return this._fileRepository.finalizeGeneratedMediaReadyNotice(org, fileId, token);
+  }
+
   clearGeneratedMediaReadyNoticePending(org: string, fileId: string) {
     return this._fileRepository.clearGeneratedMediaReadyNoticePending(org, fileId);
   }

@@ -313,6 +313,12 @@ function extFromStoredPath(path: string): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
+interface ReadyNoticeClaim {
+  owned: boolean;
+  managed: boolean;
+  token?: string;
+}
+
 export interface StoredArtifact {
   mediaId: string;
   path: string;
@@ -1253,8 +1259,14 @@ export class MediaJobLifecycleService {
           mime,
           source: metadata?.source || 'ai-media',
           // Durable sweep marker: cleared once the persistent ready notice is
-          // delivered (or explicitly suppressed with notify:false).
-          readyNoticePending: true,
+          // delivered. Notify-suppressed artifacts (internal previews/siblings)
+          // never carry it so a restart sweep cannot emit an individual notice.
+          ...(options?.notify === false
+            ? {}
+            : {
+                readyNoticePending: true,
+                readyNoticePendingAt: Date.now(),
+              }),
           // Crash-recovery: the poster choice is decided before the render and
           // must survive a crash between storing this artifact and
           // saveRenderedVideoPoster. `posterTimestamp` also marks that this job
@@ -1403,8 +1415,17 @@ export class MediaJobLifecycleService {
     options?: { notify?: boolean },
     fileId?: string,
   ): Promise<BufferCompletionResult> {
+    const shouldNotify = options?.notify !== false;
+    let claim: ReadyNoticeClaim = { owned: true, managed: false };
+    if (shouldNotify && fileId) {
+      claim = await this._claimReadyNotice(job.organizationId, fileId);
+      if (!claim.owned) {
+        // Another instance already owns this artifact's ready notice.
+        return 'completed';
+      }
+    }
     let notified = true;
-    if (options?.notify !== false) {
+    if (shouldNotify) {
       notified = await this._notifyMediaJobWithResult(
         job,
         `AI ${job.operation} ready`,
@@ -1414,7 +1435,11 @@ export class MediaJobLifecycleService {
           : undefined,
       );
     }
-    if (notified) await this._clearReadyNoticePending(job.organizationId, fileId);
+    if (notified) {
+      await this._completeReadyNoticeClaim(job.organizationId, fileId, claim);
+    } else {
+      await this._abandonReadyNoticeClaim(job.organizationId, fileId, claim);
+    }
     return 'completed';
   }
 
@@ -1440,6 +1465,7 @@ export class MediaJobLifecycleService {
         artifactUrl,
         metadata,
         folderId,
+        notify: options?.notify,
       });
       return await this._finishJobCompletion(job, stored, {
         ...options,
@@ -1710,6 +1736,17 @@ export class MediaJobLifecycleService {
     stored: StoredArtifact,
     options?: { notify?: boolean },
   ): Promise<boolean> {
+    const shouldNotify = options?.notify !== false;
+    let claim: ReadyNoticeClaim = { owned: true, managed: false };
+    if (shouldNotify) {
+      claim = await this._claimReadyNotice(job.organizationId, stored.mediaId);
+      if (!claim.owned) {
+        // A sweep/recovery owner already delivered the notice and ancillary
+        // work for this stored artifact.
+        return true;
+      }
+    }
+
     if (stored.mediaType === 'video') {
       try {
         const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
@@ -1731,7 +1768,7 @@ export class MediaJobLifecycleService {
     // extras. A sibling that fails between create and complete must not fire a spurious
     // failure notification for a take the user never asked for.
     let notified = true;
-    if (options?.notify !== false) {
+    if (shouldNotify) {
       notified = await this._notifyMediaJobWithResult(
         job,
         `AI ${job.operation} ready`,
@@ -1739,7 +1776,11 @@ export class MediaJobLifecycleService {
         { link: `/files?highlight=${encodeURIComponent(stored.mediaId)}` },
       );
     }
-    if (notified) await this._clearReadyNoticePending(job.organizationId, stored.mediaId);
+    if (notified) {
+      await this._completeReadyNoticeClaim(job.organizationId, stored.mediaId, claim);
+    } else {
+      await this._abandonReadyNoticeClaim(job.organizationId, stored.mediaId, claim);
+    }
     return true;
   }
 
@@ -1863,6 +1904,7 @@ export class MediaJobLifecycleService {
     artifactUrl: string;
     metadata?: MediaArtifactMetadata;
     folderId?: string | null;
+    notify?: boolean;
   }): Promise<StoredArtifact> {
     const downloaded = await this._download(params.artifactUrl, params.metadata?.mime);
     let buffer = downloaded.buffer;
@@ -1892,6 +1934,7 @@ export class MediaJobLifecycleService {
     mime: string;
     metadata?: MediaArtifactMetadata;
     folderId?: string | null;
+    notify?: boolean;
   }): Promise<StoredArtifact> {
     const detected = await fromBuffer(params.buffer).catch(() => undefined);
     const storedMime = detected?.mime || params.mime;
@@ -1906,8 +1949,13 @@ export class MediaJobLifecycleService {
       // File its interrupted completion already wrote.
       mediaJobId: params.jobId,
       // Durable sweep marker: cleared once the persistent ready notice is
-      // delivered (or explicitly suppressed with notify:false).
-      readyNoticePending: true,
+      // delivered. Notify-suppressed artifacts never carry it.
+      ...(params.notify === false
+        ? {}
+        : {
+            readyNoticePending: true,
+            readyNoticePendingAt: Date.now(),
+          }),
     };
     return this._writeToTenantStorage({
       organizationId: params.organizationId,
@@ -2080,6 +2128,12 @@ export class MediaJobLifecycleService {
   // Reconcile stored Files whose durable ready-notice marker was not cleared
   // (notification/DB outage, crash after storage, or a completed row whose
   // terminal write committed before the connection dropped).
+  //
+  // A non-completed row is owned by its live completion until the marker/row
+  // has been stale for LANDING_STALE_MS; otherwise the minutely sweep could
+  // finalize the row and notify while the live worker is still mid-completion,
+  // producing a duplicate notice. Completed rows are reconciled immediately and
+  // cross-instance ownership is serialized by the marker claim.
   private async _reclaimPendingReadyNotices(limit = 100): Promise<number> {
     const findPending = (
       this._fileService as unknown as {
@@ -2092,6 +2146,7 @@ export class MediaJobLifecycleService {
             path: string;
             type: string;
             metadata: unknown;
+            createdAt?: Date | string | null;
           }>
         >;
       }
@@ -2103,6 +2158,7 @@ export class MediaJobLifecycleService {
       path: string;
       type: string;
       metadata: unknown;
+      createdAt?: Date | string | null;
     }>;
     try {
       files = await findPending.call(this._fileService, limit);
@@ -2116,6 +2172,7 @@ export class MediaJobLifecycleService {
         file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
           ? (file.metadata as Record<string, unknown>)
           : {};
+      if (metadata.readyNoticePending === false) continue;
       const jobId = typeof metadata.mediaJobId === 'string' ? metadata.mediaJobId : null;
       if (!jobId) continue;
       try {
@@ -2135,6 +2192,9 @@ export class MediaJobLifecycleService {
           job.status === 'pending' ||
           job.status === 'processing'
         ) {
+          if (!this._readyNoticeMarkerIsStale(metadata, file.createdAt, job.updatedAt)) {
+            continue;
+          }
           const finalized = await this._aiSettings
             .completeMediaJobFromArtifact(job.organizationId, job.id, [job.status], file.path)
             .catch((err) => {
@@ -2169,6 +2229,33 @@ export class MediaJobLifecycleService {
       }
     }
     return reclaimed;
+  }
+
+  private _readyNoticeMarkerIsStale(
+    metadata: Record<string, unknown>,
+    fileCreatedAt: Date | string | null | undefined,
+    jobUpdatedAt: Date | string | null | undefined,
+  ): boolean {
+    const toMillis = (value: unknown): number | null => {
+      if (value instanceof Date) {
+        const ms = value.getTime();
+        return Number.isFinite(ms) ? ms : null;
+      }
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      if (typeof value === 'string') {
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : null;
+      }
+      return null;
+    };
+    const markerAt =
+      toMillis(metadata.readyNoticePendingAt) ??
+      toMillis(fileCreatedAt) ??
+      toMillis(jobUpdatedAt);
+    // A marker with no persisted timestamp predates the marker fields; treat
+    // it as stale so legacy artifacts still recover.
+    if (markerAt === null) return true;
+    return Date.now() - markerAt >= LANDING_STALE_MS;
   }
 
   /**
@@ -2360,6 +2447,9 @@ export class MediaJobLifecycleService {
         : {};
     const internal = typeof metadata.internal === 'string' && metadata.internal.length > 0;
 
+    const claim = await this._claimReadyNotice(job.organizationId, artifact.id);
+    if (!claim.owned) return;
+
     if (artifact.type === 'video' && !internal) {
       try {
         const thumbnail = await this._fileService.findGeneratedMediaByJobId(
@@ -2422,7 +2512,133 @@ export class MediaJobLifecycleService {
         `Your generated ${job.operation} is ready in the media library.`,
       );
     }
-    if (notified) await this._clearReadyNoticePending(job.organizationId, artifact.id);
+    if (notified) {
+      await this._completeReadyNoticeClaim(job.organizationId, artifact.id, claim);
+    } else {
+      await this._abandonReadyNoticeClaim(job.organizationId, artifact.id, claim);
+    }
+  }
+
+  // Claim ownership of the durable ready-notice marker before running the
+  // persistent notice + ancillary side effects (thumbnail enqueue, poster
+  // metadata). Only one app instance can own the notice per stored File.
+  private async _claimReadyNotice(
+    organizationId: string,
+    fileId?: string,
+  ): Promise<ReadyNoticeClaim> {
+    if (!fileId) return { owned: true, managed: false };
+    const claimPending = (
+      this._fileService as unknown as {
+        claimGeneratedMediaReadyNoticePending?: (
+          org: string,
+          id: string,
+        ) => Promise<
+          | boolean
+          | { claimed: boolean; token?: string; state?: string }
+        >;
+      }
+    ).claimGeneratedMediaReadyNoticePending;
+    if (typeof claimPending === 'function') {
+      try {
+        const result = await claimPending.call(this._fileService, organizationId, fileId);
+        if (typeof result === 'boolean') return { owned: result, managed: true };
+        if (!result) return { owned: true, managed: true };
+        if (result.claimed) {
+          return { owned: true, token: result.token, managed: true };
+        }
+        if (result.state === 'missing') {
+          // Artifact stored before the durable marker existed: deliver once.
+          return { owned: true, managed: true };
+        }
+        return { owned: false, managed: true };
+      } catch (err) {
+        this._logger.warn(
+          `Failed to claim ready-notice ownership for media ${fileId}: ${(err as Error).message}`,
+        );
+        return { owned: true, managed: false };
+      }
+    }
+    // Compatibility for lightweight FileService doubles that only implement the
+    // original marker lookup/clear pair: if the marker is still pending for
+    // this File, proceed; if it disappeared because another owner cleared it,
+    // skip so the two owners cannot both notify.
+    const findPending = (
+      this._fileService as unknown as {
+        findGeneratedMediaPendingReadyNotice?: (
+          limit?: number,
+        ) => Promise<Array<{ id: string }>>;
+      }
+    ).findGeneratedMediaPendingReadyNotice;
+    if (typeof findPending === 'function') {
+      try {
+        const pending = await findPending.call(this._fileService, 1000);
+        if (Array.isArray(pending)) {
+          return { owned: pending.some((file) => file.id === fileId), managed: false };
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Failed to inspect ready-notice marker for media ${fileId}: ${(err as Error).message}`,
+        );
+      }
+    }
+    return { owned: true, managed: false };
+  }
+
+  private async _completeReadyNoticeClaim(
+    organizationId: string,
+    fileId: string | undefined,
+    claim: ReadyNoticeClaim,
+  ): Promise<void> {
+    if (!fileId) return;
+    if (claim.managed) {
+      if (!claim.token) return;
+      const finalize = (
+        this._fileService as unknown as {
+          finalizeGeneratedMediaReadyNotice?: (
+            org: string,
+            id: string,
+            token: string,
+          ) => Promise<unknown>;
+        }
+      ).finalizeGeneratedMediaReadyNotice;
+      if (typeof finalize === 'function') {
+        try {
+          await finalize.call(this._fileService, organizationId, fileId, claim.token);
+          return;
+        } catch (err) {
+          this._logger.warn(
+            `Failed to clear ready-notice marker on media ${fileId}: ${(err as Error).message}`,
+          );
+          return;
+        }
+      }
+    }
+    await this._clearReadyNoticePending(organizationId, fileId);
+  }
+
+  private async _abandonReadyNoticeClaim(
+    organizationId: string,
+    fileId: string | undefined,
+    claim: ReadyNoticeClaim,
+  ): Promise<void> {
+    if (!fileId || !claim.managed || !claim.token) return;
+    const release = (
+      this._fileService as unknown as {
+        releaseGeneratedMediaReadyNotice?: (
+          org: string,
+          id: string,
+          token: string,
+        ) => Promise<unknown>;
+      }
+    ).releaseGeneratedMediaReadyNotice;
+    if (typeof release !== 'function') return;
+    try {
+      await release.call(this._fileService, organizationId, fileId, claim.token);
+    } catch (err) {
+      this._logger.warn(
+        `Failed to release ready-notice claim on media ${fileId}: ${(err as Error).message}`,
+      );
+    }
   }
 
   // Clear the durable ready-notice marker on the stored File once the notice

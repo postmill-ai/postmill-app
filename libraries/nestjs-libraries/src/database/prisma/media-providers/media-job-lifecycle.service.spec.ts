@@ -191,12 +191,32 @@ function makeService() {
   // Model the FileService contract the completion compensation relies on:
   // saveGeneratedMedia creates a row, deleteFile removes the stored object and
   // then the row. Tests can therefore assert both halves of the cleanup.
-  const storedFiles = new Map<string, { id: string; path: string }>();
+  const storedFiles = new Map<
+    string,
+    {
+      id: string;
+      organizationId: string;
+      path: string;
+      metadata: Record<string, unknown>;
+      createdAt: Date;
+    }
+  >();
   let mediaSequence = 0;
+  let claimSequence = 0;
+  const READY_NOTICE_CLAIM_STALE_MS = 10 * 60 * 1000;
   const mediaRepository = {
     saveGeneratedMedia: vi.fn().mockImplementation(
-      async (_orgId: string, data: { path: string }) => {
-        const file = { id: `media-${++mediaSequence}`, path: data.path };
+      async (
+        orgId: string,
+        data: { path: string; metadata?: Record<string, unknown> },
+      ) => {
+        const file = {
+          id: `media-${++mediaSequence}`,
+          organizationId: orgId,
+          path: data.path,
+          metadata: { ...(data.metadata ?? {}) },
+          createdAt: new Date(),
+        };
         storedFiles.set(file.id, file);
         return file;
       },
@@ -214,6 +234,87 @@ function makeService() {
     // Crash-recovery lookup for a File an interrupted completion already wrote.
     // null = nothing stored yet.
     findGeneratedMediaByJobId: vi.fn().mockResolvedValue(null),
+    findGeneratedMediaPendingReadyNotice: vi.fn().mockImplementation(
+      async (limit = 100) =>
+        [...storedFiles.values()]
+          .filter((file) => {
+            const marker = file.metadata.readyNoticePending;
+            return (
+              marker === true ||
+              (typeof marker === 'string' && marker.startsWith('claimed:'))
+            );
+          })
+          .slice(0, limit)
+          .map((file) => ({
+            id: file.id,
+            organizationId: file.organizationId,
+            path: file.path,
+            type: 'video',
+            metadata: file.metadata,
+            createdAt: file.createdAt,
+          })),
+    ),
+    claimGeneratedMediaReadyNoticePending: vi.fn().mockImplementation(
+      async (orgId: string, fileId: string) => {
+        const file = storedFiles.get(fileId);
+        if (!file || file.organizationId !== orgId) {
+          return { claimed: false, state: 'missing' };
+        }
+        const marker = file.metadata.readyNoticePending;
+        const isClaim =
+          typeof marker === 'string' && marker.startsWith('claimed:');
+        if (marker === true || isClaim) {
+          if (isClaim) {
+            const claimedAt = Number(marker.split(':')[1]);
+            if (
+              Number.isFinite(claimedAt) &&
+              Date.now() - claimedAt < READY_NOTICE_CLAIM_STALE_MS
+            ) {
+              return { claimed: false, state: 'busy' };
+            }
+          }
+          const token = `claimed:${Date.now()}:${++claimSequence}`;
+          file.metadata = { ...file.metadata, readyNoticePending: token };
+          return { claimed: true, token, state: 'claimed' };
+        }
+        if (marker === false || marker === 'delivered') {
+          return { claimed: false, state: 'done' };
+        }
+        return { claimed: false, state: 'missing' };
+      },
+    ),
+    releaseGeneratedMediaReadyNotice: vi.fn().mockImplementation(
+      async (orgId: string, fileId: string, token: string) => {
+        const file = storedFiles.get(fileId);
+        if (!file || file.organizationId !== orgId) return false;
+        if (file.metadata.readyNoticePending !== token) return false;
+        file.metadata = {
+          ...file.metadata,
+          readyNoticePending: true,
+          readyNoticePendingAt: Date.now(),
+        };
+        return true;
+      },
+    ),
+    finalizeGeneratedMediaReadyNotice: vi.fn().mockImplementation(
+      async (orgId: string, fileId: string, token: string) => {
+        const file = storedFiles.get(fileId);
+        if (!file || file.organizationId !== orgId) return false;
+        if (file.metadata.readyNoticePending !== token) return false;
+        file.metadata = { ...file.metadata, readyNoticePending: false };
+        delete file.metadata.readyNoticePendingAt;
+        return true;
+      },
+    ),
+    clearGeneratedMediaReadyNoticePending: vi.fn().mockImplementation(
+      async (orgId: string, fileId: string) => {
+        const file = storedFiles.get(fileId);
+        if (!file || file.organizationId !== orgId) return null;
+        delete file.metadata.readyNoticePending;
+        delete file.metadata.readyNoticePendingAt;
+        return file;
+      },
+    ),
     // 1.3 (orchestrator): _writeToTenantStorage validates a client folderId's ownership;
     // null = not owned → fall through to standard folder resolution (default behaviour).
     resolveOwnedFolderId: vi.fn().mockResolvedValue(null),
@@ -249,22 +350,25 @@ function makeService() {
   };
   const budget = { creditSpend: vi.fn().mockResolvedValue(true) };
 
-  const service = new MediaJobLifecycleService(
-    aiSettings as never,
-    orgSettings as never,
-    resolution as never,
-    storageService as never,
-    mediaRepository as never,
-    notificationService as never,
-    videoThumbnailService as never,
-    redis as never,
-    organizationService as never,
-    subscriptionService as never,
-    budget as never,
-  );
+  const createService = () =>
+    new MediaJobLifecycleService(
+      aiSettings as never,
+      orgSettings as never,
+      resolution as never,
+      storageService as never,
+      mediaRepository as never,
+      notificationService as never,
+      videoThumbnailService as never,
+      redis as never,
+      organizationService as never,
+      subscriptionService as never,
+      budget as never,
+    );
+  const service = createService();
 
   return {
     service,
+    createService,
     jobs,
     aiSettings,
     pollJob,
@@ -1260,6 +1364,116 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).toHaveBeenCalledWith(
         expect.objectContaining({ title: expect.stringContaining('ready') }),
       );
+    });
+
+    it('does not let the ready-notice sweep finalize a live completion with a fresh marker', async () => {
+      const { service, createService, jobs, mediaRepository, notificationService, storedFiles } =
+        makeService();
+      const job = makeJob({ status: 'processing', artifactUrl: 'pending://luma-ext-1' });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const stored = await service.storeArtifact({
+        organizationId: 'org-1',
+        provider: 'luma',
+        operation: 'video',
+        jobId: 'job-1',
+        artifactUrl: 'https://provider.example.com/out.mp4',
+        folderId: null,
+      });
+      expect(storedFiles.get(stored.mediaId)!.metadata.readyNoticePending).toBe(true);
+
+      // A second instance's sweep sees the fresh marker while the live owner is
+      // still between storage and its terminal write: leave the row to the owner.
+      const sweeper = createService();
+      await sweeper.reclaimStaleLandingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(notificationService.notify).not.toHaveBeenCalled();
+      expect(mediaRepository.saveMediaInformation).not.toHaveBeenCalled();
+    });
+
+    it('finalizes a stale ready-notice marker once across two sweep instances', async () => {
+      const {
+        service,
+        createService,
+        jobs,
+        videoThumbnailService,
+        notificationService,
+        storedFiles,
+      } = makeService();
+      const job = makeJob({ status: 'processing', artifactUrl: 'pending://luma-ext-1' });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const stored = await service.storeArtifact({
+        organizationId: 'org-1',
+        provider: 'luma',
+        operation: 'video',
+        jobId: 'job-1',
+        artifactUrl: 'https://provider.example.com/out.mp4',
+        folderId: null,
+      });
+      storedFiles.get(stored.mediaId)!.metadata.readyNoticePendingAt =
+        Date.now() - 60 * 60 * 1000;
+
+      const sweeper = createService();
+      await Promise.all([
+        service.reclaimStaleLandingJobs(),
+        sweeper.reclaimStaleLandingJobs(),
+      ]);
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
+    });
+
+    it('omits the durable ready-notice marker for notify:false and keeps a restart sweep silent', async () => {
+      const {
+        service,
+        createService,
+        jobs,
+        aiSettings,
+        storedFiles,
+        notificationService,
+      } = makeService();
+      const job = makeJob({ status: 'pending', artifactUrl: null });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'audio/mpeg', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database unavailable before commit'));
+      aiSettings.getMediaJobById.mockRejectedValue(new Error('database read unavailable'));
+      aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(new Error('database write unavailable'));
+      aiSettings.claimMediaJobStatus.mockRejectedValue(new Error('park write unavailable'));
+
+      await expect(
+        service.completeJob(job, 'https://provider.example.com/out.mp3', undefined, undefined, {
+          notify: false,
+        }),
+      ).rejects.toBeInstanceOf(UnknownCompletionError);
+
+      const stored = [...storedFiles.values()][0];
+      expect(stored).toBeDefined();
+      expect(stored.metadata.readyNoticePending).toBeUndefined();
+      expect(stored.metadata.readyNoticePendingAt).toBeUndefined();
+      expect(notificationService.notify).not.toHaveBeenCalled();
+
+      // A restarted instance's sweep must not emit an individual notice for a
+      // notify:false sibling; the aggregate batch path owns that notice.
+      await createService().reclaimStaleLandingJobs();
+      expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
     it('keeps a completed job completed when reading its File row fails afterwards', async () => {
