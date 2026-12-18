@@ -23,7 +23,7 @@ import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/de
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import {
-  canonicalizeStorageObjectPath,
+  canonicalizeStoragePrefix,
   canonicalStoragePath,
   generatedPosterUrlFromMetadata,
   storageObjectIdentityKeys,
@@ -31,6 +31,7 @@ import {
   storagePathVariants,
   unresolvedStorageIdentityKey,
 } from './storage-object-path';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import { Readable } from 'stream';
 
 export {
@@ -55,8 +56,12 @@ export interface ImportFromPathResult {
   folderId?: string | null;
   /** User-facing notice explaining a fallback destination. */
   notice?: string;
-  /** Best-effort removal of a copied object when the File row cannot be saved. */
-  cleanup?: () => Promise<void>;
+  /**
+   * Best-effort removal of a copied object when the File row cannot be saved.
+   * Resolves true when the copy was removed, false when removal failed and the
+   * copied object remains in storage. Never throws.
+   */
+  cleanup?: () => Promise<boolean>;
   /** Best-effort removal of an unreferenced source export after the File row
    * is committed. Never removes a path still referenced by a File row. */
   removeSource?: () => Promise<void>;
@@ -102,6 +107,34 @@ function adapterStorageObjectKey(adapter: unknown, value: string): string | unde
     }
   }
   return flatStorageObjectKey(value);
+}
+
+/**
+ * Add each variant's relative path under every owned canonical prefix so raw
+ * row lookups see all equivalent public-base spellings of the same object.
+ * Matching runs on the canonical spelling of both the variant and the prefix,
+ * so uppercase hosts, padded URLs, and pchar path characters (for example `@`
+ * or `&`) still expand correctly.
+ */
+function expandStorageAliasVariants(
+  variants: Set<string>,
+  canonicalPrefixes: readonly string[],
+): void {
+  for (const variant of [...variants]) {
+    const canonicalVariant = canonicalStoragePath(variant);
+    const candidates = new Set([variant]);
+    if (canonicalVariant) candidates.add(canonicalVariant);
+    for (const candidate of candidates) {
+      for (const prefix of canonicalPrefixes) {
+        if (!candidate.startsWith(prefix)) continue;
+        const relativePath = candidate.slice(prefix.length);
+        if (!relativePath) continue;
+        for (const targetPrefix of canonicalPrefixes) {
+          variants.add(`${targetPrefix}${relativePath}`);
+        }
+      }
+    }
+  }
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -1701,8 +1734,10 @@ export class FileService {
       storageConfigId?: string | null;
       /** User-facing notice explaining a fallback destination. */
       notice?: string;
-      /** Remove a cross-provider copy if this item's row cannot be saved. */
-      cleanup?: () => Promise<void>;
+      /** Remove a cross-provider copy if this item's row cannot be saved.
+       * Accepts ImportFromPathResult.cleanup's boolean outcome; false means
+       * the copied object could not be removed and remains in storage. */
+      cleanup?: () => Promise<boolean | void>;
       /** Remove the source export after this item's row is committed. */
       removeSource?: () => Promise<void>;
     }>
@@ -1932,10 +1967,12 @@ export class FileService {
       cleanup: async () => {
         try {
           await destination.adapter.removeFile(copiedPath);
+          return true;
         } catch (err) {
           this._logger.warn(
             `save-media could not remove copied object ${storagePathForLog(copiedPath)} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
+          return false;
         }
       },
       removeSource: async () => {
@@ -1968,6 +2005,9 @@ export class FileService {
             prefixes = Array.isArray(resolved) ? resolved : [];
           }
 
+          const canonicalPrefixes = prefixes
+            .map((prefix) => canonicalizeStoragePrefix(prefix))
+            .filter((prefix): prefix is string => !!prefix);
           // Include every spelling the request might have used and every
           // public alias prefix the org owns, so rows persisted under an alias
           // are matched by raw equality as well as by object identity.
@@ -1976,28 +2016,13 @@ export class FileService {
             ...storagePathVariants(filePath),
           ]);
           trackingVariants.add(canonicalPath);
-          for (const variant of [...trackingVariants]) {
-            for (const prefix of prefixes) {
-              if (!variant.startsWith(prefix)) continue;
-              const relativePath = variant.slice(prefix.length);
-              for (const targetPrefix of prefixes) {
-                trackingVariants.add(`${targetPrefix}${relativePath}`);
-              }
-            }
-          }
+          expandStorageAliasVariants(trackingVariants, canonicalPrefixes);
           const rawPaths = [...trackingVariants];
 
           // Persisted rows store normalized storage-object identity keys for
           // path, thumbnail, and generated poster references. Derive the same
           // identity shapes from the source path; `unresolved` makes cleanup
           // fail closed when any stored row cannot be canonicalized.
-          const canonicalPrefixes = prefixes
-            .map((prefix) =>
-              canonicalizeStorageObjectPath(prefix, {
-                allowTrailingSlash: true,
-              })
-            )
-            .filter((prefix): prefix is string => !!prefix);
           const identityKeys = new Set<string>([
             ...storageObjectIdentityKeys(
               canonicalPath,
@@ -2184,11 +2209,17 @@ export class FileService {
       safePath = canonicalPath;
       const prefixes =
         await this._storageService.getOrgStoragePublicPrefixes(orgId);
+      const canonicalPrefixes = prefixes
+        .map((prefix) => canonicalizeStoragePrefix(prefix))
+        .filter((prefix): prefix is string => !!prefix);
       // Ownership and tenant confinement are judged on the adapter-resolved
       // canonical spelling (WHATWG URL parsing trims C0/whitespace, collapses
       // backslash/dot segments, and decodes/strips query+fragment), so an alias
       // can neither claim a foreign object nor dodge the tenant namespace.
-      const owned = prefixes.some((prefix) => canonicalPath.startsWith(prefix));
+      const owned = isStoragePathWithinPrefixes(
+        canonicalPath,
+        canonicalPrefixes
+      );
       if (!owned || !this._isInPlatformTenantNamespace(orgId, canonicalPath)) {
         return false;
       }
@@ -2219,23 +2250,7 @@ export class FileService {
       const variants = storagePathVariants(filePath);
       const trackingVariants = new Set(variants);
       trackingVariants.add(canonicalPath);
-      for (const variant of [...trackingVariants]) {
-        for (const prefix of prefixes) {
-          if (!variant.startsWith(prefix)) {
-            continue;
-          }
-          const relativePath = variant.slice(prefix.length);
-          for (const targetPrefix of prefixes) {
-            trackingVariants.add(`${targetPrefix}${relativePath}`);
-          }
-        }
-      }
-
-      const canonicalPrefixes = prefixes
-        .map((prefix) =>
-          canonicalizeStorageObjectPath(prefix, { allowTrailingSlash: true })
-        )
-        .filter((prefix): prefix is string => !!prefix);
+      expandStorageAliasVariants(trackingVariants, canonicalPrefixes);
       // Persisted keys are stored with flat-key and all-suffix identities
       // (storedFileStorageIdentityKeys), so derive the same candidate keys from
       // the canonical request path. The unresolved marker makes cleanup fail

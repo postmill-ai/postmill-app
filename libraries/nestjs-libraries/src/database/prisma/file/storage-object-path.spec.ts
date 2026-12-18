@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canonicalStoragePath,
   canonicalizeStorageObjectPath,
+  canonicalizeStoragePrefix,
   canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
   storageObjectIdentityKeys,
@@ -114,6 +116,23 @@ describe('storage-object-path — canonical identities', () => {
         null,
       ),
     ).toEqual(['storage-identity:v2', 'unresolved']);
+  });
+
+  it('keeps RFC 3986 pchar path characters literal in configured prefixes and paths', () => {
+    const path = 'https://cdn.example.com/Photos@2024/a&b+c.png';
+    expect(canonicalizeStorageObjectPath(path)).toBe(path);
+    expect(canonicalizeStorageObjectPath(path)).toBe(canonicalStoragePath(path));
+    expect(
+      canonicalizeStorageObjectPath('https://cdn.example.com/Photos@2024/', {
+        allowTrailingSlash: true,
+      }),
+    ).toBe('https://cdn.example.com/Photos@2024/');
+    expect(
+      canonicalizeStoragePrefix('  https://CDN.Example.com/Photos@2024  '),
+    ).toBe('https://cdn.example.com/Photos@2024/');
+    expect(
+      canonicalizeStoragePrefix('https://cdn.example.com/Photos&2025'),
+    ).toBe('https://cdn.example.com/Photos&2025/');
   });
 
   it('persists generated poster identities alongside path and thumbnail', () => {
