@@ -895,6 +895,35 @@ test('does not flag EXECUTE parameters, INTO targets or RAISE messages', () => {
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('does not consume a loop body after FOR ... IN EXECUTE', () => {
+  // Regression for KAN-2660: the FOR ... IN EXECUTE header ends at its LOOP
+  // keyword, so a static rename as the first statement of the loop body must
+  // stay visible to the guard.
+  const sql =
+    'DO $$\n' +
+    'BEGIN\n' +
+    "  FOR r IN EXECUTE 'SELECT 1' LOOP\n" +
+    '    ALTER TABLE x RENAME TO y;\n' +
+    '  END LOOP;\n' +
+    'END $$;\n' +
+    'CREATE FUNCTION f() RETURNS void AS $$\n' +
+    'BEGIN\n' +
+    "  FOR r IN EXECUTE 'SELECT 1' LOOP\n" +
+    '    ALTER TABLE x RENAME COLUMN a TO b;\n' +
+    '  END LOOP;\n' +
+    'END $$ LANGUAGE plpgsql;\n' +
+    "DO $$ BEGIN FOR r IN EXECUTE 'ALTER TABLE a RENAME TO b' LOOP NULL; END LOOP; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 10\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 13\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN)\]/g) ?? [];
+  assert.equal(findings.length, 3, result.stderr);
+});
+
 test('reports an E-string body escape on its original line', () => {
   // `\n` in an E-string decodes to a newline without moving the source line, so
   // a one-line body must still report line 1 and quote the statement text. The

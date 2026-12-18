@@ -643,7 +643,8 @@ function splitArgumentSpans(sql, start, end) {
 // identifier placeholder; the arguments of a non-`format` call are data, while
 // a `format` format string stays visible so its `%I`/`%L`/`%s` placeholders
 // stand in for the identifiers and values it interpolates. A trailing
-// `INTO`/`USING` clause is not part of the command string.
+// `INTO`/`USING` clause or the `LOOP` that ends a `FOR ... IN EXECUTE` header
+// is not part of the command string.
 // Returns { code, map, end }, where map[i] is the source offset of code[i].
 function readExecuteExpression(sql, start, limit = sql.length, { argument = false } = {}) {
   let i = start;
@@ -775,7 +776,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
     if (depth === 0 && char === ';') break;
     if (depth === 0 && /[\p{L}_]/u.test(char) && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
-      if (word && ['INTO', 'USING'].includes(word[0].toUpperCase())) break;
+      if (word && ['INTO', 'USING', 'LOOP'].includes(word[0].toUpperCase())) break;
     }
     if (
       /[\p{L}_]/u.test(char) &&
