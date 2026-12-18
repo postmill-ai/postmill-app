@@ -843,6 +843,20 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
   return { code, map, end: i };
 }
 
+// True when the EXECUTE keyword at `index` starts a plpgsql statement: at the
+// beginning of a code body, after a semicolon, or after a block/control keyword
+// that introduces a statement (`BEGIN`, `THEN`, `ELSE`, `LOOP`). A word named
+// execute in an identifier position (table or column name) is not a keyword.
+function isExecuteStatementStart(chars, index) {
+  let end = index;
+  while (end > 0 && /\s/.test(chars[end - 1])) end--;
+  if (end === 0 || chars[end - 1] === ';') return true;
+  let start = end;
+  while (start > 0 && /[\p{L}\p{N}_$]/u.test(chars[start - 1])) start--;
+  const word = chars.slice(start, end).join('').toUpperCase();
+  return word === 'BEGIN' || word === 'THEN' || word === 'ELSE' || word === 'LOOP';
+}
+
 // Mask comments and quoted literals for rename parsing. Unlike
 // maskCommentsAndQuotes, quoted identifiers stay visible because their
 // punctuation (a hyphen, say) must not split a statement or action, and only
@@ -859,8 +873,16 @@ function maskForRenameScan(sql, inCodeBody = false) {
 
     // A plpgsql EXECUTE runs its command string at migration time. Handle the
     // whole expression here so `format(...)`, parentheses and `||`
-    // concatenation are flattened before the literals are masked.
-    if (inCodeBody && /[\p{L}_]/u.test(char) && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
+    // concatenation are flattened before the literals are masked. EXECUTE is a
+    // statement keyword, so only treat it as one at a statement boundary; an
+    // unquoted table or column named execute (`ALTER TABLE execute RENAME TO y`,
+    // `ALTER TABLE x RENAME execute TO y`) is an identifier.
+    if (
+      inCodeBody &&
+      /[\p{L}_]/u.test(char) &&
+      !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '') &&
+      isExecuteStatementStart(chars, i)
+    ) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
       if (word && word[0].toUpperCase() === 'EXECUTE') {
         const expression = readExecuteExpression(sql, i + word[0].length);

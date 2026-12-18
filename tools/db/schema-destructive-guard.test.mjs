@@ -823,6 +823,57 @@ test('flags renames in commented or punctuated code bodies', () => {
   assert.equal(findings.length, 6, result.stderr);
 });
 
+test('flags renames around an unquoted identifier named execute in code bodies', () => {
+  // Regression for KAN-2655: `execute` is only a plpgsql EXECUTE keyword at a
+  // statement boundary. A table or column named execute must stay visible to
+  // the rename scan instead of consuming the following RENAME/TO clause.
+  const sql =
+    'DO $$ BEGIN ALTER TABLE execute RENAME TO y; END $$;\n' +
+    'DO $$ BEGIN ALTER TABLE x RENAME execute TO y; END $$;\n' +
+    'DO $$ BEGIN ALTER TABLE execute RENAME COLUMN a TO b; END $$;\n' +
+    'DO $$ BEGIN ALTER TABLE x RENAME COLUMN execute TO y; END $$;\n' +
+    "DO 'BEGIN ALTER TABLE execute RENAME TO y; END';\n" +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE execute RENAME TO y; END $fn$ LANGUAGE plpgsql;\n' +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE execute RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME execute TO y'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 8\)/);
+});
+
+test('keeps detecting EXECUTE after plpgsql statement boundaries', () => {
+  const sql =
+    'DO $$\n' +
+    'BEGIN\n' +
+    "  EXECUTE 'ALTER TABLE a RENAME TO b';\n" +
+    '  IF true THEN\n' +
+    "    EXECUTE 'ALTER TABLE c RENAME TO d';\n" +
+    '  ELSE\n' +
+    "    EXECUTE 'ALTER TABLE e RENAME TO f';\n" +
+    '  END IF;\n' +
+    '  FOR i IN 1..2 LOOP\n' +
+    "    EXECUTE 'ALTER TABLE g RENAME TO h';\n" +
+    '  END LOOP;\n' +
+    'END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 10\)/);
+});
+
 test('does not flag commented or string-literal rename text inside a code body', () => {
   // A comment or a non-executed literal inside a DO block or function body is
   // data; only the code around it and EXECUTE arguments run at migration time.
