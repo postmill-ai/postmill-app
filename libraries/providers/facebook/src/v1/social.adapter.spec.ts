@@ -388,6 +388,64 @@ describe('FacebookProvider.post — multiple stories in one call', () => {
 });
 
 
+describe('FacebookProvider.replyToComment — KAN-2480', () => {
+  const integration = {
+    internalId: 'page-1',
+    name: 'Test Page',
+    profile: 'testpage',
+    picture: 'https://cdn.example.com/page.jpg',
+  } as any;
+
+  it('passes a credential-free identifier so timeout errors cannot leak the access token', async () => {
+    setupPorts(() => {
+      throw Object.assign(new Error('The operation was aborted'), {
+        name: 'TimeoutError',
+      });
+    });
+    const provider = new FacebookProvider();
+    const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+    const result = await provider.replyToComment(
+      'page-1',
+      'secret-token',
+      'post-1',
+      'comment-1',
+      'hi',
+      integration
+    );
+
+    expect(result.platformCommentId).toBe('');
+    expect(loggerError).toHaveBeenCalledTimes(1);
+    const logMessage = String(loggerError.mock.calls[0][0]);
+    expect(logMessage).toContain('Outbound request to facebook timed out');
+    expect(logMessage).not.toContain('secret-token');
+  });
+
+  it('redacts credentials in logged errors', async () => {
+    const provider = new FacebookProvider();
+    const original = new Error(
+      'request failed: https://graph.facebook.com/v20.0/comment-1/comments?access_token=secret-token'
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw original;
+    });
+    const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+    await provider.replyToComment(
+      'page-1',
+      'secret-token',
+      'post-1',
+      'comment-1',
+      'hi',
+      integration
+    );
+
+    expect(loggerError).toHaveBeenCalledTimes(1);
+    expect(loggerError.mock.calls[0][0]).toContain('access_token=[REDACTED]');
+    expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+  });
+});
+
 describe('FacebookProvider.fetchComments — KAN-2456', () => {
   it('passes a credential-free identifier so timeout errors cannot leak the access token', async () => {
     setupPorts(() => {
