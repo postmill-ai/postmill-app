@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HeyGenService } from './heygen.service';
+import { UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 
 const { mockSubmitHeyGenTts, mockSafeFetch, mockRedisGet, mockRedisSet } = vi.hoisted(() => ({
   mockSubmitHeyGenTts: vi.fn(),
@@ -618,6 +619,27 @@ describe('HeyGenService', () => {
         'storage down',
         { notify: false, reverseSpend: false },
       );
+    });
+
+    it('does not fail or refund a voiceover whose completion state is unknown', async () => {
+      const { service, lifecycle, budget } = makeService();
+      mockSubmitHeyGenTts.mockResolvedValue({
+        artifactUrl: 'https://cdn.heygen.test/audio.mp3',
+        durationSeconds: 3,
+      });
+      lifecycle.completeJob.mockRejectedValueOnce(
+        new UnknownCompletionError(new Error('database read unavailable')),
+      );
+
+      await expect(
+        service.textToSpeech('org-1', 'user-1', {
+          voiceId: 'voice-1',
+          text: 'Hello',
+        }),
+      ).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(budget.recordSpend).toHaveBeenCalled();
+      expect(lifecycle.failJob).not.toHaveBeenCalled();
     });
 
     it('refuses translation before any provider call when the org cap is exhausted', async () => {

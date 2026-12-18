@@ -1639,6 +1639,26 @@ export class FileService {
     return this._fileRepository.findGeneratedMediaByJobId(org, mediaJobId, source);
   }
 
+  findGeneratedMediaPendingReadyNotice(limit = 100) {
+    return this._fileRepository.findGeneratedMediaPendingReadyNotice(limit);
+  }
+
+  claimGeneratedMediaReadyNoticePending(org: string, fileId: string) {
+    return this._fileRepository.claimGeneratedMediaReadyNoticePending(org, fileId);
+  }
+
+  releaseGeneratedMediaReadyNotice(org: string, fileId: string, token: string) {
+    return this._fileRepository.releaseGeneratedMediaReadyNotice(org, fileId, token);
+  }
+
+  finalizeGeneratedMediaReadyNotice(org: string, fileId: string, token: string) {
+    return this._fileRepository.finalizeGeneratedMediaReadyNotice(org, fileId, token);
+  }
+
+  clearGeneratedMediaReadyNoticePending(org: string, fileId: string) {
+    return this._fileRepository.clearGeneratedMediaReadyNoticePending(org, fileId);
+  }
+
   /**
    * The live delivery previews a design last registered — one `File` row per
    * page, stamped by `AiDesignerSaverService.registerPreviews`.
