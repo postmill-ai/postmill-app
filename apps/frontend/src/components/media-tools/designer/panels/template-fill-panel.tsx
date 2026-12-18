@@ -119,8 +119,10 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
                   field.elementId,
                   fillSlot('text', e.target.value)
                 );
-                pendingTextHistory.current[field.elementId] = accepted;
                 if (accepted) {
+                  // Sticky for the whole focus session: a later rejected edit
+                  // must not cancel the commit of an earlier accepted one.
+                  pendingTextHistory.current[field.elementId] = true;
                   warnedText.current[field.elementId] = false;
                 } else if (!warnedText.current[field.elementId]) {
                   warnedText.current[field.elementId] = true;

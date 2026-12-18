@@ -311,6 +311,34 @@ describe('TemplateFillPanel text slots', () => {
     expect(slotElement(store, 'headline').opacity).toBe(0.4);
   });
 
+  it('still commits an accepted edit when a later edit is rejected', () => {
+    const store = storeWithSlots();
+    render(<TemplateFillPanel store={store} />);
+    const indexBefore = store.getState().historyIndex;
+
+    const input = screen.getByRole('textbox');
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'Accepted' } });
+    expect(slotElement(store, 'headline').text).toBe('Accepted');
+
+    withPeerChangeAndBlock(store, { frozen: true });
+    fireEvent.change(input, { target: { value: 'Rejected' } });
+    expect(slotElement(store, 'headline').text).toBe('Accepted');
+
+    fireEvent.blur(input);
+
+    expect(store.getState().historyIndex).toBe(indexBefore + 1);
+    expect(store.getState().historyLabels.at(-1)).toBe('fill_slot');
+    expect(slotElement(store, 'headline')).toMatchObject({
+      text: 'Accepted',
+      opacity: 0.4,
+    });
+    expect(toasterMock.show).toHaveBeenCalledWith(
+      'This format is frozen. Unfreeze it to edit.',
+      'warning'
+    );
+  });
+
   it('commits one history entry after an accepted edit and blur', () => {
     const store = storeWithSlots();
     render(<TemplateFillPanel store={store} />);
