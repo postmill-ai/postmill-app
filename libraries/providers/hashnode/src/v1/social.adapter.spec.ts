@@ -657,6 +657,27 @@ describe('HashnodeProvider reply and root comments', () => {
     },
   );
 
+  it.each([400, 403, 422])(
+    'preserves a definitive HTTP %i BadBodyError rejection on addReply',
+    async (status) => {
+      const provider = new HashnodeProvider();
+      const rejection = new TestBadBodyError(
+        'hashnode',
+        '{"error":"rejected"}',
+        '{}',
+        'Hashnode rejected the reply: not allowed',
+        status,
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw rejection;
+      });
+
+      await expect(
+        provider.replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration),
+      ).rejects.toBe(rejection);
+    },
+  );
+
   it('preserves a typed credential error on addReply so the service can refresh the channel', async () => {
     const provider = new HashnodeProvider();
     const refreshError = new TestRefreshTokenError();
