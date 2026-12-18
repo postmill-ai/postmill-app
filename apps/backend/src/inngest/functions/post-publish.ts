@@ -588,6 +588,18 @@ const runPostPublish = (postActivity: PostActivity) =>
           );
           break;
         } catch (err) {
+          const rawErrorMessage = (err as any)?.message;
+          const safeErrorMessage =
+            typeof rawErrorMessage === 'string' && rawErrorMessage
+              ? redactError(rawErrorMessage, 500)
+              : rawErrorMessage;
+          const stateError =
+            typeof rawErrorMessage === 'string' &&
+            rawErrorMessage &&
+            safeErrorMessage !== rawErrorMessage
+              ? safeErrorMessage
+              : err;
+
           if (
             err instanceof RefreshTokenError ||
             (err as any)?.name === 'RefreshTokenError'
@@ -606,7 +618,7 @@ const runPostPublish = (postActivity: PostActivity) =>
             const refresh = await step.run('refresh-token', async () => {
               const result = await postActivity.refreshTokenWithCause(
                 post.integration,
-                (err as any)?.message || ''
+                safeErrorMessage || ''
               );
               return {
                 refreshed: !!(result && result.accessToken),
@@ -622,7 +634,7 @@ const runPostPublish = (postActivity: PostActivity) =>
                   isRoot ? postsList[0].id : postsList[i].id,
                   'ERROR',
                   organizationId,
-                  err,
+                  stateError,
                   isRoot ? postsList : [postsList[i]]
                 )
               );
@@ -721,7 +733,7 @@ const runPostPublish = (postActivity: PostActivity) =>
               isRoot ? postsList[0].id : postsList[i].id,
               'ERROR',
               organizationId,
-              err,
+              stateError,
               isRoot ? postsList : [postsList[i]]
             )
           );
@@ -733,9 +745,7 @@ const runPostPublish = (postActivity: PostActivity) =>
               post?.integration?.name ?? '',
               post.id,
               isRoot ? undefined : 'comment',
-              (err as any)?.message
-                ? redactError((err as any).message, 500)
-                : undefined
+              safeErrorMessage
             )
           );
 

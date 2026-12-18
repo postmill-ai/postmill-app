@@ -21,6 +21,11 @@ import {
   NotificationDigestService,
 } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
+import {
+  redactError,
+  redactSecrets,
+  redactSecretsDeep,
+} from '@postmill-ai/provider-kernel';
 import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import type { MetricFormat } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import {
@@ -32,7 +37,6 @@ import {
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
-import { redactError } from '@postmill-ai/provider-kernel';
 
 export interface NotifyOptions {
   orgId: string;
@@ -396,17 +400,26 @@ export class NotificationService {
     const {
       orgId,
       category,
-      title,
-      message,
-      link,
-      metadata,
+      title: rawTitle,
+      message: rawMessage,
+      link: rawLink,
+      metadata: rawMetadata,
       channels: requestedChannels,
       digest = false,
       override = false,
       targetUserIds,
       inAppTargetUserId,
-      html,
+      html: rawHtml,
     } = options;
+
+    // Defense in depth: notification contents can embed provider error details
+    // and metadata is persisted/pushed/emailed. Never let credential literals
+    // escape through any delivery channel.
+    const title = redactSecrets(rawTitle);
+    const message = redactSecrets(rawMessage);
+    const link = rawLink ? redactSecrets(rawLink) : rawLink;
+    const metadata = rawMetadata ? redactSecretsDeep(rawMetadata) : rawMetadata;
+    const html = rawHtml ? redactSecrets(rawHtml) : rawHtml;
 
     const allowedUserIds = targetUserIds ? new Set(targetUserIds) : null;
 
@@ -709,15 +722,15 @@ export class NotificationService {
     subStep?: string,
     errMessage?: string
   ) {
+    const safeErrMessage = errMessage
+      ? redactError(errMessage, 500)
+      : errMessage;
     const subject = subStep
       ? `Post published with ${subStep} failure`
       : 'Post publish failure';
     const baseMessage = subStep
       ? `Your post on ${integrationName} was published, but the "${subStep}" step failed.`
       : `Your post on ${integrationName} could not be published.`;
-    const safeErrMessage = errMessage
-      ? redactError(errMessage, 500)
-      : errMessage;
     const detail = safeErrMessage
       ? ` ${safeErrMessage}`
       : ' Please review the error details.';
