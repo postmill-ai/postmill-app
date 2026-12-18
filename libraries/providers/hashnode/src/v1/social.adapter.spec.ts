@@ -630,6 +630,33 @@ describe('HashnodeProvider reply and root comments', () => {
     expect(error.message).toContain('Check the comment on Hashnode before trying again');
   });
 
+  it.each([500, 502, 503, 504])(
+    'converts an ambiguous HTTP %i BadBodyError on addReply into check-before-retrying guidance and preserves status',
+    async (status) => {
+      const provider = new HashnodeProvider();
+      const upstreamError = new TestBadBodyError(
+        'hashnode',
+        '{"error":"upstream"}',
+        '{}',
+        'Unknown Error',
+        status,
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw upstreamError;
+      });
+
+      const error = await provider
+        .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBe(upstreamError);
+      expect(error.message).toContain('did not confirm whether the reply was posted');
+      expect(error.message).toContain('Check the comment on Hashnode before trying again');
+      expect(error.status).toBe(status);
+    },
+  );
+
   it('preserves a typed credential error on addReply so the service can refresh the channel', async () => {
     const provider = new HashnodeProvider();
     const refreshError = new TestRefreshTokenError();
