@@ -953,7 +953,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       if (charge.amount <= 1000) {
         continue;
       }
-      if (await this._chargeIsOwned(charge)) {
+      if (await this._chargeIsOwned(charge, true)) {
         hasQualifyingOwnedCharge = true;
         break;
       }
@@ -1083,9 +1083,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
    * so showing or counting an unowned charge would leak another app's billing
    * into this org.
    */
-  private async _chargeIsOwned(charge: Stripe.Charge): Promise<boolean> {
-    const invoice = await this._resolveInvoice((charge as any).invoice);
-    if (invoice && (await this._invoiceIsOwned(invoice))) {
+  private async _chargeIsOwned(
+    charge: Stripe.Charge,
+    propagateTransient = false,
+  ): Promise<boolean> {
+    const invoice = await this._resolveInvoice((charge as any).invoice, propagateTransient);
+    if (invoice && (await this._invoiceIsOwned(invoice, propagateTransient))) {
       return true;
     }
 
@@ -1093,15 +1096,21 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!paymentIntentId) {
       return false;
     }
-    const paymentIntent = await this._resolvePaymentIntent((charge as any).payment_intent);
+    const paymentIntent = await this._resolvePaymentIntent(
+      (charge as any).payment_intent,
+      propagateTransient,
+    );
     if (paymentIntent?.metadata?.service === SERVICE_TAG) {
       return true;
     }
 
     // Current API: follow the charge's payment intent to its invoice payment,
     // then apply the subscription ownership rule the webhook path uses.
-    const linkedInvoice = await this._invoiceForPaymentIntent(paymentIntentId);
-    return !!linkedInvoice && (await this._invoiceIsOwned(linkedInvoice));
+    const linkedInvoice = await this._invoiceForPaymentIntent(
+      paymentIntentId,
+      propagateTransient,
+    );
+    return !!linkedInvoice && (await this._invoiceIsOwned(linkedInvoice, propagateTransient));
   }
 
   private _chargePaymentIntentId(charge: Stripe.Charge): string | undefined {
@@ -1112,7 +1121,28 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return typeof ref === 'string' ? ref : ref.id;
   }
 
-  private async _resolveInvoice(ref: unknown): Promise<Stripe.Invoice | null> {
+  /**
+   * Ownership lookups treat a Stripe 404/resource_missing as a proven-absent
+   * resource and fail closed (not ours). Any other failure (timeout, 5xx, auth)
+   * is indeterminate: billing history and discount checks propagate it so the
+   * caller can retry instead of silently dropping owned charges, while refunds
+   * keep failing closed because an unproven charge must never be refunded.
+   */
+  private _ownershipLookupFallback<T>(
+    err: unknown,
+    fallback: T,
+    propagateTransient: boolean,
+  ): T {
+    if (propagateTransient && !this._isStripeNotFound(err)) {
+      throw err;
+    }
+    return fallback;
+  }
+
+  private async _resolveInvoice(
+    ref: unknown,
+    propagateTransient = false,
+  ): Promise<Stripe.Invoice | null> {
     if (!ref) {
       return null;
     }
@@ -1125,12 +1155,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     try {
       const invoice = await this.stripe.invoices.retrieve(ref);
       return (invoice as any)?.deleted ? null : invoice;
-    } catch {
-      return null;
+    } catch (err) {
+      return this._ownershipLookupFallback(err, null, propagateTransient);
     }
   }
 
-  private async _resolvePaymentIntent(ref: unknown): Promise<Stripe.PaymentIntent | null> {
+  private async _resolvePaymentIntent(
+    ref: unknown,
+    propagateTransient = false,
+  ): Promise<Stripe.PaymentIntent | null> {
     if (!ref) {
       return null;
     }
@@ -1142,12 +1175,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     }
     try {
       return await this.stripe.paymentIntents.retrieve(ref);
-    } catch {
-      return null;
+    } catch (err) {
+      return this._ownershipLookupFallback(err, null, propagateTransient);
     }
   }
 
-  private async _invoiceIsOwned(invoice: Stripe.Invoice): Promise<boolean> {
+  private async _invoiceIsOwned(
+    invoice: Stripe.Invoice,
+    propagateTransient = false,
+  ): Promise<boolean> {
     const details = (invoice as any).parent?.subscription_details;
     if (details?.metadata?.service === SERVICE_TAG) {
       return true;
@@ -1162,12 +1198,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     try {
       const subscription = await this.stripe.subscriptions.retrieve(ref as string);
       return subscription.metadata?.service === SERVICE_TAG;
-    } catch {
-      return false;
+    } catch (err) {
+      return this._ownershipLookupFallback(err, false, propagateTransient);
     }
   }
 
-  private async _invoiceForPaymentIntent(paymentIntentId: string): Promise<Stripe.Invoice | null> {
+  private async _invoiceForPaymentIntent(
+    paymentIntentId: string,
+    propagateTransient = false,
+  ): Promise<Stripe.Invoice | null> {
     try {
       const invoicePayments = await this.stripe.invoicePayments.list({
         payment: { type: 'payment_intent', payment_intent: paymentIntentId },
@@ -1175,13 +1214,16 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         expand: ['data.invoice'],
       });
       for (const invoicePayment of invoicePayments.data) {
-        const invoice = await this._resolveInvoice(invoicePayment.invoice);
+        const invoice = await this._resolveInvoice(
+          invoicePayment.invoice,
+          propagateTransient,
+        );
         if (invoice) {
           return invoice;
         }
       }
-    } catch {
-      // Ownership fails closed; an unknown charge may belong to another app.
+    } catch (err) {
+      return this._ownershipLookupFallback(err, null, propagateTransient);
     }
     return null;
   }
@@ -1189,7 +1231,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   private async _ownedCharges(charges: Stripe.Charge[]): Promise<Stripe.Charge[]> {
     const owned: Stripe.Charge[] = [];
     for (const charge of charges) {
-      if (await this._chargeIsOwned(charge)) {
+      if (await this._chargeIsOwned(charge, true)) {
         owned.push(charge);
       }
     }
