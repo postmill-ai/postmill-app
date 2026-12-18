@@ -22212,7 +22212,7 @@ snapshots:
 
   '@a2a-js/sdk@1.0.1(@bufbuild/protobuf@2.13.0)(@grpc/grpc-js@1.14.7)(express@5.2.1)':
     dependencies:
-      jose: 6.2.13
+      jose: 6.3.1
       uuid: 11.1.1
     optionalDependencies:
       '@bufbuild/protobuf': 2.13.0
@@ -27410,7 +27410,7 @@ snapshots:
       '@mastra/core': 1.41.0(@bufbuild/protobuf@2.13.0)(@cfworker/json-schema@4.1.1)(@grpc/grpc-js@1.14.7)(@opentelemetry/api@1.10.0)(ai@6.0.313(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(rxjs@7.8.2)(utf-8-validate@6.0.6)(zod@4.6.7)
       '@mastra/schema-compat': 1.2.11(zod@4.6.7)
       canonicalize: 1.0.8
-      jose: 6.2.13
+      jose: 6.3.1
       json-schema: 0.4.0
       zod: 4.6.7
     transitivePeerDependencies:
@@ -44049,7 +44049,7 @@ snapshots:
     dependencies:
       '@types/jsonwebtoken': 9.0.10
       debug: 4.4.3(supports-color@5.5.0)
-      jose: 6.2.13
+      jose: 6.3.1
       limiter: 1.1.5
       lru-memoizer: 3.0.0
     transitivePeerDependencies:
