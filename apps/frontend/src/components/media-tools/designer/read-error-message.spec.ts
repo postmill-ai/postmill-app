@@ -114,6 +114,31 @@ describe('readErrorMessage', () => {
     ).resolves.toBe('Image provider is rate limited');
   });
 
+  it('maps a 429 BudgetExceeded envelope to localized budget copy, not the raw code', async () => {
+    const expected = i18next.t(
+      'ai_budget_exceeded',
+      'AI budget exceeded — contact your admin to increase limits.'
+    );
+    await expect(
+      readErrorMessage(
+        res(
+          { statusCode: 429, error: 'BudgetExceeded', message: 'org_budget_exceeded' },
+          429
+        ),
+        'fallback'
+      )
+    ).resolves.toBe(expected);
+    await expect(
+      readErrorMessage(
+        res(
+          { statusCode: 429, error: 'BudgetExceeded', message: 'provider_budget_exceeded' },
+          429
+        ),
+        'fallback'
+      )
+    ).resolves.toBe(expected);
+  });
+
   it('falls back when the body has nothing usable', async () => {
     await expect(readErrorMessage(res({}), 'fallback')).resolves.toBe('fallback');
     await expect(readErrorMessage(res('nope'), 'fallback')).resolves.toBe('fallback');

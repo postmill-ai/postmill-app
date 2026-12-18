@@ -124,7 +124,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds seventy-three migrations since v1.6.0. They are schema-additive or
+- **Migrations.** v2.0.0 adds seventy-five migrations since v1.6.0. They are schema-additive or
   scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
   without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
   before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
@@ -237,9 +237,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261212120008_subscription_provider_subscription_ref` adds nullable
     `Subscription.providerSubscriptionRef` and backfills PayPal, Apple and Google rows from
     `Organization.paymentId`; Stripe rows learn it from their next vendor event.
-  - `20261212120001_notification_recipients` makes `NotificationRead.readAt` nullable, adds
-    `deletedAt`, and materializes `NotificationRead` rows for every current organization member for
-    existing notifications.
+  - `20261212120001_notification_recipients` only adds a nullable `NotificationRead.deletedAt`
+    column (a legacy/imported tombstone); `readAt` stays `NOT NULL` with its default. Per-recipient
+    delivery is staged in `NotificationDelivery` by `20261217130000_notification_deliveries`, and
+    the `BackfillService` boot reconciliation materializes delivery rows for legacy notifications.
   - `20261212120002_add_ai_budget_reservations` creates `AIBudgetReservation` for in-flight AI budget
     leases.
   - `20261212120003_template_store_submission_destination` adds nullable
@@ -288,6 +289,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `false`) and creates `NotificationDelivery` for staged per-recipient in-app delivery while
     legacy `NotificationRead` rows stay readable across mixed-version deploys. Boot reconciliation
     materializes delivery rows for legacy notifications.
+  - `20261217140100_add_digest_delivery_claim_lease` adds nullable
+    `NotificationDigestQueue.deliveryClaimToken` and `deliveryLeaseUntil` for the single-owner
+    digest delivery claim lease.
+  - `20261217140000_file_purge_claimed_at` adds nullable `File.purgeClaimedAt` so a purge claim
+    is persisted before storage objects are deleted.
   - Twelve index-only migrations use `CREATE INDEX CONCURRENTLY`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
@@ -495,15 +501,20 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   resume; publishing continues meanwhile. A missing scope marks the channel `commentsRefreshNeeded`
   and surfaces a reconnect prompt.
 - **In-app notifications are recipient-scoped.** New notifications are visible only to their actual
-  recipients (personal job notices go to the initiating member); the migration backfills
-  `NotificationRead` rows for every current organization member so existing notifications keep their
-  previous visibility. Broadcasts override both category and master channel toggles.
+  recipients (personal job notices go to the initiating member). Existing notifications keep their
+  previous visibility: the repeatable `BackfillService` boot reconciliation materializes
+  `NotificationDelivery` rows for legacy notifications (one per current organization member, or just
+  the target addressee) and carries over any existing `NotificationRead` read/delete markers.
+  Broadcasts override both category and master channel toggles.
 - **Storage requirements and quotas.** Storj now requires a Public URL like R2 and MediaLocker.
   Per-organization `LOCAL` storage can no longer be mounted (the platform base remains available via
   `STORAGE_PROVIDER=local`). Hosted-storage quota is enforced before generated artifacts and
   synchronous voiceovers are written, and a BYO storage waiver applies only to files written into
   that connected bucket. See [Storage Setup](./storage.md).
-- **Session invalidation.** Logout now revokes only the current device's session. Password reset
+- **Session invalidation.** Logout revokes all of the user's sessions; while a super-admin is
+  impersonating another user, logout revokes only the administrator's current session (all of the
+  administrator's sessions if the current one cannot be identified) and never touches the
+  impersonated user's sessions. Password reset
   revokes every session, and password change keeps only the identified current session. Purpose-scoped
   reset/activation tokens can no longer act as login sessions, and OAuth refresh tokens without an
   expiry are rejected.

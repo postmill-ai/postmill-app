@@ -4,6 +4,7 @@ import NoWorkspacePage from './page';
 import {
   NO_WORKSPACE_PENDING_MEDIA_KEY,
   NO_WORKSPACE_SAVED_MEDIA_KEY,
+  clearNoWorkspaceMediaNotices,
   stashNoWorkspacePendingMedia,
   stashNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
@@ -60,10 +61,16 @@ describe('NoWorkspacePage', () => {
     ).not.toBeNull();
 
     unmount();
-    // Leaving the screen drops the handoff so a later visit is not haunted.
+    // Navigating to /files with no active workspace unmounts this screen and
+    // bounces straight back. Keep the handoff so the notice is not erased.
     expect(
       window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY),
-    ).toBeNull();
+    ).not.toBeNull();
+
+    const bounced = render(<NoWorkspacePage />);
+    expect(
+      bounced.getByText('Your upload reached the Files library'),
+    ).toBeTruthy();
   });
 
   it('shows no notice when the batch saved nothing', () => {
@@ -98,7 +105,7 @@ describe('NoWorkspacePage', () => {
     ).toBe('/files');
   });
 
-  it('shows both confirmed and unresolved saves and clears both on exit', () => {
+  it('shows both confirmed and unresolved saves and keeps both across a bounce', () => {
     stashNoWorkspaceSavedMedia(2);
     stashNoWorkspacePendingMedia(1);
 
@@ -111,6 +118,14 @@ describe('NoWorkspacePage', () => {
     expect(screen.getByRole('link', { name: 'Open Files' })).toBeTruthy();
 
     unmount();
+    expect(
+      window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY),
+    ).not.toBeNull();
+    expect(
+      window.sessionStorage.getItem(NO_WORKSPACE_PENDING_MEDIA_KEY),
+    ).not.toBeNull();
+
+    clearNoWorkspaceMediaNotices();
     expect(
       window.sessionStorage.getItem(NO_WORKSPACE_SAVED_MEDIA_KEY),
     ).toBeNull();

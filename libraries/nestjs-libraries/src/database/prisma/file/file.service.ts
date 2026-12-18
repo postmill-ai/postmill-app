@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   FileRepository,
   mediaCategoryFromMime,
@@ -21,13 +21,22 @@ import { detectTextDocument, STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/p
 import { parsePostmillFileMetadataStream } from '@postmill-ai/nestjs-libraries/media/designer-doc/postmill-file';
 import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/design-import.validation';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
+import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import {
   canonicalizeStorageObjectPath,
+  canonicalStoragePath,
   storageObjectIdentityKeys,
+  storagePathForLog,
+  storagePathVariants,
   unresolvedStorageIdentityKey,
 } from './storage-object-path';
-import { posix as pathPosix } from 'path';
 import { Readable } from 'stream';
+
+export {
+  canonicalStoragePath,
+  storagePathForLog,
+  storagePathVariants,
+} from './storage-object-path';
 
 export interface ImportFromPathResult {
   buffer: Buffer;
@@ -50,155 +59,6 @@ export interface ImportFromPathResult {
   /** Best-effort removal of an unreferenced source export after the File row
    * is committed. Never removes a path still referenced by a File row. */
   removeSource?: () => Promise<void>;
-}
-
-const STORAGE_URL_PREFIX = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)([\s\S]*)$/;
-
-/**
- * Collapse dot segments and repeated separators in a storage path while
- * preserving the URL origin, matching the object key both local (path.resolve)
- * and platform-S3 (URL pathname + segment validation) adapters resolve.
- *
- * Platform S3 parses http(s) URLs with the WHATWG URL parser, which also trims
- * leading/trailing C0 controls and treats backslashes as separators for these
- * special schemes before resolving dot segments. Mirror that parse first so a
- * path alias that adapter accepts resolves to the same tracked object spelling.
- */
-function normalizeStoragePath(filePath: string): string {
-  if (!filePath) {
-    return filePath;
-  }
-  if (/^https?:\/\//i.test(filePath)) {
-    try {
-      const parsed = new URL(filePath);
-      const normalizedPath = pathPosix.normalize(parsed.pathname || '/');
-      return `${parsed.origin}${normalizedPath}`;
-    } catch {
-      // Malformed URL: fall through to the generic path normalization below.
-    }
-  }
-  const url = STORAGE_URL_PREFIX.exec(filePath);
-  if (!url) {
-    return pathPosix.normalize(filePath);
-  }
-  const origin = url[1];
-  const rawPath = url[2];
-  if (!rawPath) {
-    return origin;
-  }
-  const normalizedPath = pathPosix.normalize(
-    rawPath.startsWith('/') ? rawPath : `/${rawPath}`,
-  );
-  return `${origin}${normalizedPath}`;
-}
-
-// RFC 3986 path pchar, plus brackets (WHATWG URLs leave them literal in paths).
-// Literal characters such as `+` and `@` must stay literal: org-mounted
-// S3-family adapters read the URL pathname verbatim as the object key, so
-// escaping them with encodeURIComponent would change the key.
-const STORAGE_PATH_SAFE_CHAR = /^[A-Za-z0-9\-._~!$&'()*+,;=:@[\]]$/;
-
-function encodeStoragePathSegments(pathname: string): string {
-  return pathname
-    .split('/')
-    .map((segment) =>
-      Array.from(segment)
-        .map((char) => {
-          // `%` is the escape marker itself; `?`/`#` would change the URL's
-          // query/fragment boundary; whitespace/control/non-ASCII get encoded.
-          if (char === '%') return '%25';
-          if (STORAGE_PATH_SAFE_CHAR.test(char)) return char;
-          return encodeURIComponent(char);
-        })
-        .join('')
-    )
-    .join('/');
-}
-
-/**
- * Canonical adapter-resolved spelling of a storage path. This is the value a
- * File row should persist: trim surrounding whitespace/C0 controls (WHATWG URL
- * parsing does this for http(s)), strip query/fragment, decode percent escapes,
- * collapse dot/repeated segments, and re-encode URL delimiters only (keeping
- * literal `+`/`@`/etc. that org-mounted S3-family adapters resolve verbatim).
- * Keeping stored rows canonical means later refusal cleanup can match them by
- * object identity instead of by the exact spelling a client happened to submit.
- */
-export function canonicalStoragePath(filePath: string): string {
-  if (!filePath) {
-    return filePath;
-  }
-  if (/^[\s\u0000-\u0020]*https?:\/\//i.test(filePath)) {
-    try {
-      const parsed = new URL(filePath);
-      let pathname = parsed.pathname || '/';
-      try {
-        pathname = decodeURIComponent(pathname);
-      } catch {
-        // Malformed percent-encoding: adapters reject it; keep the URL pathname.
-      }
-      pathname = pathPosix.normalize(pathname);
-      if (!pathname.startsWith('/')) {
-        pathname = `/${pathname}`;
-      }
-      return `${parsed.origin}${encodeStoragePathSegments(pathname)}`;
-    } catch {
-      // Malformed URL: fall through to the generic path normalization below.
-    }
-  }
-  const stripped = filePath.trim().split(/[?#]/, 1)[0];
-  if (!stripped) {
-    return stripped;
-  }
-  let decoded = stripped;
-  try {
-    decoded = decodeURIComponent(stripped);
-  } catch {
-    // Malformed percent-encoding: adapters reject it; keep the stripped path.
-  }
-  return encodeStoragePathSegments(pathPosix.normalize(decoded));
-}
-
-/**
- * The candidate spellings a storage path may resolve to the same object key.
- * Local and platform-S3 adapters ignore query/fragment, trim surrounding
- * whitespace (platform S3), decode percent escapes, and collapse dot/repeated
- * segments, so a client can submit a tracked object's URL through an alias.
- * Tracking/ownership checks must compare every form before a refusal cleanup is
- * allowed to unlink an object.
- */
-export function storagePathVariants(filePath: string): string[] {
-  const variants = new Set<string>();
-  const add = (value: string) => {
-    if (value) {
-      variants.add(value);
-    }
-  };
-  const addNormalized = (value: string) => {
-    add(value);
-    add(normalizeStoragePath(value));
-    add(canonicalStoragePath(value));
-  };
-
-  const bases = [filePath];
-  const trimmed = filePath.trim();
-  if (trimmed && trimmed !== filePath) {
-    bases.push(trimmed);
-  }
-  for (const base of bases) {
-    add(base);
-    const stripped = base.split(/[?#]/, 1)[0];
-    addNormalized(stripped);
-    if (!stripped) {
-      continue;
-    }
-    try {
-      addNormalized(decodeURIComponent(stripped));
-    } catch {
-      // Malformed percent-encoding: adapters reject it too; keep raw/stripped.
-    }
-  }
-  return [...variants];
 }
 
 /**
@@ -550,13 +410,19 @@ export class FileService {
    * Permanently delete a file: remove the underlying storage objects owned by
    * the row (primary path, separately stored thumbnail, and generated poster),
    * then hard-delete the DB row. Objects still referenced by another File row
-   * in the organization — including trashed rows that can be restored — are
-   * preserved. This is the lifecycle endpoint for trash emptying.
+   * in any organization — including trashed rows that can be restored, path /
+   * identity aliases, and generated posters — are preserved. The reference
+   * guard is global and fails closed while legacy identity rows are pending
+   * backfill: a conservative guard throws a retryable 503 and retains the row
+   * unclaimed/undeleted so its bytes stay tracked until reconciliation heals.
+   * This is the lifecycle endpoint for trash emptying.
    *
    * The row is only dropped once every owned object is confirmed gone (deleted
    * now or already absent). A provider outage, auth denial, or unknown failure
    * must leave the row in place so the user can retry — deleting it would
-   * strand the object with no path left to reach it.
+   * strand the object with no path left to reach it. The row is durably claimed
+   * before the first object is removed, so a partial removal cannot be restored
+   * into a live row that points at missing bytes.
    */
   async deleteFile(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
@@ -581,11 +447,21 @@ export class FileService {
       storagePaths.add(generatedPosterUrl);
     }
 
-    const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+    const referenceScan = await this._fileRepository.findReferencedStoragePaths(
       org,
       id,
       [...storagePaths]
     );
+    if (referenceScan.guard) {
+      this._logger?.warn?.(
+        `Could not delete file ${id}: storage reference guard (${referenceScan.guard.reason}) from file ${referenceScan.guard.fileId} is unresolved; keeping the row for retry`
+      );
+      throw new HttpException(
+        'Could not delete the stored file. Please try again later.',
+        503
+      );
+    }
+    const referencedPaths = referenceScan.referencedPaths;
 
     // Defence in depth: never let a stored row point the adapter at another
     // org's object, even if the row was created before save-media validated
@@ -599,6 +475,7 @@ export class FileService {
         ? await this._storageService.isOrgStoragePath(org, storagePath)
         : true);
 
+    const pathsToRemove: string[] = [];
     for (const storagePath of storagePaths) {
       if (referencedPaths.has(storagePath)) continue;
       if (!(await ownsStoragePath(storagePath))) {
@@ -607,6 +484,18 @@ export class FileService {
         );
         continue;
       }
+      pathsToRemove.push(storagePath);
+    }
+
+    // Persist the claim before touching any object. A failure below leaves the
+    // row claimed and non-restorable (its bytes may be partially gone); the
+    // user can retry DELETE to finish removing the remaining objects and row.
+    const claimed = await this._fileRepository.claimFileForDeletion(org, id);
+    if (!claimed) {
+      throw new HttpException('File not found', 404);
+    }
+
+    for (const storagePath of pathsToRemove) {
       try {
         await adapter.removeFile(storagePath);
       } catch (err) {
@@ -631,12 +520,16 @@ export class FileService {
   /**
    * Hard-purge files trashed before `cutoff` together with their storage
    * objects owned by the row (primary path, separately stored thumbnail, and
-   * generated poster). Objects still referenced as path or thumbnail by another
-   * File row in the organization — including trashed rows that can be restored
-   * — are preserved. The purge follows the same rule as `deleteFile`: only a
-   * confirmed-absent object lets the row go; any other object-delete failure
-   * keeps the row (and its path/folder/org) so the next sweep can retry rather
-   * than leaking an unreferenced object.
+   * generated poster). Objects still referenced by another File row in any
+   * organization — including trashed rows that can be restored, path/identity
+   * aliases, and generated posters — are preserved through the same global
+   * canonical reference guard as `deleteFile`, which fails closed while legacy
+   * identity rows are pending backfill: a guard keeps the row unclaimed for
+   * the next sweep instead of dropping it and orphaning its bytes. The purge
+   * follows the same rule as `deleteFile`: only a confirmed-absent object lets
+   * the row go; any other object-delete failure keeps the row (and its
+   * path/folder/org) so the next sweep can retry rather than leaking an
+   * unreferenced object.
    *
    * Returns the number of rows actually hard-deleted.
    */
@@ -703,11 +596,18 @@ export class FileService {
             storagePaths.add(generatedPosterUrl);
           }
 
-          const referencedPaths = await this._fileRepository.findReferencedStoragePaths(
+          const referenceScan = await this._fileRepository.findReferencedStoragePaths(
             file.organizationId,
             file.id,
             [...storagePaths]
           );
+          if (referenceScan.guard) {
+            this._logger.warn(
+              `Retention: keeping file ${file.id} while storage reference guard (${referenceScan.guard.reason}) from file ${referenceScan.guard.fileId} is unresolved; retrying next sweep`
+            );
+            continue;
+          }
+          const referencedPaths = referenceScan.referencedPaths;
 
           const { adapter, configId } = await adapterFor(file);
           // Match deleteFile's defence in depth: a shared base adapter can reach
@@ -715,6 +615,7 @@ export class FileService {
           // falls outside this org's namespace must not unlink someone else's
           // bytes. A BYO adapter only reaches the org's own bucket.
           const sharedBase = configId === null || adapter.type === 'LOCAL';
+          const pathsToRemove: string[] = [];
           for (const storagePath of storagePaths) {
             if (referencedPaths.has(storagePath)) continue;
             if (
@@ -730,6 +631,20 @@ export class FileService {
               );
               continue;
             }
+            pathsToRemove.push(storagePath);
+          }
+
+          // Persist the claim before touching any object. A failure below leaves
+          // the row claimed and non-restorable (its bytes may be partially
+          // gone); the next sweep retries and finishes the purge.
+          const claimed = await this._fileRepository.claimExpiredTrashedFile(
+            file.organizationId,
+            file.id,
+            cutoff
+          );
+          if (!claimed) continue;
+
+          for (const storagePath of pathsToRemove) {
             try {
               await adapter.removeFile(storagePath);
             } catch (err) {
@@ -1693,7 +1608,25 @@ export class FileService {
     if (!file) {
       throw new HttpException('File not found', 404);
     }
-    return this._fileRepository.restoreFile(org, fileId);
+    if (file.purgeClaimedAt) {
+      throw new ConflictException(
+        'This file is being permanently deleted and can no longer be restored'
+      );
+    }
+    const restored = await this._fileRepository.restoreFile(org, fileId);
+    if (!restored) {
+      // The conditional write lost to a purge claim or hard delete that landed
+      // between the lookup above and the update. Distinguish the two for the
+      // caller instead of reporting success for a row that is going away.
+      const current = await this._fileRepository.getFileById(org, fileId);
+      if (current?.purgeClaimedAt) {
+        throw new ConflictException(
+          'This file is being permanently deleted and can no longer be restored'
+        );
+      }
+      throw new HttpException('File not found', 404);
+    }
+    return restored;
   }
 
   async getTrashed(org: string) {
@@ -1751,7 +1684,7 @@ export class FileService {
       ).readFile(canonicalPath);
     } catch (err) {
       this._logger.warn(
-        `save-media path probe failed for org=${orgId}: ${(err as Error).message}`
+        `save-media path probe failed for org=${orgId}: ${redactErrorForTelemetry(err)}`
       );
       throw new HttpException('Storage object not found', 404);
     }
@@ -1815,7 +1748,7 @@ export class FileService {
         );
       if (source.configId && !rootFolderId) {
         this._logger.warn(
-          `save-media cross-provider copy failed for org=${orgId} and owning provider ${source.configId} has no mount root: ${(err as Error).message}`
+          `save-media cross-provider copy failed for org=${orgId} and owning provider ${source.configId} has no mount root: ${redactErrorForTelemetry(err)}`
         );
         throw new HttpException(
           'Could not copy the file to the destination storage',
@@ -1824,7 +1757,7 @@ export class FileService {
       }
 
       this._logger.warn(
-        `save-media cross-provider copy failed for org=${orgId}; saving at the owning provider root: ${(err as Error).message}`
+        `save-media cross-provider copy failed for org=${orgId}; saving at the owning provider root: ${redactErrorForTelemetry(err)}`
       );
       return {
         buffer,
@@ -1847,7 +1780,7 @@ export class FileService {
           await destination.adapter.removeFile(copiedPath);
         } catch (err) {
           this._logger.warn(
-            `save-media could not remove copied object ${copiedPath} for org=${orgId}: ${(err as Error).message}`
+            `save-media could not remove copied object ${storagePathForLog(copiedPath)} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
         }
       },
@@ -2015,7 +1948,7 @@ export class FileService {
         } catch (err) {
           // Fail safe: if we cannot prove the source is unreferenced, keep it.
           this._logger.warn(
-            `save-media skipped source cleanup ${canonicalPath} for org=${orgId}: reference check failed: ${(err as Error).message}`
+            `save-media skipped source cleanup ${canonicalPath} for org=${orgId}: reference check failed: ${redactErrorForTelemetry(err)}`
           );
           return;
         }
@@ -2026,7 +1959,7 @@ export class FileService {
           await source.adapter.removeFile(canonicalPath);
         } catch (err) {
           this._logger.warn(
-            `save-media could not remove source object ${canonicalPath} for org=${orgId}: ${(err as Error).message}`
+            `save-media could not remove source object ${canonicalPath} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
         }
       },
@@ -2088,11 +2021,13 @@ export class FileService {
     filePath: string,
     folderId?: string | null,
   ): Promise<boolean> {
+    let safePath = '[REDACTED_PATH]';
     try {
       const canonicalPath = canonicalStoragePath(filePath);
       if (!canonicalPath) {
         return false;
       }
+      safePath = canonicalPath;
       const prefixes =
         await this._storageService.getOrgStoragePublicPrefixes(orgId);
       // Ownership and tenant confinement are judged on the adapter-resolved
@@ -2171,7 +2106,7 @@ export class FileService {
         // Fail closed when the indexed guard is unavailable: an exact-only or
         // prefix scan cannot prove an alias row does not own these bytes.
         this._logger.warn(
-          `Could not verify untracked storage object ${filePath} for org=${orgId}: indexed reference lookup unavailable`
+          `Could not verify untracked storage object ${safePath} for org=${orgId}: indexed reference lookup unavailable`
         );
         return false;
       }
@@ -2190,7 +2125,7 @@ export class FileService {
       return true;
     } catch (err) {
       this._logger.warn(
-        `Could not remove untracked storage object ${filePath} for org=${orgId}: ${(err as Error).message}`
+        `Could not remove untracked storage object ${safePath} for org=${orgId}: ${redactErrorForTelemetry(err)}`
       );
       return false;
     }

@@ -1,5 +1,6 @@
 import {
   AnalyticsData,
+  AnalyticsWindowOptions,
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
@@ -23,6 +24,8 @@ import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.valid
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import {
   isMetaGraphTokenError,
+  isRefreshTokenError,
+  redactError,
   runSocialDelete,
 } from '@postmill-ai/provider-kernel';
 
@@ -31,6 +34,14 @@ import { metadata as providerMetadata } from './metadata';
 // Hard stop for the published-post import: a cursor that never runs out must not
 // keep paging forever.
 const THREADS_IMPORT_MAX_PAGES = 100;
+
+/**
+ * Maximum days-back window a single analytics() call fetches. likes/replies/
+ * reposts/quotes are total_value metrics that require one Graph request per
+ * day, so callers fetch older history through offset windows / durable
+ * backfill batches instead of one 90–400 day sequential burst.
+ */
+export const THREADS_ANALYTICS_MAX_WINDOW_DAYS = 30;
 
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   identifier = 'threads';
@@ -45,6 +56,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     // 'threads_profile_discovery',
   ];
   override maxConcurrentJob = 2; // Threads has moderate rate limits
+  analyticsMaxWindowDays = THREADS_ANALYTICS_MAX_WINDOW_DAYS;
   refreshCron = true;
 
   private readonly logger = new Logger(ThreadsProvider.name);
@@ -626,45 +638,74 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   async analytics(
     id: string,
     accessToken: string,
-    date: number
+    date: number,
+    _clientInformation?: ClientInformation,
+    options?: AnalyticsWindowOptions
   ): Promise<AnalyticsData[]> {
+    // Bound every call to a small window of day requests. Callers that need
+    // older history pass options.offsetDays (durable backfill batches),
+    // instead of one 90–400 day sequential Graph burst.
+    const requestedDays = Number.isFinite(date)
+      ? Math.max(0, Math.floor(date))
+      : 0;
+    const days = Math.min(requestedDays, THREADS_ANALYTICS_MAX_WINDOW_DAYS);
+    const offsetDays = Number.isFinite(options?.offsetDays)
+      ? Math.max(0, Math.floor(options!.offsetDays!))
+      : 0;
+    const end = dayjs().startOf('day').subtract(offsetDays, 'day');
+    const start = end.subtract(days, 'day');
+
     // views is a daily series, but likes/replies/reposts/quotes are total_value
     // metrics: a multi-day request returns ONE aggregate for the whole range.
     // Ask for a one-day window per day instead, so each stored point is the
     // activity for that day rather than the range total re-stamped on today.
     const byLabel = new Map<string, AnalyticsData>();
-    let cursor = dayjs().subtract(date, 'day').startOf('day');
-    const end = dayjs().startOf('day');
+    let cursor = start;
 
     while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
-      const { data, ...all } = await (
-        await this.fetch(
-          `https://graph.threads.net/v1.0/${id}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${accessToken}&period=day&since=${cursor
-            .startOf('day')
-            .unix()}&until=${cursor.endOf('day').unix()}`
-        )
-      ).json();
+      try {
+        const { data } = await (
+          await this.fetch(
+            `https://graph.threads.net/v1.0/${id}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${accessToken}&period=day&since=${cursor
+              .startOf('day')
+              .unix()}&until=${cursor.endOf('day').unix()}`,
+            {},
+            `threads analytics daily (${id}) ${cursor.format('YYYY-MM-DD')}`
+          )
+        ).json();
 
-      const day = cursor.format('YYYY-MM-DD');
-      for (const d of data || []) {
-        const label = capitalize(d.name);
-        const entry = byLabel.get(label) || { label, data: [] };
+        const day = cursor.format('YYYY-MM-DD');
+        for (const d of data || []) {
+          const label = capitalize(d.name);
+          const entry = byLabel.get(label) || { label, data: [] };
 
-        if (d.total_value) {
-          entry.data.push({
-            total: String(d.total_value.value),
-            date: day,
-          });
-        } else {
-          for (const value of d.values || []) {
+          if (d.total_value) {
             entry.data.push({
-              total: String(value.value),
-              date: dayjs(value.end_time).format('YYYY-MM-DD'),
+              total: String(d.total_value.value),
+              date: day,
             });
+          } else {
+            for (const value of d.values || []) {
+              entry.data.push({
+                total: String(value.value),
+                date: dayjs(value.end_time).format('YYYY-MM-DD'),
+              });
+            }
           }
-        }
 
-        byLabel.set(label, entry);
+          byLabel.set(label, entry);
+        }
+      } catch (err) {
+        // Auth failures must bubble up so the caller refreshes/reconnects the
+        // channel. Non-auth failures keep every day already fetched instead of
+        // discarding the whole window.
+        if (isRefreshTokenError(err)) throw err;
+        this.logger.warn('Threads analytics daily request failed', {
+          integrationId: id,
+          day: cursor.format('YYYY-MM-DD'),
+          error: redactError((err as Error)?.message ?? '', 240),
+        });
+        break;
       }
 
       cursor = cursor.add(1, 'day');

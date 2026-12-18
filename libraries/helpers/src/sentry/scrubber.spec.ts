@@ -190,6 +190,7 @@ describe('shared Sentry scrubber', () => {
     '/integrations/public/provider/x/connect',
     '/auth/oauth/x',
     '/auth/oauth/x/exists',
+    '/auth/native/v1/oauth/x/exists',
     '/auth/oauth-mobile-callback',
     '/oauth/authorize',
     '/oauth/token',
@@ -214,6 +215,30 @@ describe('shared Sentry scrubber', () => {
     });
     expect(event.request.data).not.toContain('oauth-code');
     expect(event.request.data).not.toContain('oauth-state');
+  });
+
+  it('redacts code, state and code_verifier on the versioned native OAuth exchange', () => {
+    const event = scrubEvent({
+      request: {
+        url: 'https://app.example.test/api/auth/native/v1/oauth/google/exists',
+        data: JSON.stringify({
+          code: 'native-oauth-code',
+          state: 'native-oauth-state',
+          code_verifier: 'native-code-verifier',
+          keep: 'visible',
+        }),
+      },
+    });
+
+    expect(JSON.parse(event.request.data)).toEqual({
+      code: '[REDACTED]',
+      state: '[REDACTED]',
+      code_verifier: '[REDACTED]',
+      keep: 'visible',
+    });
+    expect(event.request.data).not.toContain('native-oauth-code');
+    expect(event.request.data).not.toContain('native-oauth-state');
+    expect(event.request.data).not.toContain('native-code-verifier');
   });
 
   it.each([

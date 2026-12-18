@@ -8,8 +8,8 @@ import {
   sanitizeUrlForLog,
 } from '@postmill-ai/nestjs-libraries/short-linking/url-log-sanitizer';
 import {
-  extractLinks,
-  replaceLinks,
+  extractPermissiveLinks,
+  replacePermissiveLinks,
 } from '@postmill-ai/helpers/utils/strip.links';
 import { uniq } from 'lodash';
 import striptags from 'striptags';
@@ -113,7 +113,7 @@ export class ShortLinkService {
     if (!domain || domain === 'empty') return { ask: false };
 
     const mergeMessages = messages.join(' ');
-    const urls = extractLinks(mergeMessages);
+    const urls = extractPermissiveLinks(mergeMessages);
     const ask = urls.some((url) => !isShortLinkUrl(url, domain));
 
     return {
@@ -148,7 +148,7 @@ export class ShortLinkService {
 
     return Promise.all(
       messages.map(async (text) => {
-        const urls = uniq(extractLinks(text));
+        const urls = uniq(extractPermissiveLinks(text));
         if (!urls.length) return text;
 
         const replacementMap: Record<string, string> = {};
@@ -183,7 +183,10 @@ export class ShortLinkService {
           })
         );
 
-        return replaceLinks(text, (url) => replacementMap[url] ?? url);
+        return replacePermissiveLinks(
+          text,
+          (url) => replacementMap[url] ?? url
+        );
       })
     );
   }
@@ -198,7 +201,7 @@ export class ShortLinkService {
 
     return Promise.all(
       messages.map(async (text) => {
-        const urls = extractLinks(text);
+        const urls = extractPermissiveLinks(text);
         if (!urls.length) return text;
 
         const replacementMap: Record<string, string> = {};
@@ -216,7 +219,10 @@ export class ShortLinkService {
           })
         );
 
-        return replaceLinks(text, (url) => replacementMap[url] ?? url);
+        return replacePermissiveLinks(
+          text,
+          (url) => replacementMap[url] ?? url
+        );
       })
     );
   }
@@ -232,7 +238,7 @@ export class ShortLinkService {
     const mergeMessages = messages.join(' ');
     const domainRegex = new RegExp(`^https?://${domain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`);
     const textWithSpaces = mergeMessages.replace(/<[^>]*>/g, ' ');
-    const urls = uniq(extractLinks(striptags(textWithSpaces)));
+    const urls = uniq(extractPermissiveLinks(striptags(textWithSpaces)));
     if (!urls.length) return [];
 
     // The active domain alone is not enough: a custom-domain change rewrites

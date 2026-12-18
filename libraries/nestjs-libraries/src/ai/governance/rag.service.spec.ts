@@ -129,10 +129,68 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => {
       if (key !== DELAYED_KEY) return 0;
       return redisDelayed.delete(value) ? 1 : 0;
     }),
+    eval: vi.fn(
+      async (_script: string, numKeys: number, ...args: string[]) => {
+        if (numKeys === 1 && args[0] === DEAD_LETTER_KEY) {
+          const [, op, field, version, value] = args;
+          const incoming = version === '' ? 0n : BigInt(version);
+          const raw = redisDeadLetters.get(field);
+          let entry: any = null;
+          if (raw !== undefined) {
+            try {
+              entry = JSON.parse(raw);
+            } catch {
+              entry = null;
+            }
+          }
+          if (op === 'set') {
+            const existing =
+              entry?.indexVersion === undefined || entry?.indexVersion === null || entry?.indexVersion === ''
+                ? 0n
+                : BigInt(entry.indexVersion);
+            if (entry === null || existing <= incoming) {
+              redisDeadLetters.set(field, value);
+              return 1;
+            }
+            return 0;
+          }
+          if (op === 'clear') {
+            if (entry === null) return 0;
+            const existing =
+              entry?.indexVersion === undefined || entry?.indexVersion === null || entry?.indexVersion === ''
+                ? 0n
+                : BigInt(entry.indexVersion);
+            if (existing <= incoming) {
+              return redisDeadLetters.delete(field) ? 1 : 0;
+            }
+            return 0;
+          }
+          return 0;
+        }
+
+        if (numKeys === 2 && args[0] === DELAYED_KEY && args[1] === QUEUE_KEY) {
+          const [, , value, now] = args;
+          const score = redisDelayed.get(value);
+          if (score === undefined || score > Number(now)) return 0;
+          // Simulate the script's atomic ZREM+LPUSH: no await sits between the
+          // check and the mutation, so concurrent promotions truly race.
+          redisDelayed.delete(value);
+          const list = redisListFor(QUEUE_KEY, true) ?? redisList;
+          list.unshift(value);
+          redisEmitter.emit('push');
+          return 1;
+        }
+
+        return 0;
+      },
+    ),
     hset: vi.fn(async (key: string, field: string, value: string) => {
       if (key === DEAD_LETTER_KEY) redisDeadLetters.set(field, value);
       return 1;
     }),
+    hget: vi.fn(async (key: string, field: string) =>
+      key === DEAD_LETTER_KEY ? redisDeadLetters.get(field) ?? null : null,
+    ),
     hdel: vi.fn(async (key: string, field: string) => {
       if (key !== DEAD_LETTER_KEY) return 0;
       return redisDeadLetters.delete(field) ? 1 : 0;
@@ -1119,7 +1177,7 @@ describe('RagService', () => {
 
       await expect(
         (service as any)._doIndex('org-1', 'post', 'p1', ['chunk.'], 'h1', 1n),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(true);
 
       expect(mockRepo.replaceSourceChunks).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2098,12 +2156,39 @@ describe('RagService', () => {
 
       expect(ioRedis.lrem).toHaveBeenCalledWith((service as any)._PROCESSING_KEY, 1, job);
       expect(ioRedis.lpush).toHaveBeenCalledWith(QUEUE_KEY, job);
+      expect(vi.mocked(ioRedis.lpush).mock.invocationCallOrder.at(-1)!).toBeLessThan(
+        vi.mocked(ioRedis.lrem).mock.invocationCallOrder.at(-1)!,
+      );
       expect(redisList).toContain(job);
       expect(ioRedis.quit).toHaveBeenCalled();
 
       // The detached job settles after shutdown without losing the requeued item.
       release();
       await new Promise((r) => setTimeout(r, 5));
+    });
+
+    it('keeps the requeued item in the queue when removing the processing copy fails', async () => {
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const processingKey = (service as any)._PROCESSING_KEY;
+      const job = JSON.stringify({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'requeue-lrem-fails',
+        chunks: ['requeue chunk.'],
+        contentHash: 'requeue-hash',
+        indexVersion: '8',
+      });
+      (redisListFor(processingKey, true) ?? []).unshift(job);
+      vi.mocked(ioRedis.lrem).mockRejectedValueOnce(new Error('redis connection lost'));
+
+      await expect((service as any)._requeue(job)).rejects.toThrow('redis connection lost');
+
+      expect(redisList).toEqual([job]);
+      expect(redisListFor(processingKey)).toEqual([job]);
+      expect(vi.mocked(ioRedis.lpush).mock.invocationCallOrder.at(-1)!).toBeLessThan(
+        vi.mocked(ioRedis.lrem).mock.invocationCallOrder.at(-1)!,
+      );
     });
   });
 
@@ -2925,9 +3010,13 @@ describe('RagService', () => {
 
       await (service as any)._handleJobFailure(item, job, new Error('still offline'));
       expect(ioRedis.zadd).toHaveBeenCalledTimes(4);
-      expect(ioRedis.hset).toHaveBeenCalledWith(
-        DEAD_LETTER_KEY,
+      expect(ioRedis.eval).toHaveBeenCalledWith(
         expect.any(String),
+        1,
+        DEAD_LETTER_KEY,
+        'set',
+        expect.any(String),
+        '1',
         expect.stringContaining('"attempts":5'),
       );
       expect(redisDeadLetters.size).toBe(1);
@@ -2951,6 +3040,38 @@ describe('RagService', () => {
       expect(redisList).not.toContain(future);
       expect(redisDelayed.has(due)).toBe(false);
       expect(redisDelayed.has(future)).toBe(true);
+    });
+
+    it('promotes a due retry once when two replicas race to promote it', async () => {
+      const replicaA = createService();
+      const replicaB = createService();
+      const due = JSON.stringify(makeJob());
+      redisDelayed.set(due, 0);
+
+      await Promise.all([
+        (replicaA as any)._promoteDueJobs(),
+        (replicaB as any)._promoteDueJobs(),
+      ]);
+
+      expect(redisList.filter((item) => item === due)).toHaveLength(1);
+      expect(redisDelayed.has(due)).toBe(false);
+    });
+
+    it('ignores a stale candidate whose delayed member a peer already claimed', async () => {
+      const service = createService();
+      const due = JSON.stringify(makeJob());
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      vi.mocked(ioRedis.zrangebyscore).mockResolvedValueOnce([due]);
+      redisDelayed.set(due, 0);
+      await (service as any)._promoteDueJobs();
+
+      // The second listing is stale: ZRANGEBYSCORE returned the member even
+      // though the earlier claim already moved it out of the delayed set.
+      vi.mocked(ioRedis.zrangebyscore).mockResolvedValueOnce([due]);
+      await (service as any)._promoteDueJobs();
+
+      expect(redisList.filter((item) => item === due)).toHaveLength(1);
+      expect(redisDelayed.has(due)).toBe(false);
     });
 
     it('reuses embeddings across a retry after the vector store write fails', async () => {
@@ -2978,6 +3099,9 @@ describe('RagService', () => {
       const job = makeJob();
 
       await (service as any)._deadLetter(JSON.stringify(job), job, 5, new Error('store offline'));
+      expect(JSON.parse(Array.from(redisDeadLetters.values())[0])).toMatchObject({
+        indexVersion: '1',
+      });
 
       await expect(service.getStatus('org-1')).resolves.toMatchObject({
         failedJobs: 1,
@@ -2988,6 +3112,104 @@ describe('RagService', () => {
 
       await (service as any)._clearDeadLetter(job);
       await expect(service.getStatus('org-1')).resolves.toMatchObject({ failedJobs: 0 });
+    });
+
+    it("keeps a newer generation's dead letter when an older job finishes", async () => {
+      enableRag();
+      const service = createService();
+      const newer = { ...makeJob(), indexVersion: '2' };
+      await (service as any)._deadLetter(JSON.stringify(newer), newer, 5, new Error('store offline'));
+
+      await (service as any)._clearDeadLetter({ ...newer, indexVersion: '1' });
+      expect(redisDeadLetters.size).toBe(1);
+
+      await (service as any)._clearDeadLetter({ ...newer, indexVersion: '2' });
+      expect(redisDeadLetters.size).toBe(0);
+
+      await (service as any)._deadLetter(JSON.stringify(newer), newer, 5, new Error('store offline'));
+      await (service as any)._clearDeadLetter({ ...newer, indexVersion: '3' });
+      expect(redisDeadLetters.size).toBe(0);
+    });
+
+    it("keeps a newer generation's dead letter when an older job fails", async () => {
+      enableRag();
+      const service = createService();
+      const newer = { ...makeJob(), indexVersion: '2' };
+      await (service as any)._deadLetter(JSON.stringify(newer), newer, 5, new Error('store offline'));
+
+      const older = { ...makeJob(), indexVersion: '1' };
+      await (service as any)._deadLetter(JSON.stringify(older), older, 5, new Error('store offline'));
+
+      const entries = Array.from(redisDeadLetters.values());
+      expect(entries).toHaveLength(1);
+      expect(JSON.parse(entries[0])).toMatchObject({ indexVersion: '2' });
+
+      await (service as any)._clearDeadLetter(older);
+      expect(redisDeadLetters.size).toBe(1);
+      expect(JSON.parse(Array.from(redisDeadLetters.values())[0])).toMatchObject({
+        indexVersion: '2',
+      });
+    });
+
+    it('treats a legacy dead letter without indexVersion as generation 0', async () => {
+      enableRag();
+      const service = createService();
+      const legacy = { ...makeJob(), indexVersion: undefined };
+      await (service as any)._deadLetter(JSON.stringify(legacy), legacy, 5, new Error('store offline'));
+      expect(JSON.parse(Array.from(redisDeadLetters.values())[0])).not.toHaveProperty(
+        'indexVersion',
+      );
+
+      await (service as any)._clearDeadLetter({ ...makeJob(), indexVersion: '1' });
+      expect(redisDeadLetters.size).toBe(0);
+
+      const newer = { ...makeJob(), indexVersion: '2' };
+      await (service as any)._deadLetter(JSON.stringify(newer), newer, 5, new Error('store offline'));
+      await (service as any)._deadLetter(JSON.stringify(legacy), legacy, 5, new Error('store offline'));
+      expect(JSON.parse(Array.from(redisDeadLetters.values())[0])).toMatchObject({
+        indexVersion: '2',
+      });
+    });
+
+    it('clears a dead letter with one atomic Redis script operation', async () => {
+      enableRag();
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const job = makeJob();
+      await (service as any)._deadLetter(JSON.stringify(job), job, 5, new Error('store offline'));
+      vi.mocked(ioRedis.eval).mockClear();
+      vi.mocked(ioRedis.hget).mockClear();
+      vi.mocked(ioRedis.hdel).mockClear();
+
+      await (service as any)._clearDeadLetter(job);
+
+      expect(redisDeadLetters.size).toBe(0);
+      expect(ioRedis.eval).toHaveBeenCalledTimes(1);
+      expect(ioRedis.hget).not.toHaveBeenCalled();
+      expect(ioRedis.hdel).not.toHaveBeenCalled();
+    });
+
+    it("does not clear a newer generation's dead letter when a stale job is skipped", async () => {
+      enableRag();
+      mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
+      mockRepo.sourceRowsStillPresent.mockResolvedValueOnce(false);
+      const service = createService();
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+      const newer = { ...makeJob(), indexVersion: '2' };
+      await (service as any)._deadLetter(JSON.stringify(newer), newer, 5, new Error('store offline'));
+      expect(redisDeadLetters.size).toBe(1);
+
+      const stale = JSON.stringify({ ...makeJob(), indexVersion: '1' });
+      vi.mocked(ioRedis.brpoplpush).mockImplementationOnce(async () => {
+        (service as any)._workerRunning = false;
+        return stale;
+      });
+
+      await service.onModuleInit();
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(redisDeadLetters.size).toBe(1);
+      await expect(service.getStatus('org-1')).resolves.toMatchObject({ failedJobs: 1 });
     });
 
     it('keeps request-path reads off the worker connection that is blocked in BRPOPLPUSH', async () => {
@@ -3005,7 +3227,7 @@ describe('RagService', () => {
 
       await expect(
         (service as any)._doIndex('org-1', 'post', 'p1', ['only chunk.'], 'h1', 1n),
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(true);
       await expect(service.getStatus('org-1')).resolves.toMatchObject({ failedJobs: 0 });
     });
 
@@ -3032,7 +3254,7 @@ describe('RagService', () => {
 
       expect(ioRedis.zadd).toHaveBeenCalledTimes(8);
       expect(job.attempts).toBe(8);
-      expect(ioRedis.hset).not.toHaveBeenCalled();
+      expect(ioRedis.eval).not.toHaveBeenCalled();
       expect(redisDeadLetters.size).toBe(0);
     });
 
@@ -3083,6 +3305,24 @@ describe('RagService', () => {
         expect.objectContaining({ sourceType: 'post', sourceId: 'p1' }),
       );
       expect(redisDeadLetters.size).toBe(0);
+    });
+
+    it("keeps a newer generation's dead letter when backfill is skipped as stale", async () => {
+      enableRag();
+      const service = createService();
+      const post = { id: 'p1', content: 'Backfill content.', title: '', description: '' };
+      mockRepo.findPostsForBackfill.mockResolvedValue([post]);
+      const contentHash = createHash('sha256').update(post.content).digest('hex');
+      mockRepo.findContentHash.mockResolvedValue({ contentHash });
+      mockRepo.replaceSourceChunks.mockResolvedValueOnce({ applied: false, rows: [] });
+      mockRepo.sourceRowsStillPresent.mockResolvedValueOnce(false);
+
+      const job = { organizationId: 'org-1', sourceType: 'post', sourceId: 'p1', indexVersion: '2' };
+      await (service as any)._deadLetter(JSON.stringify(job), job, 5, new Error('store offline'));
+      expect(redisDeadLetters.size).toBe(1);
+
+      await service.backfill('org-1');
+      expect(redisDeadLetters.size).toBe(1);
     });
 
     it('keeps backfilling when a dead-lettered source fails again', async () => {

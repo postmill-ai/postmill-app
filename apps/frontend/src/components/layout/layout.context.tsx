@@ -18,6 +18,7 @@ import {
 } from '@postmill-ai/frontend/components/auth/sso-popup';
 import { isBudgetRefusal } from '@postmill-ai/frontend/components/ai/ai-error-message';
 import {
+  clearNoWorkspaceMediaNotices,
   flushExpiredNoWorkspaceBatchNotices,
   flushNoWorkspaceSavedMedia,
   isNoWorkspaceBatchActive,
@@ -148,6 +149,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
       const logout =
         response?.headers?.get('logout') || response?.headers?.get('Logout');
       if (logout && !isSecured) {
+        clearNoWorkspaceMediaNotices();
         setClientCookie('showorg', '', -10);
         setClientCookie('impersonate', '', -10);
         window.location.href = signOutUrl(
@@ -214,6 +216,7 @@ function LayoutContextInner(params: { children: ReactNode }) {
         }
       }
       if (response.status === 401 || response?.headers?.get('logout')) {
+        clearNoWorkspaceMediaNotices();
         if (!isSecured) {
           setClientCookie('showorg', '', -10);
           setClientCookie('impersonate', '', -10);

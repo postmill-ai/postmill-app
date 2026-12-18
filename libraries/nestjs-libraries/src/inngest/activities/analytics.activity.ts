@@ -65,6 +65,7 @@ export type LegacyChannelSnapshotIntegration = {
 
 const CHANNEL_DAYS_BACK = 7;
 const POST_SNAPSHOT_BATCH_SIZE = 500;
+export const ANALYTICS_BACKFILL_TOTAL_DAYS = 90;
 
 // Identity a short link is recorded with (ShortLink.provider/providerVersion).
 // Config rows use the same identity, so this key maps a link group to the
@@ -681,8 +682,17 @@ export class AnalyticsActivity {
   async backfillIntegration(payload: {
     integrationId: string;
     organizationId: string;
-  }): Promise<void> {
+    /** Days to shift this batch backward from today (durable backfill loop). */
+    offsetDays?: number;
+    /** Total days to backfill across all batches. Defaults to 90. */
+    totalDays?: number;
+  }): Promise<{ nextOffsetDays?: number } | undefined> {
     const { integrationId, organizationId } = payload;
+    const offsetDays = Math.max(0, Math.floor(payload.offsetDays ?? 0));
+    const totalDays = Math.max(
+      0,
+      Math.floor(payload.totalDays ?? ANALYTICS_BACKFILL_TOTAL_DAYS)
+    );
 
     const integration = decryptIntegrationTokens(
       await this._analyticsService.findIntegrationByIdRaw(
@@ -699,6 +709,19 @@ export class AnalyticsActivity {
       integration.providerVersion ?? undefined
     );
     if (!provider?.analytics) return;
+
+    const remainingDays = totalDays - offsetDays;
+    if (remainingDays <= 0) return;
+    const providerMaxWindow = provider.analyticsMaxWindowDays;
+    // Providers that request one day at a time publish a bounded per-call
+    // window; the durable wrapper loops on nextOffsetDays and persists each
+    // batch before fetching the next. Other providers can fetch all 90 days in
+    // one call as before.
+    const windowDays = providerMaxWindow
+      ? Math.min(remainingDays, Math.max(1, Math.floor(providerMaxWindow)))
+      : remainingDays;
+    const nextOffsetDays =
+      offsetDays + windowDays < totalDays ? offsetDays + windowDays : undefined;
 
     let token = integration.token;
     if (
@@ -734,7 +757,20 @@ export class AnalyticsActivity {
       );
 
       const data = await this._runWithChannelEgress(integration, () =>
-        provider.analytics(integration.internalId, token, 90, clientInformation)
+        offsetDays > 0
+          ? provider.analytics!(
+              integration.internalId,
+              token,
+              windowDays,
+              clientInformation,
+              { offsetDays }
+            )
+          : provider.analytics!(
+              integration.internalId,
+              token,
+              windowDays,
+              clientInformation
+            )
       );
 
       for (const entry of data) {
@@ -761,11 +797,16 @@ export class AnalyticsActivity {
       if (backfillRows.length > 0) {
         await this._analyticsService.upsertChannelSnapshots(backfillRows);
       }
+      return nextOffsetDays ? { nextOffsetDays } : undefined;
     } catch (err: any) {
       if (err instanceof RefreshToken) return;
       this.logger.error(`AnalyticsActivity: Error backfilling ${integration.id}:`, {
         integrationId: integration.id, providerId: integration.providerIdentifier, error: err?.message,
       });
+      // Rethrow so Inngest retries this bounded window instead of memoizing
+      // the failed step as complete and permanently skipping its 30/60 days.
+      // Earlier step.run windows stay memoized.
+      throw err;
     }
   }
 

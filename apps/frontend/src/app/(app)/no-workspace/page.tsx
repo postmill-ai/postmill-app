@@ -1,12 +1,10 @@
 'use client';
 
-import { useEffect, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { EmptyState } from '@postmill-ai/frontend/components/ui/empty-state';
 import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.component';
 import {
-  clearNoWorkspacePendingMedia,
-  clearNoWorkspaceSavedMedia,
   readNoWorkspacePendingMedia,
   readNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
@@ -38,16 +36,6 @@ export default function NoWorkspacePage() {
   // The count decides whether the block renders; names are supporting detail.
   const savedMediaNames =
     savedMediaCount > 0 ? (readNoWorkspaceSavedMedia()?.names ?? []) : [];
-
-  // Drop the handoff when the user leaves, so it does not resurface on a later
-  // visit. It stays for the whole visit; app-shell polls re-read the same value.
-  useEffect(
-    () => () => {
-      clearNoWorkspaceSavedMedia();
-      clearNoWorkspacePendingMedia();
-    },
-    []
-  );
 
   const hasMediaUpdate = savedMediaCount > 0 || pendingMediaCount > 0;
 

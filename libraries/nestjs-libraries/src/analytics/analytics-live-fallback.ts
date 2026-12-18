@@ -88,20 +88,36 @@ export class AnalyticsLiveFallbackService {
     org: Organization,
     integrationIds: string[],
     from: Date,
-    to: Date
+    to: Date,
+    dbIntegrations?: { id: string; providerIdentifier: string; providerVersion?: string | null }[]
   ) {
     const providerData: Record<string, any[]> = {};
     const failedIntegrationIds = new Set<string>();
+    const integrationById = new Map(
+      (dbIntegrations ?? []).map((integration) => [integration.id, integration])
+    );
 
     // Bounded concurrency (5): this is the live-provider fan-out that caused a past prod
     // CPU/mem incident — an unbounded Promise.all here would re-create it. Each worker
     // writes a distinct integrationId key, so the shared record has no write race.
     await mapWithConcurrency(integrationIds, 5, async (integrationId) => {
       try {
+        const requestedDays = Math.max(
+          0,
+          dayjs(to).diff(dayjs(from), 'day')
+        );
+        const dbIntegration = integrationById.get(integrationId);
+        const maxWindowDays = dbIntegration
+          ? this.analyticsMaxWindowDays(dbIntegration)
+          : undefined;
+        const days =
+          maxWindowDays && requestedDays > maxWindowDays
+            ? maxWindowDays
+            : requestedDays;
         const data = await this.integrationService.checkAnalytics(
           org,
           integrationId,
-          dayjs(to).diff(dayjs(from), 'day').toString()
+          days.toString()
         );
         if (!Array.isArray(data)) {
           throw new Error('Invalid analytics response');
@@ -116,6 +132,21 @@ export class AnalyticsLiveFallbackService {
       providerData,
       failedIntegrationIds: [...failedIntegrationIds].sort(),
     };
+  }
+
+  private analyticsMaxWindowDays(integration: {
+    providerIdentifier: string;
+    providerVersion?: string | null;
+  }): number | undefined {
+    try {
+      const provider = this.integrationManager.getSocialIntegrationUnchecked(
+        integration.providerIdentifier,
+        integration.providerVersion ?? undefined
+      );
+      return provider?.analyticsMaxWindowDays;
+    } catch {
+      return undefined;
+    }
   }
 
   convertLiveToSnapshots(
@@ -199,7 +230,8 @@ export class AnalyticsLiveFallbackService {
         org,
         fallbackIntegrationIds,
         fromDate,
-        toDate
+        toDate,
+        dbIntegrations
       );
       const integrationMap = Object.fromEntries(
         dbIntegrations.map((i) => [i.id, i.providerIdentifier])

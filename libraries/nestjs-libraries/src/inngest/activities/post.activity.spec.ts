@@ -108,12 +108,6 @@ describe('PostActivity.searchForMissingThreeHoursPosts recovery id (0.8)', () =>
     };
     const { activity } = build({
       _postService: {
-        flagAgedOutQueueAsError: vi.fn().mockResolvedValue(0),
-        flagAgedOutPublishingAsError: vi.fn().mockResolvedValue(0),
-        recoverStalePublishing: vi.fn().mockResolvedValue({
-          reset: 0,
-          flagged: [],
-        }),
         searchForMissingThreeHoursPosts: vi.fn().mockResolvedValue([post, post]),
       },
       _integrationManager: {
@@ -138,8 +132,8 @@ describe('PostActivity.searchForMissingThreeHoursPosts recovery id (0.8)', () =>
   });
 });
 
-describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 follow-up)', () => {
-  it('flags aged-out rows, then recovers stale PUBLISHING posts, BEFORE querying for missing QUEUE posts', async () => {
+describe('PostActivity.recoverStalePublishing (0.7 follow-up, KAN-2371)', () => {
+  it('flags aged-out rows, recovers stale PUBLISHING posts, and returns only the flagged identities', async () => {
     const order: string[] = [];
     const flagAgedOutQueueAsError = vi
       .fn()
@@ -157,60 +151,42 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
       .fn()
       .mockImplementation(async () => {
         order.push('recover');
-        return { reset: 1, flagged: [] };
-      });
-    const searchForMissingThreeHoursPosts = vi
-      .fn()
-      .mockImplementation(async () => {
-        order.push('find');
-        return [];
+        return {
+          reset: 1,
+          flagged: [
+            { id: 'post-a', organizationId: 'org-1', integrationName: 'X' },
+          ],
+        };
       });
     const { activity } = build({
       _postService: {
         flagAgedOutQueueAsError,
         flagAgedOutPublishingAsError,
         recoverStalePublishing,
-        searchForMissingThreeHoursPosts,
       },
     });
 
-    await activity.searchForMissingThreeHoursPosts();
+    const flagged = await activity.recoverStalePublishing();
 
-    // Aged-out rows become retryable ERROR first, then the remaining stale
-    // PUBLISHING rows are reset so the finder can recover them this same sweep
-    // (finder matches QUEUE only). A queued row older than the window is never
-    // dispatched by the finder that runs last.
+    expect(flagged).toEqual([
+      { id: 'post-a', organizationId: 'org-1', integrationName: 'X' },
+    ]);
     expect(flagAgedOutQueueAsError).toHaveBeenCalledTimes(1);
     expect(flagAgedOutPublishingAsError).toHaveBeenCalledTimes(1);
     expect(recoverStalePublishing).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(['flag-queue', 'flag-publishing', 'recover', 'find']);
+    expect(order).toEqual(['flag-queue', 'flag-publishing', 'recover']);
+    // State recovery alone must not emit side effects; the finder sends them
+    // from the memoized flagged list in a separate durable step.
+    expect(sendMock).not.toHaveBeenCalled();
   });
+});
 
-  it('cancels lingering runs and sends a neutral review notice for rows whose publish outcome is unknown (KAN-948)', async () => {
+describe('PostActivity.notifyStalePublishing (KAN-948, KAN-2371)', () => {
+  it('cancels lingering runs and sends a neutral review notice from the supplied flagged rows', async () => {
     const notifyPostPublishOutcomeUnknown = vi.fn().mockResolvedValue(undefined);
     const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
     const dispatchEvent = vi.fn().mockResolvedValue(undefined);
     const { activity } = build({
-      _postService: {
-        flagAgedOutQueueAsError: vi.fn().mockResolvedValue(0),
-        flagAgedOutPublishingAsError: vi.fn().mockResolvedValue(0),
-        recoverStalePublishing: vi.fn().mockResolvedValue({
-          reset: 0,
-          flagged: [
-            {
-              id: 'post-a',
-              organizationId: 'org-1',
-              integrationName: 'X',
-            },
-            {
-              id: 'post-b',
-              organizationId: 'org-2',
-              integrationName: 'Bluesky',
-            },
-          ],
-        }),
-        searchForMissingThreeHoursPosts: vi.fn().mockResolvedValue([]),
-      },
       _notificationService: {
         notifyPostPublishFailure,
         notifyPostPublishOutcomeUnknown,
@@ -218,7 +194,10 @@ describe('PostActivity.searchForMissingThreeHoursPosts PUBLISHING recovery (0.7 
       _webhookService: { dispatchEvent },
     });
 
-    await activity.searchForMissingThreeHoursPosts();
+    await activity.notifyStalePublishing([
+      { id: 'post-a', organizationId: 'org-1', integrationName: 'X' },
+      { id: 'post-b', organizationId: 'org-2', integrationName: 'Bluesky' },
+    ]);
 
     const cancels = sendMock.mock.calls
       .filter((c) => c[0]?.name === 'post/cancel')
@@ -295,6 +274,23 @@ describe('slimPost via getPostsList (2.5)', () => {
     // timestamp survives the slim; the mutable updatedAt still does not.
     expect(post.createdAt).toEqual(new Date('2026-07-01T00:00:00.000Z'));
     expect(post.updatedAt).toBeUndefined();
+  });
+
+  it('KAN-2387 — walks a retried child up to the thread root and returns the whole thread', async () => {
+    const root = { id: 'p1', parentPostId: null, content: 'root' };
+    const child = { id: 'p2', parentPostId: 'p1', content: 'reply' };
+    const getPostsRecursively = vi
+      .fn()
+      .mockImplementation(async (id: string) =>
+        id === 'p2' ? [child] : [root, child]
+      );
+    const { activity } = build({ _postService: { getPostsRecursively } });
+
+    const posts = await activity.getPostsList('org-1', 'p2');
+
+    expect(getPostsRecursively).toHaveBeenCalledWith('p2', true, 'org-1');
+    expect(getPostsRecursively).toHaveBeenCalledWith('p1', true, 'org-1');
+    expect(posts.map((post: any) => post.id)).toEqual(['p1', 'p2']);
   });
 });
 

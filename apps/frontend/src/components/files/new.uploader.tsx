@@ -361,6 +361,15 @@ export function useUppyUploader(props: {
    * host unmounted. Hosts that do not provide one get host-neutral wording.
    */
   lateSaveNotice?: { key: string; fallback: string };
+  /**
+   * Whether the host's completion callbacks (onUploadSuccess or
+   * onLateSavedMedia) persist the durable /notifications/upload-complete
+   * notice for the saved rows. Hosts that pass onUploadFinished are already
+   * treated as owning completion reporting. In both cases a partial
+   * Transloadit batch skips its own /notifications/media-saved notice so the
+   * same rows do not produce two durable notifications.
+   */
+  hostReportsUploadComplete?: boolean;
 }) {
   const {
     onUploadSuccess,
@@ -381,6 +390,7 @@ export function useUppyUploader(props: {
     notifySavedFilesOnPartialFailure = false,
     removeFailedFilesOnComplete = false,
     lateSaveNotice,
+    hostReportsUploadComplete = false,
   } = props;
   useUppyDashboardA11y();
   const acquireLock = useLaunchStore((state) => state.acquireLock);
@@ -409,8 +419,18 @@ export function useUppyUploader(props: {
   const cancelOnUnmountRef = useRef(cancelOnUnmount);
   // Destination snapshot per queued file: the folder is add-time metadata, so
   // it must not drift when the user navigates while the upload is in flight.
+  // Keep the add order on each retained file too, so a failed file retried
+  // after a folder switch can restore its own add-time destination.
   const fileDestinationsRef = useRef(
-    new Map<string, { id: string | null; name: string | null; href: string | null }>()
+    new Map<
+      string,
+      {
+        id: string | null;
+        name: string | null;
+        href: string | null;
+        addedOrder?: number;
+      }
+    >()
   );
   // Destination folder for the batch currently uploading. Snapshotted when the
   // upload starts so navigating to another folder mid-upload cannot move the
@@ -435,6 +455,7 @@ export function useUppyUploader(props: {
     notifySavedFilesOnPartialFailure
   );
   const removeFailedFilesOnCompleteRef = useRef(removeFailedFilesOnComplete);
+  const hostReportsUploadCompleteRef = useRef(hostReportsUploadComplete);
   const backendUrlRef = useRef(backendUrl);
   const disableImageCompressionRef = useRef(disableImageCompression);
   const transloaditRef = useRef(transloadit);
@@ -488,6 +509,7 @@ export function useUppyUploader(props: {
   notifySavedFilesOnPartialFailureRef.current =
     notifySavedFilesOnPartialFailure;
   removeFailedFilesOnCompleteRef.current = removeFailedFilesOnComplete;
+  hostReportsUploadCompleteRef.current = hostReportsUploadComplete;
   backendUrlRef.current = backendUrl;
   disableImageCompressionRef.current = disableImageCompression;
   transloaditRef.current = transloadit;
@@ -688,7 +710,7 @@ export function useUppyUploader(props: {
       if (hostVisible()) {
         callbacksRef.current.onEnd();
       }
-      fileOrderIndex = 0;
+      resetAddOrderStateIfNoFiles();
       releaseLockIfIdle();
     };
 
@@ -766,6 +788,40 @@ export function useUppyUploader(props: {
       },
     });
 
+    // Reset add-order bookkeeping only once no Uppy files remain. Preserved
+    // failed files are still keyed by their add order and must keep both their
+    // destination mapping and unique order until they are retried or removed.
+    const resetAddOrderStateIfNoFiles = () => {
+      if (uppy.getFiles().length > 0) return;
+      fileOrderIndex = 0;
+      addOrderFolderRef.current.clear();
+    };
+
+    // A retained failed file keeps its add-time destination on its own file
+    // metadata as well as in the shared map. Restore the map entry before a
+    // retry if anything cleared it, so switching folders cannot redirect it.
+    const rememberRetainedFileDestinations = (files: UploadFile[]) => {
+      for (const file of files) {
+        const destination = fileDestinationsRef.current.get(file.id);
+        const meta = (file.meta ?? {}) as Record<string, unknown>;
+        const metaOrder = meta.addedOrder;
+        const order =
+          destination?.addedOrder ??
+          (metaOrder !== undefined && metaOrder !== null && metaOrder !== ''
+            ? +metaOrder
+            : undefined);
+        if (order === undefined || !Number.isFinite(order)) continue;
+        if (addOrderFolderRef.current.has(order)) continue;
+        const metaFolder = meta.folderId;
+        const folderId = destination
+          ? destination.id ?? undefined
+          : typeof metaFolder === 'string'
+            ? metaFolder || undefined
+            : folderIdRef.current || undefined;
+        addOrderFolderRef.current.set(order, folderId);
+      }
+    };
+
     const releaseLockIfIdle = () => {
       // Unmount already cleared this uploader's lock. A late completion or
       // save resolving afterwards must not clear a newer uploader's lock.
@@ -783,7 +839,7 @@ export function useUppyUploader(props: {
       }
       if (pendingFileIds.size > 0) return;
 
-      addOrderFolderRef.current.clear();
+      resetAddOrderStateIfNoFiles();
       releaseLockRef.current(lockOwner);
       if (awaitingEnd) {
         awaitingEnd = false;
@@ -861,8 +917,7 @@ export function useUppyUploader(props: {
         return;
       }
       localBatchFinishedRef.current = true;
-      fileOrderIndex = 0;
-      addOrderFolderRef.current.clear();
+      resetAddOrderStateIfNoFiles();
       const persisted = sortedPersistedBodies();
       if (persisted.length > 0) {
         // Same contract as the Transloadit save path: record what already
@@ -919,9 +974,7 @@ export function useUppyUploader(props: {
         uppy.removeFile(fileId);
         pendingFailedFiles.delete(fileId);
       }
-      if (uppy.getFiles().length === 0) {
-        fileOrderIndex = 0;
-      }
+      resetAddOrderStateIfNoFiles();
       releaseLockIfIdle();
     };
 
@@ -1303,10 +1356,17 @@ export function useUppyUploader(props: {
           failedForReport,
           toSave.length
         );
-        if (savedRows.length > 0) {
-          // The saved rows are billed storage. Leave a durable notice naming
-          // them too, because the warning toast above is transient and the
-          // composer may already have closed.
+        if (
+          savedRows.length > 0 &&
+          !hostReportsUploadCompleteRef.current &&
+          !callbacksRef.current.onUploadFinished
+        ) {
+          // The saved rows are billed storage. Hosts that do not persist their
+          // own durable completion notice (such as the composer) still need
+          // this receipt, because the warning toast above is transient and
+          // the host may already have closed. Hosts that record
+          // /notifications/upload-complete skip it so the same saved rows do
+          // not produce two durable notifications.
           void reportPartialSavedMedia(
             fetchRef.current,
             savedNames,
@@ -1751,10 +1811,12 @@ export function useUppyUploader(props: {
           return;
         }
       }
+      const addedOrder = fileOrderIndex++; // Track original order for sorting after upload
       fileDestinationsRef.current.set(file.id, {
         id: folderIdRef.current ?? null,
         name: folderNameRef.current ?? null,
         href: folderHrefRef.current ?? null,
+        addedOrder,
       });
       pendingFileIds.add(file.id);
       awaitingEnd = true;
@@ -1765,7 +1827,6 @@ export function useUppyUploader(props: {
       if (!disposedRef.current) {
         acquireLockRef.current(lockOwner);
       }
-      const addedOrder = fileOrderIndex++; // Track original order for sorting after upload
       addOrderFolderRef.current.set(addedOrder, folderIdRef.current || undefined);
       uppy.setFileMeta(file.id, {
         addedOrder,
@@ -1811,7 +1872,6 @@ export function useUppyUploader(props: {
           // all) should clear the uploader, because clearing drops every queued
           // and uploading batch along with the failure.
           pendingFailedFiles.clear();
-          fileOrderIndex = 0;
           retryingFileIds.clear();
           try {
             uppy.clear();
@@ -1820,6 +1880,7 @@ export function useUppyUploader(props: {
             // flight. Its files stay in Uppy, so the queued batch stays tracked
             // and `releaseLockIfIdle` reconciles only what is actually gone.
           }
+          resetAddOrderStateIfNoFiles();
         }
         // The failed file no longer holds the composer lock. Settle just those
         // ids: a second batch that is still queued or uploading is not part of
@@ -1900,6 +1961,7 @@ export function useUppyUploader(props: {
     });
     uppy.on('upload-retry', (file) => {
       if (!file) return;
+      rememberRetainedFileDestinations([file]);
       retryingFileIds.add(file.id);
       // The failed file stayed visible for retry and was already settled from
       // its original batch; the retry is a new transfer that holds the lock.
@@ -1916,15 +1978,16 @@ export function useUppyUploader(props: {
       if (disposedRef.current) return;
       const assemblyId = status?.assembly_id;
       if (!assemblyId) return;
-      const retriedFileIds = uppy
+      const retriedFiles = uppy
         .getFiles()
         .filter(
           (file) =>
             retryingFileIds.has(file.id) &&
             (file as any).transloadit?.assembly === assemblyId
-        )
-        .map((file) => file.id);
+        );
+      const retriedFileIds = retriedFiles.map((file) => file.id);
       if (retriedFileIds.length === 0) return;
+      rememberRetainedFileDestinations(retriedFiles);
       retriedFileIds.forEach((fileId) => retryingFileIds.delete(fileId));
 
       if (persistedAssemblyIds.has(assemblyId)) {
@@ -2285,7 +2348,7 @@ export function useUppyUploader(props: {
           .filter(Boolean);
         const localLost =
           localLostWorkspaceRef.current || isNoWorkspaceRedirectPending();
-        fileOrderIndex = 0;
+        resetAddOrderStateIfNoFiles();
         if (localLost) {
           // Wait for the last concurrent upload; it reports every stored row
           // and owns the redirect.
@@ -2344,7 +2407,7 @@ export function useUppyUploader(props: {
           await saveWarning();
         }
         pendingSettlements -= 1;
-        fileOrderIndex = 0;
+        resetAddOrderStateIfNoFiles();
         flushFailedFiles();
         // Release only after this batch's rows are handed to the host and no
         // queued batch, in-flight save, or held file remains.
@@ -2360,6 +2423,7 @@ export function useUppyUploader(props: {
       // results this uploader still has to save to the library.
       if (!file || transloaditRef.current.length === 0) return;
       if (!retryingFileIds.has(file.id)) return;
+      rememberRetainedFileDestinations([file]);
 
       const plugin = (
         typeof uppy.getPlugin === 'function'
