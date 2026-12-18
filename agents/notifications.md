@@ -525,9 +525,12 @@ title/message. Queued digest titles/messages are stored raw and escaped by
 `DigestActivity` when they become digest HTML.
 
 In-app rows store the raw `message`; `NotificationRow` renders it as plain text
-after decoding HTML entities, so no markup survives (KAN-1539). User-controlled
-names and post text must render literally, with no elements, links or remote
-images.
+after decoding HTML entities, so no markup survives (KAN-1539). The text
+tokenizer turns only explicit `http://`/`https://` URLs into safe external
+anchors (`target="_blank"`, `rel="noopener noreferrer"`), including message-only
+admin broadcasts; markup and all other URL schemes stay literal (KAN-2626).
+User-controlled names and post text must render literally, with no elements or
+remote images beyond those explicit HTTP(S) links.
 
 ### Transactional cancellation email
 
