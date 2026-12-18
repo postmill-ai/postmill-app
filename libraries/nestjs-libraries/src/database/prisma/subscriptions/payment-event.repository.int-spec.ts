@@ -77,6 +77,54 @@ describe('PaymentEventRepository webhook lease claims (integration)', () => {
     }
   });
 
+  it('returns applied after markApplied and lets redelivery complete without a new claim', async () => {
+    const { prisma, repo } = makeRepo();
+    const id = 'evt:test:applied-redelivery';
+    const lease = new Date(Date.now() + 60_000);
+    const retryLease = new Date(Date.now() + 120_000);
+    try {
+      expect(
+        await repo.claimForProcessing(id, 'customer.subscription.updated', 'stripe', lease),
+      ).toBe('claimed');
+      await repo.markApplied(id, lease);
+
+      // Even while the original lease is unexpired, a redelivery sees the
+      // durable applied marker and is told to complete only (never re-apply).
+      expect(
+        await repo.claimForProcessing(id, 'customer.subscription.updated', 'stripe', retryLease),
+      ).toBe('applied');
+
+      await repo.completeProcessing(id, retryLease);
+      expect(
+        await repo.claimForProcessing(id, 'customer.subscription.updated', 'stripe', retryLease),
+      ).toBe('done');
+      expect(await prisma.paymentEvent.findUnique({ where: { id } })).toMatchObject({
+        leaseUntil: null,
+        appliedAt: expect.any(Date),
+      });
+    } finally {
+      await prisma.paymentEvent.deleteMany({ where: { id } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('rejects markApplied when the caller no longer owns the lease', async () => {
+    const { prisma, repo } = makeRepo();
+    const id = 'evt:test:applied-lost-lease';
+    const lease = new Date(Date.now() + 60_000);
+    try {
+      await repo.claimForProcessing(id, 'customer.subscription.updated', 'stripe', lease);
+      await expect(repo.markApplied(id, new Date(lease.getTime() + 1))).rejects.toThrow(/claim was lost/);
+      expect(await prisma.paymentEvent.findUnique({ where: { id } })).toMatchObject({
+        appliedAt: null,
+        leaseUntil: lease,
+      });
+    } finally {
+      await prisma.paymentEvent.deleteMany({ where: { id } });
+      await prisma.$disconnect();
+    }
+  });
+
   it('reads reminder/expiry ledger rows with a null lease as done', async () => {
     const { prisma, repo } = makeRepo();
     const reminderId = 'reminder:test:done-readable';

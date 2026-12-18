@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 
 /** Outcome of claiming a webhook event id for processing. */
-export type PaymentEventClaimOutcome = 'claimed' | 'in_progress' | 'done';
+export type PaymentEventClaimOutcome = 'claimed' | 'applied' | 'in_progress' | 'done';
 
 /**
  * Billing-webhook persistence for every payment provider. Keeps Prisma access
@@ -63,6 +63,11 @@ export class PaymentEventRepository {
    * `in_progress`, so the duplicate can answer a retryable non-2xx without
    * replaying transitions. An expired lease (crashed or stalled delivery) is
    * taken over with a conditional update; exactly one concurrent takeover wins.
+   *
+   * A row with `appliedAt` set has already committed its side effects (only
+   * completion is outstanding, e.g. after a completion write failure): the
+   * caller reacquires the lease and receives `applied`, so it retries only
+   * completion and never replays the apply.
    */
   async claimForProcessing(
     id: string,
@@ -80,7 +85,7 @@ export class PaymentEventRepository {
     }
     const existing = await this._paymentEvent.model.paymentEvent.findUnique({
       where: { id },
-      select: { leaseUntil: true },
+      select: { leaseUntil: true, appliedAt: true },
     });
     if (!existing) {
       // The row disappeared between the insert conflict and this read (a
@@ -95,6 +100,23 @@ export class PaymentEventRepository {
     if (existing.leaseUntil === null) {
       return 'done';
     }
+    if (existing.appliedAt) {
+      // Side effects already committed: reacquire the lease so completion can
+      // be retried, but tell the caller not to apply again. The `leaseUntil`
+      // guard prevents resurrecting a row another delivery just completed.
+      const completion = await this._paymentEvent.model.paymentEvent.updateMany({
+        where: { id, appliedAt: { not: null }, leaseUntil: { not: null } },
+        data: { leaseUntil },
+      });
+      if (completion.count === 1) {
+        return 'applied';
+      }
+      const current = await this._paymentEvent.model.paymentEvent.findUnique({
+        where: { id },
+        select: { leaseUntil: true },
+      });
+      return current?.leaseUntil === null ? 'done' : 'in_progress';
+    }
     if (existing.leaseUntil.getTime() > now.getTime()) {
       return 'in_progress';
     }
@@ -103,6 +125,22 @@ export class PaymentEventRepository {
       data: { leaseUntil },
     });
     return takeover.count === 1 ? 'claimed' : 'in_progress';
+  }
+
+  /**
+   * Durably record that a claimed webhook event's apply committed. This runs
+   * before completion so a completion failure (or crash) on a redelivery
+   * replays only completion instead of the whole apply. Throws when our lease
+   * was lost before the marker could be persisted.
+   */
+  async markApplied(id: string, leaseUntil: Date): Promise<void> {
+    const marked = await this._paymentEvent.model.paymentEvent.updateMany({
+      where: { id, leaseUntil, appliedAt: null },
+      data: { appliedAt: new Date() },
+    });
+    if (marked.count !== 1) {
+      throw new Error(`Payment event ${id} claim was lost before apply completion`);
+    }
   }
 
   /** Mark a claimed webhook event done so redeliveries are acknowledged. */

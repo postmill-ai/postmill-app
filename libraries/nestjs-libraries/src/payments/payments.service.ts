@@ -1126,11 +1126,14 @@ export class PaymentsService {
   // ---------------------------------------------------------------- webhooks
 
   /**
-   * Verify → translate → claim (lease) → apply → complete. Exactly one delivery
-   * owns an event id at a time: a completed event is acknowledged, a duplicate
-   * of an in-flight apply answers a retryable 409 and runs nothing, and a
-   * delivery that finds an expired lease takes it over. A failed apply releases
-   * the claim so the vendor's redelivery retries the transition.
+   * Verify → translate → claim (lease) → apply → mark applied → complete.
+   * Exactly one delivery owns an event id at a time: a completed event is
+   * acknowledged, a duplicate of an in-flight apply answers a retryable 409 and
+   * runs nothing, and a delivery that finds an expired lease takes it over. A
+   * failed apply releases the claim so the vendor's redelivery retries the
+   * transition. Once apply commits, the durable `appliedAt` marker is recorded
+   * before completion; a completion failure never releases the claim and a
+   * redelivery retries only completion instead of replaying side effects.
    */
   async handleWebhook(
     providerId: string,
@@ -1191,15 +1194,29 @@ export class PaymentsService {
         409
       );
     }
+    if (claim === 'applied') {
+      // The apply already committed in an earlier delivery; only completion
+      // remains. Retry it without replaying any side effect.
+      try {
+        await this._paymentEventRepository.completeProcessing(receipt.eventId, leaseUntil);
+        return ack;
+      } catch (e) {
+        this._logger.error(
+          `Failed to complete applied payment event ${receipt.eventId}: ${
+            (e as Error)?.message ?? e
+          }`
+        );
+        throw new HttpException(
+          { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },
+          500
+        );
+      }
+    }
+    let result: unknown = ack;
     try {
-      let result: unknown = ack;
       for (const event of receipt.events) {
         result = await this.applyEvent(providerId, event, capability);
       }
-      // Mark the claim done so later redeliveries are acknowledged without
-      // replaying the transition.
-      await this._paymentEventRepository.completeProcessing(receipt.eventId, leaseUntil);
-      return receipt.ackBody ?? result ?? ack;
     } catch (e) {
       // Release only our own claim so the vendor's redelivery can retry. A
       // release failure must not mask the original processing error; the row
@@ -1217,6 +1234,42 @@ export class PaymentsService {
         500
       );
     }
+    // Apply committed. Persist the durable marker BEFORE completion so a
+    // completion failure or crash cannot release the claim and replay the
+    // already-committed side effects (tracking, notifications, pruning and
+    // vendor transitions) on redelivery.
+    try {
+      await this._paymentEventRepository.markApplied(receipt.eventId, leaseUntil);
+    } catch (e) {
+      // The apply committed, so never release for a full re-apply. Keep the
+      // lease so the event is not immediately retried; surface a retryable
+      // error instead.
+      this._logger.error(
+        `Failed to record applied payment event ${receipt.eventId}: ${
+          (e as Error)?.message ?? e
+        }`
+      );
+      throw new HttpException(
+        { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },
+        500
+      );
+    }
+    try {
+      // Mark the claim done so later redeliveries are acknowledged without
+      // replaying the transition.
+      await this._paymentEventRepository.completeProcessing(receipt.eventId, leaseUntil);
+    } catch (e) {
+      // The apply is durably marked, so do not release the claim. A later
+      // redelivery sees `applied` and retries only this completion step.
+      this._logger.error(
+        `Failed to complete payment event ${receipt.eventId}: ${(e as Error)?.message ?? e}`
+      );
+      throw new HttpException(
+        { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },
+        500
+      );
+    }
+    return receipt.ackBody ?? result ?? ack;
   }
 
   /**

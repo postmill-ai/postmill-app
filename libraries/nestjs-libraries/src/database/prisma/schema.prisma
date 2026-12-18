@@ -402,6 +402,10 @@ model PaymentEvent {
   // claim, or an expiry-sweep row). A future timestamp marks an in-flight apply
   // that a duplicate must not replay; an expired lease may be taken over.
   leaseUntil  DateTime?
+  // Set once the event's apply has committed. A redelivery that finds this
+  // marker skips the apply and only retries completion, so a completion failure
+  // can never replay tracking, notifications, pruning or vendor transitions.
+  appliedAt   DateTime?
 
   @@map("StripeEvent")
 }
