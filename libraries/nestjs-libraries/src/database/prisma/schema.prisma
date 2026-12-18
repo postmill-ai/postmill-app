@@ -2658,7 +2658,7 @@ model EmailLog {
   updatedAt         DateTime  @updatedAt
 
   @@unique([campaignId, toAddress])
-  @@index([provider, providerMessageId])
+  @@unique([provider, providerMessageId, toAddress])
   @@index([sentAt])
   @@index([status])
   @@index([campaignId, status])
