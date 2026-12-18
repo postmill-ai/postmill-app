@@ -137,6 +137,22 @@ describe('redactSecretsDeep', () => {
     });
   });
 
+  it('redacts fb_exchange_token and fbExchangeToken properties in nested objects', () => {
+    const out = redactSecretsDeep({
+      fb_exchange_token: 'SECRET',
+      nested: { fbExchangeToken: 'SECRET2' },
+      access_token: 'SECRET3',
+    });
+
+    expect(out).toEqual({
+      fb_exchange_token: '[REDACTED]',
+      nested: { fbExchangeToken: '[REDACTED]' },
+      access_token: '[REDACTED]',
+    });
+    expect(JSON.stringify(out)).not.toContain('SECRET');
+    expect(redactSecretsDeep(out)).toEqual(out);
+  });
+
   it('is idempotent across repeated passes', () => {
     const once = redactSecretsDeep({
       error: 'timeout at https://example.com/x?access_token=SECRET123',
