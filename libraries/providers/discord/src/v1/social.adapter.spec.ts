@@ -828,6 +828,39 @@ describe('DiscordProvider.changeNickname', () => {
     );
   });
 
+  it('accepts Discord 200 with a JSON member body as a successful rename', async () => {
+    const provider = new DiscordProvider();
+    const response = {
+      status: 200,
+      text: vi.fn(async () => JSON.stringify({ nick: 'New Name' })),
+      json: vi.fn(async () => ({ nick: 'New Name' })),
+    };
+    const fetchMock = vi.fn(async () => response);
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.changeNickname(
+      'guild-1',
+      'token',
+      'New Name',
+      integration,
+      clientInformation
+    );
+
+    expect(result).toEqual({ name: 'New Name' });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://discord.com/api/guilds/guild-1/members/@me',
+      expect.objectContaining({
+        method: 'PATCH',
+        headers: expect.objectContaining({
+          Authorization: 'Bot second-bot-token',
+        }),
+        body: JSON.stringify({ nick: 'New Name' }),
+      })
+    );
+    expect(response.text).toHaveBeenCalled();
+    expect(response.json).not.toHaveBeenCalled();
+  });
+
   it('rejects a JSON 401 response instead of reporting a successful rename', async () => {
     const provider = new DiscordProvider();
     const response = {

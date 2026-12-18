@@ -110,6 +110,50 @@ describe('IntegrationsController.setNickname', () => {
     expect(manager.invalidateIntegrationListCache).not.toHaveBeenCalled();
   });
 
+  it('updates the local row when Discord accepts the rename with 200 JSON', async () => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      status: 200,
+      text: vi.fn(async () => JSON.stringify({ nick: 'New Name' })),
+    }));
+    const changeNickname = vi.fn(provider.changeNickname.bind(provider));
+    const manager = {
+      getSocialIntegration: vi.fn().mockResolvedValue({ changeNickname }),
+      requireClientInformation: vi.fn().mockResolvedValue({
+        token: 'second-bot-token',
+      }),
+      invalidateIntegrationListCache: vi.fn(),
+    };
+    const service = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+      updateNameAndUrl: vi.fn().mockResolvedValue({
+        id: 'int-1',
+        name: 'New Name',
+        picture: '',
+      }),
+    };
+    const controller = new IntegrationsController(
+      manager as any,
+      service as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+
+    const result = await controller.setNickname(org, 'int-1', {
+      name: 'New Name',
+    });
+
+    expect(service.updateNameAndUrl).toHaveBeenCalledWith(
+      'org-1',
+      'int-1',
+      'New Name',
+      ''
+    );
+    expect(manager.invalidateIntegrationListCache).toHaveBeenCalledWith('org-1');
+    expect(result).toEqual({ id: 'int-1', name: 'New Name', picture: '' });
+  });
+
   it('does not update the local row when Discord rejects the rename with 401', async () => {
     const provider = new DiscordProvider();
     (provider as any).fetch = vi.fn(async () => ({
