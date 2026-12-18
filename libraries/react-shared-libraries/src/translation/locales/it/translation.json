@@ -5102,6 +5102,9 @@
   "campaign_copy_failed_drafts_many": "{{count}} bozze non sono state copiate",
   "campaign_copy_failed_drafts_other": "{{count}} bozze non sono state copiate",
   "copy_campaign_unconfirmed": "Non siamo riusciti a confermare la copia. Se è stata completata, la trovi nell'elenco delle campagne.",
+  "copy_campaign_unconfirmed_locked": "Questa copia è in attesa di conferma. Riprova con gli stessi dettagli oppure avvia una nuova copia prima di modificare le opzioni.",
+  "copy_campaign_start_new": "Avvia nuova copia",
+  "copy_campaign_retry": "Riprova copia",
   "view_campaigns": "Visualizza campagne",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -5140,6 +5143,7 @@
   "comment_inbox.no_filtered_results": "Nessun risultato corrisponde a questi filtri",
   "comment_inbox.clear_filters": "Cancella filtri",
   "comment_inbox.load_more": "Carica altro",
+  "comment_inbox.load_more_failed": "Impossibile caricare altri commenti",
   "comment_inbox.mark_handled": "Segna come gestito",
   "comment_inbox.filter_all": "Tutti",
   "comment_inbox.filter_needs_reply": "Richiede risposta",
@@ -9106,5 +9110,8 @@
   "continue_without_media": "Continua senza media",
   "billing_manager_required_title": "Solo un proprietario o un responsabile della fatturazione può abbonarsi",
   "billing_manager_required_description": "Chiedi a un proprietario o a un responsabile della fatturazione in questo spazio di lavoro di cambiare piano.",
-  "designer_slot_import_saved": "L'immagine con licenza è stata importata e salvata in File, ma lo slot non può essere compilato."
+  "designer_slot_import_saved": "L'immagine con licenza è stata importata e salvata in File, ma lo slot non può essere compilato.",
+  "comment_inbox.mark_handled_failed": "Impossibile contrassegnare questo commento come gestito — riprova",
+  "comment_inbox.status_update_failed": "Impossibile aggiornare lo stato del commento — riprova",
+  "comment_inbox.assign_failed": "Impossibile aggiornare l'assegnazione del commento — riprova"
 }
