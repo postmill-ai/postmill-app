@@ -37,6 +37,7 @@ model Organization {
   fileUsageEvents     FileUsageEvent[]
   notifications       Notifications[]
   notificationDigestQueues NotificationDigestQueue[]
+  notificationDigestDeliveries NotificationDigestDelivery[]
   commentDigestLastNotifiedAt DateTime?
   plugs               Plugs[]
   post                Post[]               @relation("organization")
@@ -178,6 +179,7 @@ model User {
   notificationDeliveries NotificationDelivery[]
   notificationPreference NotificationPreference?
   notificationDigestQueues NotificationDigestQueue[]
+  notificationDigestDeliveries NotificationDigestDelivery[]
   pushTokens            PushToken[]
   aiDesignerSessions    AiDesignerSession[]
   commsUserLinks        CommsUserLink[]
@@ -888,10 +890,37 @@ model NotificationDigestQueue {
   html                String?
   category            String
   createdAt           DateTime  @default(now())
-  // Non-null while a digest batch owns this row. A retry reuses the same
-  // deliveryId (and therefore the same provider idempotency key) instead of
-  // sending the consumed batch again.
+  // Legacy claim columns from the pre-staging protocol. Claimed batches now
+  // move into NotificationDigestDelivery so pre-claim workers (which query
+  // this table without delivery filters) can never see or delete them. The
+  // columns stay nullable for schema compatibility with v1.7.0 replicas.
   deliveryId          String?
+  deliveryEnqueuedAt  DateTime?
+  deliveryClaimToken  String?
+  deliveryLeaseUntil  DateTime?
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([organizationId, createdAt])
+  @@index([deliveryId])
+}
+
+// Claimed digest batches staged out of NotificationDigestQueue. v1.7.0 workers
+// only read NotificationDigestQueue, so while a HEAD worker owns a batch in
+// this table a pre-claim worker cannot select, send, or delete it. A retry
+// reuses the same deliveryId (and provider idempotency key) instead of sending
+// the consumed batch again.
+model NotificationDigestDelivery {
+  id                  String    @id @default(uuid())
+  userId              String
+  organizationId      String
+  title               String
+  message             String
+  html                String?
+  category            String
+  createdAt           DateTime  @default(now())
+  deliveryId          String
   // Set once the provider accepted this delivery's digest email. Retries that
   // only need to finish cleanup must not send it again.
   deliveryEnqueuedAt  DateTime?

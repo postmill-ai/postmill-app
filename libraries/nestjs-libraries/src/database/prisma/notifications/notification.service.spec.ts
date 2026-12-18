@@ -32,6 +32,7 @@ const mockRestoreDigestFrequency = vi.fn().mockResolvedValue(undefined);
 const mockTransactionClient = {
   notificationPreference: {},
   notificationDigestQueue: {},
+  notificationDigestDelivery: {},
 } as any;
 const mockWithUserLocks = vi.fn(
   async (_userIds: string[], fn: (client: any) => Promise<void>) =>

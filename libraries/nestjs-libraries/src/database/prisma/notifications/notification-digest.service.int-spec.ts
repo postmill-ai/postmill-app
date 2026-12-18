@@ -49,6 +49,19 @@ describe('NotificationDigestService delivery claim (integration)', () => {
       expect(claimed.every((row) => row.deliveryId === deliveryId)).toBe(true);
       expect(claimed.every((row) => row.deliveryClaimToken === claimToken)).toBe(true);
       expect(claimed.every((row) => row.deliveryEnqueuedAt === null)).toBe(true);
+      // A v1.7.0 worker selects every NotificationDigestQueue row for this
+      // user/organization with no claim filter; the staged batch must be
+      // invisible to it while HEAD owns the claim.
+      expect(
+        await prisma.notificationDigestQueue.findMany({
+          where: { userId, organizationId },
+        })
+      ).toEqual([]);
+      expect(
+        await prisma.notificationDigestDelivery.count({
+          where: { userId, organizationId },
+        })
+      ).toBe(2);
 
       // A row queued after the claim belongs to the next delivery, so a retry
       // that is still cleaning up this batch cannot include it.
@@ -92,6 +105,11 @@ describe('NotificationDigestService delivery claim (integration)', () => {
       expect(
         await prisma.notificationDigestQueue.count({ where: { deliveryId: deliveryId as string } })
       ).toBe(0);
+      expect(
+        await prisma.notificationDigestDelivery.count({
+          where: { deliveryId: deliveryId as string },
+        })
+      ).toBe(0);
 
       const nextBatch = await service.claimPendingForUser(userId, organizationId);
       expect(nextBatch).toHaveLength(1);
@@ -99,6 +117,8 @@ describe('NotificationDigestService delivery claim (integration)', () => {
       expect(nextBatch[0]?.deliveryId).toBeTruthy();
       expect(nextBatch[0]?.deliveryId).not.toBe(deliveryId);
     } finally {
+      await prisma.notificationDigestQueue.deleteMany({ where: { userId } });
+      await prisma.notificationDigestDelivery.deleteMany({ where: { userId } });
       await prisma.organization.deleteMany({ where: { id: organizationId } });
       await prisma.user.deleteMany({ where: { id: userId } });
       await prisma.$disconnect();
