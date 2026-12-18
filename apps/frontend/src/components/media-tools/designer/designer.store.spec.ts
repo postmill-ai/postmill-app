@@ -2524,6 +2524,94 @@ describe('multi-page resize, variants, and focal detection', () => {
   });
 });
 
+describe('late focal detection on locked layers', () => {
+  afterEach(() => {
+    focalMock.result = null;
+  });
+
+  const imageElement = (id: string) => ({
+    id,
+    type: 'image' as const,
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 100,
+    rotation: 0,
+    opacity: 1,
+    locked: false,
+    hidden: false,
+    src: 'https://example.com/locked-focal.png',
+    focalPoint: { x: 0.5, y: 0.5 },
+  });
+
+  it('leaves a directly locked image and the clean document untouched', async () => {
+    focalMock.result = { x: 0.2, y: 0.8 };
+    const store = createDesignerStore();
+    store.getState().addElement(imageElement('locked-image'));
+    store.getState().updateElement('locked-image', { locked: true });
+    store.getState().markSaved();
+    expect(store.getState().isDirty).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const image = store.getState().doc.outputs[0].children.find((el) => el.id === 'locked-image')!;
+    expect(image.focalPoint).toEqual({ x: 0.5, y: 0.5 });
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('leaves a group-inherited locked image and the clean document untouched', async () => {
+    focalMock.result = { x: 0.2, y: 0.8 };
+    const store = createDesignerStore();
+    store.getState().addElement(imageElement('grouped-image'));
+    store.getState().groupSelection(['grouped-image']);
+    const group = store.getState().doc.outputs[0].children.find((el) => el.type === 'group')!;
+    store.getState().updateElement(group.id, { locked: true });
+    store.getState().markSaved();
+    expect(store.getState().isDirty).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const image = store.getState().doc.outputs[0].children.find((el) => el.id === 'grouped-image')!;
+    expect(image.focalPoint).toEqual({ x: 0.5, y: 0.5 });
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('leaves a locked page-2 image and the clean document untouched', async () => {
+    focalMock.result = { x: 0.2, y: 0.8 };
+    const store = createDesignerStore();
+    store.getState().addPage();
+    store.getState().addElement(imageElement('page-two-locked'));
+    store.getState().updateElement('page-two-locked', { locked: true });
+    store.getState().markSaved();
+    expect(store.getState().isDirty).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const out = store.getState().doc.outputs[0] as any;
+    expect(out.pages[0].children[0].focalPoint).toEqual({ x: 0.5, y: 0.5 });
+    expect(store.getState().isDirty).toBe(false);
+  });
+
+  it('still applies the focal point to an unlocked linked copy when the source is locked', async () => {
+    focalMock.result = { x: 0.4, y: 0.6 };
+    const store = createDesignerStore(1080, 1080);
+    store.getState().addOutput({ formatId: 'custom-tall', name: 'Tall', width: 1080, height: 1920 });
+    store.getState().setCurrentOutput(0);
+    store.getState().addElement(imageElement('linked-focal-image'));
+    store.getState().setEditFormatOnly(true);
+    store.getState().updateElement('linked-focal-image', { locked: true });
+    store.getState().markSaved();
+    expect(store.getState().isDirty).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const outs = store.getState().doc.outputs as any[];
+    expect(outs[0].children[0].focalPoint).toEqual({ x: 0.5, y: 0.5 });
+    expect(outs[1].children[0].focalPoint).toEqual({ x: 0.4, y: 0.6 });
+    expect(store.getState().isDirty).toBe(true);
+  });
+});
+
 describe('video output variants (add-format for video mode)', () => {
   const videoStoreWithContent = () => {
     const store = createDesignerStore();

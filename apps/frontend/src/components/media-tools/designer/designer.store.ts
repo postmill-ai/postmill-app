@@ -55,7 +55,7 @@ import {
   seedVideoOutput,
   reflowVideoOutputInPlace,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/video-reflow';
-import { moveLayers, descendantIds } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
+import { moveLayers, descendantIds, isEffectivelyLocked } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import type {
   DesignerDoc,
   DesignerElement,
@@ -669,28 +669,36 @@ export const createDesignerStore = (
         if (!sourceEl || sourceEl.src !== src) return;
         if (pageIndex > 0 || !copyIds) {
           // Page-2+ inserts exist on their page only — no linked copies.
+          const children = pageChildren(source, pageIndex);
+          if (isEffectivelyLocked(children, sourceEl)) return;
           const outs = [...state.doc.outputs];
           outs[state.currentOutput] = withPageChildren(
             source,
             pageIndex,
-            pageChildren(source, pageIndex).map((c) =>
+            children.map((c) =>
               c.id === id ? { ...c, focalPoint: fp } : c
             )
           );
           mutate({ doc: { ...state.doc, outputs: outs }, isDirty: true });
           return;
         }
+        let changed = false;
         const nextOutputs = state.doc.outputs.map((out, i) => {
           const target = out as DesignerOutput;
           const targetId = i === state.currentOutput ? id : copyIds.get(i);
           if (!targetId) return out;
+          const children = target.children ?? [];
+          const targetEl = children.find((c) => c.id === targetId);
+          if (!targetEl || isEffectivelyLocked(children, targetEl)) return out;
+          changed = true;
           return {
             ...out,
-            children: target.children.map((c) =>
+            children: children.map((c) =>
               c.id === targetId ? { ...c, focalPoint: fp } : c
             ),
           };
         });
+        if (!changed) return;
         mutate({ doc: { ...state.doc, outputs: nextOutputs }, isDirty: true });
       }).catch(() => {
         // Non-fatal: center fallback is already in place.
