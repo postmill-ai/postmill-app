@@ -35,13 +35,14 @@ vi.mock('@opentelemetry/sdk-trace-base', () => ({
   },
 }));
 
-const { mockLoggerInfo, mockOnSpanEnd } = vi.hoisted(() => ({
+const { mockLoggerInfo, mockCreateLogger, mockOnSpanEnd } = vi.hoisted(() => ({
   mockLoggerInfo: vi.fn(),
+  mockCreateLogger: vi.fn(() => ({ info: mockLoggerInfo })),
   mockOnSpanEnd: vi.fn(),
 }));
 
 vi.mock('@reaatech/a2a-reference-observability', () => ({
-  createLogger: vi.fn(() => ({ info: mockLoggerInfo })),
+  createLogger: mockCreateLogger,
 }));
 vi.mock('@reaatech/agent-budget-otel-bridge', () => ({
   SpanListener: class MockSpanListener {
@@ -257,10 +258,31 @@ describe('TelemetryService', () => {
   });
 
   describe('logGenAi (a2a-reference-observability)', () => {
+    it('creates the observability logger with the 0.2.1 LoggerOptions shape', async () => {
+      const service = freshService();
+      await service.logGenAi('gen_ai.call', { model: 'gpt-4.1', tokens: 42 });
+      expect(mockCreateLogger).toHaveBeenCalledWith({ name: 'postmill-ai' });
+    });
+
     it('logs through the structured observability logger', async () => {
       const service = freshService();
       await service.logGenAi('gen_ai.call', { model: 'gpt-4.1', tokens: 42 });
       expect(mockLoggerInfo).toHaveBeenCalledWith({ model: 'gpt-4.1', tokens: 42 }, 'gen_ai.call');
+    });
+
+    it('forwards provider-call fields unchanged', async () => {
+      const service = freshService();
+      const fields = {
+        domain: 'ai',
+        providerId: 'openai',
+        version: 'v1',
+        ok: true,
+        latencyMs: 12,
+        costUsd: 0.01,
+        error: undefined,
+      };
+      await service.logGenAi('provider-call', fields);
+      expect(mockLoggerInfo).toHaveBeenCalledWith(fields, 'provider-call');
     });
   });
 
