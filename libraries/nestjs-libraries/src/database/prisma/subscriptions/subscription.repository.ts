@@ -157,6 +157,12 @@ export class SubscriptionRepository {
       return;
     }
 
+    // An operator manual grant owns the org binding atomically with the
+    // subscription write. It must not be committed separately: if the upsert
+    // fails after the vendor subscription was cancelled, the org would point
+    // at `manual` with its old tier/provider row still in place.
+    const bindManualGrant = !code && provider === MANUAL_PROVIDER_ID && !!org;
+
     try {
       // One transaction so a losing concurrent redemption leaves no partial
       // grant behind: either the code is reserved and the subscription is
@@ -183,7 +189,7 @@ export class SubscriptionRepository {
         await tx.subscription.upsert({
           where: {
             organizationId: findOrg.id,
-            ...(!code
+            ...(!code && !bindManualGrant
               ? {
                   organization: this._customerWhere(customerId, provider),
                 }
@@ -248,6 +254,12 @@ export class SubscriptionRepository {
           data: {
             isTrailing,
             allowTrial: false,
+            ...(bindManualGrant
+              ? {
+                  paymentId: customerId,
+                  paymentProvider: provider,
+                }
+              : {}),
           },
         });
       });

@@ -576,6 +576,8 @@ export class IntegrationRepository {
           id: {
             not: upsert.id,
           },
+          organizationId: org,
+          providerIdentifier: provider,
           rootInternalId: rootId,
         },
         data: {

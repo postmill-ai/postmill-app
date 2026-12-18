@@ -70,6 +70,7 @@ export interface ResolvedClipFile {
   path: string;
   folderId: string | null;
   storageProviderId?: string | null;
+  fileSize?: number;
 }
 
 const TRANSITION_MAP: Record<string, string> = {
@@ -80,6 +81,47 @@ const TRANSITION_MAP: Record<string, string> = {
   pixelize: 'pixelize',
   radial: 'radial',
 };
+
+async function readStoredClipCapped(
+  adapter: {
+    readFile(pathOrKey: string): Promise<Buffer>;
+    readFileStream?(pathOrKey: string): Promise<unknown>;
+  },
+  path: string,
+  maxBytes: number,
+  tooLargeReason: string,
+): Promise<Buffer> {
+  // Stream stored objects through the owning adapter so a File row whose
+  // fileSize metadata is stale/underreported cannot force a full unbounded
+  // buffer allocation. Lightweight adapter doubles that only implement
+  // readFile keep working with a post-read bound.
+  if (typeof adapter.readFileStream === 'function') {
+    const stream = (await adapter.readFileStream(path)) as AsyncIterable<Uint8Array> & {
+      destroy?: () => void;
+    };
+    try {
+      return await readResponseCapped(
+        {
+          body: stream,
+          arrayBuffer: async () => {
+            throw new Error('Expected a stream for stored clip read');
+          },
+        },
+        maxBytes,
+        tooLargeReason,
+      );
+    } catch (err) {
+      stream.destroy?.();
+      throw err;
+    }
+  }
+
+  const buffer = await adapter.readFile(path);
+  if (buffer.length > maxBytes) {
+    throw new Error(tooLargeReason);
+  }
+  return buffer;
+}
 
 async function resolveClipBuffer(
   clip: Clip,
@@ -94,8 +136,18 @@ async function resolveClipBuffer(
     // Resolve the adapter from the File's provenance: the clip may live in a
     // BYO-mounted folder, and platform storage would not contain its bytes.
     const file = await resolveFileId(clip.fileId);
+    // Reject oversized stored clips from their metadata before allocating
+    // anything. maxBytes already reflects the tighter of the per-clip cap and
+    // the remaining aggregate budget.
+    if (
+      typeof file.fileSize === 'number' &&
+      Number.isFinite(file.fileSize) &&
+      file.fileSize > maxBytes
+    ) {
+      throw new Error(tooLargeReason);
+    }
     const { adapter } = await storageService.resolveAdapterForFile(file, orgId);
-    return adapter.readFile(file.path);
+    return readStoredClipCapped(adapter, file.path, maxBytes, tooLargeReason);
   }
 
   if (clip.url) {

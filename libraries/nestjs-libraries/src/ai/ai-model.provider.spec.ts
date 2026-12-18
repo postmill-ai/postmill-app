@@ -510,6 +510,64 @@ describe('AIModelProvider', () => {
       expect(health.recordError).not.toHaveBeenCalled();
     });
 
+    it('records one fallback-provider charge when the text-only primary uses its embedding fallback', async () => {
+      const fallbackDoEmbed = vi.fn().mockResolvedValue({
+        embeddings: [[0.1, 0.2]],
+        usage: { tokens: 12 },
+      });
+      const createFallbackEmbeddingModel = vi.fn().mockReturnValue({ doEmbed: fallbackDoEmbed });
+      const anthropic = makeAdapter({
+        identifier: 'anthropic',
+        name: 'Anthropic',
+        createEmbeddingModel: undefined,
+      });
+      const cohere = makeAdapter({
+        identifier: 'cohere',
+        listModels: vi.fn().mockResolvedValue([
+          {
+            id: 'embed-english-v3.0',
+            label: 'Embed English v3',
+            kind: 'embedding',
+            dimension: 1024,
+            capabilities: { text: false, image: false, vision: false, embeddings: true, speech: false, tools: false },
+          },
+        ]),
+        createEmbeddingModel: createFallbackEmbeddingModel,
+      });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'anthropic') return anthropic;
+        if (id === 'cohere') return cohere;
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'cohere',
+      });
+      mockGetActiveProvider.mockResolvedValue({
+        identifier: 'anthropic',
+        defaultModel: 'claude-sonnet-4-20250514',
+        credentials: { apiKey: 'sk-anthropic' },
+      });
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'cohere-own' },
+        defaultModel: 'command-r',
+      });
+
+      const model = await provider.embeddingModel('utility', 'org-1', { dimension: 1024 });
+      expect(model.providerId).toBe('cohere');
+      expect(model.modelId).toBe('embed-english-v3.0');
+      await model.doEmbed({ values: ['hello'] });
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        provider: 'cohere',
+        model: 'embed-english-v3.0',
+        scope: 'utility',
+        inputTokens: 12,
+        outputTokens: 0,
+      });
+    });
+
     it('validates the selected embedding fallback model width against the vector store', async () => {
       const createFallbackEmbeddingModel = vi.fn().mockReturnValue({});
       const anthropic = makeAdapter({
@@ -2824,6 +2882,57 @@ describe('AIModelProvider', () => {
       expect(health.recordSuccess).toHaveBeenCalledWith('cohere');
     });
 
+    it('exposes the deferred fallback identity and charges it under the serving provider', async () => {
+      const primaryDoEmbed = vi.fn().mockRejectedValue(embeddingCallError(503, 'upstream overloaded'));
+      const fallbackDoEmbed = vi.fn().mockResolvedValue({
+        embeddings: [[0.3, 0.4]],
+        usage: { tokens: 7 },
+      });
+      const createFallbackEmbeddingModel = vi.fn().mockReturnValue({ doEmbed: fallbackDoEmbed });
+      (resolution.resolveAI as any).mockImplementation((id: string) => {
+        if (id === 'openai') {
+          return {
+            identifier: 'openai',
+            name: 'OpenAI',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createEmbeddingModel: vi.fn().mockReturnValue({ doEmbed: primaryDoEmbed }),
+          };
+        }
+        if (id === 'cohere') {
+          return {
+            identifier: 'cohere',
+            name: 'Cohere',
+            credentialFields: [{ key: 'apiKey', required: true }],
+            createEmbeddingModel: createFallbackEmbeddingModel,
+          };
+        }
+        return undefined;
+      });
+      (settingsManager.getSettings as any).mockResolvedValue({
+        ...mockSettings,
+        fallbackProvider: 'cohere',
+      });
+      mockGetByIdentifier.mockImplementation((_orgId: string, id: string) =>
+        id === 'cohere'
+          ? { credentials: { apiKey: 'cohere-own' }, defaultModel: 'embed-english-v3.0' }
+          : null,
+      );
+
+      const model = await provider.embeddingModel('utility', 'org-123');
+      expect(model.providerId).toBe('openai');
+      await model.doEmbed({ values: ['hello'] });
+
+      expect(model.providerId).toBe('cohere');
+      expect(model.modelId).toBe('embed-english-v3.0');
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        provider: 'cohere',
+        model: 'embed-english-v3.0',
+        inputTokens: 7,
+        outputTokens: 0,
+      });
+    });
+
     it('resolves a fallback embedding model from its catalog when defaultModel is unset', async () => {
       const primaryDoEmbed = vi.fn().mockRejectedValue(embeddingCallError(503, 'upstream overloaded'));
       const fallbackDoEmbed = vi.fn().mockResolvedValue({ embeddings: [[0.3, 0.4]] });
@@ -4402,6 +4511,91 @@ describe('AIModelProvider', () => {
       expect(telemetry.startSpan).toHaveBeenCalled();
       expect(guardrails.checkOutput).toHaveBeenCalled();
       expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    });
+
+    it('applies input guardrail redactions to workflow message text parts before doGenerate', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (guardrails.checkInput as any).mockImplementation(async (text: string) =>
+        text.replaceAll('person@example.com', '[REDACTED]'),
+      );
+      const filePart = {
+        type: 'file',
+        mediaType: 'image/png',
+        data: new URL('https://example.com/image.png'),
+      };
+      const messages = [
+        { role: 'system', content: 'You are a helpful assistant' },
+        { role: 'user', content: 'Email person@example.com about the launch' },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Forward person@example.com' },
+            filePart,
+            { type: 'text', text: 'No PII in this part' },
+          ],
+        },
+      ];
+
+      await provider.generateTextWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { messages });
+
+      const prompt = mockDoGenerate.mock.calls.at(-1)![0].prompt;
+      expect(prompt).toEqual([
+        { role: 'system', content: 'You are a helpful assistant' },
+        { role: 'user', content: 'Email [REDACTED] about the launch' },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Forward [REDACTED]' },
+            filePart,
+            { type: 'text', text: 'No PII in this part' },
+          ],
+        },
+      ]);
+      expect(JSON.stringify(prompt)).not.toContain('person@example.com');
+      // Guardrails must not mutate caller-owned messages.
+      expect(messages[1].content).toBe('Email person@example.com about the launch');
+      expect(messages[2].content[0].text).toBe('Forward person@example.com');
+      (guardrails.checkInput as any).mockImplementation(async (text: string) => text);
+    });
+
+    it('applies input guardrail redactions to object-call message text parts before doGenerate', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      mockDoGenerate.mockResolvedValueOnce({
+        content: [{ type: 'text', text: '{"title": "test"}' }],
+        usage: { inputTokens: 10, outputTokens: 20 },
+        finishReason: 'stop',
+      });
+      (guardrails.checkInput as any).mockImplementation(async (text: string) =>
+        text.replaceAll('person@example.com', '[REDACTED]'),
+      );
+      const messages = [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Extract a title from person@example.com' },
+            { type: 'file', mediaType: 'image/png', data: 'abc' },
+          ],
+        },
+      ];
+
+      await provider.generateObjectWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { messages });
+
+      const prompt = mockDoGenerate.mock.calls.at(-1)![0].prompt;
+      expect(prompt).toEqual([
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Extract a title from [REDACTED]' },
+            { type: 'file', mediaType: 'image/png', data: 'abc' },
+          ],
+        },
+      ]);
+      expect(JSON.stringify(prompt)).not.toContain('person@example.com');
+      (guardrails.checkInput as any).mockImplementation(async (text: string) => text);
     });
 
     it('records usage and still throws when an output guardrail blocks generateTextWithModel', async () => {

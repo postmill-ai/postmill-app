@@ -1096,20 +1096,26 @@ export const createDesignerStore = (
         if (target) {
           const out = state.doc.outputs[target.outputIndex] as DesignerOutput | undefined;
           if (!out || !('children' in out) || isOutputFrozen(out)) return false;
-          const idSet = new Set(ids);
+          const children = pageChildren(out, target.pageIndex);
+          // Late async metadata must not write through a locked layer or a
+          // layer whose parent group is locked, matching ordinary edits.
+          const lockedIds = effectivelyLockedIds(children);
+          const idSet = new Set(ids.filter((id) => !lockedIds.has(id)));
+          if (!idSet.size) return false;
+          let changed = false;
+          const nextChildren = children.map((el) => {
+            if (!idSet.has(el.id)) return el;
+            changed = true;
+            return applyElementPatch(el, mediaUpdates);
+          });
+          if (!changed) return false;
           state.clearElementPreview();
           return mutate({
             doc: {
               ...state.doc,
               outputs: state.doc.outputs.map((o, i) =>
                 i === target.outputIndex
-                  ? withPageChildren(
-                      out,
-                      target.pageIndex,
-                      pageChildren(out, target.pageIndex).map((el) =>
-                        idSet.has(el.id) ? applyElementPatch(el, mediaUpdates) : el
-                      )
-                    )
+                  ? withPageChildren(out, target.pageIndex, nextChildren)
                   : o
               ),
             },
