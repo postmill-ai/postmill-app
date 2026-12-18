@@ -790,6 +790,10 @@ export class SocialCommentsService {
         )
       );
 
+      if (result.complete === false) {
+        throw this.legacyLinkedinLikeRefusal();
+      }
+
       for (const remote of result.comments ?? []) {
         const sameAuthor =
           authorIds.has(remote.author.id) ||
