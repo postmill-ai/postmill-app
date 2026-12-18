@@ -1617,12 +1617,26 @@ export class MediaJobLifecycleService {
     if (latest.status === 'completed') {
       const uncertain = this._uncertainCompletions.get(job.id);
       this._uncertainCompletions.delete(job.id);
-      if (latest.postCompletionState || uncertain) {
-        await this._reconcileCompletedJob(job, latest, uncertain?.plan);
+      if (latest.postCompletionState) {
+        await this._reconcileCompletedJob(job, latest);
+      } else if (uncertain && !this._hasDurablePostCompletion()) {
+        // Legacy/mock repositories without the durable post-completion store can only
+        // reconcile from the process-local plan. With the durable store present, a
+        // completed row whose state is already null has had its side effects delivered
+        // and cleared (possibly by a concurrent sweep), so replaying would duplicate
+        // the ready notice and thumbnail setup.
+        await this._reconcileCompletedJob(job, latest, uncertain.plan);
       }
       return 'completed';
     }
     return 'failed';
+  }
+
+  private _hasDurablePostCompletion(): boolean {
+    return (
+      typeof this._aiSettings.getPendingPostCompletionJobs === 'function' &&
+      typeof this._aiSettings.claimPostCompletionState === 'function'
+    );
   }
 
   // Run the post-completion side effects (ready notice + video thumbnail enqueue)

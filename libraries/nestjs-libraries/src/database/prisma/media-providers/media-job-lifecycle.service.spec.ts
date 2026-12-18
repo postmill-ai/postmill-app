@@ -1649,6 +1649,56 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
     });
 
+    it('does not replay side effects when a concurrent sweep delivers and clears durable state during an unresolved completion', async () => {
+      const {
+        service,
+        jobs,
+        aiSettings,
+        notificationService,
+        videoThumbnailService,
+        pollJob,
+      } = makeService();
+      const job = makeJob();
+      jobs.set('job-1', job);
+      aiSettings.getPendingMediaJobs.mockResolvedValueOnce([job]);
+      pollJob.mockResolvedValue({
+        status: 'completed',
+        artifactUrl: 'https://provider.example.com/out.mp4',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(
+        async (...args: Parameters<typeof applyUpdate>) => {
+          await applyUpdate(...args);
+          throw new Error('connection dropped after commit');
+        },
+      );
+      aiSettings.getMediaJobById
+        .mockRejectedValueOnce(new Error('database read unavailable'))
+        .mockRejectedValueOnce(new Error('database read unavailable'));
+      // While the conditional finalize write is failing, another sweep claims the
+      // durable post-completion state, delivers the notice and thumbnail, and clears it.
+      aiSettings.completeMediaJobFromArtifact.mockImplementationOnce(async () => {
+        expect(await service.reconcilePendingPostCompletions()).toBe(1);
+        throw new Error('database write unavailable');
+      });
+
+      await service.processPendingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
+    });
+
     it('keeps a completed job completed when reading its File row fails afterwards', async () => {
       const { service, jobs, pollJob, mediaRepository, notificationService, storedFiles } = makeService();
       jobs.set('job-1', makeJob());
