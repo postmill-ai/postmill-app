@@ -646,6 +646,36 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(repository.upsertComment).not.toHaveBeenCalled();
     });
 
+    it('refuses a legacy own reply when the remote comment sweep is incomplete', async () => {
+      repository.getCommentById.mockResolvedValue(legacyComment);
+      repository.upsertComment = vi.fn();
+      const provider = {
+        fetchComments: vi.fn().mockResolvedValue({
+          comments: [
+            {
+              platformCommentId: '456',
+              author: { id: 'urn:li:person:person-1', username: 'person-1' },
+              content: 'Legacy reply',
+            },
+          ],
+          complete: false,
+        }),
+        likeComment: vi.fn(),
+      };
+      const { localService } = buildLikeService(provider);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
+      expect(provider.likeComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+    });
+
     it('refuses a legacy reply that is not our own without fetching remote comments', async () => {
       repository.getCommentById.mockResolvedValue({ ...legacyComment, isOwn: false });
       repository.upsertComment = vi.fn();
