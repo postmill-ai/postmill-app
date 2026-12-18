@@ -8,6 +8,8 @@ import {
 import { createHmac, randomBytes } from 'crypto';
 import {
   AnalyticsData,
+  AnalyticsDataList,
+  incompleteAnalytics,
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
@@ -787,10 +789,11 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     until: string,
     since: string,
     maxPageDepth = this.maxTimelinePageDepth
-  ): Promise<TweetV2[]> => {
+  ): Promise<{ tweets: TweetV2[]; truncated: boolean }> => {
     const allTweets: TweetV2[] = [];
     let token: string | undefined;
     let pages = 0;
+    let hasNextPage = false;
 
     while (pages < maxPageDepth) {
       const tweets = await client.v2.userTimeline(id, {
@@ -810,19 +813,22 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       pages++;
 
       if (tweets.data.data.length !== 100 || !tweets.meta.next_token) {
+        hasNextPage = false;
         break;
       }
 
       token = tweets.meta.next_token;
+      hasNextPage = true;
     }
 
-    if (pages >= maxPageDepth) {
+    const truncated = hasNextPage && pages >= maxPageDepth;
+    if (truncated) {
       this.logger.warn(
-        `X loadAllTweets reached max page depth (${maxPageDepth}) for user ${id}; stopping pagination.`
+        `X loadAllTweets reached max page depth (${maxPageDepth}) for user ${id} with another page remaining; aborting the analytics window.`
       );
     }
 
-    return allTweets;
+    return { tweets: allTweets, truncated };
   };
 
   async listPublishedPosts(
@@ -902,7 +908,7 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     accessToken: string,
     date: number,
     clientInformation?: ClientInformation
-  ): Promise<AnalyticsData[]> {
+  ): Promise<AnalyticsDataList> {
     if (process.env.DISABLE_X_ANALYTICS) {
       return [];
     }
@@ -927,15 +933,23 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     });
 
     try {
-      const tweets = uniqBy(
-        await this.loadAllTweets(
-          client,
-          id,
-          until.format('YYYY-MM-DDTHH:mm:ssZ'),
-          since.format('YYYY-MM-DDTHH:mm:ssZ')
-        ),
-        (p) => p.id
+      const { tweets: loadedTweets, truncated } = await this.loadAllTweets(
+        client,
+        id,
+        until.format('YYYY-MM-DDTHH:mm:ssZ'),
+        since.format('YYYY-MM-DDTHH:mm:ssZ')
       );
+
+      if (truncated) {
+        // Another page remained at the cap, so unread days would be emitted as
+        // false zeroes. Report the window as incomplete so snapshot/backfill
+        // callers skip persisting or advancing it.
+        return incompleteAnalytics(
+          `X timeline for ${id} still had another page at max page depth ${this.maxTimelinePageDepth}`
+        );
+      }
+
+      const tweets = uniqBy(loadedTweets, (p) => p.id);
 
       if (tweets.length === 0) {
         // Emit explicit zeroes for every channel flow metric on every day in

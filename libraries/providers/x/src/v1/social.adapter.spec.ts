@@ -76,7 +76,7 @@ describe('XProvider analytics pagination', () => {
     return client;
   }
 
-  it('stops paginating when the configured max page depth is reached', async () => {
+  it('returns an incomplete outcome when another page remains at the max page depth', async () => {
     process.env.X_ANALYTICS_MAX_PAGE_DEPTH = '3';
     const provider = new XProvider();
 
@@ -98,11 +98,38 @@ describe('XProvider analytics pagination', () => {
     });
 
     expect(client.v2.userTimeline).toHaveBeenCalledTimes(3);
-    expect(result.length).toBeGreaterThan(0);
     expect(client.v2.userTimeline).toHaveBeenLastCalledWith(
       'user-1',
       expect.objectContaining({ pagination_token: 'tok-2' })
     );
+    expect(result.complete).toBe(false);
+    expect(result.incompleteReason).toContain('max page depth');
+    expect(result).toHaveLength(0);
+    expect(client.v2.tweets).not.toHaveBeenCalled();
+  });
+
+  it('returns a complete window when the cap page has no next page', async () => {
+    process.env.X_ANALYTICS_MAX_PAGE_DEPTH = '3';
+    const provider = new XProvider();
+
+    const pages = Array.from({ length: 3 }, (_, i) => ({
+      data: {
+        data: Array.from({ length: 100 }, (_, j) => ({ id: `p${i}-${j}` })),
+      },
+      meta: { next_token: i < 2 ? `tok-${i + 1}` : undefined },
+    }));
+
+    const client = mockClient(pages);
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(client.v2.userTimeline).toHaveBeenCalledTimes(3);
+    expect(result.complete).not.toBe(false);
+    expect(result).toHaveLength(6);
   });
 
   it('collects all tweets when fewer pages than the max depth exist', async () => {
