@@ -1227,6 +1227,10 @@ export class FileService {
     return this._fileRepository.getFileById(org, id);
   }
 
+  getFileRecordsByIds(org: string, ids: string[]) {
+    return this._fileRepository.getFileRecordsByIds(org, ids);
+  }
+
   async assertFileAvailable(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
     if (!file || file.deletedAt) {
