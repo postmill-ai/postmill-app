@@ -150,11 +150,11 @@ describe('MailgunAdapter', () => {
       expect(result.providerMessageId).toBe('<msg_001@mg.example.com>');
     });
 
-    it('falls back to response.message when id is missing', async () => {
+    it('leaves providerMessageId undefined when response.id is missing', async () => {
       mockMessagesCreate.mockResolvedValueOnce({ message: 'Queued. Thank you.' });
 
       const result = await adapter.send(sendParams);
-      expect(result.providerMessageId).toBe('Queued. Thank you.');
+      expect(result.providerMessageId).toBeUndefined();
     });
   });
 

@@ -74,6 +74,8 @@ export class ReplicateStudioController {
   }
 
   // Sync results are persisted later through save-url under the request folder.
+  // Resolve as a write destination so an unmounted BYO folder is refused here,
+  // before the paid provider call, instead of only at the later save-url import.
   private async _folderStorageConfigId(
     orgId: string,
     folderId?: string | null,
@@ -83,6 +85,7 @@ export class ReplicateStudioController {
       await this._storageService.resolveAdapterForFolderWithConfigId(
         folderId,
         orgId,
+        { forWrite: true },
       );
     return configId;
   }

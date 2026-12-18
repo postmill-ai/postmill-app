@@ -99,6 +99,56 @@ describe('collectUsedI18nKeys', () => {
     );
   });
 
+  it('resolves shadowed label tables in the lexical scope of the call', () => {
+    writeSource(
+      'apps/frontend/src/shadowed-table.tsx',
+      `const copy = { title: ['outer_shadow_key', 'Outer'] };
+      export const Outer = () => t(copy.title[0], copy.title[1]);
+      export const Inner = () => {
+        const copy = { title: ['inner_shadow_key', 'Inner'] };
+        return t(copy.title[0], copy.title[1]);
+      };`,
+    );
+    expect(collect()).toEqual(
+      expect.arrayContaining(['outer_shadow_key', 'inner_shadow_key']),
+    );
+  });
+
+  it('resolves an inner table declared before the outer binding and ignores unused outer tables', () => {
+    writeSource(
+      'apps/frontend/src/shadowed-order.tsx',
+      `export const Inner = () => {
+        const copy = { title: ['inner_first_shadow_key', 'Inner'] };
+        return t(copy.title[0], copy.title[1]);
+      };
+      const copy = { title: ['outer_first_shadow_key', 'Outer'] };
+      export const Outer = () => t(copy.title[0], copy.title[1]);
+      const unused = { title: ['unused_outer_shadow_key', 'Unused'] };`,
+    );
+    const keys = collect();
+    expect(keys).toEqual(
+      expect.arrayContaining(['inner_first_shadow_key', 'outer_first_shadow_key']),
+    );
+    expect(keys).not.toContain('unused_outer_shadow_key');
+  });
+
+  it('resolves nested block shadowing and restores the outer table afterward', () => {
+    writeSource(
+      'apps/frontend/src/shadowed-block.tsx',
+      `const copy = { title: ['outer_block_shadow_key', 'Outer'] };
+      export const Nested = () => {
+        {
+          const copy = { title: ['inner_block_shadow_key', 'Inner'] };
+          t(copy.title[0], copy.title[1]);
+        }
+        return t(copy.title[0], copy.title[1]);
+      };`,
+    );
+    expect(collect()).toEqual(
+      expect.arrayContaining(['outer_block_shadow_key', 'inner_block_shadow_key']),
+    );
+  });
+
   it('does not treat an unrelated translate() function or dynamic keys as i18n calls', () => {
     writeSource(
       'apps/frontend/src/unrelated.tsx',
