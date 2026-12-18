@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { OrgAiSettingsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/org-ai-settings.repository';
@@ -249,7 +250,7 @@ export class OrgAiSettingsService {
     const resolvedVersion = this._resolveVersion(identifier, version);
     const config = await this._repository.getByIdentifier(orgId, identifier, resolvedVersion);
     if (!config) {
-      throw new Error(`Provider "${identifier}" not configured for this organization`);
+      throw new NotFoundException(`Provider "${identifier}" not configured for this organization`);
     }
 
     const adapter = this._resolveAdapter(identifier, resolvedVersion);
@@ -333,7 +334,7 @@ export class OrgAiSettingsService {
     const version = await this._getPinnedVersion(orgId, identifier);
     const config = await this._repository.getByIdentifier(orgId, identifier, version);
     if (!config) {
-      throw new Error(`Provider "${identifier}" not configured for this organization`);
+      throw new NotFoundException(`Provider "${identifier}" not configured for this organization`);
     }
 
     const decrypted = this._decryptCredentials(config.credentials);
