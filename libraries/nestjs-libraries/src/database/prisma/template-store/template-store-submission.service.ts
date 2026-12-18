@@ -92,6 +92,12 @@ interface RenderArtifact {
   storagePath?: string;
 }
 
+function markRenderDeleted(render: RenderArtifact) {
+  render.status = 'deleted';
+  delete render.storagePath;
+  delete render.storageProviderId;
+}
+
 export interface TemplateStoreJobReadiness {
   jobReady: boolean;
   jobError?: string;
@@ -1156,7 +1162,7 @@ export class TemplateStoreSubmissionService {
             render.storageProviderId = typeof metadata.storageProviderId === 'string' ? metadata.storageProviderId : null;
           } else {
             const job = await this._video.getJob(orgId, render.jobId);
-            if (!job || job.status === 'failed') render.status = 'deleted';
+            if (!job || job.status === 'failed') markRenderDeleted(render);
             else cleanupPending = true;
             continue;
           }
@@ -1164,7 +1170,7 @@ export class TemplateStoreSubmissionService {
         if (!render.fileId) continue;
         await this.removeRender(orgId, render);
         await this._files.hardDeleteFileRecord(orgId, render.fileId);
-        render.status = 'deleted';
+        markRenderDeleted(render);
       }
       const requiresCleanup = cleanupPending || retained.some((render) => render.fileId && render.status !== 'deleted');
       await this._repository.updateSubmission(orgId, id, {

@@ -13,6 +13,9 @@ const h = vi.hoisted(() => ({
   folderHref: null as string | null,
   toasts: [] as any[][],
   cancelCalls: 0,
+  destroyCalls: 0,
+  errorGate: null as Promise<void> | null,
+  errorMessage: 'Upload failed',
 }));
 
 vi.mock('@uppy/core', () => {
@@ -31,6 +34,7 @@ vi.mock('@uppy/core', () => {
     setOptions() {}
     setFileMeta() {}
     setFileState() {}
+    setState() {}
     log() {}
     info() {}
     iteratePlugins() {
@@ -78,6 +82,11 @@ vi.mock('@uppy/core', () => {
       h.cancelCalls += 1;
       this.files = {};
     }
+
+    destroy() {
+      h.destroyCalls += 1;
+      this.files = {};
+    }
   }
 
   return { default: FakeUppy, BasePlugin: class {} };
@@ -118,6 +127,15 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => h.fetch,
 }));
+vi.mock(
+  '@postmill-ai/frontend/components/media-tools/designer/read-error-message',
+  () => ({
+    readErrorMessage: async () => {
+      if (h.errorGate) await h.errorGate;
+      return h.errorMessage;
+    },
+  })
+);
 vi.mock('@postmill-ai/frontend/components/composer/store', () => ({
   useLaunchStore: (selector: (state: any) => any) =>
     selector({
@@ -145,10 +163,15 @@ const rendered = (
   active = true,
   cancelOnUnmount?: boolean,
   onUploadFinished?: (...args: any[]) => any,
-  options: { onLateSavedMedia?: ReturnType<typeof vi.fn> } = {}
+  options: {
+    onLateSavedMedia?: ReturnType<typeof vi.fn>;
+    preserveFilesOnError?: boolean;
+    removeFailedFilesOnComplete?: boolean;
+  } = {}
 ) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
+  const onFileUploadError = vi.fn();
   const onLateSavedMedia = options.onLateSavedMedia;
   type HostProps = {
     active: boolean;
@@ -169,6 +192,7 @@ const rendered = (
         ...(onLateSavedMedia ? { onLateSavedMedia } : {}),
         ...(onUploadFinished ? { onUploadFinished } : {}),
         onFileUploadSuccess,
+        onFileUploadError,
         onStart: vi.fn(),
         onEnd: vi.fn(),
         allowedFileTypes: 'image/*',
@@ -177,6 +201,14 @@ const rendered = (
         folderHref: props.folderHref,
         active: props.active,
         ...(cancelOnUnmount === undefined ? {} : { cancelOnUnmount }),
+        ...(options.preserveFilesOnError === undefined
+          ? {}
+          : { preserveFilesOnError: options.preserveFilesOnError }),
+        ...(options.removeFailedFilesOnComplete === undefined
+          ? {}
+          : {
+              removeFailedFilesOnComplete: options.removeFailedFilesOnComplete,
+            }),
       }),
     { initialProps: hostProps }
   );
@@ -190,6 +222,7 @@ const rendered = (
     onUploadSuccess,
     onLateSavedMedia,
     onFileUploadSuccess,
+    onFileUploadError,
   };
 };
 
@@ -265,6 +298,9 @@ beforeEach(() => {
   h.folderHref = null;
   h.toasts = [];
   h.cancelCalls = 0;
+  h.destroyCalls = 0;
+  h.errorGate = null;
+  h.errorMessage = 'Upload failed';
   h.fetch = vi.fn((url: string, init?: any) => {
     if (url === '/files/limits') return Promise.resolve(response(limits));
     if (url === '/files/save-media') {
@@ -575,6 +611,187 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
 
     expect(onUploadSuccess).not.toHaveBeenCalled();
     expect(h.toasts).toHaveLength(0);
+  });
+
+  it('destroys an idle detached uploader when its host unmounts', async () => {
+    const { unmount } = rendered(true, false);
+    await act(async () => {});
+
+    unmount();
+
+    expect(h.cancelCalls).toBe(0);
+    expect(h.destroyCalls).toBe(1);
+  });
+
+  it('keeps a detached uploader until its batch settles, then destroys it once', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets';
+    h.folderHref = '/files/Brand%20assets';
+    const onLateSavedMedia = vi.fn();
+    const { uppy, onUploadSuccess, unmount } = rendered(
+      true,
+      false,
+      undefined,
+      { onLateSavedMedia }
+    );
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    // The queued batch still has to persist and report its late save.
+    expect(h.destroyCalls).toBe(0);
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
+    });
+
+    expect(h.destroyCalls).toBe(1);
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onLateSavedMedia).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png', folderId: 'folder-1' }),
+    ]);
+    expect(h.toasts).toEqual([
+      [
+        'The upload finished after this page closed. Your files were saved to “Brand assets”.',
+        'success',
+        '/files/Brand%20assets',
+        'Open folder',
+        true,
+      ],
+    ]);
+  });
+
+  it('shows a detached upload failure before destroying the instance', async () => {
+    const { uppy, unmount } = rendered(true, false);
+    await act(async () => {});
+
+    let releaseError!: () => void;
+    h.errorGate = new Promise<void>((resolve) => {
+      releaseError = resolve;
+    });
+    h.errorMessage = 'Storage is full';
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+    expect(h.destroyCalls).toBe(0);
+
+    let errorPromise!: Promise<any>;
+    await act(async () => {
+      uppy.files[id].error = 'Upload failed';
+      errorPromise = uppy.emit(
+        'upload-error',
+        uppy.files[id],
+        new Error('Upload failed'),
+        {
+          status: 500,
+          responseText: JSON.stringify({ message: 'Storage is full' }),
+        }
+      );
+      // The async upload-error handler is awaiting the server message now;
+      // `complete` can settle the batch before that read resumes.
+      await Promise.resolve();
+      await uppy.emit('complete', {
+        successful: [],
+        failed: [uppy.files[id]],
+      });
+    });
+
+    // The batch has settled, but the failure has not been reported yet, so
+    // the detached instance must stay alive for the pending error handler.
+    expect(h.destroyCalls).toBe(0);
+
+    await act(async () => {
+      releaseError();
+      await errorPromise;
+      await Promise.resolve();
+    });
+
+    expect(h.toasts).toEqual([['Storage is full', 'warning']]);
+    expect(h.destroyCalls).toBe(1);
+  });
+
+  it('destroys a cancel-on-unmount detached uploader after its complete report', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets';
+    h.folderHref = '/files/Brand%20assets';
+    const onLateSavedMedia = vi.fn();
+    const { uppy, unmount } = rendered(true, true, undefined, {
+      onLateSavedMedia,
+    });
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+    expect(h.destroyCalls).toBe(0);
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
+    });
+
+    expect(onLateSavedMedia).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png', folderId: 'folder-1' }),
+    ]);
+    expect(h.destroyCalls).toBe(1);
+  });
+
+  it('shows a detached upload failure before destroying Uppy when complete races the error report', async () => {
+    const onLateSavedMedia = vi.fn();
+    const { uppy, unmount, onFileUploadError } = rendered(
+      true,
+      true,
+      undefined,
+      {
+        onLateSavedMedia,
+        preserveFilesOnError: true,
+        removeFailedFilesOnComplete: true,
+      }
+    );
+    await act(async () => {});
+
+    let releaseError!: () => void;
+    h.errorGate = new Promise<void>((resolve) => {
+      releaseError = resolve;
+    });
+    h.errorMessage = 'Storage is full';
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+    expect(h.cancelCalls).toBe(0);
+
+    let errorPromise!: Promise<any>;
+    await act(async () => {
+      uppy.files[id].error = 'Upload failed';
+      errorPromise = uppy.emit(
+        'upload-error',
+        uppy.files[id],
+        new Error('Upload failed'),
+        {
+          status: 500,
+          responseText: JSON.stringify({ message: 'Storage is full' }),
+        }
+      );
+      // The async upload-error handler is still awaiting the server message.
+      await Promise.resolve();
+      await uppy.emit('complete', {
+        successful: [],
+        failed: [uppy.files[id]],
+      });
+    });
+
+    // The disposed complete path must not destroy Uppy while the failure
+    // report is pending, or its early files check would drop the notice.
+    expect(h.destroyCalls).toBe(0);
+
+    await act(async () => {
+      releaseError();
+      await errorPromise;
+      await Promise.resolve();
+    });
+
+    expect(h.toasts).toEqual([['Storage is full', 'warning']]);
+    expect(onFileUploadError).not.toHaveBeenCalled();
+    expect(h.destroyCalls).toBe(1);
   });
 });
 

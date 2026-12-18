@@ -1549,6 +1549,45 @@ describe('StorageService — SSRF policy for tenant storage endpoints (KAN-1239)
     expect(repo.create).toHaveBeenCalled();
   });
 
+  it('trims publicUrl before persisting on create and update', async () => {
+    const createRepo = makeRepo({
+      create: vi.fn().mockResolvedValue(s3Row),
+    });
+    const createService = makeStorageService(createRepo);
+
+    await createService.createConfig('org-1', {
+      type: StorageProviderType.S3_COMPATIBLE,
+      name: 'MinIO',
+      credentials: { accessKeyId: 'key', secretAccessKey: 'secret' },
+      bucket: 'b',
+      endpoint: 'https://minio.example.com',
+      publicUrl: '  https://CDN.Example.com  ',
+    });
+
+    expect(createRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({ publicUrl: 'https://CDN.Example.com' })
+    );
+
+    const updateRepo = makeRepo({
+      findById: vi.fn().mockResolvedValue(s3Row),
+      update: vi.fn().mockResolvedValue({
+        ...s3Row,
+        publicUrl: 'https://CDN.Example.com',
+      }),
+    });
+    const updateService = makeStorageService(updateRepo);
+
+    await updateService.updateConfig('s3-1', 'org-1', {
+      publicUrl: '  https://CDN.Example.com  ',
+    });
+
+    expect(updateRepo.update).toHaveBeenCalledWith(
+      'org-1',
+      's3-1',
+      expect.objectContaining({ publicUrl: 'https://CDN.Example.com' })
+    );
+  });
+
   it('rejects an update that repoints the endpoint at a private service', async () => {
     const repo = makeRepo({
       findById: vi.fn().mockResolvedValue(s3Row),
@@ -2531,6 +2570,106 @@ describe('StorageService — operator-selected S3 base', () => {
     ]);
   });
 
+  it('canonicalizes configured publicUrl prefixes with uppercase hosts or whitespace', async () => {
+    const upper = {
+      ...localConfig,
+      id: 'r2-upper',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-upper',
+      publicUrl: 'https://CDN.Example.com',
+    };
+    const padded = {
+      ...localConfig,
+      id: 'r2-padded',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-padded',
+      publicUrl: '  https://CDN2.Example.com/assets  ',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([upper, padded]),
+    });
+    const service = makeStorageService(repo);
+
+    const prefixes = await service.getOrgStoragePublicPrefixes('org-1');
+
+    expect(prefixes).toContain('https://cdn.example.com/');
+    expect(prefixes).toContain('https://cdn2.example.com/assets/');
+    await expect(
+      service.isOrgStoragePath(
+        'org-1',
+        'https://cdn.example.com/export.png',
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      service.isOrgStoragePath(
+        'org-1',
+        'https://cdn2.example.com/assets/export.png',
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      service.resolveAdapterForPathWithConfigId(
+        'https://cdn.example.com/export.png',
+        'org-1',
+      ),
+    ).resolves.toMatchObject({ configId: 'r2-upper' });
+    await expect(
+      service.resolveStorageConfigIdsForPaths('org-1', [
+        'https://cdn.example.com/export.png',
+        'https://cdn2.example.com/assets/export.png',
+      ]),
+    ).resolves.toEqual(
+      new Map([
+        ['https://cdn.example.com/export.png', 'r2-upper'],
+        ['https://cdn2.example.com/assets/export.png', 'r2-padded'],
+      ]),
+    );
+  });
+
+  it('keeps pchar path characters in configured publicUrl prefixes', async () => {
+    const atConfig = {
+      ...localConfig,
+      id: 'r2-at',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-at',
+      publicUrl: 'https://CDN.Example.com/Photos@2024',
+    };
+    const ampConfig = {
+      ...localConfig,
+      id: 'r2-amp',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-amp',
+      publicUrl: 'https://cdn.example.com/Photos&2025',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([atConfig, ampConfig]),
+    });
+    const service = makeStorageService(repo);
+
+    const prefixes = await service.getOrgStoragePublicPrefixes('org-1');
+
+    expect(prefixes).toContain('https://cdn.example.com/Photos@2024/');
+    expect(prefixes).toContain('https://cdn.example.com/Photos&2025/');
+    expect(prefixes).not.toContain('https://cdn.example.com/Photos%402024/');
+    await expect(
+      service.isOrgStoragePath(
+        'org-1',
+        'https://cdn.example.com/Photos@2024/export.png',
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      service.isOrgStoragePath(
+        'org-1',
+        'https://cdn.example.com/Photos&2025/export.png',
+      ),
+    ).resolves.toBe(true);
+    await expect(
+      service.resolveAdapterForPathWithConfigId(
+        'https://cdn.example.com/Photos@2024/export.png',
+        'org-1',
+      ),
+    ).resolves.toMatchObject({ configId: 'r2-at' });
+  });
+
   it('accepts the endpoint-derived prefix persisted for a config without a Public URL', async () => {
     const spacesConfig = {
       ...localConfig,
@@ -2625,6 +2764,34 @@ describe('StorageService — operator-selected S3 base', () => {
         'org-1',
       ),
     ).resolves.toBeNull();
+  });
+
+  it('resolves owner config ids for multiple stored object paths and omits unmatched paths', async () => {
+    const cloud = {
+      ...localConfig,
+      id: 'r2-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-bucket',
+      region: 'auto',
+      publicUrl: 'https://cdn.byo.example',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([cloud]),
+    });
+    const service = makeStorageService(repo);
+
+    const resolved = await service.resolveStorageConfigIdsForPaths('org-1', [
+      'https://cdn.byo.example/org-1/thumb.png',
+      'https://app.postmill.ai/uploads/org-1/thumb.png',
+      'https://evil.example.com/org-1/secret.png',
+      'org-1/bare-key.png',
+    ]);
+
+    expect([...resolved.entries()]).toEqual([
+      ['https://cdn.byo.example/org-1/thumb.png', 'r2-1'],
+      ['https://app.postmill.ai/uploads/org-1/thumb.png', null],
+    ]);
+    expect(repo.findByOrg).toHaveBeenCalledTimes(1);
   });
 
   it('resolves a provider mount root for fallback saves', async () => {

@@ -10,7 +10,7 @@ import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 /** Delegate shape shared by the root client and a transaction client. */
 type NotificationDigestDelegate = Pick<
   PrismaService,
-  'notificationDigestQueue'
+  'notificationDigestQueue' | 'notificationDigestDelivery'
 >;
 
 /**
@@ -62,6 +62,15 @@ export class NotificationDigestService {
     private _digestQueue: PrismaRepository<'notificationDigestQueue'>
   ) {}
 
+  /**
+   * Unclaimed queue rows remain in NotificationDigestQueue (the table v1.7.0
+   * workers read). A claimed batch is staged into NotificationDigestDelivery
+   * inside the claim transaction so pre-claim workers never see it.
+   */
+  private get _db(): PrismaService {
+    return this._digestQueue.model as unknown as PrismaService;
+  }
+
   async enqueue(
     userId: string,
     organizationId: string,
@@ -83,7 +92,7 @@ export class NotificationDigestService {
     userIds: string[],
     organizationId: string,
     item: DigestItem,
-    client: NotificationDigestDelegate = this._digestQueue.model
+    client: NotificationDigestDelegate = this._db
   ): Promise<void> {
     if (userIds.length === 0) return;
     await client.notificationDigestQueue.createMany({
@@ -100,10 +109,19 @@ export class NotificationDigestService {
 
   async getPendingForUsers(userIds: string[]) {
     if (userIds.length === 0) return [];
-    return this._digestQueue.model.notificationDigestQueue.findMany({
-      where: { userId: { in: userIds } },
-      orderBy: { createdAt: 'asc' },
-    });
+    const [queued, claimed] = await Promise.all([
+      this._db.notificationDigestQueue.findMany({
+        where: { userId: { in: userIds } },
+        orderBy: { createdAt: 'asc' },
+      }),
+      this._db.notificationDigestDelivery.findMany({
+        where: { userId: { in: userIds } },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    return [...queued, ...claimed].sort(
+      (a, b) => a.createdAt.getTime() - b.createdAt.getTime()
+    );
   }
 
   /**
@@ -114,36 +132,52 @@ export class NotificationDigestService {
    * gate used by digest fan-out and delivery.
    */
   async getOrganizationIdsForUser(userId: string): Promise<string[]> {
-    const rows = await this._digestQueue.model.notificationDigestQueue.findMany({
-      where: {
-        userId,
-        organization: {
-          users: {
-            some: {
-              userId,
-              disabled: false,
-              user: { activated: true },
-            },
+    const where = {
+      userId,
+      organization: {
+        users: {
+          some: {
+            userId,
+            disabled: false,
+            user: { activated: true },
           },
         },
       },
-      distinct: ['organizationId'],
-      select: { organizationId: true },
-    });
-    return rows.map((row) => row.organizationId);
+    };
+    const [queued, claimed] = await Promise.all([
+      this._db.notificationDigestQueue.findMany({
+        where,
+        distinct: ['organizationId'],
+        select: { organizationId: true },
+      }),
+      this._db.notificationDigestDelivery.findMany({
+        where,
+        distinct: ['organizationId'],
+        select: { organizationId: true },
+      }),
+    ]);
+    return Array.from(
+      new Set([...queued, ...claimed].map((row) => row.organizationId))
+    );
   }
 
   async deleteForUser(userId: string, organizationId: string): Promise<void> {
-    await this._digestQueue.model.notificationDigestQueue.deleteMany({
+    await this._db.notificationDigestQueue.deleteMany({
+      where: { userId, organizationId },
+    });
+    await this._db.notificationDigestDelivery.deleteMany({
       where: { userId, organizationId },
     });
   }
 
   async deleteForUserAcrossOrganizations(
     userId: string,
-    client: NotificationDigestDelegate = this._digestQueue.model
+    client: NotificationDigestDelegate = this._db
   ): Promise<void> {
     await client.notificationDigestQueue.deleteMany({
+      where: { userId },
+    });
+    await client.notificationDigestDelivery.deleteMany({
       where: { userId },
     });
   }
@@ -167,65 +201,121 @@ export class NotificationDigestService {
   ) {
     const now = new Date();
     const leaseUntil = new Date(now.getTime() + DIGEST_DELIVERY_CLAIM_LEASE_MS);
-    const inProgress = await this._findInProgressBatch(userId, organizationId);
 
-    if (inProgress) {
-      const leaseActive =
-        inProgress.deliveryLeaseUntil !== null &&
-        inProgress.deliveryLeaseUntil.getTime() > now.getTime();
-      if (inProgress.deliveryClaimToken === claimToken && leaseActive) {
+    // Moving the rows and stamping the claim in one transaction keeps the
+    // staged batch invisible to v1.7.0 workers from the moment it is claimed.
+    return this._db.$transaction(async (tx) => {
+      const inProgress = await tx.notificationDigestDelivery.findFirst({
+        where: { userId, organizationId },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: {
+          deliveryId: true,
+          deliveryClaimToken: true,
+          deliveryLeaseUntil: true,
+        },
+      });
+
+      if (inProgress?.deliveryId) {
+        const leaseActive =
+          inProgress.deliveryLeaseUntil !== null &&
+          inProgress.deliveryLeaseUntil.getTime() > now.getTime();
+        if (inProgress.deliveryClaimToken === claimToken && leaseActive) {
+          return this._findDeliveryRows(
+            tx,
+            userId,
+            organizationId,
+            inProgress.deliveryId,
+            claimToken
+          );
+        }
+        if (leaseActive) {
+          return [];
+        }
+
+        // Abandoned or released claim (including a legacy row with no lease).
+        // Conditional update ensures exactly one concurrent takeover wins.
+        const takeover = await tx.notificationDigestDelivery.updateMany({
+          where: {
+            userId,
+            organizationId,
+            deliveryId: inProgress.deliveryId,
+            OR: [
+              { deliveryLeaseUntil: null },
+              { deliveryLeaseUntil: { lte: now } },
+            ],
+          },
+          data: { deliveryClaimToken: claimToken, deliveryLeaseUntil: leaseUntil },
+        });
+        if (takeover.count === 0) {
+          return [];
+        }
         return this._findDeliveryRows(
+          tx,
           userId,
           organizationId,
           inProgress.deliveryId,
           claimToken
         );
       }
-      if (leaseActive) {
+
+      const deliveryId = randomUUID();
+      const claimed = await tx.notificationDigestQueue.updateMany({
+        where: { userId, organizationId, deliveryId: null },
+        data: {
+          deliveryId,
+          deliveryClaimToken: claimToken,
+          deliveryLeaseUntil: leaseUntil,
+        },
+      });
+      if (claimed.count === 0) {
+        // Another caller won the rows between our lookup and update. Never read
+        // or return that winner's batch: we do not own it.
         return [];
       }
-
-      // Abandoned or released claim (including a legacy row with no lease).
-      // Conditional update ensures exactly one concurrent takeover wins.
-      const takeover = await this._digestQueue.model.notificationDigestQueue.updateMany({
+      const rows = await tx.notificationDigestQueue.findMany({
         where: {
           userId,
           organizationId,
-          deliveryId: inProgress.deliveryId,
-          OR: [
-            { deliveryLeaseUntil: null },
-            { deliveryLeaseUntil: { lte: now } },
-          ],
+          deliveryId,
+          deliveryClaimToken: claimToken,
         },
-        data: { deliveryClaimToken: claimToken, deliveryLeaseUntil: leaseUntil },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
-      if (takeover.count === 0) {
+      if (rows.length === 0) {
         return [];
       }
-      return this._findDeliveryRows(
-        userId,
-        organizationId,
-        inProgress.deliveryId,
-        claimToken
-      );
-    }
-
-    const deliveryId = randomUUID();
-    const claimed = await this._digestQueue.model.notificationDigestQueue.updateMany({
-      where: { userId, organizationId, deliveryId: null },
-      data: { deliveryId, deliveryClaimToken: claimToken, deliveryLeaseUntil: leaseUntil },
+      await tx.notificationDigestDelivery.createMany({
+        data: rows.map((row) => ({
+          id: row.id,
+          userId: row.userId,
+          organizationId: row.organizationId,
+          title: row.title,
+          message: row.message,
+          html: row.html,
+          category: row.category,
+          createdAt: row.createdAt,
+          deliveryId,
+          deliveryEnqueuedAt: null,
+          deliveryClaimToken: claimToken,
+          deliveryLeaseUntil: leaseUntil,
+        })),
+      });
+      await tx.notificationDigestQueue.deleteMany({
+        where: { deliveryId, deliveryClaimToken: claimToken },
+      });
+      return rows.map((row) => ({
+        ...row,
+        deliveryId,
+        deliveryEnqueuedAt: null,
+        deliveryClaimToken: claimToken,
+        deliveryLeaseUntil: leaseUntil,
+      }));
     });
-    if (claimed.count === 0) {
-      // Another caller won the rows between our lookup and update. Never read
-      // or return that winner's batch: we do not own it.
-      return [];
-    }
-    return this._findDeliveryRows(userId, organizationId, deliveryId, claimToken);
   }
 
   async markDeliveryEnqueued(deliveryId: string, claimToken: string): Promise<void> {
     if (!deliveryId) return;
-    await this._digestQueue.model.notificationDigestQueue.updateMany({
+    await this._db.notificationDigestDelivery.updateMany({
       where: { deliveryId, deliveryClaimToken: claimToken },
       data: { deliveryEnqueuedAt: new Date() },
     });
@@ -233,7 +323,7 @@ export class NotificationDigestService {
 
   async deleteByDeliveryId(deliveryId: string, claimToken: string): Promise<void> {
     if (!deliveryId) return;
-    await this._digestQueue.model.notificationDigestQueue.deleteMany({
+    await this._db.notificationDigestDelivery.deleteMany({
       where: { deliveryId, deliveryClaimToken: claimToken },
     });
   }
@@ -245,7 +335,7 @@ export class NotificationDigestService {
    */
   async releaseDeliveryClaim(deliveryId: string, claimToken: string): Promise<void> {
     if (!deliveryId) return;
-    await this._digestQueue.model.notificationDigestQueue.updateMany({
+    await this._db.notificationDigestDelivery.updateMany({
       where: { deliveryId, deliveryClaimToken: claimToken },
       data: { deliveryClaimToken: null, deliveryLeaseUntil: null },
     });
@@ -261,7 +351,7 @@ export class NotificationDigestService {
     now: Date = new Date()
   ): Promise<boolean> {
     if (!deliveryId || !claimToken) return false;
-    const result = await this._digestQueue.model.notificationDigestQueue.updateMany({
+    const result = await this._db.notificationDigestDelivery.updateMany({
       where: { deliveryId, deliveryClaimToken: claimToken },
       data: { deliveryLeaseUntil: new Date(now.getTime() + DIGEST_DELIVERY_CLAIM_LEASE_MS) },
     });
@@ -309,35 +399,14 @@ export class NotificationDigestService {
     }
   }
 
-  private async _findInProgressBatch(userId: string, organizationId: string) {
-    const batch = await this._digestQueue.model.notificationDigestQueue.findFirst({
-      where: { userId, organizationId, deliveryId: { not: null } },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: {
-        deliveryId: true,
-        deliveryClaimToken: true,
-        deliveryLeaseUntil: true,
-      },
-    });
-
-    if (!batch?.deliveryId) {
-      return null;
-    }
-
-    return {
-      deliveryId: batch.deliveryId,
-      deliveryClaimToken: batch.deliveryClaimToken,
-      deliveryLeaseUntil: batch.deliveryLeaseUntil,
-    };
-  }
-
   private async _findDeliveryRows(
+    db: NotificationDigestDelegate,
     userId: string,
     organizationId: string,
     deliveryId: string,
     claimToken: string
   ) {
-    return this._digestQueue.model.notificationDigestQueue.findMany({
+    return db.notificationDigestDelivery.findMany({
       where: {
         userId,
         organizationId,

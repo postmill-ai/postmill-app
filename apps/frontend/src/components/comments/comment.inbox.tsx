@@ -8,6 +8,7 @@ import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -153,13 +154,18 @@ export const CommentInbox: FC = () => {
       if (!res.ok) {
         // The 402 already opened the payment dialog (LayoutContext.afterRequest);
         // marking it keeps SWR from retrying into the same prompt.
-        throw res.status === 402
-          ? new PaymentRequiredError('UPGRADE_REQUIRED')
-          : new Error('Failed to fetch inbox');
+        if (res.status === 402) {
+          throw new PaymentRequiredError('UPGRADE_REQUIRED');
+        }
+        // Tag the status so SWR skips retrying final 4xx refusals (e.g. 403)
+        // while 5xx and network failures stay retryable.
+        throw Object.assign(new Error('Failed to fetch inbox'), {
+          status: res.status,
+        });
       }
       return res.json();
     },
-    { revalidateOnFocus: false }
+    { revalidateOnFocus: false, shouldRetryOnError: shouldRetryReadError }
   );
 
   // A fresh page-1 payload (filters changed / revalidation) resets accumulated pages.
@@ -182,12 +188,22 @@ export const CommentInbox: FC = () => {
     () => integrations.filter((integration) => integration.commentsRefreshNeeded),
     [integrations]
   );
-  const { data: campaignData } = useSWR('/campaigns', () =>
-    // A failed campaign list must not take down the inbox: the filter bar
-    // simply shows no campaign options. Never decode an error body as a list.
-    loadCampaignCatalog(fetch, () => {
-      throw new Error('Failed to load campaigns');
-    })
+  const { data: campaignData } = useSWR(
+    '/campaigns',
+    () =>
+      // A failed campaign list must not take down the inbox: the filter bar
+      // simply shows no campaign options. Never decode an error body as a list.
+      loadCampaignCatalog(fetch, (response) => {
+        // The 402 already opened the payment dialog; tag it so SWR does not
+        // retry into the same prompt (and skip other final 4xx refusals too).
+        if (response.status === 402) {
+          throw new PaymentRequiredError('UPGRADE_REQUIRED');
+        }
+        throw Object.assign(new Error('Failed to load campaigns'), {
+          status: response.status,
+        });
+      }),
+    { shouldRetryOnError: shouldRetryReadError }
   );
   const campaigns = useMemo(() => {
     // Shared SWR key: a malformed non-array payload must not crash on `.map`.
@@ -492,6 +508,8 @@ export const CommentInbox: FC = () => {
                 key={integration.id}
                 integrationId={integration.id}
                 identifier={integration.identifier}
+                providerConfigId={integration.providerConfigId}
+                customFields={integration.customFields}
               />
             ))}
           </div>

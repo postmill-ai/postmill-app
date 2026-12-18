@@ -26,6 +26,8 @@ import { Stepper } from './controls';
 import { addMediaToTimeline, addImageClipToTimeline, addVoiceoverToTimeline, probeAudioDuration, probeVideoMetadata, pollMediaJobArtifact, findClipByJobId, JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS, type JobPollOutcome } from './add-media-to-timeline';
 import {
   planTimelineReattach,
+  timelineTargetSourceFields,
+  timelineTargetSourceMatches,
   type TimelineDesignTarget,
   type TimelineJobRow,
 } from './timeline-job-reattach';
@@ -74,6 +76,12 @@ import {
   type CompactStudioResult,
 } from '@postmill-ai/frontend/components/media-tools/studio-kit/compact-studio';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededResponse,
+} from '@postmill-ai/frontend/components/media-tools/budget-error';
 import { CharacterReferenceTray } from './character-reference-tray';
 import type { CharacterReference } from './character-references';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
@@ -939,7 +947,18 @@ export const AiVideoDialog: FC<AiVideoDialogProps> = ({ fetch, toaster, selected
           ...(designId ? { designId } : {}),
         }),
       });
-      if (!res.ok) throw new Error(await readErrorMessage(res, t('video_generation_failed', 'Video generation failed')));
+      if (!res.ok) {
+        if (await isBudgetExceededResponse(res)) {
+          toaster.show(
+            t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+            'warning',
+            AI_SETUP_HREF,
+            t('provider_error_open_settings', 'Open settings')
+          );
+          return;
+        }
+        throw new Error(await readErrorMessage(res, t('video_generation_failed', 'Video generation failed')));
+      }
       const data = await res.json();
       const visualStart = await onResult('video', data === false ? false : data.id);
       if (visualStart !== false) await addVoiceover(visualStart);
@@ -1111,7 +1130,18 @@ export const MusicDialog: FC<MusicDialogProps> = ({ fetch, toaster, designId, on
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt, ...(designId ? { designId } : {}) }),
       });
-      if (!res.ok) throw new Error(await readErrorMessage(res, t('music_generation_failed', 'Music generation failed')));
+      if (!res.ok) {
+        if (await isBudgetExceededResponse(res)) {
+          toaster.show(
+            t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+            'warning',
+            AI_SETUP_HREF,
+            t('provider_error_open_settings', 'Open settings')
+          );
+          return;
+        }
+        throw new Error(await readErrorMessage(res, t('music_generation_failed', 'Music generation failed')));
+      }
       const data = await res.json();
       await onResult('audio', data === false ? false : data.id);
     } catch (e) {
@@ -1225,7 +1255,18 @@ export const AvatarDialog: FC<AvatarDialogProps> = ({ fetch, toaster, selectedIm
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ script, imageUrl, ...(designId ? { designId } : {}) }),
       });
-      if (!res.ok) throw new Error(await readErrorMessage(res, t('avatar_generation_failed', 'Avatar generation failed')));
+      if (!res.ok) {
+        if (await isBudgetExceededResponse(res)) {
+          toaster.show(
+            t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+            'warning',
+            AI_SETUP_HREF,
+            t('provider_error_open_settings', 'Open settings')
+          );
+          return;
+        }
+        throw new Error(await readErrorMessage(res, t('avatar_generation_failed', 'Avatar generation failed')));
+      }
       const data = await res.json();
       await onResult('video', data === false ? false : data.id);
     } catch (e) {
@@ -1382,7 +1423,18 @@ export const SlideshowDialog: FC<SlideshowDialogProps> = ({ fetch, toaster, desi
             : {}),
         }),
       });
-      if (!res.ok) throw new Error(await readErrorMessage(res, t('slideshow_generation_failed', 'Slideshow generation failed')));
+      if (!res.ok) {
+        if (await isBudgetExceededResponse(res)) {
+          toaster.show(
+            t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+            'warning',
+            AI_SETUP_HREF,
+            t('provider_error_open_settings', 'Open settings')
+          );
+          return;
+        }
+        throw new Error(await readErrorMessage(res, t('slideshow_generation_failed', 'Slideshow generation failed')));
+      }
       const data = await res.json();
       await onResult('video', data === false ? false : data.id);
     } catch (e) {
@@ -3193,6 +3245,15 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       try {
         const res = await postTextToSpeech(fetch, { text, voiceId, instructions, provider });
         if (!res.ok) {
+          if (await isBudgetExceededResponse(res)) {
+            toaster.show(
+              translate(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+              'warning',
+              AI_SETUP_HREF,
+              translate('provider_error_open_settings', 'Open settings')
+            );
+            return;
+          }
           toaster.show(
             await readErrorMessage(res, translate('voiceover_generation_failed', 'Voiceover generation failed')),
             'warning'
@@ -3622,10 +3683,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       return originDesignId === null || current.designId === originDesignId;
     };
     // A resumed transform must not overwrite media the user replaced after the
-    // reload, nor an older job landing after a newer one on the same clip. Use
-    // the same operation/source guards as the live transform path.
+    // reload, before this remount, nor an older job landing after a newer one
+    // on the same clip. Require the clip to still match the source recorded on
+    // the job, then use the same operation/source guards as the live path.
     const before = clipAt(store, target);
     if (!before?.src) return;
+    if (!timelineTargetSourceMatches(target, before)) return;
     const operation = beginClipMediaOperation(store, target);
     const resultIsCurrent = () =>
       stillSameDesign() &&
@@ -3861,6 +3924,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
                     outputIndex: menu.outputIndex,
                     trackId: menu.trackId,
                     clipId: targetClipId,
+                    ...timelineTargetSourceFields(before),
                   },
                 }
               : {}),

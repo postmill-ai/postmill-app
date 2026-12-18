@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
-const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission, mockSearchParam, mockCapabilities } = vi.hoisted(() => ({
+const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission, mockIsResolved, mockSearchParam, mockCapabilities } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
   mockOpenFeedback: vi.fn(),
   mockDeleteDialog: vi.fn(),
@@ -12,6 +12,7 @@ const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mo
   mockBillingConfig: vi.fn(),
   mockTranslations: {} as Record<string, string>,
   mockHasPermission: vi.fn(),
+  mockIsResolved: vi.fn(),
   mockSearchParam: vi.fn(),
   mockCapabilities: {
     periodEndCancel: true, promoCodes: false, planChange: true, portal: true, proration: false,
@@ -33,7 +34,7 @@ vi.mock('@postmill-ai/frontend/components/billing/use-billing-config', () => ({
 }));
 vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({ useUser: () => ({ id: 'user-1' }) }));
 vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
-  usePermissions: () => ({ isResolved: true, hasPermission: mockHasPermission }),
+  usePermissions: () => ({ isResolved: mockIsResolved(), hasPermission: mockHasPermission }),
 }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
   useModals: () => ({ openModal: mockOpenModal, closeAll: mockCloseAll }),
@@ -89,6 +90,7 @@ beforeEach(() => {
     data: { org: { checkoutMode: 'embedded', capabilities: mockCapabilities } },
   });
   mockHasPermission.mockReturnValue(true);
+  mockIsResolved.mockReturnValue(true);
   mockSearchParam.mockReturnValue(null);
 });
 
@@ -306,6 +308,63 @@ describe('MainBillingComponent cancellation actions', () => {
       screen.queryByText('Your subscription is managed through the app store on your phone.')
     ).toBeNull();
     expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
+});
+
+describe('MainBillingComponent billing permission gating', () => {
+  it('hides purchase actions until permissions resolve (KAN-2437)', () => {
+    mockIsResolved.mockReturnValue(false);
+    render(<MainBillingComponent />);
+
+    expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Start 30 days free trial' })).toBeNull();
+  });
+
+  it('hides cancel, reactivate and portal actions until permissions resolve (KAN-2437)', () => {
+    mockIsResolved.mockReturnValue(false);
+    const { unmount } = render(<MainBillingComponent sub={subscription()} />);
+    expect(screen.queryByRole('button', { name: 'Cancel subscription' })).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'Update Payment Method / Invoices History' })
+    ).toBeNull();
+    unmount();
+
+    render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
+    expect(screen.queryByRole('button', { name: 'Reactivate subscription' })).toBeNull();
+  });
+
+  it('hides the store manage link until permissions resolve (KAN-2437)', () => {
+    mockIsResolved.mockReturnValue(false);
+    mockBillingConfig.mockReturnValue({
+      data: { org: { checkoutMode: 'native', manageUrl: 'https://apps.apple.com/account/subscriptions', capabilities: mockCapabilities } },
+    });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
+
+  it('hides billing actions once resolved without billing:manage', () => {
+    mockHasPermission.mockReturnValue(false);
+    const { unmount } = render(<MainBillingComponent />);
+    expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
+    unmount();
+
+    mockBillingConfig.mockReturnValue({
+      data: { org: { checkoutMode: 'native', manageUrl: 'https://apps.apple.com/account/subscriptions', capabilities: mockCapabilities } },
+    });
+    render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
+    expect(screen.queryByRole('button', { name: 'Reactivate subscription' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Manage subscription' })).toBeNull();
+  });
+
+  it('shows billing actions once resolved with billing:manage', () => {
+    mockBillingConfig.mockReturnValue({
+      data: { org: { checkoutMode: 'native', manageUrl: 'https://apps.apple.com/account/subscriptions', capabilities: mockCapabilities } },
+    });
+    render(<MainBillingComponent sub={subscription(new Date('2031-01-01'))} />);
+
+    expect(screen.getByRole('button', { name: 'Reactivate subscription' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Manage subscription' })).toBeTruthy();
   });
 });
 

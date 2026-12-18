@@ -93,6 +93,11 @@ Exit codes: `1` = findings and no override; `0` = clean or `ALLOW_DESTRUCTIVE_SC
 Runs against a service container `postgres:17-alpine` (`postmill-local`/`postmill-local-pwd`, db `postmill-db-local`).
 
 1. **Migration drift check** (step `Migration drift check`):
+   - `node tools/db/migration-timestamp-guard.mjs` fails if two migration directories share the same
+     14-digit timestamp prefix; the only allowed pairs are the intentional `20261208120001_*` and
+     `20261208120002_*` release/v1.7.0 names restored by KAN-2351. Unit tests:
+     `node --test tools/db/migration-timestamp-guard.test.mjs` (wired into the Database tooling unit
+     tests step).
    - `pnpm run prisma-migrate-deploy-safe` applies committed migrations (`0_init` + later) to the empty CI DB.
    - `pnpm exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel libraries/.../schema.prisma --exit-code` must exit `0`; exit `2` (divergence) fails the job. A schema edit without a matching migration is caught here.
    - Runtime-only `mastra_*` tables live outside the Prisma schema and cannot appear as drift (app never boots in CI).
@@ -165,7 +170,7 @@ sanctioned exceptions (seeders, cross-domain leaf-reads) are enumerated in
 | Brands | `AIBrandProfile`, `BrandHashtagSet`, `AIContentIndex` |
 | Provider configs | `AIOrgProviderConfig`, `MediaProviderConfig`, `StorageProviderConfig`, `OrgShortLinkConfig`, `OrgVpnConfig`, `ContentPackConfig`, `AuthProviderConfig`, `CommsProviderConfig` (+ per-user `CommsUserLink`) |
 | Billing | `Subscription`, `SubscriptionCancellationFeedback`, `Credits` |
-| Notifications | `Notifications`, `NotificationRead`, `NotificationPreference`, `NotificationDigestQueue` |
+| Notifications | `Notifications`, `NotificationRead`, `NotificationPreference`, `NotificationDigestQueue`, `NotificationDigestDelivery` |
 | Analytics | `AnalyticsSnapshot`, `PostAnalyticsSnapshot`, `AnalyticsAnomaly`, `AnalyticsAlertRule`, `AnalyticsShare` |
 | Webhooks | `Webhooks` |
 

@@ -764,32 +764,6 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   need to rename memberships or permissions manually: role IDs, assignments, names, and permission
   grants are unchanged. The new key appears in role-management and audit displays after upgrade.
 
-## System role keys and custom roles
-
-- The keys `owner`, `admin`, `editor`, `member`, and `viewer` belong only to seeded system roles.
-  Custom-role create requests and setup imports reject them with a bad-request error before any role
-  rows are written; role updates cannot change a key. Role-key privilege checks must also require
-  `isSystem`; a matching key on a custom role never grants owner/admin behavior. `GET
-  /settings/roles/me` returns `isSystem` alongside the role key so frontend owner/admin gates fail
-  closed for custom roles.
-- Migration `20261210200000_rename_reserved_custom_role_keys` automatically renames existing custom
-  roles with those keys to `custom-<key>` (adding a numeric suffix if needed). Self-hosters do not
-  need to rename memberships or permissions manually: role IDs, assignments, names, and permission
-  grants are unchanged. The new key appears in role-management and audit displays after upgrade.
-
-## System role keys and custom roles
-
-- The keys `owner`, `admin`, `editor`, `member`, and `viewer` belong only to seeded system roles.
-  Custom-role create requests and setup imports reject them with a bad-request error before any role
-  rows are written; role updates cannot change a key. Role-key privilege checks must also require
-  `isSystem`; a matching key on a custom role never grants owner/admin behavior. `GET
-  /settings/roles/me` returns `isSystem` alongside the role key so frontend owner/admin gates fail
-  closed for custom roles.
-- Migration `20261210200000_rename_reserved_custom_role_keys` automatically renames existing custom
-  roles with those keys to `custom-<key>` (adding a numeric suffix if needed). Self-hosters do not
-  need to rename memberships or permissions manually: role IDs, assignments, names, and permission
-  grants are unchanged. The new key appears in role-management and audit displays after upgrade.
-
 ## Two orthogonal access gates
 
 - **Billing gate** — `@CheckPolicies(...)`
@@ -874,9 +848,9 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   403, and `OrganizationRepository.leaveOrganization` repeats the check under a transaction-scoped
   per-organization advisory lock before deleting anything. `User.isSuperAdmin` does not bypass
   this invariant.
-- The leave transaction also deletes that user's `NotificationDigestQueue` rows for the
-  organization (other organizations' rows stay), so a re-invite cannot deliver notifications
-  queued before the leave. It retires the membership's OAuth authorizations, federation grants, and
+- The leave transaction also deletes that user's `NotificationDigestQueue` and staged
+  `NotificationDigestDelivery` rows for the organization (other organizations' rows stay),
+  so a re-invite cannot deliver notifications queued before the leave. It retires the membership's OAuth authorizations, federation grants, and
   active API keys for that organization (matching `deleteTeamMember`); credentials for the user's
   other organizations stay untouched, and a re-invite cannot resurrect the old rows. The controller
   then moves the `showorg` cookie to the caller's next active organization, or clears it so the app

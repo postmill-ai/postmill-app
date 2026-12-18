@@ -92,6 +92,37 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SlideshowDialog error surfacing', () => {
+  it('toasts localized budget copy with a settings link on 429 BudgetExceeded', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 429,
+      clone() {
+        return this;
+      },
+      json: async () => ({
+        statusCode: 429,
+        error: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+      }),
+    } as unknown as Response);
+
+    wrap(<SlideshowDialog fetch={fetchMock as never} toaster={toaster as never} onResult={vi.fn()} />);
+    fireEvent.change(await screen.findByPlaceholderText('Describe the slideshow...'), {
+      target: { value: 'a slideshow' },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    await waitFor(() =>
+      expect(toaster.show).toHaveBeenCalledWith(
+        'AI budget exceeded — contact your admin to increase limits.',
+        'warning',
+        '/settings/ai/llm-providers',
+        'Open settings'
+      ),
+    );
+    expect(toaster.show).not.toHaveBeenCalledWith('org_budget_exceeded', 'warning');
+  });
+
   it('toasts the server error message when generate-slide 409s', async () => {
     // Prod regression: the dialog closed on a 409 { error, category } without
     // surfacing the reason — the user only saw "Slideshow failed to generate".

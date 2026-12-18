@@ -35,6 +35,7 @@ import {
   usePostPause,
   PostPauseStatus,
 } from '@postmill-ai/frontend/components/launches/use-post-pause';
+import type { ReconnectField } from '@postmill-ai/frontend/components/analytics/kit/reconnect-button';
 extend(isoWeek);
 extend(weekOfYear);
 
@@ -210,6 +211,8 @@ export interface Integrations {
   display: string;
   identifier: string;
   providerName?: string;
+  providerConfigId?: string | null;
+  customFields?: ReconnectField[];
   type: string;
   picture: string;
   changeProfilePicture: boolean;

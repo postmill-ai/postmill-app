@@ -52,6 +52,7 @@ import { usePostRecovery } from '@postmill-ai/frontend/components/launches/helpe
 import { PostMetadataEditor } from './post.metadata';
 import { PostNotes } from './post.notes';
 import { nextBestTimeDate } from '@postmill-ai/frontend/components/analytics/best-time.utils';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import type { BestTimeResponse } from '@postmill-ai/frontend/components/analytics/hooks/useBestTime';
 
 interface PostDetailModalProps {
@@ -1124,21 +1125,18 @@ export const PostDetailModal: FC<PostDetailModalProps> = ({
         body: JSON.stringify({ status: 'schedule' }),
       });
       if (!res.ok) {
-        const data =
-          typeof res.json === 'function'
-            ? await res.json().catch(() => null)
-            : null;
-        const serverMessage = Array.isArray(data?.message)
-          ? data.message.join('; ')
-          : typeof data?.message === 'string'
-          ? data.message
-          : typeof data?.error === 'string'
-          ? data.error
-          : null;
-        toaster.show(
-          serverMessage || t('schedule_failed', 'Failed to schedule draft'),
-          'warning',
-        );
+        // A 429 already gets the shared localized rate-limit notice from
+        // LayoutContext.afterRequest; echoing the server body would replace it
+        // with raw framework text.
+        if (res.status !== 429) {
+          toaster.show(
+            await readErrorMessage(
+              res,
+              t('schedule_failed', 'Failed to schedule draft')
+            ),
+            'warning',
+          );
+        }
         return;
       }
       toaster.show(t('draft_scheduled', 'Draft scheduled'), 'success');

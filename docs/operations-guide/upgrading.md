@@ -117,6 +117,12 @@ deploy boot) so the boot reconciliation materializes delivery rows for legacy ro
 the transition. It is idempotent and safe to run on every boot. See
 `agents/notifications.md` § Recipient-scoped in-app state.
 
+Digest delivery has its own mixed-version boundary: v2.0.0 moves claimed batches from
+`NotificationDigestQueue` into the additive `NotificationDigestDelivery` table so v1.7.0 workers
+never select a batch a v2.0.0 worker owns. To close the remaining select-before-move window,
+stop any pre-claim v1.7.0 digest workers and let their queued sends finish before the v2.0.0
+daily/weekly digest workers run.
+
 ### 6. Set new env vars
 
 Check the CHANGELOG for any new env vars required by the release. Add them to your `.env` file,
@@ -124,7 +130,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds seventy-three migrations since v1.6.0. They are schema-additive or
+- **Migrations.** v2.0.0 adds seventy-seven migrations since v1.6.0. They are schema-additive or
   scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
   without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
   before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
@@ -159,7 +165,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     imported when a channel is connected.
   - `20261208040848_add_subscription_expiry_checked_at` adds a nullable, indexed
     `Subscription.expiryCheckedAt`.
-  - `20261208120003_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
+  - `20261208120001_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
     new rows default to `false`; Postgres stores the constant default as metadata, so the table is not
     rewritten.
   - `20261208125420_add_subscription_stale_stripe_checked_at` adds a nullable, indexed
@@ -289,22 +295,31 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `false`) and creates `NotificationDelivery` for staged per-recipient in-app delivery while
     legacy `NotificationRead` rows stay readable across mixed-version deploys. Boot reconciliation
     materializes delivery rows for legacy notifications.
-  - `20261217140000_add_digest_delivery_claim_lease` adds nullable
+  - `20261217140100_add_digest_delivery_claim_lease` adds nullable
     `NotificationDigestQueue.deliveryClaimToken` and `deliveryLeaseUntil` for the single-owner
     digest delivery claim lease.
-  - Twelve index-only migrations use `CREATE INDEX CONCURRENTLY`:
+  - `20261218120000_add_digest_delivery_claims` creates `NotificationDigestDelivery` and moves
+    any already-claimed `NotificationDigestQueue` rows into it so v1.7.0 digest workers cannot
+    see or delete a batch claimed by a v2.0.0 worker.
+  - `20261217140000_file_purge_claimed_at` adds nullable `File.purgeClaimedAt` so a purge claim
+    is persisted before storage objects are deleted.
+  - `20261217140200_social_comment_platform_comment_id_idx` builds a concurrent index on
+    `SocialComment.platformCommentId` for bot-wide comment queue nested-reply lookups.
+  - Thirteen index-only migrations use `CREATE INDEX CONCURRENTLY`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
     unique index), `20261208120001_file_org_last_used_concurrent_idx`
     (`File_organizationId_lastUsedAt_idx`), `20261208120002_file_org_usage_count_concurrent_idx`
-    (`File_organizationId_usageCount_idx`), `20261208120004_design_folderId_concurrent_idx`
+    (`File_organizationId_usageCount_idx`), `20261208120002_design_folderId_concurrent_idx`
     (`Design_folderId_idx`), `20261208223000_inbox_handled_by_concurrent_idx`
     (`SocialComment_handledById_idx`), `20261212000007_file_storage_provider_concurrent_idx`
     (`File_storageProviderId_idx`), `20261215120100_file_storage_identity_keys_gin_idx`
     (`File_storageIdentityKeys_idx`), `20261215120200_file_path_idx` (`File_path_idx`),
     `20261215120300_file_thumbnail_idx` (`File_thumbnail_idx`),
-    `20261216000000_file_storage_identity_keys_empty_idx` (`File_storageIdentityKeys_empty_idx`) and
-    `20261217121000_file_storage_identity_keys_current_idx` (`File_storageIdentityKeys_current_idx`).
+    `20261216000000_file_storage_identity_keys_empty_idx` (`File_storageIdentityKeys_empty_idx`),
+    `20261217121000_file_storage_identity_keys_current_idx` (`File_storageIdentityKeys_current_idx`)
+    and `20261217140200_social_comment_platform_comment_id_idx`
+    (`SocialComment_platformCommentId_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the
@@ -321,7 +336,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   for duplicate release ids, so
   [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
   upgrade.
-- **Concurrent index builds.** The twelve index migrations do not block writes to `Post`, `File`,
+- **Concurrent index builds.** The thirteen index migrations do not block writes to `Post`, `File`,
   `Design` or `SocialComment`, but they take longer on large tables (`Post` is usually the largest),
   and the new container serves nothing until every migration, including these index builds, has
   finished, so redeploy in a maintenance window. `CONCURRENTLY` cannot run inside a transaction, so
@@ -330,7 +345,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   ```sql
   SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
   ```
-  Nine of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
+  Ten of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
   other three fail because the index already exists. In either case, drop the index named above,
   mark the migration rolled back, then rerun [Verify migrations](#_5-verify-migrations). For example:
   ```bash
@@ -509,7 +524,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   `STORAGE_PROVIDER=local`). Hosted-storage quota is enforced before generated artifacts and
   synchronous voiceovers are written, and a BYO storage waiver applies only to files written into
   that connected bucket. See [Storage Setup](./storage.md).
-- **Session invalidation.** Logout now revokes only the current device's session. Password reset
+- **Session invalidation.** Logout revokes all of the user's sessions; while a super-admin is
+  impersonating another user, logout revokes only the administrator's current session (all of the
+  administrator's sessions if the current one cannot be identified) and never touches the
+  impersonated user's sessions. Password reset
   revokes every session, and password change keeps only the identified current session. Purpose-scoped
   reset/activation tokens can no longer act as login sessions, and OAuth refresh tokens without an
   expiry are rejected.

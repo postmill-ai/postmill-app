@@ -47,8 +47,13 @@ const deferred = <T,>() => {
   return { promise, resolve };
 };
 
-const errorResponse = (status: number) =>
-  ({ ok: false, status, json: async () => ({ error: 'failed' }) }) as Response;
+const errorResponse = (status: number, body: unknown = { error: 'failed' }) =>
+  ({
+    ok: false,
+    status,
+    clone: () => ({ json: async () => body }) as Response,
+    json: async () => body,
+  }) as Response;
 
 beforeEach(() => {
   toastShow.mockClear();
