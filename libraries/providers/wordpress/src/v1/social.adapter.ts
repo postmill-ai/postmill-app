@@ -10,6 +10,7 @@ import {
 import {
   BadBody,
   SocialAbstract,
+  SocialCommentAmbiguousError,
   SocialRateLimitError,
   isRefreshTokenError,
 } from '@postmill-ai/provider-kernel';
@@ -374,15 +375,14 @@ export class WordpressProvider
       // the comment, so retrying automatically could publish a duplicate.
       if (
         err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError ||
         isRefreshTokenError(err) ||
         (err as Error)?.name === 'BadBodyError'
       ) {
         throw err;
       }
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         ambiguousOutcomeMessage
       );
     }
@@ -391,20 +391,16 @@ export class WordpressProvider
     try {
       data = await response.json();
     } catch {
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         ambiguousOutcomeMessage
       );
     }
 
     const commentId = normalizeWordPressCommentId(data?.id);
     if (!commentId) {
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         ambiguousOutcomeMessage
       );
     }

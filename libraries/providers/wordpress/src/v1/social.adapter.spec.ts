@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import {
+  setSocialFetchPorts,
+  SocialCommentAmbiguousError,
+} from '@postmill-ai/provider-kernel';
 import { WordpressProvider } from './social.adapter';
 
 class TestBadBodyError extends Error {
@@ -89,7 +92,7 @@ describe('WordpressProvider.createComment', () => {
       } as any)
       .catch((e) => e);
 
-    expect(err).toBeInstanceOf(TestBadBodyError);
+    expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(err.message).toContain('Check WordPress before retrying');
   });
 
@@ -108,7 +111,7 @@ describe('WordpressProvider.createComment', () => {
         } as any)
         .catch((e) => e);
 
-      expect(err).toBeInstanceOf(TestBadBodyError);
+      expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
       expect(err.message).toContain('Check WordPress before retrying');
     }
   });
@@ -129,7 +132,7 @@ describe('WordpressProvider.createComment', () => {
       } as any)
       .catch((e) => e);
 
-    expect(err).toBeInstanceOf(TestBadBodyError);
+    expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(err.message).toContain('Check WordPress before retrying');
   });
 
@@ -150,7 +153,7 @@ describe('WordpressProvider.createComment', () => {
       } as any)
       .catch((e) => e);
 
-    expect(err).toBeInstanceOf(TestBadBodyError);
+    expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(err.message).toContain('Check WordPress before retrying');
   });
 

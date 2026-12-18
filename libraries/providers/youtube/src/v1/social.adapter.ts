@@ -17,6 +17,7 @@ import {
   isRefreshTokenError,
   redactError,
   safeFetch,
+  SocialCommentAmbiguousError,
   SocialRateLimitError,
   YoutubeSettingsDto,
   runSocialDelete,
@@ -1083,6 +1084,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       if (
         isRefreshTokenError(err) ||
         err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError ||
         (err instanceof Error &&
           (err.name === 'BadBodyError' || err.name === 'RefreshTokenError'))
       ) {
@@ -1114,10 +1116,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           status
         );
       }
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
       );
     }
@@ -1132,10 +1132,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           240
         )}`
       );
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
       );
     }

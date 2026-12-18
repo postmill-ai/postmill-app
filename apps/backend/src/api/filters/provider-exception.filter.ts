@@ -17,6 +17,7 @@ import {
   ProviderVersionRetiredError,
   ContentPackDailyCapError,
   ProviderUpstreamError,
+  SocialCommentAmbiguousError,
   SocialRateLimitError,
   redactError,
 } from '@postmill-ai/provider-kernel';
@@ -68,6 +69,20 @@ function sanitizeBadBodyMessage(message: string): string {
   return redactError(cleaned, 500);
 }
 
+const AMBIGUOUS_COMMENT_FALLBACK_MESSAGE =
+  'The channel may have posted the reply, but the response could not be confirmed. Check the channel before trying again.';
+
+function sanitizeAmbiguousCommentMessage(message: string): string {
+  const cleaned = (message || '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === 'Unknown Error') {
+    return AMBIGUOUS_COMMENT_FALLBACK_MESSAGE;
+  }
+  return redactError(cleaned, 500);
+}
+
 const RATE_LIMIT_FALLBACK_MESSAGE =
   'The connected channel is rate-limiting requests. Wait a moment, then try again.';
 
@@ -85,6 +100,7 @@ function sanitizeRateLimitMessage(message: string): string {
 @Catch(
   BadBodyError,
   RefreshTokenError,
+  SocialCommentAmbiguousError,
   SocialRateLimitError,
   ProviderUpstreamError,
   ProviderVersionRetiredError,
@@ -112,6 +128,11 @@ export class ProviderExceptionFilter implements ExceptionFilter {
 
     if (exception instanceof RefreshTokenError) {
       this._refreshToken(exception, response);
+      return;
+    }
+
+    if (exception instanceof SocialCommentAmbiguousError) {
+      this._ambiguousComment(exception, response);
       return;
     }
 
@@ -178,6 +199,21 @@ export class ProviderExceptionFilter implements ExceptionFilter {
       statusCode: HttpStatus.UNPROCESSABLE_ENTITY,
       error: 'BadBodyError',
       message: sanitizeBadBodyMessage(exception.message),
+    });
+  }
+
+  // The comment write may have reached the provider but its outcome is
+  // unknown. 422 with check-before-retrying guidance keeps this a user-facing
+  // refusal (not a 500/Sentry app error) and matches the message the
+  // comment-reply idempotency layer replays for same-key retries.
+  private _ambiguousComment(
+    exception: SocialCommentAmbiguousError,
+    response: Response
+  ) {
+    response.status(HttpStatus.UNPROCESSABLE_ENTITY).json({
+      statusCode: HttpStatus.UNPROCESSABLE_ENTITY,
+      error: 'SocialCommentAmbiguousError',
+      message: sanitizeAmbiguousCommentMessage(exception.message),
     });
   }
 

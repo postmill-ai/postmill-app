@@ -77,7 +77,11 @@ vi.mock('googleapis', () => ({
   youtube_v3: {},
 }));
 
-import { safeFetch, setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import {
+  safeFetch,
+  setSocialFetchPorts,
+  SocialCommentAmbiguousError,
+} from '@postmill-ai/provider-kernel';
 import { google } from 'googleapis';
 import { YoutubeProvider } from './social.adapter';
 
@@ -903,9 +907,11 @@ describe('YoutubeProvider.createComment', () => {
     const provider = new YoutubeProvider();
     const logSpy = vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
 
-    await expect(
-      provider.createComment('id', 'access-token', 'video-1', 'hello', {} as any)
-    ).rejects.toThrow(/Check YouTube before retrying/);
+    const error = await provider
+      .createComment('id', 'access-token', 'video-1', 'hello', {} as any)
+      .catch((err) => err);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check YouTube before retrying');
     expect(logSpy).toHaveBeenCalledWith(
       expect.stringContaining('missing comment id')
     );
@@ -1012,9 +1018,11 @@ describe('YoutubeProvider.createComment', () => {
     const provider = new YoutubeProvider();
     vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
 
-    await expect(
-      provider.createComment('id', 'access-token', 'video-1', 'hello', {} as any)
-    ).rejects.toThrow(/Check YouTube before retrying/);
+    const error = await provider
+      .createComment('id', 'access-token', 'video-1', 'hello', {} as any)
+      .catch((err) => err);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check YouTube before retrying');
   });
 
   it('treats a network failure without a response as ambiguous and redacts logged credentials', async () => {
@@ -1029,9 +1037,11 @@ describe('YoutubeProvider.createComment', () => {
     const provider = new YoutubeProvider();
     const logSpy = vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
 
-    await expect(
-      provider.createComment('id', 'access-token', 'video-1', 'hello', {} as any)
-    ).rejects.toThrow(/Check YouTube before retrying/);
+    const error = await provider
+      .createComment('id', 'access-token', 'video-1', 'hello', {} as any)
+      .catch((err) => err);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check YouTube before retrying');
     const logged = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
     expect(logged).toContain('access_token=[REDACTED]');
     expect(logged).not.toContain('secret-token');
