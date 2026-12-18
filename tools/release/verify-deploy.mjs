@@ -45,6 +45,16 @@ const IMPORT_DTO_PATH = join(
   'apps/backend/dist/libraries/nestjs-libraries/src/dtos/org-portability/org-import-upload.dto.js',
 );
 
+/**
+ * Mirror isPodmanRenderEnabled() in render-config.ts: Podman rendering is
+ * opt-in only for "true" or "1" (case-insensitive); anything else uses the
+ * default in-process renderer.
+ */
+export function isPodmanRenderEnabled(env) {
+  const raw = String(env?.VIDEO_RENDER_PODMAN_ENABLED ?? '').toLowerCase();
+  return raw === 'true' || raw === '1';
+}
+
 export function parseArgs(argv) {
   const options = {
     json: false,
@@ -279,9 +289,26 @@ function runCommand(command, args, { cwd = REPO_ROOT, env = process.env } = {}) 
   };
 }
 
-async function checkRenderImage(options, deps) {
+async function checkRenderImage(options, deps, backendEnv) {
   if (options.skipRender) {
     return { status: 'skip', detail: 'Render image check skipped (--skip-render).' };
+  }
+
+  if (!options.buildRenderImage) {
+    if (backendEnv.error) {
+      return {
+        status: 'fail',
+        detail: `Could not resolve backend render configuration: ${backendEnv.error.message}`,
+      };
+    }
+    if (!isPodmanRenderEnabled(backendEnv.backend.env)) {
+      return {
+        status: 'skip',
+        detail:
+          'Render image check skipped: backend uses the in-process renderer ' +
+          '(VIDEO_RENDER_PODMAN_ENABLED is not true/1).',
+      };
+    }
   }
 
   const image = options.renderImage;
@@ -405,17 +432,15 @@ function resolveBackendEnv(options, deps) {
   };
 }
 
-async function checkSentryRelease(options, deps) {
+async function checkSentryRelease(options, deps, backendEnv) {
   if (options.skipSentry) {
     return { status: 'skip', detail: 'Sentry release check skipped (--skip-sentry).' };
   }
 
-  let backend;
-  try {
-    backend = resolveBackendEnv(options, deps);
-  } catch (error) {
-    return { status: 'fail', detail: error.message };
+  if (backendEnv.error) {
+    return { status: 'fail', detail: backendEnv.error.message };
   }
+  const backend = backendEnv.backend;
 
   const result = evaluateSentryEnv(backend.env, { expectSha: options.expectSha });
   return {
@@ -493,9 +518,20 @@ function gitRevision(deps) {
 }
 
 export async function verifyDeploy(options, deps = createDefaultDeps()) {
+  const needsBackendEnv =
+    !options.skipSentry || (!options.skipRender && !options.buildRenderImage);
+  let backendEnv = {};
+  if (needsBackendEnv) {
+    try {
+      backendEnv = { backend: resolveBackendEnv(options, deps) };
+    } catch (error) {
+      backendEnv = { error };
+    }
+  }
+
   const checks = {
-    render: await checkRenderImage(options, deps),
-    sentry: await checkSentryRelease(options, deps),
+    render: await checkRenderImage(options, deps, backendEnv),
+    sentry: await checkSentryRelease(options, deps, backendEnv),
     import: await checkImportChunks(options, deps),
   };
 

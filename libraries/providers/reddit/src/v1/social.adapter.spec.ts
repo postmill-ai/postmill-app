@@ -602,12 +602,17 @@ describe('RedditProvider.fetchComments', () => {
     expect(second.nextCursor).toBeUndefined();
   });
 
-  it('skips an id that no longer resolves and keeps the live one', async () => {
+  it('keeps the live post comments and marks the lookup incomplete when one of two requested ids has no metadata', async () => {
+    const urls: string[] = [];
     const provider = providerWith((url) => {
+      urls.push(url);
       if (url.includes('/api/info')) {
         return { data: { children: [postChild('aaa', 'one')] } };
       }
-      return listing([commentChild('c1', 't3_aaa')]);
+      if (url.includes('/r/one/comments/aaa')) {
+        return listing([commentChild('c1', 't3_aaa')]);
+      }
+      throw new Error(`unexpected URL: ${url}`);
     });
 
     const result = await provider.fetchComments(
@@ -618,7 +623,14 @@ describe('RedditProvider.fetchComments', () => {
       {} as any
     );
 
+    expect(urls[0]).toBe(
+      'https://oauth.reddit.com/api/info?id=t3_aaa,t3_bbb'
+    );
+    expect(urls.some((url) => url.includes('/comments/bbb'))).toBe(false);
     expect(result.comments.map((c) => c.platformCommentId)).toEqual(['c1']);
+    // Missing metadata for bbb must disable deletion reconciliation rather
+    // than treating its stored comments as deleted.
+    expect(result.complete).toBe(false);
   });
 
   it('throws when no post id resolves on the first page', async () => {

@@ -10,6 +10,7 @@ import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
+import type { TimelineDesignTarget } from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 
 // Segment transforms are the expensive part of video-to-video; cap the span so
 // a "regenerate this bit" request cannot turn into a full-length render.
@@ -74,12 +75,7 @@ export interface VideoSegmentTransformOptions {
   trimEndMs: number;
   userId?: string;
   designId?: string;
-  designTarget?: {
-    kind: 'clip' | 'segment';
-    outputIndex: number;
-    trackId: string;
-    clipId: string;
-  };
+  designTarget?: TimelineDesignTarget;
 }
 
 @Injectable()

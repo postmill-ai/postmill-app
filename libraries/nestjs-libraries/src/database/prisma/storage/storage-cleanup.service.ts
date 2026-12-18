@@ -109,7 +109,6 @@ const snapshotOfTask = (task: PendingTask): StorageObjectSnapshot => ({
 
 export type StorageCleanupQueueResult = {
   queued: number;
-  unreachable: string[];
 };
 
 export type StorageCleanupResult = {
@@ -149,9 +148,10 @@ export class StorageCleanupService {
    * that identify it. Must run inside the caller's transaction, before File /
    * TemplateStoreSubmission / StorageProviderConfig deletes.
    *
-   * A snapshot failure (deleted config, undecryptable credentials) only skips
-   * that target: it is reported back and logged, but it must never abort the
-   * erasure and leave the organization undeletable.
+   * Fail closed: a secondary-owner lookup or snapshot failure (deleted config,
+   * undecryptable credentials, transient lookup error) throws before the caller
+   * deletes the identifying rows. Committing the erasure without a durable
+   * cleanup task for every owned object would leave remote bytes untracked.
    */
   async queueOrganizationObjects(
     tx: Prisma.TransactionClient,
@@ -175,23 +175,27 @@ export class StorageCleanupService {
         ? (submission.renders as Array<Record<string, unknown>>)
         : [];
       for (const render of renders) {
+        if (render.status === 'deleted') continue;
         const storagePath =
           typeof render.storagePath === 'string' ? render.storagePath : null;
         if (!storagePath) continue;
+        const fileId =
+          typeof render.fileId === 'string' ? render.fileId : null;
+        if (!fileId || !fileIds.has(fileId)) {
+          // The render already lost its File row (normally cleanup removed the
+          // bytes before hard-deleting it). Retained path/provider fields are
+          // stale metadata and must not keep the organization undeletable.
+          continue;
+        }
         const providerId =
           typeof render.storageProviderId === 'string'
             ? render.storageProviderId
             : null;
         if (providerId) {
+          // A live File row's primary path uses the row's own provenance and
+          // folder-aware targets; the recorded render path can still name the
+          // source provider after a cross-provider move.
           targets.push({ path: storagePath, providerId });
-        } else if (
-          typeof render.fileId !== 'string' ||
-          !fileIds.has(render.fileId)
-        ) {
-          // A render with no live File row and no recorded provider was written
-          // through the org's base adapter (a live File row is already covered
-          // by its folder-aware target above).
-          targets.push({ path: storagePath, base: true });
         }
       }
     }
@@ -199,7 +203,6 @@ export class StorageCleanupService {
     const pathOwnedTargets = targets.filter(
       (target) => target.resolveProviderByPath
     );
-    const failedResolution = new Set<StorageCleanupTarget>();
     if (pathOwnedTargets.length) {
       const resolver = (this._storage as unknown as {
         resolveStorageConfigIdsForPaths?: (
@@ -208,29 +211,28 @@ export class StorageCleanupService {
         ) => Promise<Map<string, string | null>>;
       }).resolveStorageConfigIdsForPaths;
       if (typeof resolver === 'function') {
+        let resolved: Map<string, string | null>;
         try {
-          const resolved = await resolver.call(
+          resolved = await resolver.call(
             this._storage,
             orgId,
             [...new Set(pathOwnedTargets.map((target) => target.path))]
           );
-          for (const target of pathOwnedTargets) {
-            if (!resolved.has(target.path)) continue;
-            const configId = resolved.get(target.path) ?? null;
-            target.providerId = configId;
-            target.base = !configId;
-          }
         } catch (error) {
-          for (const target of pathOwnedTargets) failedResolution.add(target);
-          this._logger.warn(
-            `Organization ${orgId}: could not resolve storage owners for secondary objects; skipping ${pathOwnedTargets.length} object(s) (${safeError(error)})`
-          );
+          const message = `Organization ${orgId}: could not resolve storage owners for ${pathOwnedTargets.length} secondary object(s); erasure aborted (${safeError(error)})`;
+          this._logger.warn(message);
+          throw new Error(message);
+        }
+        for (const target of pathOwnedTargets) {
+          if (!resolved.has(target.path)) continue;
+          const configId = resolved.get(target.path) ?? null;
+          target.providerId = configId;
+          target.base = !configId;
         }
       }
     }
 
     const tasks: Prisma.StorageCleanupTaskCreateManyInput[] = [];
-    const unreachable: string[] = [];
     const seen = new Set<string>();
     // This loop runs inside the teardown transaction, so resolve each folder /
     // provider / base adapter once instead of once per file. Otherwise a large
@@ -239,10 +241,6 @@ export class StorageCleanupService {
     const snapshots = new Map<string, Promise<StorageObjectSnapshot>>();
 
     for (const target of targets) {
-      if (failedResolution.has(target)) {
-        unreachable.push(target.path);
-        continue;
-      }
       let snapshot: StorageObjectSnapshot;
       try {
         const snapshotKey = this._snapshotCacheKey(target);
@@ -253,11 +251,9 @@ export class StorageCleanupService {
         }
         snapshot = await pending;
       } catch (error) {
-        unreachable.push(target.path);
-        this._logger.warn(
-          `Organization ${orgId}${target.fileId ? ` file=${target.fileId}` : ''}: could not resolve the storage adapter for ${storagePathForLog(target.path)}; object was not queued (${safeError(error)})`,
-        );
-        continue;
+        const message = `Organization ${orgId}${target.fileId ? ` file=${target.fileId}` : ''}: could not resolve the storage adapter for ${storagePathForLog(target.path)}; erasure aborted (${safeError(error)})`;
+        this._logger.warn(message);
+        throw new Error(message);
       }
 
       const dedupeKey = this._dedupeKey(snapshot, target.path);
@@ -285,12 +281,7 @@ export class StorageCleanupService {
         `Organization ${orgId}: queued ${queued} storage object(s) for removal`,
       );
     }
-    if (unreachable.length) {
-      this._logger.warn(
-        `Organization ${orgId}: ${unreachable.length} storage object(s) could not be queued because their adapter was unreachable`,
-      );
-    }
-    return { queued, unreachable };
+    return { queued };
   }
 
   /**

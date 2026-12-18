@@ -560,6 +560,46 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('getGroupCreationMethods', () => {
+    it('batches active group creation methods into one org-scoped groupBy query', async () => {
+      const groupBy = vi.fn().mockResolvedValue([
+        { group: 'group-1', creationMethod: 'WEB' },
+        { group: 'group-2', creationMethod: 'IMPORT' },
+      ]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { groupBy } } };
+
+      const result = await repository.getGroupCreationMethods('org-1', [
+        'group-1',
+        'group-2',
+      ]);
+
+      expect(result).toEqual([
+        { group: 'group-1', creationMethod: 'WEB' },
+        { group: 'group-2', creationMethod: 'IMPORT' },
+      ]);
+      expect(groupBy).toHaveBeenCalledWith({
+        by: ['group', 'creationMethod'],
+        where: {
+          organizationId: 'org-1',
+          group: { in: ['group-1', 'group-2'] },
+          deletedAt: null,
+        },
+      });
+    });
+
+    it('skips the query when no groups are supplied', async () => {
+      const groupBy = vi.fn();
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { groupBy } } };
+
+      await expect(
+        repository.getGroupCreationMethods('org-1', [])
+      ).resolves.toEqual([]);
+      expect(groupBy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getPostsByGroupIncludingDeleted', () => {
     it('scopes to the org and includes deleted rows for idempotent retries', async () => {
       const findMany = vi.fn().mockResolvedValue([{ id: 'post-1', integration: null }]);

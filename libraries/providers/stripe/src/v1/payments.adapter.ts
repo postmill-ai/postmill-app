@@ -25,6 +25,41 @@ import {
 } from '@postmill-ai/provider-kernel';
 
 const SERVICE_TAG = 'postmill';
+// Billing history can span hundreds of charges. Resolve their metadata with a
+// small bounded pool so page loads stay fast without tripping vendor limits.
+const CHARGE_LOOKUP_CONCURRENCY = 5;
+
+interface ChargeLookupCache {
+  paymentIntents: Map<string, Promise<Stripe.PaymentIntent | null>>;
+  invoices: Map<string, Promise<Stripe.Invoice | null>>;
+  invoiceOwnership: Map<string, Promise<boolean>>;
+  invoiceObjectOwnership: WeakMap<object, Promise<boolean>>;
+  subscriptions: Map<string, Promise<boolean>>;
+  invoicePayments: Map<string, Promise<any[]>>;
+}
+
+const createChargeLookupCache = (): ChargeLookupCache => ({
+  paymentIntents: new Map(),
+  invoices: new Map(),
+  invoiceOwnership: new Map(),
+  invoiceObjectOwnership: new WeakMap(),
+  subscriptions: new Map(),
+  invoicePayments: new Map(),
+});
+
+const cached = <K, V>(
+  map: Map<K, Promise<V>>,
+  key: K,
+  load: () => Promise<V>,
+): Promise<V> => {
+  const existing = map.get(key);
+  if (existing) {
+    return existing;
+  }
+  const promise = Promise.resolve().then(load);
+  map.set(key, promise);
+  return promise;
+};
 
 /**
  * Stripe payments adapter — the vendor-facing half of the former
@@ -1086,9 +1121,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   private async _chargeIsOwned(
     charge: Stripe.Charge,
     propagateTransient = false,
+    cache: ChargeLookupCache = createChargeLookupCache(),
   ): Promise<boolean> {
-    const invoice = await this._resolveInvoice((charge as any).invoice, propagateTransient);
-    if (invoice && (await this._invoiceIsOwned(invoice, propagateTransient))) {
+    const invoice = await this._resolveInvoice(
+      (charge as any).invoice,
+      cache,
+      propagateTransient,
+    );
+    if (invoice && (await this._invoiceIsOwned(invoice, cache, propagateTransient))) {
       return true;
     }
 
@@ -1098,6 +1138,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     }
     const paymentIntent = await this._resolvePaymentIntent(
       (charge as any).payment_intent,
+      cache,
       propagateTransient,
     );
     if (paymentIntent?.metadata?.service === SERVICE_TAG) {
@@ -1108,9 +1149,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     // then apply the subscription ownership rule the webhook path uses.
     const linkedInvoice = await this._invoiceForPaymentIntent(
       paymentIntentId,
+      cache,
       propagateTransient,
     );
-    return !!linkedInvoice && (await this._invoiceIsOwned(linkedInvoice, propagateTransient));
+    return (
+      !!linkedInvoice && (await this._invoiceIsOwned(linkedInvoice, cache, propagateTransient))
+    );
   }
 
   private _chargePaymentIntentId(charge: Stripe.Charge): string | undefined {
@@ -1139,49 +1183,79 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return fallback;
   }
 
-  private async _resolveInvoice(
+  private _resolveInvoice(
     ref: unknown,
+    cache: ChargeLookupCache,
     propagateTransient = false,
   ): Promise<Stripe.Invoice | null> {
     if (!ref) {
-      return null;
+      return Promise.resolve(null);
     }
     if (typeof ref === 'object') {
-      return (ref as Stripe.DeletedInvoice).deleted ? null : (ref as Stripe.Invoice);
+      return Promise.resolve(
+        (ref as Stripe.DeletedInvoice).deleted ? null : (ref as Stripe.Invoice),
+      );
     }
     if (typeof ref !== 'string') {
-      return null;
+      return Promise.resolve(null);
     }
-    try {
-      const invoice = await this.stripe.invoices.retrieve(ref);
-      return (invoice as any)?.deleted ? null : invoice;
-    } catch (err) {
-      return this._ownershipLookupFallback(err, null, propagateTransient);
-    }
+    return cached(cache.invoices, ref, async () => {
+      try {
+        const invoice = await this.stripe.invoices.retrieve(ref);
+        return (invoice as any)?.deleted ? null : invoice;
+      } catch (err) {
+        return this._ownershipLookupFallback(err, null, propagateTransient);
+      }
+    });
   }
 
-  private async _resolvePaymentIntent(
+  private _resolvePaymentIntent(
     ref: unknown,
+    cache: ChargeLookupCache,
     propagateTransient = false,
   ): Promise<Stripe.PaymentIntent | null> {
     if (!ref) {
-      return null;
+      return Promise.resolve(null);
     }
     if (typeof ref === 'object') {
-      return ref as Stripe.PaymentIntent;
+      return Promise.resolve(ref as Stripe.PaymentIntent);
     }
     if (typeof ref !== 'string') {
-      return null;
+      return Promise.resolve(null);
     }
-    try {
-      return await this.stripe.paymentIntents.retrieve(ref);
-    } catch (err) {
-      return this._ownershipLookupFallback(err, null, propagateTransient);
-    }
+    return cached(cache.paymentIntents, ref, async () => {
+      try {
+        return await this.stripe.paymentIntents.retrieve(ref);
+      } catch (err) {
+        return this._ownershipLookupFallback(err, null, propagateTransient);
+      }
+    });
   }
 
-  private async _invoiceIsOwned(
+  private _invoiceIsOwned(
     invoice: Stripe.Invoice,
+    cache: ChargeLookupCache,
+    propagateTransient = false,
+  ): Promise<boolean> {
+    const id = (invoice as any).id;
+    if (typeof id === 'string') {
+      return cached(cache.invoiceOwnership, id, () =>
+        this._resolveInvoiceOwnership(invoice, cache, propagateTransient),
+      );
+    }
+    const objectKey = invoice as unknown as object;
+    const existing = cache.invoiceObjectOwnership.get(objectKey);
+    if (existing) {
+      return existing;
+    }
+    const promise = this._resolveInvoiceOwnership(invoice, cache, propagateTransient);
+    cache.invoiceObjectOwnership.set(objectKey, promise);
+    return promise;
+  }
+
+  private async _resolveInvoiceOwnership(
+    invoice: Stripe.Invoice,
+    cache: ChargeLookupCache,
     propagateTransient = false,
   ): Promise<boolean> {
     const details = (invoice as any).parent?.subscription_details;
@@ -1195,47 +1269,87 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (typeof ref === 'object') {
       return ref.metadata?.service === SERVICE_TAG;
     }
-    try {
-      const subscription = await this.stripe.subscriptions.retrieve(ref as string);
-      return subscription.metadata?.service === SERVICE_TAG;
-    } catch (err) {
-      return this._ownershipLookupFallback(err, false, propagateTransient);
-    }
+    return cached(cache.subscriptions, ref as string, async () => {
+      try {
+        const subscription = await this.stripe.subscriptions.retrieve(ref as string);
+        return subscription.metadata?.service === SERVICE_TAG;
+      } catch (err) {
+        return this._ownershipLookupFallback(err, false, propagateTransient);
+      }
+    });
+  }
+
+  private _listInvoicePayments(
+    paymentIntentId: string,
+    cache: ChargeLookupCache,
+    propagateTransient = false,
+  ): Promise<any[]> {
+    return cached(cache.invoicePayments, paymentIntentId, async () => {
+      try {
+        const invoicePayments = await this.stripe.invoicePayments.list({
+          payment: { type: 'payment_intent', payment_intent: paymentIntentId },
+          limit: 100,
+          expand: ['data.invoice'],
+        });
+        return invoicePayments.data ?? [];
+      } catch (err) {
+        return this._ownershipLookupFallback(err, [], propagateTransient);
+      }
+    });
   }
 
   private async _invoiceForPaymentIntent(
     paymentIntentId: string,
+    cache: ChargeLookupCache,
     propagateTransient = false,
   ): Promise<Stripe.Invoice | null> {
-    try {
-      const invoicePayments = await this.stripe.invoicePayments.list({
-        payment: { type: 'payment_intent', payment_intent: paymentIntentId },
-        limit: 100,
-        expand: ['data.invoice'],
-      });
-      for (const invoicePayment of invoicePayments.data) {
-        const invoice = await this._resolveInvoice(
-          invoicePayment.invoice,
-          propagateTransient,
-        );
-        if (invoice) {
-          return invoice;
-        }
+    for (const invoicePayment of await this._listInvoicePayments(
+      paymentIntentId,
+      cache,
+      propagateTransient,
+    )) {
+      const invoice = await this._resolveInvoice(
+        invoicePayment.invoice,
+        cache,
+        propagateTransient,
+      );
+      if (invoice) {
+        return invoice;
       }
-    } catch (err) {
-      return this._ownershipLookupFallback(err, null, propagateTransient);
     }
     return null;
   }
 
-  private async _ownedCharges(charges: Stripe.Charge[]): Promise<Stripe.Charge[]> {
-    const owned: Stripe.Charge[] = [];
-    for (const charge of charges) {
-      if (await this._chargeIsOwned(charge, true)) {
-        owned.push(charge);
+  private async _mapWithConcurrency<T, R>(
+    items: T[],
+    limit: number,
+    fn: (item: T) => Promise<R>,
+  ): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let next = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (true) {
+        const index = next++;
+        if (index >= items.length) {
+          return;
+        }
+        results[index] = await fn(items[index]);
       }
-    }
-    return owned;
+    });
+    await Promise.all(workers);
+    return results;
+  }
+
+  private async _ownedCharges(
+    charges: Stripe.Charge[],
+    cache: ChargeLookupCache = createChargeLookupCache(),
+  ): Promise<Stripe.Charge[]> {
+    const ownedFlags = await this._mapWithConcurrency(
+      charges,
+      CHARGE_LOOKUP_CONCURRENCY,
+      (charge) => this._chargeIsOwned(charge, true, cache),
+    );
+    return charges.filter((_, index) => ownedFlags[index]);
   }
 
   async listCharges(customerRef: string): Promise<PaymentsCharge[]> {
@@ -1246,8 +1360,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         ...(startingAfter ? { starting_after: startingAfter } : {}),
       }),
     );
+    const lookup = createChargeLookupCache();
     const succeeded = await this._ownedCharges(
       charges.filter((f) => f.status === 'succeeded'),
+      lookup,
     );
 
     // Charge.invoice was removed in API 2025-03-31.basil, so the invoice is
@@ -1256,17 +1372,25 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       typeof charge.payment_intent === 'string'
         ? charge.payment_intent
         : charge.payment_intent?.id;
+    const uniqueIntentIds = Array.from(
+      new Set(
+        succeeded
+          .map(paymentIntentId)
+          .filter((intentId): intentId is string => !!intentId),
+      ),
+    );
+    const invoicePdfs = await this._mapWithConcurrency(
+      uniqueIntentIds,
+      CHARGE_LOOKUP_CONCURRENCY,
+      (intentId) => this._invoicePdfForPaymentIntent(intentId, lookup),
+    );
     const invoicePdfMap: Record<string, string> = {};
-    const lookedUp = new Set<string>();
-    for (const charge of succeeded) {
-      const intentId = paymentIntentId(charge);
-      if (!intentId || lookedUp.has(intentId)) continue;
-      lookedUp.add(intentId);
-      const invoicePdf = await this._invoicePdfForPaymentIntent(intentId);
+    uniqueIntentIds.forEach((intentId, index) => {
+      const invoicePdf = invoicePdfs[index];
       if (invoicePdf) {
         invoicePdfMap[intentId] = invoicePdf;
       }
-    }
+    });
 
     return succeeded.map((charge) => {
       const intentId = paymentIntentId(charge);
@@ -1289,24 +1413,18 @@ export class StripePaymentsAdapter implements PaymentsCapability {
    * no longer exists (removed in API 2025-03-31.basil), and an invoice's
    * payment intent can only be read from the invoice-payments side.
    */
-  private async _invoicePdfForPaymentIntent(paymentIntentId: string): Promise<string | null> {
-    try {
-      const invoicePayments = await this.stripe.invoicePayments.list({
-        payment: { type: 'payment_intent', payment_intent: paymentIntentId },
-        limit: 100,
-        expand: ['data.invoice'],
-      });
-      for (const invoicePayment of invoicePayments.data) {
-        const invoice = invoicePayment.invoice;
-        if (invoice && typeof invoice !== 'string' && invoice.deleted !== true) {
-          const pdf = invoice.invoice_pdf;
-          if (pdf) {
-            return pdf;
-          }
+  private async _invoicePdfForPaymentIntent(
+    paymentIntentId: string,
+    cache: ChargeLookupCache,
+  ): Promise<string | null> {
+    for (const invoicePayment of await this._listInvoicePayments(paymentIntentId, cache)) {
+      const invoice = invoicePayment.invoice;
+      if (invoice && typeof invoice !== 'string' && invoice.deleted !== true) {
+        const pdf = invoice.invoice_pdf;
+        if (pdf) {
+          return pdf;
         }
       }
-    } catch {
-      // Invoice lookup is decoration: a vendor error must not hide the charge.
     }
     return null;
   }

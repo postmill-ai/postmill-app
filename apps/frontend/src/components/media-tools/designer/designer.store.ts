@@ -3188,6 +3188,7 @@ export const createDesignerStore = (
               textReveal: _textReveal,
               words: _words,
               wordsOffsetMs: _wordsOffsetMs,
+              beats: _beats,
               ...baseClip
             } = original;
             const animationSplit = splitClipAnimation(original, cutOffsetMs);
