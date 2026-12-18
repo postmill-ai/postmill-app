@@ -3318,7 +3318,10 @@ describe('operator plan grants', () => {
 
   it('reconciles a cancelled vendor grant intent on retry and completes the intended grant', async () => {
     const { service, capability, subscriptionService, grantIntent, audit } = build();
-    capability.fetchSubscriptionState.mockResolvedValue(state());
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    capability.fetchSubscriptionState
+      .mockResolvedValueOnce(state())
+      .mockResolvedValueOnce(state({ status: 'canceled' }));
     subscriptionService.getSubscription.mockResolvedValue({
       subscriptionTier: 'PRO',
       provider: 'stripe',
@@ -3351,10 +3354,15 @@ describe('operator plan grants', () => {
       service.grantSubscription('org-1', 'user-1', 'TEAM')
     ).resolves.toEqual({ ok: true });
 
-    // The vendor is not cancelled twice; the original previous plan/binding is
-    // retained in the audit row and the intent is cleared after the local write.
-    expect(capability.fetchSubscriptionState).toHaveBeenCalledTimes(1);
+    // The retry re-verifies vendor state before skipping cancellation; the
+    // vendor confirms it is canceled, so cancelNow is not repeated. The original
+    // previous plan/binding is retained in the audit row and the intent is
+    // cleared after the local write.
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledTimes(2);
     expect(capability.cancelNow).toHaveBeenCalledTimes(1);
+    expect(grantIntent.begin).toHaveBeenLastCalledWith(
+      expect.objectContaining({ resumeVendorCancellation: true })
+    );
     expect(subscriptionService.addSubscription).toHaveBeenCalledTimes(2);
     expect(subscriptionService.addSubscription).toHaveBeenLastCalledWith(
       'org-1',
@@ -3378,6 +3386,75 @@ describe('operator plan grants', () => {
         },
       },
     });
+    expect(grantIntent.clear).toHaveBeenCalledWith('org-1');
+    warn.mockRestore();
+  });
+
+  it('re-cancels a new live vendor subscription under the same customer ref on retry', async () => {
+    const { service, capability, subscriptionService, grantIntent, audit } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ providerSubscriptionRef: 'sub_new' })
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      subscriptionTier: 'PRO',
+      provider: 'stripe',
+      deletedAt: null,
+    });
+    subscriptionService.addSubscription
+      .mockRejectedValueOnce(new Error('local write failed'))
+      .mockResolvedValueOnce({ ok: true });
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/pending grant intent was recorded/);
+
+    // Before the operator retries, the customer starts a new subscription
+    // under the same Stripe customer ref. The retry must not trust the old
+    // vendor_canceled marker and leave that new subscription billing.
+    grantIntent.get.mockResolvedValue({
+      organizationId: 'org-1',
+      userId: 'user-1',
+      tier: 'TEAM',
+      status: 'vendor_canceled',
+      previousPaymentId: 'cus_1',
+      previousPaymentProvider: 'stripe',
+      previousTier: 'PRO',
+      previousProvider: 'stripe',
+      vendorProvider: 'stripe',
+      vendorCustomerRef: 'cus_1',
+      vendorCanceledAt: new Date('2030-01-01'),
+    });
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).resolves.toEqual({ ok: true });
+
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledTimes(2);
+    expect(capability.cancelNow).toHaveBeenCalledTimes(2);
+    expect(capability.cancelNow).toHaveBeenLastCalledWith('cus_1');
+    expect(
+      capability.cancelNow.mock.invocationCallOrder[1]
+    ).toBeLessThan(subscriptionService.addSubscription.mock.invocationCallOrder[1]);
+    expect(subscriptionService.addSubscription).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.addSubscription).toHaveBeenLastCalledWith(
+      'org-1',
+      'user-1',
+      'TEAM'
+    );
+    expect(grantIntent.markVendorCanceled).toHaveBeenCalledTimes(2);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          tier: 'TEAM',
+          previousTier: 'PRO',
+          previousProvider: 'stripe',
+          cancelledVendorSubscription: {
+            provider: 'stripe',
+            customerRef: 'cus_1',
+          },
+        }),
+      })
+    );
     expect(grantIntent.clear).toHaveBeenCalledWith('org-1');
   });
 
@@ -3407,6 +3484,12 @@ describe('operator plan grants', () => {
         vendorCustomerRef: 'cus_1',
       })
     );
+    expect(grantIntent.begin.mock.calls[0][0]).not.toHaveProperty(
+      'resumeVendorCancellation'
+    );
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: 'cus_1',
+    });
     expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
     expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
       'org-1',

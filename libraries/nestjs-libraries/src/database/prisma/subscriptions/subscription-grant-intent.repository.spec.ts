@@ -27,11 +27,33 @@ const snapshot = {
 };
 
 describe('SubscriptionGrantIntentRepository', () => {
-  it('upserts the intent snapshot before vendor cancellation without clearing a prior cancel marker', async () => {
+  it('upserts a new intent snapshot and clears any stale cancellation marker', async () => {
     const { repository, intent } = build();
-    // Existing row has vendorCanceledAt set; the update must not reset it so a
-    // retry that changes the target tier still skips a repeated vendor cancel.
+    // An existing stale row may still carry vendorCanceledAt/status from an
+    // older grant; a non-resumed snapshot must reset both.
     await repository.begin(snapshot);
+    expect(intent.upsert).toHaveBeenCalledWith({
+      where: { organizationId: 'org-1' },
+      create: { ...snapshot, status: 'pending' },
+      update: {
+        userId: 'user-1',
+        tier: 'TEAM',
+        previousPaymentId: 'cus_1',
+        previousPaymentProvider: 'stripe',
+        previousTier: 'PRO',
+        previousProvider: 'stripe',
+        vendorProvider: 'stripe',
+        vendorCustomerRef: 'cus_1',
+        lastError: null,
+        status: 'pending',
+        vendorCanceledAt: null,
+      },
+    });
+  });
+
+  it('preserves the cancellation marker when resuming the same snapshot', async () => {
+    const { repository, intent } = build();
+    await repository.begin({ ...snapshot, resumeVendorCancellation: true });
     expect(intent.upsert).toHaveBeenCalledWith({
       where: { organizationId: 'org-1' },
       create: { ...snapshot, status: 'pending' },
@@ -48,6 +70,7 @@ describe('SubscriptionGrantIntentRepository', () => {
       },
     });
     expect(intent.upsert.mock.calls[0][0].update).not.toHaveProperty('vendorCanceledAt');
+    expect(intent.upsert.mock.calls[0][0].update).not.toHaveProperty('status');
   });
 
   it('records the vendor cancellation outcome and failure, then clears the intent', async () => {

@@ -732,9 +732,20 @@ export class PaymentsService {
     const vendorProvider = resumableIntent?.vendorProvider ?? org.paymentProvider ?? null;
     const vendorCustomerRef = resumableIntent?.vendorCustomerRef ?? org.paymentId ?? null;
 
+    const recordedVendorCancellation =
+      resumableIntent?.vendorCanceledAt &&
+      resumableIntent.vendorProvider &&
+      resumableIntent.vendorCustomerRef
+        ? {
+            provider: resumableIntent.vendorProvider,
+            customerRef: resumableIntent.vendorCustomerRef,
+          }
+        : null;
+
     // Persist the recovery intent before the vendor call so a crash or a failed
     // local write always leaves the previous binding and the cancellation
-    // outcome on record for reconciliation.
+    // outcome on record for reconciliation. Only a retry of the same snapshot
+    // preserves a recorded cancellation marker; any rewritten snapshot clears it.
     await this._grantIntent.begin({
       organizationId,
       userId,
@@ -745,47 +756,64 @@ export class PaymentsService {
       previousProvider,
       vendorProvider,
       vendorCustomerRef,
+      ...(resumableIntent ? { resumeVendorCancellation: true } : {}),
     });
 
     let cancelledVendor: { provider: string; customerRef: string } | null = null;
-    if (
-      resumableIntent?.vendorCanceledAt &&
-      resumableIntent.vendorProvider &&
-      resumableIntent.vendorCustomerRef
-    ) {
-      // A previous attempt already cancelled the vendor subscription; the
-      // retry only needs to finish the local manual plan write.
-      cancelledVendor = {
-        provider: resumableIntent.vendorProvider,
-        customerRef: resumableIntent.vendorCustomerRef,
-      };
-    } else {
-      try {
-        cancelledVendor = await this._cancelVendorSubscriptionForGrant(org);
-      } catch (err) {
-        // Cancellation was refused or failed before a confirmed vendor side
-        // effect. No local entitlements changed, so the intent can be cleared;
-        // an ambiguous cancelNow failure is re-checked from vendor state on retry.
-        await this._clearGrantIntent(organizationId);
-        throw err;
+    try {
+      // A recorded cancellation is not proof that the vendor is still clear: the
+      // customer may have started a new subscription under the same customer ref
+      // after the cancellation webhook. Re-read vendor state on every attempt
+      // (except when the provider configuration disappeared, where the durable
+      // marker is the only available proof) so a live subscription is cancelled
+      // before the org is rebound to manual.
+      if (
+        recordedVendorCancellation &&
+        !(org.paymentProvider && this._config.tryResolve(org.paymentProvider))
+      ) {
+        cancelledVendor = recordedVendorCancellation;
+      } else {
+        const newlyCancelled = await this._cancelVendorSubscriptionForGrant(org);
+        cancelledVendor = newlyCancelled ?? recordedVendorCancellation;
+        if (newlyCancelled) {
+          try {
+            await this._grantIntent.markVendorCanceled(
+              organizationId,
+              newlyCancelled.provider,
+              newlyCancelled.customerRef
+            );
+          } catch (err) {
+            // The intent row already holds the previous binding and vendor ref.
+            // A retry re-reads vendor state and still reconciles the cancellation.
+            this._logger.warn(
+              `Could not record vendor cancellation on the grant intent for org ${organizationId}: ${
+                (err as Error)?.message ?? String(err)
+              }`
+            );
+          }
+        }
       }
-      if (cancelledVendor) {
+    } catch (err) {
+      if (recordedVendorCancellation) {
+        // Keep the durable intent so the next retry can re-check vendor state
+        // and report the failure, rather than losing the recorded cancellation.
+        const message = (err as Error)?.message ?? String(err);
         try {
-          await this._grantIntent.markVendorCanceled(
-            organizationId,
-            cancelledVendor.provider,
-            cancelledVendor.customerRef
-          );
-        } catch (err) {
-          // The intent row already holds the previous binding and vendor ref.
-          // A retry re-reads vendor state and still reconciles the cancellation.
+          await this._grantIntent.recordFailure(organizationId, message);
+        } catch (recordErr) {
           this._logger.warn(
-            `Could not record vendor cancellation on the grant intent for org ${organizationId}: ${
-              (err as Error)?.message ?? String(err)
+            `Could not record grant failure on the intent for org ${organizationId}: ${
+              (recordErr as Error)?.message ?? String(recordErr)
             }`
           );
         }
+      } else {
+        // Cancellation was refused or failed before a confirmed vendor side
+        // effect. No local entitlements changed, so a fresh intent can be
+        // cleared; an ambiguous cancelNow failure is re-checked on retry.
+        await this._clearGrantIntent(organizationId);
       }
+      throw err;
     }
 
     try {

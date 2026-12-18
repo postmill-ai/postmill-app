@@ -482,7 +482,9 @@ super-admin branch to the billing path.
   marks the vendor cancellation outcome on it, and clears it only after `addSubscription` succeeds.
   The manual org binding is written inside the subscription upsert transaction, so a failed write
   leaves the old binding and row intact; the persisted intent records the failure and a retry
-  reconciles it (skipping a repeated vendor cancel) to finish the grant.
+  reconciles it by re-checking vendor state, cancelling any new live subscription under the same
+  customer ref, and finishing the grant. Rewriting an intent for a new snapshot clears the prior
+  cancellation marker so a stale row cannot cause a live subscription to be skipped.
 - **Billing mutation errors are translated client-side.** Never toast `body.message` — it is
   English-only Nest text. `billingErrorMessage` (`components/billing/billing-error.ts`) logs the
   server message and returns translated copy, selecting a specific message from a stable server

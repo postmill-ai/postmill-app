@@ -12,6 +12,11 @@ export interface SubscriptionGrantIntentSnapshot {
   previousProvider: string | null;
   vendorProvider: string | null;
   vendorCustomerRef: string | null;
+  /**
+   * True only when retrying the same recorded grant snapshot. A new snapshot
+   * must clear any stale vendor-cancellation marker instead of inheriting it.
+   */
+  resumeVendorCancellation?: boolean;
 }
 
 /**
@@ -33,22 +38,28 @@ export class SubscriptionGrantIntentRepository {
   }
 
   async begin(data: SubscriptionGrantIntentSnapshot) {
+    const { resumeVendorCancellation = false, ...snapshot } = data;
     return this._intent.model.subscriptionGrantIntent.upsert({
-      where: { organizationId: data.organizationId },
+      where: { organizationId: snapshot.organizationId },
       create: {
-        ...data,
+        ...snapshot,
         status: 'pending',
       },
       update: {
-        userId: data.userId,
-        tier: data.tier,
-        previousPaymentId: data.previousPaymentId,
-        previousPaymentProvider: data.previousPaymentProvider,
-        previousTier: data.previousTier,
-        previousProvider: data.previousProvider,
-        vendorProvider: data.vendorProvider,
-        vendorCustomerRef: data.vendorCustomerRef,
+        userId: snapshot.userId,
+        tier: snapshot.tier,
+        previousPaymentId: snapshot.previousPaymentId,
+        previousPaymentProvider: snapshot.previousPaymentProvider,
+        previousTier: snapshot.previousTier,
+        previousProvider: snapshot.previousProvider,
+        vendorProvider: snapshot.vendorProvider,
+        vendorCustomerRef: snapshot.vendorCustomerRef,
         lastError: null,
+        // A rewritten intent must not inherit an old cancellation marker. Only
+        // a retry of the same snapshot keeps its recorded vendor outcome.
+        ...(resumeVendorCancellation
+          ? {}
+          : { status: 'pending', vendorCanceledAt: null }),
       },
     });
   }
