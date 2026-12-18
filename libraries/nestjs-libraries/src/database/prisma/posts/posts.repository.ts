@@ -21,6 +21,14 @@ import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { redactSecrets } from '@postmill-ai/provider-kernel';
 import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
 import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
+import {
+  comparePublicPostsKeys,
+  decodePublicPostsCursor,
+  parseLegacyPublicPostsOffset,
+  publicPostsKey,
+  PUBLIC_POSTS_MAX_LIMIT,
+  PublicPostsCursor,
+} from './public.posts.cursor';
 
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
@@ -55,6 +63,85 @@ export interface StalePublishingFlag {
 export interface StalePublishingRecovery {
   reset: number;
   flagged: StalePublishingFlag[];
+}
+
+interface OccurrenceStream {
+  post: any;
+  iterator: Generator<Date>;
+  nextDate: Date;
+}
+
+function compareOccurrenceStreams(a: OccurrenceStream, b: OccurrenceStream) {
+  const diff = a.nextDate.getTime() - b.nextDate.getTime();
+  return diff !== 0 ? diff : a.post.id.localeCompare(b.post.id);
+}
+
+// Small binary min-heap ordered by (occurrence publishDate, base post id). It
+// merges the per-base-row occurrence streams without expanding whole windows.
+class OccurrenceHeap {
+  private _items: OccurrenceStream[] = [];
+
+  get size() {
+    return this._items.length;
+  }
+
+  peek(): OccurrenceStream | undefined {
+    return this._items[0];
+  }
+
+  push(item: OccurrenceStream) {
+    this._items.push(item);
+    let index = this._items.length - 1;
+    while (index > 0) {
+      const parent = Math.floor((index - 1) / 2);
+      if (compareOccurrenceStreams(this._items[parent], this._items[index]) <= 0) {
+        break;
+      }
+      [this._items[parent], this._items[index]] = [
+        this._items[index],
+        this._items[parent],
+      ];
+      index = parent;
+    }
+  }
+
+  pop(): OccurrenceStream | undefined {
+    if (!this._items.length) {
+      return undefined;
+    }
+    const root = this._items[0];
+    const last = this._items.pop()!;
+    if (this._items.length) {
+      this._items[0] = last;
+      let index = 0;
+      while (true) {
+        const left = index * 2 + 1;
+        const right = left + 1;
+        let smallest = index;
+        if (
+          left < this._items.length &&
+          compareOccurrenceStreams(this._items[left], this._items[smallest]) < 0
+        ) {
+          smallest = left;
+        }
+        if (
+          right < this._items.length &&
+          compareOccurrenceStreams(this._items[right], this._items[smallest]) < 0
+        ) {
+          smallest = right;
+        }
+        if (smallest === index) {
+          break;
+        }
+        [this._items[index], this._items[smallest]] = [
+          this._items[smallest],
+          this._items[index],
+        ];
+        index = smallest;
+      }
+    }
+    return root;
+  }
 }
 
 @Injectable()
@@ -218,6 +305,251 @@ export class PostsRepository {
     });
   }
 
+  private _mapPostPayload(post: any) {
+    // Derive a compact media type from the (heavy) image JSON and the per-post
+    // heading colour from `settings`, then strip the raw `image`/`settings` so the
+    // calendar payload stays lean.
+    const { image, settings, campaign, ...rest } = post;
+    let color: string | null = null;
+    if (settings) {
+      try {
+        color = JSON.parse(settings)?.color ?? null;
+      } catch {
+        color = null;
+      }
+    }
+    return {
+      ...rest,
+      mediaType: this._computeMediaType(image),
+      color,
+      campaignColor: campaign && !campaign.deletedAt ? campaign.color ?? null : null,
+      thumb: this._computeThumb(image),
+    };
+  }
+
+  // Lazily yield one base post's expanded occurrences in the window, in
+  // publishDate order. The optional keyset cursor drops occurrences at or
+  // before the previous page's last entry (using id as the tie-breaker).
+  private *_iterPostOccurrences(
+    post: any,
+    startDate: Date,
+    endDate: Date,
+    after?: PublicPostsCursor
+  ): Generator<Date> {
+    const publishDate = dayjs.utc(post.publishDate);
+    const start = dayjs.utc(startDate);
+    const end = dayjs.utc(endDate);
+    const cursor = after ? dayjs.utc(after.publishDateMs) : null;
+
+    if (
+      post.intervalInDays == null ||
+      !Number.isInteger(post.intervalInDays) ||
+      post.intervalInDays <= 0
+    ) {
+      if (publishDate.isBefore(start) || publishDate.isAfter(end)) {
+        return;
+      }
+      if (cursor) {
+        if (publishDate.isBefore(cursor)) {
+          return;
+        }
+        if (publishDate.isSame(cursor) && post.id <= after!.id) {
+          return;
+        }
+      }
+      yield publishDate.toDate();
+      return;
+    }
+
+    const interval = post.intervalInDays;
+    const daysToStart = start.diff(publishDate, 'day', true);
+    const firstOffset = Math.max(0, Math.ceil(daysToStart / interval));
+    let startingDate = publishDate.add(firstOffset * interval, 'days');
+
+    if (cursor && startingDate.isBefore(cursor)) {
+      const daysToCursor = Math.max(0, cursor.diff(startingDate, 'day', true));
+      const steps = Math.floor(daysToCursor / interval);
+      if (steps > 0) {
+        startingDate = startingDate.add(steps * interval, 'days');
+      }
+    }
+    while (
+      cursor &&
+      (startingDate.isBefore(cursor) ||
+        (startingDate.isSame(cursor) && post.id <= after!.id))
+    ) {
+      startingDate = startingDate.add(interval, 'days');
+    }
+
+    while (!startingDate.isAfter(end)) {
+      yield startingDate.toDate();
+      startingDate = startingDate.add(interval, 'days');
+    }
+  }
+
+  /**
+   * Bounded public listing: walks base rows in (publishDate, id) keyset chunks
+   * and merges their recurrence occurrences lazily via a min-heap. It never
+   * loads the whole window or expands rows past the page + one lookahead row.
+   * Returns at most `limit + 1` entries (the extra row lets the controller know
+   * whether a next page exists and build the next keyset cursor).
+   */
+  private async _getPublicPostsPage(
+    orgId: string,
+    query: GetPostsDto,
+    startDate: Date,
+    endDate: Date,
+    postSelect: Prisma.PostSelect
+  ): Promise<any[]> {
+    const limit = Math.min(
+      Math.max(1, query.limit ?? PUBLIC_POSTS_MAX_LIMIT),
+      PUBLIC_POSTS_MAX_LIMIT
+    );
+    const rawCursor = query.cursor as string | number | null | undefined;
+    let afterCursor: PublicPostsCursor | null = null;
+    let legacyOffset = 0;
+    const offset = parseLegacyPublicPostsOffset(rawCursor);
+    if (offset != null) {
+      legacyOffset = offset;
+    } else if (rawCursor != null) {
+      afterCursor = decodePublicPostsCursor(String(rawCursor));
+    }
+
+    const baseAnd: Prisma.PostWhereInput[] = [
+      { OR: [{ organizationId: orgId }] },
+      {
+        OR: [
+          { publishDate: { gte: startDate, lte: endDate } },
+          { intervalInDays: { not: null } },
+        ],
+      },
+      { publishDate: { not: null } },
+      // A recurring series never produces occurrences before its first
+      // publishDate, so future base rows cannot enter this window.
+      { publishDate: { lte: endDate } },
+      // Public posts always belong to a live channel; calendar-only
+      // channel-less drafts are not part of the public contract.
+      { integration: { deletedAt: null, organizationId: orgId } },
+    ];
+    if (afterCursor) {
+      baseAnd.push({
+        OR: [
+          { intervalInDays: { not: null } },
+          { publishDate: { gt: new Date(afterCursor.publishDateMs) } },
+          {
+            publishDate: new Date(afterCursor.publishDateMs),
+            id: { gt: afterCursor.id },
+          },
+        ],
+      });
+    }
+
+    const chunkSize = limit + 1;
+    const needed = limit + 1;
+    const heap = new OccurrenceHeap();
+    const results: any[] = [];
+    let lastFetchedKey: PublicPostsCursor | null = null;
+    let exhausted = false;
+    let skipRemaining = legacyOffset;
+
+    while (results.length < needed) {
+      // Only emit the heap minimum once no un-fetched base row can produce an
+      // earlier occurrence. Every occurrence key is >= its base row's key, so
+      // once the last fetched base key reaches the heap minimum we are safe.
+      while (true) {
+        const min = heap.peek();
+        if (
+          min &&
+          (exhausted ||
+            !lastFetchedKey ||
+            comparePublicPostsKeys(
+              publicPostsKey({ publishDate: min.nextDate, id: min.post.id }),
+              lastFetchedKey
+            ) <= 0)
+        ) {
+          break;
+        }
+        if (exhausted) {
+          break;
+        }
+
+        const and = [...baseAnd];
+        if (lastFetchedKey) {
+          and.push({
+            OR: [
+              { publishDate: { gt: new Date(lastFetchedKey.publishDateMs) } },
+              {
+                publishDate: new Date(lastFetchedKey.publishDateMs),
+                id: { gt: lastFetchedKey.id },
+              },
+            ],
+          });
+        }
+        const rows = await this._post.model.post.findMany({
+          where: { AND: and, deletedAt: null, parentPostId: null },
+          orderBy: [{ publishDate: 'asc' as const }, { id: 'asc' as const }],
+          take: chunkSize,
+          select: postSelect,
+        });
+        if (!rows.length) {
+          exhausted = true;
+          break;
+        }
+        for (const post of rows) {
+          const iterator = this._iterPostOccurrences(
+            post,
+            startDate,
+            endDate,
+            afterCursor ?? undefined
+          );
+          const first = iterator.next();
+          if (!first.done) {
+            heap.push({ post, iterator, nextDate: first.value });
+          }
+        }
+        const chunkLast = rows[rows.length - 1];
+        const chunkLastKey = publicPostsKey({
+          publishDate: chunkLast.publishDate,
+          id: chunkLast.id,
+        });
+        if (
+          lastFetchedKey &&
+          comparePublicPostsKeys(chunkLastKey, lastFetchedKey) <= 0
+        ) {
+          // Defensive guard against a non-advancing source/mock; production
+          // keyset ordering guarantees strictly increasing base keys.
+          exhausted = true;
+          break;
+        }
+        lastFetchedKey = chunkLastKey;
+        if (rows.length < chunkSize) {
+          exhausted = true;
+        }
+      }
+
+      const stream = heap.pop();
+      if (!stream) {
+        break;
+      }
+      const item = {
+        ...stream.post,
+        publishDate: stream.nextDate,
+        actualDate: stream.post.publishDate,
+      };
+      const next = stream.iterator.next();
+      if (!next.done) {
+        heap.push({ ...stream, nextDate: next.value });
+      }
+      if (skipRemaining > 0) {
+        skipRemaining -= 1;
+        continue;
+      }
+      results.push(item);
+    }
+
+    return results;
+  }
+
   async getPosts(
     orgId: string,
     query: GetPostsDto,
@@ -233,6 +565,60 @@ export class PostsRepository {
     const requestedEnd = dayjs.utc(query.endDate);
     const maxEnd = dayjs.utc(startDate).add(MAX_WINDOW_DAYS, 'day');
     const endDate = (requestedEnd.isAfter(maxEnd) ? maxEnd : requestedEnd).toDate();
+
+    const postSelect = {
+      id: true,
+      content: true,
+      publishDate: true,
+      releaseURL: true,
+      releaseId: true,
+      state: true,
+      error: true,
+      pausedAt: true,
+      intervalInDays: true,
+      group: true,
+      creationMethod: true,
+      campaignId: true,
+      campaign: { select: { color: true, deletedAt: true } },
+      approvalStatus: true,
+      image: true,
+      settings: true,
+      lastViews: true,
+      lastLikes: true,
+      lastComments: true,
+      commentCount: true,
+      tags: {
+        select: {
+          tag: true,
+        },
+      },
+      integration: {
+        select: {
+          id: true,
+          providerIdentifier: true,
+          providerConfigId: true,
+          refreshNeeded: true,
+          name: true,
+          picture: true,
+          // Channel handle — the calendar's mini-post cards render it as @handle.
+          profile: true,
+        },
+      },
+    } satisfies Prisma.PostSelect;
+
+    if (options.complete) {
+      const page = await this._getPublicPostsPage(
+        orgId,
+        query,
+        startDate,
+        endDate,
+        postSelect
+      );
+      if (userId) {
+        await this._enrichWithUnreadComments(page, userId);
+      }
+      return page.map((post) => this._mapPostPayload(post));
+    }
 
     const list = await this._post.model.post.findMany({
       where: {
@@ -275,51 +661,8 @@ export class PostsRepository {
         deletedAt: null,
         parentPostId: null,
       },
-      // The public API paginates after expansion and therefore needs the full
-      // window; retain the internal calendar's bounded base query.
-      orderBy: options.complete
-        ? [{ publishDate: 'asc' as const }, { id: 'asc' as const }]
-        : undefined,
-      take: options.complete ? undefined : 1000,
-      select: {
-        id: true,
-        content: true,
-        publishDate: true,
-        releaseURL: true,
-        releaseId: true,
-        state: true,
-        error: true,
-        pausedAt: true,
-        intervalInDays: true,
-        group: true,
-        creationMethod: true,
-        campaignId: true,
-        campaign: { select: { color: true, deletedAt: true } },
-        approvalStatus: true,
-        image: true,
-        settings: true,
-        lastViews: true,
-        lastLikes: true,
-        lastComments: true,
-        commentCount: true,
-        tags: {
-          select: {
-            tag: true,
-          },
-        },
-        integration: {
-          select: {
-            id: true,
-            providerIdentifier: true,
-            providerConfigId: true,
-            refreshNeeded: true,
-            name: true,
-            picture: true,
-            // Channel handle — the calendar's mini-post cards render it as @handle.
-            profile: true,
-          },
-        },
-      },
+      take: 1000,
+      select: postSelect,
     });
 
     const posts = list.reduce((all, post) => {
@@ -358,39 +701,11 @@ export class PostsRepository {
       return [...all, ...addMorePosts];
     }, [] as any[]);
 
-    if (options.complete) {
-      posts.sort(
-        (a, b) =>
-          dayjs.utc(a.publishDate).valueOf() - dayjs.utc(b.publishDate).valueOf() ||
-          a.id.localeCompare(b.id),
-      );
-    }
-
     if (userId) {
       await this._enrichWithUnreadComments(posts, userId);
     }
 
-    // Derive a compact media type from the (heavy) image JSON and the per-post
-    // heading colour from `settings`, then strip the raw `image`/`settings` so the
-    // calendar payload stays lean.
-    return posts.map((post) => {
-      const { image, settings, campaign, ...rest } = post;
-      let color: string | null = null;
-      if (settings) {
-        try {
-          color = JSON.parse(settings)?.color ?? null;
-        } catch {
-          color = null;
-        }
-      }
-      return {
-        ...rest,
-        mediaType: this._computeMediaType(image),
-        color,
-        campaignColor: campaign && !campaign.deletedAt ? campaign.color ?? null : null,
-        thumb: this._computeThumb(image),
-      };
-    });
+    return posts.map((post) => this._mapPostPayload(post));
   }
 
   async getUndatedDrafts(orgId: string) {

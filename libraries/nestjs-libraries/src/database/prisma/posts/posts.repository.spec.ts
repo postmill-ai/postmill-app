@@ -1709,7 +1709,7 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
         { complete: true },
       );
 
-      expect(findMany.mock.calls[0][0].take).toBeUndefined();
+      expect(findMany.mock.calls[0][0].take).toBe(101);
       expect(findMany.mock.calls[0][0].orderBy).toEqual([
         { publishDate: 'asc' },
         { id: 'asc' },
