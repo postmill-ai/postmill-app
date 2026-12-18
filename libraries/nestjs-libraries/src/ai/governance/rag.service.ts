@@ -854,10 +854,31 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
       const batchSize = 20;
       const allEmbeddings: number[][] = [];
+      // Batches whose provider reported usage were already charged by the AI
+      // facade under the serving provider. Estimate only the batches where the
+      // provider omitted usage, grouped by the provider/model that served them.
+      const estimatedBatches = new Map<
+        string,
+        { providerId?: string; modelId?: string; chunks: string[] }
+      >();
 
       for (let i = 0; i < chunks.length; i += batchSize) {
         const batch = chunks.slice(i, i + batchSize);
         const result = await (model as any).doEmbed({ values: batch });
+
+        if (!result?.usage) {
+          // Read the identity after the call: a deferred fallback can switch
+          // providers for this batch, and the facade updates it on success.
+          const providerId = (model as any)?.providerId;
+          const modelId = (model as any)?.modelId;
+          const key = `${providerId ?? ''}\u0000${modelId ?? ''}`;
+          let group = estimatedBatches.get(key);
+          if (!group) {
+            group = { providerId, modelId, chunks: [] };
+            estimatedBatches.set(key, group);
+          }
+          group.chunks.push(...batch);
+        }
 
         if (result?.embeddings && Array.isArray(result.embeddings)) {
           for (const emb of result.embeddings) {
@@ -872,14 +893,17 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       // scope='backfill' (exempt from the interactive hard cap by BudgetService) and
       // attributed to the initiating admin (userId). Best-effort: a failed ledger write
       // must never fail indexing.
-      await this._recordEmbeddingSpend(
-        chunks,
-        organizationId,
-        scope,
-        userId,
-        allEmbeddings.length,
-        (model as any)?.modelId,
-      );
+      for (const group of estimatedBatches.values()) {
+        await this._recordEmbeddingSpend(
+          group.chunks,
+          organizationId,
+          scope,
+          userId,
+          allEmbeddings.length,
+          group.modelId,
+          group.providerId,
+        );
+      }
 
       // The vector column has one fixed width. A provider whose catalog entry
       // does not declare a dimension (hubs, custom endpoints) can still return
@@ -937,6 +961,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     userId: string | undefined,
     embeddedCount: number,
     embeddingModelId?: string,
+    embeddingProviderId?: string,
   ): Promise<void> {
     if (embeddedCount === 0) return;
     try {
@@ -944,11 +969,16 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       const tokens = chunks.reduce((sum, c) => sum + Math.ceil((c?.length ?? 0) / 4), 0);
       // Embedding pricing ~ $0.00002 / 1k tokens (text-embedding-3-small order of magnitude).
       const costUsd = (tokens / 1000) * 0.00002;
-      const cfg = await this._aiModelProvider.resolveConfigForScope('utility', organizationId);
+      // Only resolve the active config when the serving model did not carry its
+      // own provider identity. Re-resolving here charged fallback work to the
+      // active provider, which may be text-only and never served the call.
+      const cfg = embeddingProviderId
+        ? undefined
+        : await this._aiModelProvider.resolveConfigForScope('utility', organizationId);
       await this._budget.recordSpend({
         organizationId,
         userId,
-        provider: cfg?.providerId,
+        provider: embeddingProviderId ?? cfg?.providerId,
         model:
           embeddingModelId ??
           cfg?.modelId ??
