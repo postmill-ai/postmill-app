@@ -64,6 +64,7 @@ export function parseArgs(argv) {
     backendPid: undefined,
     backendUnit: DEFAULT_BACKEND_UNIT,
     renderImage: process.env.VIDEO_RENDER_IMAGE || DEFAULT_RENDER_IMAGE,
+    renderImageExplicit: false,
     skipRender: false,
     skipSentry: false,
     skipImport: false,
@@ -103,6 +104,7 @@ export function parseArgs(argv) {
         break;
       case '--render-image':
         options.renderImage = requireValue(argv, ++i, arg);
+        options.renderImageExplicit = true;
         break;
       case '--env-file':
         options.envFile = requireValue(argv, ++i, arg);
@@ -131,7 +133,8 @@ Options:
   --expect-sha <sha>     Fail unless SENTRY_RELEASE matches this git SHA/tag.
   --backend-pid <pid>    Backend PID to inspect (default: the user unit's MainPID).
   --backend-unit <unit>  systemd --user unit (default: ${DEFAULT_BACKEND_UNIT}).
-  --render-image <name>  Render image to check (default: ${DEFAULT_RENDER_IMAGE}).
+  --render-image <name>  Render image to check (default: backend VIDEO_RENDER_IMAGE,
+                         then verifier VIDEO_RENDER_IMAGE, then ${DEFAULT_RENDER_IMAGE}).
   --env-file <path>      Read backend env from a file instead of /proc/<pid>/environ.
   --skip-render          Do not check the render image.
   --skip-sentry          Do not check SENTRY_RELEASE.
@@ -289,6 +292,19 @@ function runCommand(command, args, { cwd = REPO_ROOT, env = process.env } = {}) 
   };
 }
 
+/**
+ * Resolve the render image the backend actually uses. An explicit
+ * --render-image always wins; otherwise the merged backend environment's
+ * VIDEO_RENDER_IMAGE is authoritative, with the verifier environment/default
+ * as the fallback when no backend image is configured or resolvable.
+ */
+export function resolveRenderImage(options, backendEnv) {
+  if (options.renderImageExplicit) return options.renderImage;
+  const backendImage = String(backendEnv?.backend?.env?.VIDEO_RENDER_IMAGE ?? '').trim();
+  if (backendImage) return backendImage;
+  return options.renderImage || process.env.VIDEO_RENDER_IMAGE || DEFAULT_RENDER_IMAGE;
+}
+
 async function checkRenderImage(options, deps, backendEnv) {
   if (options.skipRender) {
     return { status: 'skip', detail: 'Render image check skipped (--skip-render).' };
@@ -311,7 +327,7 @@ async function checkRenderImage(options, deps, backendEnv) {
     }
   }
 
-  const image = options.renderImage;
+  const image = resolveRenderImage(options, backendEnv);
   const exists = deps.run('podman', ['image', 'exists', image]);
   if (exists.error) {
     return { status: 'fail', detail: `podman is not available: ${exists.error.message}` };
@@ -518,8 +534,7 @@ function gitRevision(deps) {
 }
 
 export async function verifyDeploy(options, deps = createDefaultDeps()) {
-  const needsBackendEnv =
-    !options.skipSentry || (!options.skipRender && !options.buildRenderImage);
+  const needsBackendEnv = !options.skipSentry || !options.skipRender;
   let backendEnv = {};
   if (needsBackendEnv) {
     try {
