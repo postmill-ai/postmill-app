@@ -4,6 +4,16 @@ import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/
 /** Outcome of claiming a webhook event id for processing. */
 export type PaymentEventClaimOutcome = 'claimed' | 'applied' | 'in_progress' | 'done';
 
+/** Result of claiming an event-scoped side-effect slot before running it. */
+export interface PaymentEventEffectClaim {
+  /** True when this caller inserted the intent row and must run the effect. */
+  started: boolean;
+  /** Existing row state when `started` is false. */
+  status: 'pending' | 'done';
+  /** Stored result for a completed effect, if any. */
+  result: string | null;
+}
+
 /**
  * Billing-webhook persistence for every payment provider. Keeps Prisma access
  * inside a repository (layering law):
@@ -152,10 +162,10 @@ export class PaymentEventRepository {
   }
 
   /**
-   * Whether a webhook side effect was already durably recorded for this event.
-   * Callers pair this with `recordEffect` after the effect succeeds so a crash
-   * or a failed `markApplied` cannot repeat tracking, notifications or vendor
-   * transitions on redelivery.
+   * Whether any durable marker (pending intent or completed effect) exists for
+   * this event. Callers guard one-shot side effects with `beginEffect` before
+   * invoking them so a crash or post-effect marker-write failure cannot repeat
+   * tracking, notifications or vendor transitions on redelivery.
    */
   async hasEffect(id: string, effectKey: string): Promise<boolean> {
     const found = await this._effectModel.findUnique({
@@ -165,23 +175,94 @@ export class PaymentEventRepository {
     return !!found;
   }
 
-  /** Return the stored outcome for an effect, or `null` when it has not run. */
+  /** Return the stored outcome for a completed effect, or `null` when absent/pending. */
   async getEffectResult(id: string, effectKey: string): Promise<string | null> {
     const found = await this._effectModel.findUnique({
       where: { paymentEventId_effectKey: { paymentEventId: id, effectKey } },
-      select: { result: true },
+      select: { result: true, completedAt: true },
     });
-    return found?.result ?? null;
+    return found?.completedAt ? found.result ?? null : null;
   }
 
   /**
-   * Durably record a completed side effect for an event. Idempotent: a second
-   * record for the same key is ignored so concurrent/repeated attempts cannot
-   * fail the webhook on a duplicate marker.
+   * Atomically claim the right to run an event-scoped side effect. The primary
+   * key insert is the dedupe lock: exactly one caller gets `started: true`
+   * (after inserting a pending intent row) and must then call `recordEffect`
+   * with the outcome, or `discardEffect` if the effect itself throws before it
+   * commits. Once an intent exists, redeliveries skip the effect rather than
+   * risking a duplicate — at-most-once for crashes/marker-write failures.
+   */
+  async beginEffect(id: string, effectKey: string): Promise<PaymentEventEffectClaim> {
+    const inserted = await this._effectModel.createMany({
+      data: [{ paymentEventId: id, effectKey }],
+      skipDuplicates: true,
+    });
+    if (inserted.count === 1) {
+      return { started: true, status: 'pending', result: null };
+    }
+    let existing = await this._effectModel.findUnique({
+      where: { paymentEventId_effectKey: { paymentEventId: id, effectKey } },
+      select: { result: true, completedAt: true },
+    });
+    if (!existing) {
+      // The pending row disappeared between the insert conflict and this read
+      // (a concurrent effect failure discarded it). Retry the insert once so a
+      // delivery that could run the effect is not forced to wait for a retry.
+      const retried = await this._effectModel.createMany({
+        data: [{ paymentEventId: id, effectKey }],
+        skipDuplicates: true,
+      });
+      if (retried.count === 1) {
+        return { started: true, status: 'pending', result: null };
+      }
+      existing = await this._effectModel.findUnique({
+        where: { paymentEventId_effectKey: { paymentEventId: id, effectKey } },
+        select: { result: true, completedAt: true },
+      });
+    }
+    if (!existing) {
+      return { started: false, status: 'pending', result: null };
+    }
+    return {
+      started: false,
+      status: existing.completedAt ? 'done' : 'pending',
+      result: existing.result ?? null,
+    };
+  }
+
+  /**
+   * Remove a pending intent after its side effect threw before committing, so
+   * a later redelivery may retry the effect. A completed row is never removed.
+   */
+  async discardEffect(id: string, effectKey: string): Promise<void> {
+    await this._effectModel.deleteMany({
+      where: { paymentEventId: id, effectKey, completedAt: null },
+    });
+  }
+
+  /**
+   * Durably complete a side effect marker for an event. Idempotent: it updates
+   * this caller's pending intent row (setting `completedAt` and result), or
+   * inserts a standalone completed marker when called directly; a second
+   * record never overwrites an existing completed result.
    */
   async recordEffect(id: string, effectKey: string, result?: string | null): Promise<void> {
+    const updated = await this._effectModel.updateMany({
+      where: { paymentEventId: id, effectKey, completedAt: null },
+      data: { result: result ?? null, completedAt: new Date() },
+    });
+    if (updated.count === 1) {
+      return;
+    }
     await this._effectModel.createMany({
-      data: [{ paymentEventId: id, effectKey, result: result ?? null }],
+      data: [
+        {
+          paymentEventId: id,
+          effectKey,
+          result: result ?? null,
+          completedAt: new Date(),
+        },
+      ],
       skipDuplicates: true,
     });
   }

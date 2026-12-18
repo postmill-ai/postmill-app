@@ -222,7 +222,7 @@ super-admin branch to the billing path.
 | `Organization` (billing columns) | `paymentId?` — the vendor customer/account ref (Stripe customer id, PayPal subscription id, Apple originalTransactionId, Google purchaseToken; operator grants use the org-unique `manual:<orgId>`); `paymentProvider?` — which provider issued it |
 | `SubscriptionTier` (enum) | `STARTER`, `PRO`, `TEAM`, `AGENCY` |
 | `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt`, `leaseUntil?` (webhook processing lease: a future timestamp means in flight, `null` means done), `appliedAt?` (durable marker written after the event's apply commits). Webhooks claim their id with a lease **before** side effects: a completed event is acknowledged; a duplicate that finds an unexpired lease answers a retryable 409 and runs nothing; an expired lease is taken over atomically; success writes `appliedAt` then clears the lease; a failed apply releases the claim so redelivery retries; a completion failure after `appliedAt` keeps the claim/marker and redelivery only retries completion instead of replaying side effects. Upcoming reminders claim with a null (done) lease |
-| `PaymentEventEffect` | `(paymentEventId, effectKey)` PK, `result?`, `createdAt` — durable per-event side-effect ledger. Each repeatable apply effect (applied-event marker, purchase tracking, cancellation/dunning notifications, vendor card check/pending-tier/add-on transitions) records a marker after succeeding; a redelivery after a crash or a failed `appliedAt` write skips completed effects instead of repeating them. Rows are cleared when the event completes; no FK so markers survive a failed apply's released claim |
+| `PaymentEventEffect` | `(paymentEventId, effectKey)` PK, `result?`, `completedAt?`, `createdAt` — durable per-event side-effect ledger. Each repeatable apply effect (purchase tracking, cancellation/dunning notifications, vendor card check/pending-tier/add-on transitions) claims a durable pending intent **before** running and marks it completed with `completedAt` + result after; a commit marker (`applied`) is recorded after the event's apply. A redelivery after a crash or a post-effect marker-write failure sees the pending intent and skips the effect instead of repeating it (at-most-once); an effect that itself throws discards its pending intent so redelivery retries it. Rows are cleared when the event completes; no FK so markers survive a failed apply's released claim |
 | `SubscriptionCancellationFeedback` | `organizationId`, `userId`, `plan`, stable `reason` code, optional `feedback`, `createdAt` — optional feedback submitted during cancellation or through the email deep link |
 | `Credits` | `organizationId`, `credits Int`, `type`, `jobId?` — the only live credit dimension is **`video_export`**; `jobId` is the optional per-job idempotency key (unique with `type`, NULL for legacy/non-job rows); a regression guard (`no-ai-credits.invariant.spec.ts`) fails the build if removed AI-credit types (`ai_images`, …) resurface in app source |
 
@@ -246,12 +246,15 @@ super-admin branch to the billing path.
   The adapter verifies + translates; `PaymentsService.handleWebhook` atomically claims the
   `PaymentEvent` id **with a processing lease** before applying any side effect. A completed
   event is acknowledged; a duplicate that finds an unexpired lease answers a retryable 409
-  and runs nothing; an expired lease is taken over; after each normalized event applies, its
-  event-level marker and repeatable side-effect markers are written to `PaymentEventEffect`;
-  then `appliedAt` is recorded before the lease is cleared, so a completion failure never
-  releases the claim and a redelivery retries only completion. A failed apply releases the
-  claim (a thrown error stays retryable); completed external effects stay recorded so the
-  retry does not repeat tracking, notifications or vendor transitions.
+  and runs nothing; an expired lease is taken over; each repeatable side effect claims a pending
+  intent in `PaymentEventEffect` before running and records its completion after, and an
+  event-level marker is written once the normalized event applies; then `appliedAt` is recorded
+  before the lease is cleared, so a completion failure never releases the claim and a
+  redelivery retries only completion. A failed apply releases the claim (a thrown error stays
+  retryable); completed/pending effect intents stay recorded so the retry does not repeat
+  tracking, notifications or vendor transitions. A post-effect marker-write failure keeps the
+  claim and pending intent (never releasing for a full re-apply); an effect that throws before
+  commit discards its pending intent so the retry can run it again.
   `POST /stripe` (`stripe.controller.ts`) is a **deprecated alias** kept for
   dashboards configured before the payments domain; remove once every deployment has
   re-pointed its Stripe webhook.
@@ -351,8 +354,10 @@ super-admin branch to the billing path.
   a duplicate of an in-flight claim gets a retryable 409, an expired lease is taken over,
   a failed apply releases the claim so redelivery retries, and once apply commits the
   durable `appliedAt` marker makes a completion failure redeliver to completion only —
-  never replay the apply; per-effect markers in `PaymentEventEffect` keep tracking,
-  notifications and vendor transitions idempotent across crashes or marker-write failures). The Stripe
+  never replay the apply; per-effect pending-intent/completed markers in `PaymentEventEffect`
+  keep tracking, notifications and vendor transitions at-most-once across crashes or
+  marker-write failures, while a thrown effect failure discards its pending intent so
+  redelivery retries it). The Stripe
   adapter keeps the `metadata.service === 'postmill'` filter and its metadata keys — they are a
   wire contract with live subscriptions. Invoice objects carry no metadata, so the adapter
   resolves ownership from the retrieved subscription and ignores (`skipRecord`) any invoice whose

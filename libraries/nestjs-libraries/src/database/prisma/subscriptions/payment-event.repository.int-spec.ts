@@ -108,7 +108,7 @@ describe('PaymentEventRepository webhook lease claims (integration)', () => {
     }
   });
 
-  it('records event-scoped effect markers idempotently and clears them on completion', async () => {
+  it('records event-scoped effect intents/completions idempotently and clears them on completion', async () => {
     const { prisma, repo } = makeRepo();
     const id = 'evt:test:effects';
     const lease = new Date(Date.now() + 60_000);
@@ -117,12 +117,48 @@ describe('PaymentEventRepository webhook lease claims (integration)', () => {
       expect(await repo.hasEffect(id, '0:track.purchase')).toBe(false);
       expect(await repo.getEffectResult(id, '0:vendor.verifyPaymentMethod')).toBeNull();
 
-      await repo.recordEffect(id, '0:track.purchase');
-      await repo.recordEffect(id, '0:vendor.verifyPaymentMethod', 'true');
-      // A duplicate marker is a no-op and never overwrites the stored result.
-      await repo.recordEffect(id, '0:vendor.verifyPaymentMethod', 'false');
+      // An intent row is claimed before the side effect runs; a concurrent or
+      // repeated caller sees the pending row and must not run it again.
+      expect(await repo.beginEffect(id, '0:track.purchase')).toMatchObject({
+        started: true,
+        status: 'pending',
+      });
       expect(await repo.hasEffect(id, '0:track.purchase')).toBe(true);
+      expect(await repo.beginEffect(id, '0:track.purchase')).toMatchObject({
+        started: false,
+        status: 'pending',
+        result: null,
+      });
+      await repo.recordEffect(id, '0:track.purchase');
+      expect(await repo.beginEffect(id, '0:track.purchase')).toMatchObject({
+        started: false,
+        status: 'done',
+        result: null,
+      });
+
+      expect(await repo.beginEffect(id, '0:vendor.verifyPaymentMethod')).toMatchObject({
+        started: true,
+      });
+      expect(await repo.getEffectResult(id, '0:vendor.verifyPaymentMethod')).toBeNull();
+      await repo.recordEffect(id, '0:vendor.verifyPaymentMethod', 'true');
       expect(await repo.getEffectResult(id, '0:vendor.verifyPaymentMethod')).toBe('true');
+      // A duplicate completion never overwrites the stored result or reopens
+      // the effect, and discard cannot remove a completed marker.
+      await repo.recordEffect(id, '0:vendor.verifyPaymentMethod', 'false');
+      await repo.discardEffect(id, '0:vendor.verifyPaymentMethod');
+      expect(await repo.getEffectResult(id, '0:vendor.verifyPaymentMethod')).toBe('true');
+      expect(await repo.beginEffect(id, '0:vendor.verifyPaymentMethod')).toMatchObject({
+        started: false,
+        status: 'done',
+        result: 'true',
+      });
+
+      // A transient effect failure discards its pending intent so redelivery
+      // can retry it.
+      expect(await repo.beginEffect(id, '0:vendor.cancelAddons')).toMatchObject({ started: true });
+      await repo.discardEffect(id, '0:vendor.cancelAddons');
+      expect(await repo.hasEffect(id, '0:vendor.cancelAddons')).toBe(false);
+      expect(await repo.beginEffect(id, '0:vendor.cancelAddons')).toMatchObject({ started: true });
 
       // A stale lease must not clear another delivery's markers.
       await repo.completeProcessing(id, new Date(lease.getTime() + 1));
