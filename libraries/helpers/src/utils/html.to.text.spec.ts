@@ -163,6 +163,38 @@ describe('htmlToText', () => {
     );
   });
 
+  it('preserves decoded comparisons that collide with HTML tag names', () => {
+    expect(htmlToText('if a &lt; b &amp;&amp; c &gt; d')).toBe(
+      'if a < b && c > d'
+    );
+    expect(htmlToText('if a &lt;b and c&gt; d')).toBe('if a <b and c> d');
+    expect(htmlToText('if a &lt;code, b&gt; c')).toBe('if a <code, b> c');
+  });
+
+  it('preserves decoded generics whose type names are HTML tag names', () => {
+    expect(htmlToText('Array&lt;object&gt; and Map&lt;data&gt;')).toBe(
+      'Array<object> and Map<data>'
+    );
+    expect(
+      htmlToText('Array&lt;b&gt; Foo&lt;code&gt; Bar&lt;var&gt; Baz&lt;map&gt;')
+    ).toBe('Array<b> Foo<code> Bar<var> Baz<map>');
+    expect(htmlToText('Map&lt;data, string&gt;')).toBe('Map<data, string>');
+    expect(htmlToText('Array&lt;b, code&gt;')).toBe('Array<b, code>');
+  });
+
+  it('neutralizes deeply nested split entity-encoded markup', () => {
+    for (const depth of [20, 40]) {
+      const nested =
+        '&lt;scr' +
+        '&lt;b'.repeat(depth) +
+        '&gt;'.repeat(depth) +
+        'ipt&gt;';
+      const result = htmlToText(nested);
+      expect(result).not.toContain('<');
+      expect(result).not.toMatch(/script/i);
+    }
+  });
+
   it('preserves raw plain-text less-than characters that are not markup', () => {
     expect(htmlToText('I <3 this')).toBe('I <3 this');
     expect(htmlToText('1 < 2')).toBe('1 < 2');

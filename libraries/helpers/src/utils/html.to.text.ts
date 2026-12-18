@@ -199,14 +199,240 @@ function isHtmlTagName(name: string): boolean {
   return name.includes('-') && name === lower;
 }
 
+const DANGEROUS_TAG_NAMES = new Set(['script', 'style']);
+
+// Tags that are commonly used without a valued attribute but are not plausible
+// generic type identifiers. Other tag names with only valueless attributes are
+// preserved unless a matching closing tag follows.
+const ACTIVE_OR_VOID_TAG_NAMES = new Set([
+  'applet',
+  'area',
+  'audio',
+  'base',
+  'br',
+  'button',
+  'canvas',
+  'col',
+  'embed',
+  'form',
+  'frame',
+  'frameset',
+  'hr',
+  'iframe',
+  'img',
+  'input',
+  'link',
+  'marquee',
+  'math',
+  'meta',
+  'noscript',
+  'optgroup',
+  'option',
+  'param',
+  'plaintext',
+  'portal',
+  'select',
+  'source',
+  'svg',
+  'template',
+  'textarea',
+  'title',
+  'track',
+  'video',
+  'wbr',
+  'xmp',
+]);
+
+function isIdentifierChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 36 ||
+    code === 95
+  );
+}
+
+function isHtmlSpace(char: string): boolean {
+  return (
+    char === ' ' ||
+    char === '\t' ||
+    char === '\n' ||
+    char === '\r' ||
+    char === '\f'
+  );
+}
+
+interface ParsedTagTail {
+  valid: boolean;
+  selfClosing: boolean;
+  hasAttribute: boolean;
+  hasValuedAttribute: boolean;
+}
+
+const INVALID_TAG_TAIL: ParsedTagTail = {
+  valid: false,
+  selfClosing: false,
+  hasAttribute: false,
+  hasValuedAttribute: false,
+};
+
+/**
+ * Parse the part of an opening tag after its name. Generic/code text such as
+ * `Map<K, V>` or comparisons such as `a <b && c> d` fail this check, while
+ * `<img src=x onerror=...>` and `<b class="x">` pass it.
+ */
+function parseTagTail(rest: string): ParsedTagTail {
+  if (rest === '') {
+    return {
+      valid: true,
+      selfClosing: false,
+      hasAttribute: false,
+      hasValuedAttribute: false,
+    };
+  }
+  if (rest === '/') {
+    return {
+      valid: true,
+      selfClosing: true,
+      hasAttribute: false,
+      hasValuedAttribute: false,
+    };
+  }
+  if (!/\s/.test(rest[0])) return INVALID_TAG_TAIL;
+
+  let pos = 0;
+  let selfClosing = false;
+  let hasAttribute = false;
+  let hasValuedAttribute = false;
+  while (pos < rest.length) {
+    while (pos < rest.length && isHtmlSpace(rest[pos])) pos++;
+    if (pos >= rest.length) break;
+    if (rest[pos] === '/') {
+      if (rest.slice(pos + 1).trim() !== '') return INVALID_TAG_TAIL;
+      selfClosing = true;
+      pos = rest.length;
+      break;
+    }
+    const attrName = /^[A-Za-z_:][-A-Za-z0-9_:.]*/.exec(rest.slice(pos));
+    if (!attrName) return INVALID_TAG_TAIL;
+    hasAttribute = true;
+    pos += attrName[0].length;
+    while (pos < rest.length && isHtmlSpace(rest[pos])) pos++;
+    if (pos < rest.length && rest[pos] === '=') {
+      hasValuedAttribute = true;
+      pos++;
+      while (pos < rest.length && isHtmlSpace(rest[pos])) pos++;
+      if (pos >= rest.length) return INVALID_TAG_TAIL;
+      const quote = rest[pos];
+      if (quote === '"' || quote === "'") {
+        const end = rest.indexOf(quote, pos + 1);
+        if (end === -1) return INVALID_TAG_TAIL;
+        pos = end + 1;
+        if (
+          pos < rest.length &&
+          !isHtmlSpace(rest[pos]) &&
+          rest[pos] !== '/'
+        ) {
+          return INVALID_TAG_TAIL;
+        }
+      } else {
+        const valueStart = pos;
+        while (
+          pos < rest.length &&
+          !isHtmlSpace(rest[pos]) &&
+          rest[pos] !== '"' &&
+          rest[pos] !== "'" &&
+          rest[pos] !== '=' &&
+          rest[pos] !== '<' &&
+          rest[pos] !== '>'
+        ) {
+          pos++;
+        }
+        if (pos === valueStart) return INVALID_TAG_TAIL;
+      }
+    } else if (
+      pos < rest.length &&
+      rest[pos] !== '/' &&
+      !isHtmlSpace(rest[pos])
+    ) {
+      return INVALID_TAG_TAIL;
+    }
+  }
+  return { valid: true, selfClosing, hasAttribute, hasValuedAttribute };
+}
+
+function collectLastClosingTagEnds(input: string): Map<string, number> {
+  const ends = new Map<string, number>();
+  const closing = /<\/\s*([A-Za-z][A-Za-z0-9:-]*)\s*>/g;
+  let match: RegExpExecArray | null;
+  while ((match = closing.exec(input)) !== null) {
+    ends.set(match[1].toLowerCase(), match.index + match[0].length);
+  }
+  return ends;
+}
+
+function shouldStripDecodedTag(
+  content: string,
+  name: string,
+  nameLower: string,
+  tagEnd: number,
+  genericContext: boolean,
+  lastClosingTagEnds: Map<string, number>
+): boolean {
+  if (DANGEROUS_TAG_NAMES.has(nameLower)) return true;
+
+  const tail = parseTagTail(content.slice(name.length));
+  if (!tail.valid) return false;
+  if (tail.selfClosing || tail.hasValuedAttribute) return true;
+  if (tail.hasAttribute && ACTIVE_OR_VOID_TAG_NAMES.has(nameLower)) return true;
+
+  const hasFollowingClose = (lastClosingTagEnds.get(nameLower) ?? -1) > tagEnd;
+  if (hasFollowingClose) return true;
+  if (tail.hasAttribute) return false;
+
+  // A plain `<name>` (no attributes) in generic/code position such as
+  // `Array<object>` or `Map<data>` is not markup unless it has a closing tag.
+  return !genericContext;
+}
+
+function isDangerousTagFragment(fragment: string): boolean {
+  const match = /^\/?([A-Za-z][A-Za-z0-9:-]*)/.exec(fragment);
+  if (!match) return false;
+  const lower = match[1].toLowerCase();
+  return 'script'.startsWith(lower) || 'style'.startsWith(lower);
+}
+
+/**
+ * Drop a malformed nested opener sequence such as `<scr<b...>>>>ipt>` as one
+ * balanced angle-bracket run. This prevents fragment reassembly from producing
+ * markup after several sanitization passes without scanning quadratically.
+ */
+function findAngleRunEnd(input: string, start: number): number {
+  let depth = 0;
+  let pos = start;
+  while (pos < input.length) {
+    const code = input.charCodeAt(pos);
+    if (code === 60) {
+      depth++;
+    } else if (code === 62) {
+      depth--;
+      if (depth === 0) return pos + 1;
+    }
+    pos++;
+  }
+  return input.length;
+}
+
 /**
  * Strip actual HTML tags (complete or unterminated) in one linear scan,
- * leaving other text untouched. Used after entity decoding, where decoded
- * markup such as `<script>` or `<img>` must be neutralized while generic/code
- * notation such as `<T>` or `List<string>` is preserved.
+ * leaving plain-text comparisons, emoticons, and generic/code notation intact.
+ * A post-decode tag needs valid tag syntax and either markup context, a valued
+ * attribute, self-closing syntax, or a matching closing tag.
  */
 function stripDecodedHtmlTagsOnce(input: string): string {
   const parts: string[] = [];
+  const lastClosingTagEnds = collectLastClosingTagEnds(input);
   let copyFrom = 0;
   let pos = 0;
   while (pos < input.length) {
@@ -214,21 +440,73 @@ function stripDecodedHtmlTagsOnce(input: string): string {
       pos++;
       continue;
     }
+    const genericContext =
+      pos > 0 && isIdentifierChar(input.charCodeAt(pos - 1));
     let end = pos + 1;
     let closed = false;
+    let nested = false;
     while (end < input.length) {
       const code = input.charCodeAt(end);
       if (code === 62) {
         closed = true;
         break;
       }
-      if (code === 60) break;
+      if (code === 60) {
+        nested = true;
+        break;
+      }
       end++;
+    }
+    if (nested) {
+      const fragment = input.slice(pos + 1, end);
+      const startsTagFragment = /^[A-Za-z/!?]/.test(fragment);
+      if (
+        startsTagFragment &&
+        (!genericContext || isDangerousTagFragment(fragment))
+      ) {
+        const runEnd = findAngleRunEnd(input, pos);
+        parts.push(input.slice(copyFrom, pos));
+        pos = runEnd;
+        copyFrom = pos;
+        continue;
+      }
+      pos++;
+      continue;
     }
     if (closed) {
       const content = input.slice(pos + 1, end);
-      const name = /^\/?\s*([A-Za-z0-9:-]+)/.exec(content)?.[1];
-      if (name && isHtmlTagName(name)) {
+      if (content.startsWith('/')) {
+        const closingName = /^\/\s*([A-Za-z][A-Za-z0-9:-]*)\s*$/.exec(
+          content
+        )?.[1];
+        if (closingName && isHtmlTagName(closingName)) {
+          parts.push(input.slice(copyFrom, pos));
+          pos = end + 1;
+          copyFrom = pos;
+          continue;
+        }
+        pos = end + 1;
+        continue;
+      }
+      if (content.startsWith('!') || content.startsWith('?')) {
+        parts.push(input.slice(copyFrom, pos));
+        pos = end + 1;
+        copyFrom = pos;
+        continue;
+      }
+      const name = /^([A-Za-z][A-Za-z0-9:-]*)/.exec(content)?.[1];
+      if (
+        name &&
+        isHtmlTagName(name) &&
+        shouldStripDecodedTag(
+          content,
+          name,
+          name.toLowerCase(),
+          end,
+          genericContext,
+          lastClosingTagEnds
+        )
+      ) {
         parts.push(input.slice(copyFrom, pos));
         pos = end + 1;
         copyFrom = pos;
@@ -239,8 +517,13 @@ function stripDecodedHtmlTagsOnce(input: string): string {
     }
     if (end === input.length) {
       const content = input.slice(pos + 1);
-      const incompleteName = /^\/?\s*([A-Za-z0-9:-]+)/.exec(content)?.[1];
-      if (incompleteName && isHtmlTagName(incompleteName)) {
+      const incompleteName = /^([A-Za-z][A-Za-z0-9:-]*)/.exec(content)?.[1];
+      if (
+        incompleteName &&
+        isHtmlTagName(incompleteName) &&
+        (!genericContext ||
+          DANGEROUS_TAG_NAMES.has(incompleteName.toLowerCase()))
+      ) {
         parts.push(input.slice(copyFrom, pos));
         pos++;
         copyFrom = pos;
@@ -265,7 +548,9 @@ function neutralizeDecodedHtmlMarkup(input: string): string {
     if (next === out) return out;
     out = next;
   }
-  return out;
+  // Adversarial nested/fragment markup that still changes after the pass
+  // budget must not return a tag opener: fall back to the previous invariant.
+  return out.replace(/</g, '');
 }
 
 const MENTION_OR_TAG_CLASS = /mention|hashtag|u-url/i;
