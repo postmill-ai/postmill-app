@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MAX_VIDEO_DURATION_MS } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
 import { createDesignerStore, type VideoClip, type VideoOutput } from './designer.store';
 import { commitCaptionClips, freezeFrameAt } from './video-output-actions';
+import { applyRemoteDoc, deepClone } from './collaboration';
 import {
   sourceTimeForClipTime,
   splitSpeedCurveForClip,
@@ -954,6 +955,24 @@ describe('video output actions', () => {
         captionWordStates(words, 1500 + ms, style)
       );
     }
+  });
+
+  it('keeps the hold and resumed halves of a generated clip through a remote doc apply', () => {
+    const { store, trackId } = videoStore({ jobId: 'job-1' });
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    applyRemoteDoc(store, deepClone(store.getState().doc));
+
+    const applied = (store.getState().doc.outputs[0] as VideoOutput).tracks[0].clips;
+    expect(applied).toHaveLength(3);
+    expect(applied.map((clip) => clip.jobId)).toEqual(['job-1', undefined, undefined]);
+    expect(applied.map((clip) => [clip.startMs, clip.endMs])).toEqual([
+      [0, 1500],
+      [1500, 3500],
+      [3500, 6000],
+    ]);
   });
 
   it('ripples every other track and splits clips spanning the cut', () => {
