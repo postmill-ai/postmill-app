@@ -162,6 +162,72 @@ describe('PostsRepository', () => {
       expect(out).not.toContain('sess=1');
       expect(out).not.toContain('xyz');
     });
+
+    it('redacts access_token query params and bearer headers', () => {
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      const out = (repository as any)._redactSensitive(
+        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 Authorization: Bearer SECRET456'
+      );
+      expect(out).not.toContain('SECRET123');
+      expect(out).not.toContain('SECRET456');
+      expect(out).toContain('access_token=[REDACTED]');
+    });
+  });
+
+  describe('changeState error redaction', () => {
+    it('redacts string errors and bodies in both Post.error and Errors rows', async () => {
+      const update = vi.fn().mockResolvedValue({
+        id: 'post-1',
+        organizationId: 'org-1',
+        integration: { providerIdentifier: 'threads' },
+      });
+      const createError = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+      (repository as any)._errors = { model: { errors: { create: createError } } };
+
+      await repository.changeState(
+        'post-1',
+        'ERROR',
+        'org-1',
+        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123',
+        'body token=SECRET456'
+      );
+
+      const storedError = update.mock.calls[0][0].data.error;
+      expect(storedError).not.toContain('SECRET123');
+      expect(storedError).toContain('access_token=[REDACTED]');
+
+      const row = createError.mock.calls[0][0].data;
+      expect(row.message).not.toContain('SECRET123');
+      expect(row.message).toContain('access_token=[REDACTED]');
+      expect(row.body).not.toContain('SECRET456');
+      expect(row.body).toContain('token=[REDACTED]');
+    });
+
+    it('redacts Error objects to their message before persistence', async () => {
+      const update = vi.fn().mockResolvedValue({
+        id: 'post-1',
+        organizationId: 'org-1',
+        integration: { providerIdentifier: 'threads' },
+      });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+      (repository as any)._errors = { model: { errors: { create: vi.fn() } } };
+
+      await repository.changeState(
+        'post-1',
+        'ERROR',
+        'org-1',
+        new Error('timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET789'),
+        []
+      );
+
+      const storedError = update.mock.calls[0][0].data.error;
+      expect(storedError).toContain('timeout');
+      expect(storedError).not.toContain('SECRET789');
+      expect(storedError).toContain('access_token=[REDACTED]');
+    });
   });
 
   describe('createPopularPosts', () => {

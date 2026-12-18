@@ -170,6 +170,33 @@ describe('WebhooksService', () => {
       expect(safeFetchMock).not.toHaveBeenCalled();
     });
 
+    it('redacts credentials embedded in the webhook payload and failure log', async () => {
+      (webhooksRepository.getWebhooks as any).mockResolvedValue([
+        buildWebhook({ events: ['post.failed'] }),
+      ]);
+      const warnSpy = vi
+        .spyOn((service as any)._logger, 'warn')
+        .mockImplementation(() => {});
+
+      await service.dispatchEvent(orgId, 'post.failed', {
+        postId: 'p1',
+        error:
+          'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out',
+        nested: { detail: 'client_secret=SECRET456' },
+      });
+
+      const body = safeFetchMock.mock.calls[0][1].body;
+      expect(body).not.toContain('SECRET');
+      expect(body).toContain('[REDACTED]');
+
+      safeFetchMock.mockRejectedValue(
+        new Error('dispatch failed for https://x.test/hook?access_token=SECRET789')
+      );
+      await service.dispatchEvent(orgId, 'post.failed', { postId: 'p1' });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0][0])).not.toContain('SECRET789');
+    });
+
     it('swallows a failing delivery without rejecting', async () => {
       (webhooksRepository.getWebhooks as any).mockResolvedValue([
         buildWebhook({ events: [] }),

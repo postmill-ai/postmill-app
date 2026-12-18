@@ -10,6 +10,7 @@ import { NotificationPreferenceService } from '@postmill-ai/nestjs-libraries/dat
 import { PushNotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/push-notification.service';
 import { NotificationDigestService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
+import { redactSecrets, redactSecretsDeep } from '@postmill-ai/provider-kernel';
 import {
   BroadcastNotificationDto,
   ChannelToggles,
@@ -133,16 +134,25 @@ export class NotificationService {
     const {
       orgId,
       category,
-      title,
-      message,
-      link,
-      metadata,
+      title: rawTitle,
+      message: rawMessage,
+      link: rawLink,
+      metadata: rawMetadata,
       channels: requestedChannels,
       digest = false,
       override = false,
       targetUserIds,
-      html,
+      html: rawHtml,
     } = options;
+
+    // Defense in depth: notification contents can embed provider error details
+    // and metadata is persisted/pushed/emailed. Never let credential literals
+    // escape through any delivery channel.
+    const title = redactSecrets(rawTitle);
+    const message = redactSecrets(rawMessage);
+    const link = rawLink ? redactSecrets(rawLink) : rawLink;
+    const metadata = rawMetadata ? redactSecretsDeep(rawMetadata) : rawMetadata;
+    const html = rawHtml ? redactSecrets(rawHtml) : rawHtml;
 
     const allowedUserIds = targetUserIds ? new Set(targetUserIds) : null;
 
@@ -365,19 +375,20 @@ export class NotificationService {
     subStep?: string,
     errMessage?: string
   ) {
+    const safeErrMessage = errMessage ? redactSecrets(errMessage) : errMessage;
     const subject = subStep
       ? `Post published with ${subStep} failure`
       : 'Post publish failure';
     const baseMessage = subStep
       ? `Your post on ${integrationName} was published, but the "${subStep}" step failed.`
       : `Your post on ${integrationName} could not be published.`;
-    const detail = errMessage ? ` ${errMessage}` : ' Please review the error details.';
+    const detail = safeErrMessage ? ` ${safeErrMessage}` : ' Please review the error details.';
     await this.notify({
       orgId,
       category: 'post_failed',
       title: subject,
       message: `${baseMessage}${detail}`,
-      metadata: { postId, integrationName, subStep, errMessage },
+      metadata: { postId, integrationName, subStep, errMessage: safeErrMessage },
       channels: { email: true, push: true, inApp: true },
     });
   }

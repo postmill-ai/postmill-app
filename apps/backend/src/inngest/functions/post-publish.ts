@@ -6,7 +6,7 @@ import {
   BadBodyError,
 } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
-import { SocialProvider } from '@postmill-ai/provider-kernel';
+import { redactSecrets, SocialProvider } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { capitalize, sortBy } from 'lodash';
@@ -237,6 +237,12 @@ const runPostPublish = (postActivity: PostActivity) =>
 
           break;
         } catch (err) {
+          const rawErrorMessage = (err as any)?.message;
+          const safeErrorMessage =
+            typeof rawErrorMessage === 'string' && rawErrorMessage
+              ? redactSecrets(rawErrorMessage)
+              : rawErrorMessage;
+
           if (
             err instanceof RefreshTokenError ||
             (err as any)?.name === 'RefreshTokenError'
@@ -249,7 +255,7 @@ const runPostPublish = (postActivity: PostActivity) =>
             const refresh = await step.run('refresh-token', async () => {
               const result = await postActivity.refreshTokenWithCause(
                 post.integration,
-                (err as any)?.message || ''
+                safeErrorMessage || ''
               );
               return {
                 refreshed: !!(result && result.accessToken),
@@ -264,7 +270,7 @@ const runPostPublish = (postActivity: PostActivity) =>
                   postsList[0].id,
                   'ERROR',
                   organizationId,
-                  err,
+                  safeErrorMessage || err,
                   postsList
                 )
               );
@@ -285,7 +291,7 @@ const runPostPublish = (postActivity: PostActivity) =>
               isRoot ? postsList[0].id : postsList[i].id,
               'ERROR',
               organizationId,
-              err,
+              safeErrorMessage || err,
               isRoot ? postsList : [postsList[i]]
             )
           );
@@ -297,7 +303,7 @@ const runPostPublish = (postActivity: PostActivity) =>
               post?.integration?.name ?? '',
               post.id,
               isRoot ? undefined : 'comment',
-              (err as any)?.message
+              safeErrorMessage
             )
           );
 

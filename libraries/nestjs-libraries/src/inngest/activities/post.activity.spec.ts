@@ -396,6 +396,34 @@ describe('PostActivity.notifyPostFailed post.failed dispatch', () => {
     });
   });
 
+  it('redacts access_token before notifying and dispatching the post.failed webhook', async () => {
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishFailure },
+      _webhookService: { dispatchEvent },
+    });
+    const raw =
+      'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out';
+
+    await activity.notifyPostFailed('org-1', 'Threads', 'p1', undefined, raw);
+
+    expect(notifyPostPublishFailure).toHaveBeenCalledWith(
+      'org-1',
+      'Threads',
+      'p1',
+      undefined,
+      'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out'
+    );
+    expect(dispatchEvent).toHaveBeenCalledWith('org-1', 'post.failed', {
+      postId: 'p1',
+      integrationName: 'Threads',
+      error:
+        'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out',
+    });
+    expect(JSON.stringify(dispatchEvent.mock.calls[0][2])).not.toContain('SECRET123');
+  });
+
   it('still resolves when the webhook dispatch throws', async () => {
     const { activity } = build({
       _notificationService: {

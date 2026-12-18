@@ -29,6 +29,7 @@ import { CircuitBreakerService } from '@postmill-ai/nestjs-libraries/ai/governan
 import { webhookSignature, webhookTimeoutMs } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import type { Dispatcher } from 'undici';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { redactSecrets } from '@postmill-ai/provider-kernel';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
 // 2.5: also strips the decrypted OAuth secrets (`token`/`refreshToken`/
@@ -620,12 +621,14 @@ export class PostActivity {
     subStep?: string,
     errMessage?: string
   ) {
+    const safeErrorMessage = errMessage ? redactSecrets(errMessage) : errMessage;
+
     await this._notificationService.notifyPostPublishFailure(
       orgId,
       integrationName,
       postId,
       subStep,
-      errMessage
+      safeErrorMessage
     );
 
     // Same error-swallowed posture as the other dispatch sites — a webhook
@@ -635,11 +638,13 @@ export class PostActivity {
         postId,
         integrationName,
         ...(subStep ? { subStep } : {}),
-        error: errMessage ?? null,
+        error: safeErrorMessage ?? null,
       });
     } catch (err) {
       this.logger.warn(
-        `post.failed webhook dispatch failed: ${(err as Error)?.message}`
+        `post.failed webhook dispatch failed: ${redactSecrets(
+          (err as Error)?.message || ''
+        )}`
       );
     }
   }
