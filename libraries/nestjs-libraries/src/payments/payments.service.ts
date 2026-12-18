@@ -226,8 +226,16 @@ export class PaymentsService {
     return org as Organization;
   }
 
-  /** Customer ref for a web provider, creating the vendor customer on first use and binding the org to it. */
-  private async _ensureCustomer(org: Organization, binding: Binding): Promise<string | null> {
+  /**
+   * Customer ref for a web provider, creating the vendor customer on first use and
+   * binding the org to it. Callers that hold an add-on lease pass it so ownership is
+   * rechecked immediately before the local customer write, after the vendor call.
+   */
+  private async _ensureCustomer(
+    org: Organization,
+    binding: Binding,
+    lease?: AddonLease
+  ): Promise<string | null> {
     if (binding.customerRef) {
       return binding.customerRef;
     }
@@ -244,6 +252,9 @@ export class PaymentsService {
       existingRef: null,
     });
     if (ref) {
+      // The vendor call can outlast the remaining lease and another replica may
+      // already have acquired it, so recheck ownership adjacent to the DB write.
+      await lease?.assertHeld();
       await this._subscriptionService.updateCustomerId(org.id, ref, binding.providerId);
       binding.customerRef = ref;
     }
@@ -1120,13 +1131,13 @@ export class PaymentsService {
       }
       const binding = await this._bind(org);
       await lease.assertHeld();
-      const customerRef = await this._ensureCustomer(org, binding);
+      const customerRef = await this._ensureCustomer(org, binding, lease);
       await lease.assertHeld();
       await this._require(binding, 'upsertAddon')(customerRef!, this._addon(type), packs);
       // Write-through so the purchased capacity reflects immediately; the vendor
       // webhook stays the reconciler. Idempotent.
       await lease.assertHeld();
-      await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
+      await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability, lease);
       return { ok: true };
     });
   }
@@ -1144,12 +1155,22 @@ export class PaymentsService {
       await lease.assertHeld();
       await this._require(binding, 'cancelAddon')(customerRef, type);
       await lease.assertHeld();
-      await this.syncAddonQuantities(binding.providerId, customerRef, binding.capability);
+      await this.syncAddonQuantities(binding.providerId, customerRef, binding.capability, lease);
       return { ok: true };
     });
   }
 
-  async syncAddonQuantities(providerId: string, customerRef: string, capability?: PaymentsCapability) {
+  /**
+   * Reconcile local add-on quantities from the vendor. Callers that hold an add-on
+   * lease pass it so ownership is rechecked immediately before the local write,
+   * after the vendor read; webhook/checkout callers omit it.
+   */
+  async syncAddonQuantities(
+    providerId: string,
+    customerRef: string,
+    capability?: PaymentsCapability,
+    lease?: AddonLease
+  ) {
     const org = await this._organizationService.getOrgByCustomerId(customerRef, providerId);
     if (!org?.id) {
       return { ok: true };
@@ -1163,6 +1184,9 @@ export class PaymentsService {
     for (const type of Object.keys(ADDONS) as AddonType[]) {
       payload[ADDONS[type].column] = (quantities[type] || 0) * addonPackSize(type);
     }
+    // The vendor read is unbounded; if the lease expired or was taken over while
+    // it ran, reject before persisting stale quantities.
+    await lease?.assertHeld();
     await this._subscriptionService.updateAddonQuantities(org.id, payload);
     return { ok: true };
   }

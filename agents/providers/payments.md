@@ -198,7 +198,8 @@ env table and `docs/operations-guide/subscriptions.md`.
 - Adapters never touch Prisma or `pricing.ts`; the orchestrator never calls a vendor SDK.
 - Add-on mutations are serialized by the orchestrator per organization + type with a Redis lock
   that is renewed while the vendor/write-through sequence runs and ownership-checked before side
-  effects (a stale owner that lost the lock never completes the write-through). Stripe creates
+  effects and immediately before each local write (customer binding and add-on quantities), so a
+  stale owner that lost the lock never completes the write-through. Stripe creates
   carry a purchase-generation idempotency key derived from the latest terminal add-on subscription,
   so a retry after lock expiry dedupes against the first create while a re-purchase after
   cancellation gets a fresh key. Duplicate add-on subscriptions left by the pre-serialization race

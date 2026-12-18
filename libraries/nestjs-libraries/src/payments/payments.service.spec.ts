@@ -1746,6 +1746,82 @@ describe('createOrUpdateAddon concurrency', () => {
       renew.mockImplementation(original!);
     }
   });
+
+  it('fences the local quantity write when the lease is lost during the add-on quantity read', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', isLifetime: false });
+    const renew = vi.mocked(renewLock);
+    const original = renew.getMockImplementation();
+    let leaseLost = false;
+    capability.listAddonQuantities.mockImplementation(async () => {
+      // Another replica takes the expired lease while the vendor read is in flight.
+      leaseLost = true;
+      return { storage: 2 };
+    });
+    renew.mockImplementation(async () => !leaseLost);
+    try {
+      await expect(service.createOrUpdateAddon('org-1', 'storage', 1)).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringContaining('lost its lock'),
+      });
+      expect(capability.listAddonQuantities).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+      expect(lockState.held.size).toBe(0);
+    } finally {
+      renew.mockImplementation(original!);
+    }
+  });
+
+  it('fences the local quantity write when the lease is lost during a cancel resync read', async () => {
+    const { service, capability, subscriptionService } = build();
+    const renew = vi.mocked(renewLock);
+    const original = renew.getMockImplementation();
+    let leaseLost = false;
+    capability.listAddonQuantities.mockImplementation(async () => {
+      leaseLost = true;
+      return { storage: 0 };
+    });
+    renew.mockImplementation(async () => !leaseLost);
+    try {
+      await expect(service.cancelAddon('org-1', 'storage')).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringContaining('lost its lock'),
+      });
+      expect(capability.cancelAddon).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+      expect(lockState.held.size).toBe(0);
+    } finally {
+      renew.mockImplementation(original!);
+    }
+  });
+
+  it('fences the customer binding write when the lease is lost during ensureCustomer', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), {
+      paymentId: null,
+      paymentProvider: null,
+    });
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', isLifetime: false });
+    const renew = vi.mocked(renewLock);
+    const original = renew.getMockImplementation();
+    let leaseLost = false;
+    capability.ensureCustomer.mockImplementation(async () => {
+      leaseLost = true;
+      return 'cus_new';
+    });
+    renew.mockImplementation(async () => !leaseLost);
+    try {
+      await expect(service.createOrUpdateAddon('org-1', 'storage', 1)).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringContaining('lost its lock'),
+      });
+      expect(capability.ensureCustomer).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+      expect(capability.upsertAddon).not.toHaveBeenCalled();
+      expect(lockState.held.size).toBe(0);
+    } finally {
+      renew.mockImplementation(original!);
+    }
+  });
 });
 
 describe('applyEvent — org resolution by hint', () => {
