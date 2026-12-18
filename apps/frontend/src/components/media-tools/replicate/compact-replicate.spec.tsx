@@ -274,6 +274,31 @@ describe('CompactReplicate', () => {
     expect(screen.queryByText('Transcript')).toBeNull();
   });
 
+  it('KAN-2579: polls a timed-out STT run and renders its transcript text', async () => {
+    syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
+    jobPayload = {
+      status: 'completed',
+      result: {
+        kind: 'text',
+        urls: [],
+        text: 'Slow transcript text',
+        segments: [{ text: 'Slow transcript text', start: 0, end: 2 }],
+      },
+      error: null,
+    };
+    const onGenerated = vi.fn();
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={onGenerated} />);
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    await waitFor(() => expect(callsTo('/media/replicate/run/sync')).toHaveLength(1));
+    expect(await screen.findByText('Slow transcript text')).toBeTruthy();
+    expect(callsTo('/media/replicate/jobs/j-stt')).toHaveLength(1);
+    expect(onGenerated).not.toHaveBeenCalled();
+    expect(callsTo('/media/replicate/save-url')).toHaveLength(0);
+  });
+
   it('polls async jobs and hands back file type and media metadata', async () => {
     jobPayload = {
       status: 'completed',

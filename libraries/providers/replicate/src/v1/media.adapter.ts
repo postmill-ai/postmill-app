@@ -5,6 +5,7 @@ import {
   MediaGenerationResult,
   MediaGenerateOptions,
   MediaCredentialOptions,
+  MediaPollOptions,
   MediaJobSubmission,
   MediaPollResult,
   OutpaintMode,
@@ -60,6 +61,40 @@ interface ReplicatePredictionResponse {
   status?: string;
   output?: ReplicateOutput;
   error?: string;
+}
+
+// STT outputs vary across models: plain text (openai/whisper) or structured
+// objects with `text`/`transcription`/`segments` (whisperx variants). Normalize
+// all of them into { text, segments } for polled sync-timeout STT jobs.
+function normalizeSttOutput(output: ReplicateOutput): {
+  text: string;
+  segments?: { text: string; start?: number; end?: number }[];
+} {
+  if (typeof output === 'string') return { text: output };
+  if (output && typeof output === 'object' && !Array.isArray(output)) {
+    const obj = output as Record<string, unknown>;
+    if (typeof obj.text === 'string') {
+      return {
+        text: obj.text,
+        ...(Array.isArray(obj.segments)
+          ? { segments: obj.segments as { text: string; start?: number; end?: number }[] }
+          : {}),
+      };
+    }
+    if (typeof obj.transcription === 'string') {
+      return {
+        text: obj.transcription,
+        ...(Array.isArray(obj.segments)
+          ? { segments: obj.segments as { text: string; start?: number; end?: number }[] }
+          : {}),
+      };
+    }
+    if (Array.isArray(obj.segments)) {
+      const segments = obj.segments as { text: string; start?: number; end?: number }[];
+      return { text: segments.map((seg) => seg.text).join(' '), segments };
+    }
+  }
+  return { text: output == null ? '' : JSON.stringify(output) };
 }
 
 // Outputs are usually a URL string or string[], but some models return an
@@ -698,7 +733,7 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
     return this.generateVideo(prompt, options);
   }
 
-  async pollJob(jobId: string, options?: MediaCredentialOptions): Promise<MediaPollResult> {
+  async pollJob(jobId: string, options?: MediaPollOptions): Promise<MediaPollResult> {
     // Missing key is a permanent config error → terminal failed, not a thrown error the
     // lifecycle would retry to the 24h timeout.
     if (!resolveApiKey(options)) return { status: 'failed', error: 'Replicate API key is required' };
@@ -720,6 +755,18 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
 
     switch (data.status) {
       case 'succeeded': {
+        if (options?.operation === 'stt') {
+          if (data.output == null) {
+            return { status: 'failed', error: 'Replicate transcription succeeded without transcript' };
+          }
+          const { text, segments } = normalizeSttOutput(data.output);
+          return {
+            status: 'completed',
+            text,
+            ...(segments ? { segments } : {}),
+            metadata: { provider: this.identifier },
+          };
+        }
         const url = firstOutputUrl(data.output);
         if (!url) return { status: 'failed', error: 'Replicate prediction succeeded without output' };
         return { status: 'completed', artifactUrl: url, metadata: { provider: this.identifier } };

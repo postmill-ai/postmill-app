@@ -65,6 +65,8 @@ function useReplicateJobPoll(jobId: string | null) {
         result: {
           kind: string;
           urls: string[];
+          text?: string;
+          segments?: Array<{ text: string; start?: number; end?: number }>;
           fileId?: string | null;
           fileType?: string | null;
           metadata?: GeneratedMediaMetadata | null;
@@ -239,7 +241,16 @@ export const CompactReplicate: FC<{
   }, [jobId, fail, t]);
   useEffect(() => {
     if (!jobId || !jobData || handledJobRef.current === jobId) return;
-    if (jobData.status === 'completed' && jobData.result?.urls?.[0]) {
+    if (
+      jobData.status === 'completed' &&
+      jobData.result &&
+      (jobData.result.kind === 'text' || typeof jobData.result.text === 'string')
+    ) {
+      // A slow STT run completes asynchronously with inline transcript text.
+      handledJobRef.current = jobId;
+      setJobId(null);
+      setTranscript(jobData.result.text ?? '');
+    } else if (jobData.status === 'completed' && jobData.result?.urls?.[0]) {
       handledJobRef.current = jobId;
       setJobId(null);
       onGenerated({

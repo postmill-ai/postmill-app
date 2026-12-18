@@ -40,6 +40,8 @@ function useJobPoll(jobId: string | null) {
         result: {
           kind: string;
           urls: string[];
+          text?: string;
+          segments?: Array<{ text: string; start?: number; end?: number }>;
           fileId?: string | null;
           fileType?: string | null;
           metadata?: GeneratedMediaMetadata | null;
@@ -194,6 +196,8 @@ export function ResultPanel({ medium }: { medium: Medium }) {
       setResult({
         kind: jobData.result.kind as Medium | 'text',
         urls: jobData.result.urls,
+        text: jobData.result.text,
+        segments: jobData.result.segments,
         jobId: resultJobId,
         fileId: jobData.result.fileId,
         fileType: jobData.result.fileType,

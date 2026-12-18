@@ -641,6 +641,110 @@ describe('ReplicateRunnerService', () => {
       });
     });
 
+    it('KAN-2579: tracks an accepted nonterminal STT prediction and settles its spend', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-stt-processing', status: 'processing' }),
+      );
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'openai/whisper',
+        input: { audio: 'https://example.com/a.mp3' },
+        operation: 'stt',
+      });
+
+      expect(result).toEqual({
+        status: 'pending',
+        kind: 'text',
+        jobId: 'job-1',
+      });
+      expect(mockAiSettings.createMediaJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org1',
+          provider: 'replicate',
+          operation: 'stt',
+          model: 'openai/whisper',
+          artifactUrl: 'pending://pred-stt-processing',
+          status: 'pending',
+        }),
+      );
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'media-charge-job-1',
+          costUsd: 0.01,
+          reservationId: 'res-1',
+        }),
+      );
+      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
+        costUsd: 0.01,
+      });
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('KAN-2579: keeps the reservation lease when a pending STT run cannot record spend', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-stt-starting', status: 'starting' }),
+      );
+      mockBudget.recordSpend.mockRejectedValue(new Error('ledger down'));
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'openai/whisper',
+        input: { audio: 'https://example.com/a.mp3' },
+        operation: 'stt',
+      });
+
+      expect(result).toEqual({
+        status: 'pending',
+        kind: 'text',
+        jobId: 'job-1',
+      });
+      expect(mockAiSettings.createMediaJob).toHaveBeenCalledTimes(1);
+      expect(mockBudget.recordSpend).toHaveBeenCalledTimes(3);
+      expect(mockBudget.releaseReservation).not.toHaveBeenCalled();
+    });
+
+    it('KAN-2579: charges and preserves the prediction id when accepted STT job creation fails', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-stt-fail', status: 'processing' }),
+      );
+      mockAiSettings.createMediaJob.mockRejectedValue(new Error('db down'));
+
+      await expect(
+        runner.runSync('org1', 'user-1', {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
+          operation: 'stt',
+        }),
+      ).rejects.toThrow(/pred-stt-fail/);
+
+      expect(mockAiSettings.createMediaJob).toHaveBeenCalledTimes(3);
+      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: expect.stringMatching(/^media-charge-replicate-/),
+          costUsd: 0.01,
+          reservationId: 'res-1',
+        }),
+      );
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
+    it('KAN-2579: releases the reservation when the provider fails an STT prediction', async () => {
+      mockSafeFetch.mockResolvedValue(
+        jsonResponse({ id: 'pred-stt', status: 'failed', error: 'bad audio' }),
+      );
+
+      await expect(
+        runner.runSync('org1', 'user-1', {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
+          operation: 'stt',
+        }),
+      ).rejects.toThrow('bad audio');
+
+      expect(mockAiSettings.createMediaJob).not.toHaveBeenCalled();
+      expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+    });
+
     it('returns STT transcript text without creating a media job', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({
@@ -1472,6 +1576,51 @@ describe('ReplicateRunnerService', () => {
           durationMs: 8000,
           mime: 'video/mp4',
         },
+      });
+    });
+
+    it('KAN-2579: returns the stored transcript text and segments for a completed STT job', async () => {
+      mockAiSettings.getMediaJobById.mockResolvedValue(
+        jobRow({
+          status: 'completed',
+          operation: 'stt',
+          artifactUrl: '/uploads/org1/transcript.txt',
+          error: null,
+        }),
+      );
+      mockFileService.getFileByPath.mockResolvedValue({
+        id: 'file-t',
+        type: 'document',
+        path: '/uploads/org1/transcript.txt',
+        folderId: 'folder-docs',
+        storageProviderId: null,
+        metadata: {
+          mime: 'text/plain',
+          segments: [{ text: 'hello world', start: 0, end: 1.5 }],
+        },
+      });
+      mockStorage.resolveAdapterForFile.mockResolvedValue({
+        adapter: {
+          readFile: vi.fn().mockResolvedValue(Buffer.from('hello world', 'utf-8')),
+        },
+        configId: null,
+      });
+
+      const result = await runner.getJob('org1', 'job-1');
+
+      expect(mockAiSettings.updateMediaJob).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        status: 'completed',
+        result: {
+          kind: 'text',
+          urls: [],
+          text: 'hello world',
+          segments: [{ text: 'hello world', start: 0, end: 1.5 }],
+          fileId: 'file-t',
+          fileType: 'document',
+          metadata: { mime: 'text/plain' },
+        },
+        error: null,
       });
     });
   });
