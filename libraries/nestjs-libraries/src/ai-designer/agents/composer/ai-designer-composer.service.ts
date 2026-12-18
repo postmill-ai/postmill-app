@@ -6495,7 +6495,7 @@ export class AiDesignerComposerService implements OnModuleInit {
   ): Promise<DesignerDoc> {
     const media = this._aiDefaults;
     const fileService = this._fileService;
-    if (!media || typeof (media as { removeBackground?: unknown }).removeBackground !== 'function') {
+    if (!media || typeof media.imageBgRemove !== 'function') {
       return doc;
     }
 
@@ -6517,10 +6517,7 @@ export class AiDesignerComposerService implements OnModuleInit {
         const patches = await applyKnockouts(
           requests,
           {
-            removeBackground: (url, org) =>
-              (media as unknown as {
-                removeBackground(u: string, o?: { orgId?: string }): Promise<string | undefined>;
-              }).removeBackground(url, { orgId: org }),
+            removeBackground: (url, org) => media.imageBgRemove(org ?? orgId, url),
             importFromUrl: async (url) => {
               const file = await fileService.importFromUrl(orgId, {
                 url,

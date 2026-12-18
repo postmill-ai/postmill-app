@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AiDesignerComposerService } from './ai-designer-composer.service';
+import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { DesignerDocStrictSchema } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 import { canvasMarginPx } from '@postmill-ai/nestjs-libraries/media/designer-doc/reflow';
@@ -7724,7 +7725,7 @@ describe('AiDesignerComposerService subject knockouts', () => {
     fileService?: Record<string, unknown>;
   } = {}) => {
     const aiDefaults = over.aiDefaults ?? {
-      removeBackground: vi.fn(async () => 'https://provider.test/cut.png'),
+      imageBgRemove: vi.fn(async () => 'https://provider.test/cut.png'),
     };
     const fileService = over.fileService ?? {
       importFromUrl: vi.fn(async () => ({
@@ -7757,9 +7758,9 @@ describe('AiDesignerComposerService subject knockouts', () => {
       fitMode: 'contain',
       originalSrc: 'https://cdn.example.test/photo.jpg',
     });
-    expect(aiDefaults.removeBackground).toHaveBeenCalledWith(
-      'https://cdn.example.test/photo.jpg',
-      { orgId: 'org-1' }
+    expect(aiDefaults.imageBgRemove).toHaveBeenCalledWith(
+      'org-1',
+      'https://cdn.example.test/photo.jpg'
     );
     expect(fileService.importFromUrl).toHaveBeenCalledWith('org-1', {
       url: 'https://provider.test/cut.png',
@@ -7794,7 +7795,7 @@ describe('AiDesignerComposerService subject knockouts', () => {
 
   it('does not call the provider when platform storage is unavailable', async () => {
     const aiDefaults = {
-      removeBackground: vi.fn(async () => 'https://provider.test/cut.png'),
+      imageBgRemove: vi.fn(async () => 'https://provider.test/cut.png'),
     };
     const service = new AiDesignerComposerService(
       { applyOps: vi.fn() } as any,
@@ -7810,7 +7811,100 @@ describe('AiDesignerComposerService subject knockouts', () => {
     );
 
     expect(out).toBe(doc);
-    expect(aiDefaults.removeBackground).not.toHaveBeenCalled();
+    expect(aiDefaults.imageBgRemove).not.toHaveBeenCalled();
+  });
+
+  it('uses the real AiDefaultsService media-gated imageBgRemove entry point', async () => {
+    const resolve = vi.fn(async () => ({
+      providerId: 'replicate',
+      version: 'v1',
+    }));
+    const removeBackground = vi.fn(async () => 'https://provider.test/cut.png');
+    const aiDefaults = new AiDefaultsService(
+      { resolve } as any,
+      {} as any,
+      { removeBackground } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    const fileService = {
+      importFromUrl: vi.fn(async () => ({
+        id: 'cut-file',
+        path: '/uploads/cut.png',
+      })),
+    };
+    const service = new AiDesignerComposerService(
+      { applyOps: vi.fn() } as any,
+      { generateText: vi.fn() } as any,
+      aiDefaults,
+      fileService as any
+    );
+
+    const out = await (service as any)._applySubjectKnockouts(
+      knockoutDoc(),
+      knockoutPlan(),
+      'org-1',
+      'session-1'
+    );
+
+    expect(resolve).toHaveBeenCalledWith('media', 'image-bg-remove', 'org-1');
+    expect(removeBackground).toHaveBeenCalledWith(
+      'https://cdn.example.test/photo.jpg',
+      { orgId: 'org-1' }
+    );
+    expect(fileService.importFromUrl).toHaveBeenCalledWith('org-1', {
+      url: 'https://provider.test/cut.png',
+      name: 'subject-knockout',
+      aiDesigner: 'asset',
+      aiDesignerSessionId: 'session-1',
+    });
+    expect(out.outputs[0].children[0]).toMatchObject({
+      src: '/uploads/cut.png',
+      fileId: 'cut-file',
+    });
+  });
+
+  it('keeps the original when the real media default is not configured', async () => {
+    const resolve = vi.fn(async () => null);
+    const removeBackground = vi.fn(async () => 'https://provider.test/cut.png');
+    const aiDefaults = new AiDefaultsService(
+      { resolve } as any,
+      {} as any,
+      { removeBackground } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    const fileService = { importFromUrl: vi.fn() };
+    const service = new AiDesignerComposerService(
+      { applyOps: vi.fn() } as any,
+      { generateText: vi.fn() } as any,
+      aiDefaults,
+      fileService as any
+    );
+    const doc = knockoutDoc();
+
+    const out = await (service as any)._applySubjectKnockouts(
+      doc,
+      knockoutPlan(),
+      'org-1',
+      'session-1'
+    );
+
+    expect(resolve).toHaveBeenCalledWith('media', 'image-bg-remove', 'org-1');
+    expect(removeBackground).not.toHaveBeenCalled();
+    expect(fileService.importFromUrl).not.toHaveBeenCalled();
+    expect(out.outputs[0].children[0]).toMatchObject({
+      src: 'https://cdn.example.test/photo.jpg',
+      fileId: 'orig-file',
+    });
   });
 
   it('passes the agent session id from dispatch metadata into composition', async () => {

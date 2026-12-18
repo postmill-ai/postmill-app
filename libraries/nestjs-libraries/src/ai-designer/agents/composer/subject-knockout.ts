@@ -42,7 +42,7 @@ export const knockoutRequests = (
 };
 
 export interface KnockoutDeps {
-  /** `AiMediaService.removeBackground`, or whatever stands in for it. */
+  /** `AiDefaultsService.imageBgRemove` (gated media background removal), or whatever stands in for it. */
   removeBackground(url: string, orgId?: string): Promise<string | undefined>;
   /** Bring the cut-out back under our own storage, as every other asset is. */
   importFromUrl(url: string, orgId?: string): Promise<{ path: string; id: string } | undefined>;
