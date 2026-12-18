@@ -408,23 +408,26 @@ function isDangerousTagFragment(fragment: string): boolean {
 }
 
 /**
- * Find the end of a balanced malformed nested opener sequence such as
- * `<scr<b...>>>>ipt>`, or `-1` when the angle brackets never balance. This
- * prevents fragment reassembly from producing markup without deleting the rest
- * of the input for an unbalanced plain-text comparison.
+ * Precompute, for every `<`, the end of its balanced angle-bracket run such as
+ * `<scr<b...>>>>ipt>`, or `-1` when the angle brackets never balance. A single
+ * stack pass keeps nested-run detection linear even when the input repeats
+ * thousands of unbalanced fragments (`<!<!<!...`), which would otherwise rescan
+ * to the end of the input on every candidate fragment.
  */
-function findAngleRunEnd(input: string, start: number): number {
-  let depth = 0;
-  for (let pos = start; pos < input.length; pos++) {
+function collectAngleRunEnds(input: string): Int32Array {
+  const ends = new Int32Array(input.length);
+  ends.fill(-1);
+  const opens: number[] = [];
+  for (let pos = 0; pos < input.length; pos++) {
     const code = input.charCodeAt(pos);
     if (code === 60) {
-      depth++;
-    } else if (code === 62) {
-      depth--;
-      if (depth === 0) return pos + 1;
+      opens.push(pos);
+    } else if (code === 62 && opens.length > 0) {
+      const open = opens.pop()!;
+      ends[open] = pos + 1;
     }
   }
-  return -1;
+  return ends;
 }
 
 /**
@@ -436,6 +439,7 @@ function findAngleRunEnd(input: string, start: number): number {
 function stripDecodedHtmlTagsOnce(input: string): string {
   const parts: string[] = [];
   const lastClosingTagEnds = collectLastClosingTagEnds(input);
+  const angleRunEnds = collectAngleRunEnds(input);
   let copyFrom = 0;
   let pos = 0;
   let lastFlushedCode = -1;
@@ -486,7 +490,7 @@ function stripDecodedHtmlTagsOnce(input: string): string {
       const fragment = input.slice(pos + 1, end);
       const dangerous = isDangerousTagFragment(fragment);
       if (isTagFragment(fragment) && (!genericContext || dangerous)) {
-        const runEnd = findAngleRunEnd(input, pos);
+        const runEnd = angleRunEnds[pos];
         if (runEnd !== -1) {
           stripRange(pos, runEnd);
           continue;

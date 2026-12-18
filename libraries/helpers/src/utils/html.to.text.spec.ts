@@ -213,6 +213,17 @@ describe('htmlToText', () => {
     expect(htmlToText('1 < 2')).toBe('1 < 2');
   });
 
+  it('handles repeated decoded unbalanced tag fragments in linear time', () => {
+    const start = performance.now();
+    for (const fragment of ['&lt;!', '&lt;?', '&lt;/']) {
+      const input = fragment.repeat(20_000);
+      expect(htmlToText(input)).toBe(decodeHtmlEntities(input));
+    }
+    const hyphenated = '&lt;a-'.repeat(20_000);
+    expect(htmlToText(hyphenated)).toBe('a-'.repeat(20_000));
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it('handles 100 KB of adversarial markup without quadratic blow-up', () => {
     const inputs = [
       '<'.repeat(100_000),
