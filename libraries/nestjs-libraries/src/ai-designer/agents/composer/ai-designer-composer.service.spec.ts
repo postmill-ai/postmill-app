@@ -7673,3 +7673,119 @@ describe('AiDesignerComposerService.compose (new designer vocabulary)', () => {
     ]);
   });
 });
+
+describe('AiDesignerComposerService subject knockouts (per-design cap)', () => {
+  const makeService = () => {
+    const removeBackground = vi.fn(
+      async () => 'https://provider.test/cut.png'
+    );
+    const service = new AiDesignerComposerService(
+      new DesignerDocService() as any,
+      { generateText: vi.fn() } as any,
+      { removeBackground, imageFocalPoint: vi.fn() } as any
+    );
+    return { service, removeBackground };
+  };
+
+  it('calls removeBackground once for a multi-format design and patches every output', async () => {
+    const { service, removeBackground } = makeService();
+    const plan = makePlan();
+    plan.slots = plan.slots.map((s) =>
+      s.id === 'img' ? { ...s, mask: 'subject-knockout' } : s
+    );
+
+    const doc = await service.compose({
+      plan,
+      copy: makeCopy(),
+      assets: makeAssets(),
+      outputs: [
+        SQUARE,
+        { formatId: 'ig-story', width: 1080, height: 1920, name: 'Story' },
+      ],
+      orgId: 'o1',
+      userId: 'u1',
+    });
+
+    expect(removeBackground).toHaveBeenCalledTimes(1);
+    expect(removeBackground).toHaveBeenCalledWith('https://example.com/i.png', {
+      orgId: 'o1',
+    });
+    for (const output of doc.outputs) {
+      const img = (output as any).children.find(
+        (el: any) => el.type === 'image' && el.originId === 'img'
+      );
+      expect(img.src).toBe('https://provider.test/cut.png');
+      expect(img.fitMode).toBe('contain');
+      expect(img.originalSrc).toBe('https://example.com/i.png');
+    }
+  });
+
+  it('keeps the per-design cap across distinct knockout slots', async () => {
+    const { service, removeBackground } = makeService();
+    const doc = {
+      mode: 'image',
+      outputs: [
+        {
+          id: 'o1',
+          formatId: 'ig-square',
+          name: 'Square',
+          width: 1080,
+          height: 1080,
+          background: '#fff',
+          children: [
+            {
+              id: 'e1',
+              originId: 'img1',
+              type: 'image',
+              src: 'https://example.com/a.png',
+              x: 0,
+              y: 0,
+              width: 500,
+              height: 500,
+            },
+            {
+              id: 'e2',
+              originId: 'img2',
+              type: 'image',
+              src: 'https://example.com/b.png',
+              x: 0,
+              y: 0,
+              width: 500,
+              height: 500,
+            },
+          ],
+        },
+      ],
+    } as any;
+    const plan = makePlan({
+      slots: [
+        {
+          id: 'img1',
+          role: 'image',
+          kind: 'image',
+          mask: 'subject-knockout',
+        },
+        {
+          id: 'img2',
+          role: 'image',
+          kind: 'image',
+          mask: 'subject-knockout',
+        },
+      ],
+    });
+
+    const out = await (service as any)._applySubjectKnockouts(
+      doc,
+      plan,
+      'o1'
+    );
+
+    expect(removeBackground).toHaveBeenCalledTimes(1);
+    expect((out.outputs[0].children[0] as any).src).toBe(
+      'https://provider.test/cut.png'
+    );
+    expect((out.outputs[0].children[1] as any).src).toBe(
+      'https://example.com/b.png'
+    );
+  });
+});
