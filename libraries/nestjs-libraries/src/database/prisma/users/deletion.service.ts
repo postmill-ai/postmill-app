@@ -492,6 +492,7 @@ export class DeletionService {
       where: { notification: { organizationId: orgId } },
     });
     await tx.notificationDigestQueue.deleteMany({ where: org });
+    await tx.notificationDigestDelivery.deleteMany({ where: org });
     await tx.notifications.deleteMany({ where: org });
 
     // --- Campaigns / Designs (Post.campaignId / Design.campaignId already gone)

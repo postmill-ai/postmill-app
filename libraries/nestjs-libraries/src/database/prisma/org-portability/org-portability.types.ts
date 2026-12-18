@@ -40,6 +40,7 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
   'Session',
   'PushToken',
   'NotificationDigestQueue',
+  'NotificationDigestDelivery',
   'MultipartUpload',
   'InngestFunctionRun',
   'MigrationLedger',
