@@ -175,23 +175,27 @@ export class StorageCleanupService {
         ? (submission.renders as Array<Record<string, unknown>>)
         : [];
       for (const render of renders) {
+        if (render.status === 'deleted') continue;
         const storagePath =
           typeof render.storagePath === 'string' ? render.storagePath : null;
         if (!storagePath) continue;
+        const fileId =
+          typeof render.fileId === 'string' ? render.fileId : null;
+        if (!fileId || !fileIds.has(fileId)) {
+          // The render already lost its File row (normally cleanup removed the
+          // bytes before hard-deleting it). Retained path/provider fields are
+          // stale metadata and must not keep the organization undeletable.
+          continue;
+        }
         const providerId =
           typeof render.storageProviderId === 'string'
             ? render.storageProviderId
             : null;
         if (providerId) {
+          // A live File row's primary path uses the row's own provenance and
+          // folder-aware targets; the recorded render path can still name the
+          // source provider after a cross-provider move.
           targets.push({ path: storagePath, providerId });
-        } else if (
-          typeof render.fileId !== 'string' ||
-          !fileIds.has(render.fileId)
-        ) {
-          // A render with no live File row and no recorded provider was written
-          // through the org's base adapter (a live File row is already covered
-          // by its folder-aware target above).
-          targets.push({ path: storagePath, base: true });
         }
       }
     }

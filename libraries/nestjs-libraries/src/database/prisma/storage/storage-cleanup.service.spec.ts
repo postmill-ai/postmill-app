@@ -100,6 +100,12 @@ describe('StorageCleanupService', () => {
         .fn()
         .mockResolvedValue([
           { id: 'f1', path: '/uploads/a.png', folderId: 'folder-1' },
+          {
+            id: 'f2',
+            path: 'cloud/current.mp4',
+            storageProviderId: 'provider-1',
+            folderId: null,
+          },
         ]),
       findOrganizationSubmissions: vi.fn().mockResolvedValue([
         {
@@ -108,13 +114,14 @@ describe('StorageCleanupService', () => {
           renders: [
             {
               fileId: 'f2',
+              status: 'completed',
               storagePath: 'cloud/stored.mp4',
               storageProviderId: 'provider-1',
             },
           ],
         },
       ]),
-      createTasks: vi.fn().mockResolvedValue(3),
+      createTasks: vi.fn().mockResolvedValue(4),
     });
     const storage = makeStorage();
     const service = makeService(repository, storage);
@@ -122,7 +129,7 @@ describe('StorageCleanupService', () => {
 
     const result = await service.queueOrganizationObjects(tx, 'org-1');
 
-    expect(result).toEqual({ queued: 3 });
+    expect(result).toEqual({ queued: 4 });
     expect(storage.snapshotForBase).toHaveBeenCalledWith('org-1');
     expect(storage.snapshotForFolder).not.toHaveBeenCalled();
     expect(storage.snapshotForConfig).toHaveBeenCalledWith(
@@ -137,6 +144,12 @@ describe('StorageCleanupService', () => {
     expect(repository.createTasks).toHaveBeenCalledWith(
       [
         expect.objectContaining({ path: '/uploads/a.png', baseStorage: true }),
+        expect.objectContaining({
+          path: 'cloud/current.mp4',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+          bucket: 'bucket',
+        }),
         expect.objectContaining({ path: '/uploads/archive.zip', baseStorage: true }),
         expect.objectContaining({
           path: 'cloud/stored.mp4',
@@ -329,11 +342,70 @@ describe('StorageCleanupService', () => {
     warn.mockRestore();
   });
 
+  it('ignores already-cleaned and stale render metadata instead of aborting erasure', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        { id: 'f1', path: '/uploads/live.png', folderId: null },
+      ]),
+      findOrganizationSubmissions: vi.fn().mockResolvedValue([
+        {
+          id: 's1',
+          archivePath: null,
+          renders: [
+            {
+              fileId: 'f-deleted',
+              status: 'deleted',
+              storagePath: 'cloud/deleted.mp4',
+              storageProviderId: 'removed-provider',
+            },
+            {
+              fileId: 'f-missing',
+              status: 'completed',
+              storagePath: 'cloud/stale.mp4',
+              storageProviderId: 'removed-provider',
+            },
+            {
+              storagePath: 'cloud/legacy-stale.mp4',
+              storageProviderId: 'removed-provider',
+            },
+          ],
+        },
+      ]),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage({
+      snapshotForConfig: vi
+        .fn()
+        .mockRejectedValue(new Error('Storage config not found')),
+    });
+    const service = makeService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({ queued: 1 });
+    expect(storage.snapshotForConfig).not.toHaveBeenCalled();
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          path: '/uploads/live.png',
+          baseStorage: true,
+        }),
+      ],
+      expect.anything(),
+    );
+  });
+
   it('aborts erasure when an adapter snapshot is unreachable instead of dropping the object', async () => {
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const repository = makeRepository({
       findOrganizationFiles: vi.fn().mockResolvedValue([
         { id: 'f1', path: '/uploads/ok.png', folderId: null },
+        {
+          id: 'f2',
+          path: 'cloud/stale.mp4',
+          storageProviderId: 'deleted-provider',
+          folderId: null,
+        },
       ]),
       findOrganizationSubmissions: vi.fn().mockResolvedValue([
         {
@@ -342,6 +414,7 @@ describe('StorageCleanupService', () => {
           renders: [
             {
               fileId: 'f2',
+              status: 'completed',
               storagePath: 'cloud/stale.mp4',
               storageProviderId: 'deleted-provider',
             },

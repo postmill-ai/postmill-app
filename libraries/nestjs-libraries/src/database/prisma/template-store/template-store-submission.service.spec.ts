@@ -772,7 +772,12 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
 
     expect(f.submission.errorCode).toBeNull();
     expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
-    expect(f.submission.renders[0].status).toBe('deleted');
+    expect(f.submission.renders[0]).toMatchObject({
+      outputId: 'output-1',
+      status: 'deleted',
+    });
+    expect(f.submission.renders[0].storagePath).toBeUndefined();
+    expect(f.submission.renders[0].storageProviderId).toBeUndefined();
   });
 
   it('refuses cancellation while upload is in flight', async () => {

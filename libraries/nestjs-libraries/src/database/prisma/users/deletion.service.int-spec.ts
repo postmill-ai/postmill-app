@@ -315,6 +315,118 @@ describe('DeletionService.deleteOrganization (integration)', () => {
     }
   });
 
+  it('erases an organization when render metadata is deleted or stale and queues only live objects', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const prismaService = prisma as unknown as PrismaService;
+    const storage: Record<string, unknown> = {
+      resolveStorageConfigIdsForPaths: async () => new Map(),
+      snapshotForConfig: async () => {
+        throw new Error('Storage config not found');
+      },
+      snapshotForBase: (id: string) => ({
+        organizationId: id,
+        baseStorage: true,
+        type: StorageProviderType.LOCAL,
+        version: 'v1',
+        credentials: null,
+        region: null,
+        bucket: null,
+        endpoint: null,
+        publicUrl: null,
+      }),
+      removeObjectForSnapshot: async () => undefined,
+    };
+    const cleanup = new StorageCleanupService(
+      new StorageCleanupRepository(prismaService),
+      storage as any,
+      {} as any
+    );
+    // Inspect the queued rows rather than draining them in this test.
+    cleanup.processOrganizationTasks = async () => ({ removed: 0, pending: 0 });
+    const service = new DeletionService(
+      prismaService,
+      {
+        create: async () => ({}),
+        createInTransaction: async () => ({}),
+      } as any,
+      cleanup
+    );
+    let orgId: string | undefined;
+    try {
+      const org = await prisma.organization.create({
+        data: { name: 'Erasure stale render metadata' },
+      });
+      orgId = org.id;
+      const file = await prisma.file.create({
+        data: {
+          name: 'live.png',
+          path: '/uploads/live.png',
+          organizationId: org.id,
+        },
+      });
+      await prisma.templateStoreSubmission.create({
+        data: {
+          organizationId: org.id,
+          submittedByUserId: 'user-1',
+          sourceName: 'Stale render submission',
+          sourceDoc: {},
+          metadataJson: '{}',
+          sellerAgreementVersion: 'agreement-1',
+          idempotencyKey: 'stale-render-key',
+          mode: 'video',
+          status: 'cancelled',
+          renders: [
+            {
+              outputId: 'output-1',
+              fileId: 'deleted-file',
+              status: 'deleted',
+              storagePath: 'cloud/deleted.mp4',
+              storageProviderId: 'removed-provider',
+            },
+            {
+              outputId: 'output-2',
+              fileId: 'missing-file',
+              status: 'completed',
+              storagePath: 'cloud/stale.mp4',
+              storageProviderId: 'removed-provider',
+            },
+          ],
+        },
+      });
+
+      await expect(service.deleteOrganization(org.id)).resolves.toEqual({
+        id: org.id,
+      });
+
+      expect(
+        await prisma.organization.findUnique({ where: { id: org.id } })
+      ).toBeNull();
+      expect(await prisma.file.findUnique({ where: { id: file.id } })).toBeNull();
+      const tasks = await prisma.storageCleanupTask.findMany({
+        where: { organizationId: org.id },
+      });
+      expect(tasks.map((task) => task.path)).toEqual(['/uploads/live.png']);
+    } finally {
+      if (orgId) {
+        await prisma.storageCleanupTask.deleteMany({
+          where: { organizationId: orgId },
+        });
+        await prisma.file.deleteMany({ where: { organizationId: orgId } });
+        await prisma.templateStoreSubmission.deleteMany({
+          where: { organizationId: orgId },
+        });
+        await prisma.storageProviderConfig.deleteMany({
+          where: { organizationId: orgId },
+        });
+        await prisma.auditLog.deleteMany({
+          where: { action: 'organization.delete', entityId: orgId },
+        });
+        await prisma.organization.deleteMany({ where: { id: orgId } });
+      }
+      await prisma.$disconnect();
+    }
+  });
+
   it.each([
     {
       label: 'secondary storage-owner resolution',
