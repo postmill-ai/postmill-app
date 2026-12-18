@@ -463,8 +463,7 @@ describe('FileRepository refusal reference lookup (integration)', () => {
       const candidate = {
         identityKeys: [
           `path:${canonicalPoster}`,
-          'flat:poster.jpg',
-          'key:2026/01/15/poster.jpg',
+          `key:${org}:2026/01/15/poster.jpg`,
         ],
         rawPaths: [canonicalPoster],
       };
@@ -486,9 +485,9 @@ describe('FileRepository refusal reference lookup (integration)', () => {
       });
       expect(reconciled?.storageIdentityKeys).toEqual(
         expect.arrayContaining([
-          'storage-identity:v2',
+          'storage-identity:v4',
           `path:${canonicalPoster}`,
-          'flat:poster.jpg',
+          `key:${org}:2026/01/15/poster.jpg`,
         ]),
       );
 
@@ -504,6 +503,86 @@ describe('FileRepository refusal reference lookup (integration)', () => {
       ).resolves.toBeNull();
     } finally {
       await prisma.organization.deleteMany({ where: { id: org } });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('keeps equal basenames in different directories and organizations disjoint in the indexed guard', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgA = `scoped-ref-org-a-${suffix}`;
+    const orgB = `scoped-ref-org-b-${suffix}`;
+    const fileA = `scoped-ref-file-a-${suffix}`;
+    const fileADirB = `scoped-ref-file-a-dir-b-${suffix}`;
+    const fileB = `scoped-ref-file-b-${suffix}`;
+    const pathA = `/uploads/${orgA}/dir-a/shared.png`;
+    const pathADirB = `/uploads/${orgA}/dir-b/shared.png`;
+    const pathB = `/uploads/${orgB}/dir-a/shared.png`;
+
+    try {
+      await prisma.organization.createMany({
+        data: [
+          { id: orgA, name: 'Scoped ref org A' },
+          { id: orgB, name: 'Scoped ref org B' },
+        ],
+      });
+      await prisma.file.createMany({
+        data: [
+          {
+            id: fileADirB,
+            organizationId: orgA,
+            name: 'shared.png',
+            path: pathADirB,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              orgA,
+              pathADirB,
+              null,
+            ),
+          },
+          {
+            id: fileB,
+            organizationId: orgB,
+            name: 'shared.png',
+            path: pathB,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              orgB,
+              pathB,
+              null,
+            ),
+          },
+          {
+            id: fileA,
+            organizationId: orgA,
+            name: 'shared.png',
+            path: pathA,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              orgA,
+              pathA,
+              null,
+            ),
+          },
+        ],
+      });
+
+      const scanA = await repository.findReferencedStoragePaths(
+        orgA,
+        fileA,
+        [pathA],
+      );
+      expect(scanA).toEqual({ referencedPaths: new Set(), guard: null });
+      const scanADirB = await repository.findReferencedStoragePaths(
+        orgA,
+        fileADirB,
+        [pathADirB],
+      );
+      expect(scanADirB).toEqual({ referencedPaths: new Set(), guard: null });
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: { in: [orgA, orgB] } } });
       await prisma.$disconnect();
     }
   });

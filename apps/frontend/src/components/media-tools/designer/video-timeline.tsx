@@ -26,6 +26,8 @@ import { Stepper } from './controls';
 import { addMediaToTimeline, addImageClipToTimeline, addVoiceoverToTimeline, probeAudioDuration, probeVideoMetadata, pollMediaJobArtifact, findClipByJobId, JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS, type JobPollOutcome } from './add-media-to-timeline';
 import {
   planTimelineReattach,
+  timelineTargetSourceFields,
+  timelineTargetSourceMatches,
   type TimelineDesignTarget,
   type TimelineJobRow,
 } from './timeline-job-reattach';
@@ -3681,10 +3683,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       return originDesignId === null || current.designId === originDesignId;
     };
     // A resumed transform must not overwrite media the user replaced after the
-    // reload, nor an older job landing after a newer one on the same clip. Use
-    // the same operation/source guards as the live transform path.
+    // reload, before this remount, nor an older job landing after a newer one
+    // on the same clip. Require the clip to still match the source recorded on
+    // the job, then use the same operation/source guards as the live path.
     const before = clipAt(store, target);
     if (!before?.src) return;
+    if (!timelineTargetSourceMatches(target, before)) return;
     const operation = beginClipMediaOperation(store, target);
     const resultIsCurrent = () =>
       stillSameDesign() &&
@@ -3920,6 +3924,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
                     outputIndex: menu.outputIndex,
                     trackId: menu.trackId,
                     clipId: targetClipId,
+                    ...timelineTargetSourceFields(before),
                   },
                 }
               : {}),

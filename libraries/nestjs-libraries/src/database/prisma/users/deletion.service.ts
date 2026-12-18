@@ -144,11 +144,6 @@ export class DeletionService {
         `(storage objects queued: ${queued.queued}, removed: ${storage.removed}, ` +
         `still pending: ${storage.pending})`
     );
-    if (queued.unreachable.length) {
-      this._logger.warn(
-        `Organization ${orgId}: ${queued.unreachable.length} storage object(s) could not be queued because their adapter was unreachable`
-      );
-    }
     return { id: orgId };
   }
 
@@ -167,7 +162,7 @@ export class DeletionService {
     userId: string
   ): Promise<{
     spoolPaths: Array<string | null>;
-    queued: { queued: number; unreachable: string[] };
+    queued: { queued: number };
   }> {
     const jobs = await tx.orgPortabilityJob.findMany({
       where: { organizationId: orgId },
@@ -234,7 +229,7 @@ export class DeletionService {
     const erasedOrganizations: Array<{
       orgId: string;
       spoolPaths: Array<string | null>;
-      queued: { queued: number; unreachable: string[] };
+      queued: { queued: number };
     }> = [];
     const spoolPaths: Array<string | null> = [];
     await this._prisma.$transaction(async (tx) => {
@@ -370,11 +365,6 @@ export class DeletionService {
           `(storage objects queued: ${queued.queued}, removed: ${storage.removed}, ` +
           `still pending: ${storage.pending})`
       );
-      if (queued.unreachable.length) {
-        this._logger.warn(
-          `Organization ${orgId}: ${queued.unreachable.length} storage object(s) could not be queued because their adapter was unreachable`
-        );
-      }
     }
 
     this._logger.log(`Deleted user ${userId} and owned data`);
@@ -480,7 +470,7 @@ export class DeletionService {
   private async _teardownOrg(
     tx: Prisma.TransactionClient,
     orgId: string
-  ): Promise<{ queued: number; unreachable: string[] }> {
+  ): Promise<{ queued: number }> {
     const org = { organizationId: orgId };
 
     // --- Post graph: post-children → posts → integration-children → integrations
@@ -519,6 +509,7 @@ export class DeletionService {
       where: { notification: { organizationId: orgId } },
     });
     await tx.notificationDigestQueue.deleteMany({ where: org });
+    await tx.notificationDigestDelivery.deleteMany({ where: org });
     await tx.notifications.deleteMany({ where: org });
 
     // --- Campaigns / Designs (Post.campaignId / Design.campaignId already gone)
@@ -570,9 +561,10 @@ export class DeletionService {
     // --- Files (after every file/folder reference above is gone)
     // Record the storage objects while File / TemplateStoreSubmission / config
     // rows still exist. This runs inside the teardown transaction so a rollback
-    // discards the tasks; the caller removes the bytes after commit. Every
-    // erasure path that reaches this method is covered, including the
-    // sole-member account path.
+    // discards the tasks; the caller removes the bytes after commit. A storage
+    // cleanup enqueue failure throws and aborts the erasure before any
+    // identifying rows are deleted. Every erasure path that reaches this method
+    // is covered, including the sole-member account path.
     const storageQueue = await this._storageCleanup.queueOrganizationObjects(
       tx,
       orgId

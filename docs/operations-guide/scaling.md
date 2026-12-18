@@ -148,6 +148,10 @@ materializes delivery rows for legacy notifications (`recipientScoped = false`) 
 runs on every backend start, so after old replicas are drained a restart of a v2.0.0 replica (or
 the next deploy) reconciles the transition rows before any can remain permanently legacy-shaped.
 See `agents/notifications.md` § Recipient-scoped in-app state for the full compatibility matrix.
+Digest delivery is staged the same way: a v2.0.0 claim moves the batch from
+`NotificationDigestQueue` into `NotificationDigestDelivery`, so v1.7.x digest workers cannot see or
+delete a claimed batch; stop old digest workers and drain their pending sends before the v2.0.0
+digest workers run to avoid a select-before-move duplicate.
 
 ## Graceful shutdown
 

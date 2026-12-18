@@ -276,12 +276,14 @@ store and black-holes every later send (reschedules silently never fire). Real p
   - Digest fan-out: `` `digest:daily:${userId}:${organizationId}:${today}` ``.
   - Digest delivery key: `` `digest_delivery_${deliveryId}` `` — not an event id. It is
     passed to `sendEmailSync` as the provider idempotency key; `sendOneDigest` claims the
-    user/org's queue rows under one `deliveryId` with a single-owner claim token and
-    lease (`deliveryClaimToken`, `deliveryLeaseUntil`), records `deliveryEnqueuedAt` only
-    after the provider reports `sent`, then deletes the batch. The lease is heartbeated
-    while the provider send is in flight so a slow send keeps ownership. A competing
-    caller gets no rows; failed/skipped sends release the claim, and an expired lease
-    allows exactly one takeover of the same `deliveryId`.
+    user/org's queue rows by moving them under one `deliveryId` into
+    `NotificationDigestDelivery` with a single-owner claim token and lease
+    (`deliveryClaimToken`, `deliveryLeaseUntil`), records `deliveryEnqueuedAt` only
+    after the provider reports `sent`, then deletes the batch. Staging claimed rows out
+    of `NotificationDigestQueue` keeps them invisible to v1.7.0 workers during a rolling
+    upgrade. The lease is heartbeated while the provider send is in flight so a slow
+    send keeps ownership. A competing caller gets no rows; failed/skipped sends release
+    the claim, and an expired lease allows exactly one takeover of the same `deliveryId`.
   - Per-integration analytics: `` `analytics:channel:${organizationId}:${integration.id}:${today}` ``.
   - Repeat-post re-emission: `` `post_${post.id}_repeat_${currentIndex}_${nextOccurrence.valueOf()}` ``.
     The event carries `occurrenceDate`; using the next occurrence timestamp keeps the id stable across

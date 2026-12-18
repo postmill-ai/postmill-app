@@ -1,6 +1,6 @@
 import { HttpException } from '@nestjs/common';
 import { inject } from 'vitest';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, StorageProviderType } from '@prisma/client';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -11,6 +11,8 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AuditRepository } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.repository';
 import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
+import { StorageCleanupRepository } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.repository';
+import { StorageCleanupService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.service';
 import { DeletionService } from './deletion.service';
 
 describe('DeletionService.deleteUser (integration)', () => {
@@ -22,10 +24,7 @@ describe('DeletionService.deleteUser (integration)', () => {
         create: async () => ({}),
       } as any,
       {
-        queueOrganizationObjects: async () => ({
-          queued: 0,
-          unreachable: [] as string[],
-        }),
+        queueOrganizationObjects: async () => ({ queued: 0 }),
         processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
       } as any
     );
@@ -137,10 +136,7 @@ describe('DeletionService.deleteUser (integration)', () => {
         createInTransaction: async () => ({}),
       } as any,
       {
-        queueOrganizationObjects: async () => ({
-          queued: 0,
-          unreachable: [] as string[],
-        }),
+        queueOrganizationObjects: async () => ({ queued: 0 }),
         processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
       } as any
     );
@@ -189,10 +185,7 @@ describe('DeletionService.deleteUser (integration)', () => {
         create: async () => ({}),
       } as any,
       {
-        queueOrganizationObjects: async () => ({
-          queued: 0,
-          unreachable: [] as string[],
-        }),
+        queueOrganizationObjects: async () => ({ queued: 0 }),
         processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
       } as any
     );
@@ -268,10 +261,7 @@ describe('DeletionService.deleteOrganization (integration)', () => {
         new AuditRepository(new PrismaRepository<'auditLog'>(prismaService))
       ),
       {
-        queueOrganizationObjects: async () => ({
-          queued: 0,
-          unreachable: [] as string[],
-        }),
+        queueOrganizationObjects: async () => ({ queued: 0 }),
         processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
       } as any
     );
@@ -325,6 +315,226 @@ describe('DeletionService.deleteOrganization (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('erases an organization when render metadata is deleted or stale and queues only live objects', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const prismaService = prisma as unknown as PrismaService;
+    const storage: Record<string, unknown> = {
+      resolveStorageConfigIdsForPaths: async () => new Map(),
+      snapshotForConfig: async () => {
+        throw new Error('Storage config not found');
+      },
+      snapshotForBase: (id: string) => ({
+        organizationId: id,
+        baseStorage: true,
+        type: StorageProviderType.LOCAL,
+        version: 'v1',
+        credentials: null,
+        region: null,
+        bucket: null,
+        endpoint: null,
+        publicUrl: null,
+      }),
+      removeObjectForSnapshot: async () => undefined,
+    };
+    const cleanup = new StorageCleanupService(
+      new StorageCleanupRepository(prismaService),
+      storage as any,
+      {} as any
+    );
+    // Inspect the queued rows rather than draining them in this test.
+    cleanup.processOrganizationTasks = async () => ({ removed: 0, pending: 0 });
+    const service = new DeletionService(
+      prismaService,
+      {
+        create: async () => ({}),
+        createInTransaction: async () => ({}),
+      } as any,
+      cleanup
+    );
+    let orgId: string | undefined;
+    try {
+      const org = await prisma.organization.create({
+        data: { name: 'Erasure stale render metadata' },
+      });
+      orgId = org.id;
+      const file = await prisma.file.create({
+        data: {
+          name: 'live.png',
+          path: '/uploads/live.png',
+          organizationId: org.id,
+        },
+      });
+      await prisma.templateStoreSubmission.create({
+        data: {
+          organizationId: org.id,
+          submittedByUserId: 'user-1',
+          sourceName: 'Stale render submission',
+          sourceDoc: {},
+          metadataJson: '{}',
+          sellerAgreementVersion: 'agreement-1',
+          idempotencyKey: 'stale-render-key',
+          mode: 'video',
+          status: 'cancelled',
+          renders: [
+            {
+              outputId: 'output-1',
+              fileId: 'deleted-file',
+              status: 'deleted',
+              storagePath: 'cloud/deleted.mp4',
+              storageProviderId: 'removed-provider',
+            },
+            {
+              outputId: 'output-2',
+              fileId: 'missing-file',
+              status: 'completed',
+              storagePath: 'cloud/stale.mp4',
+              storageProviderId: 'removed-provider',
+            },
+          ],
+        },
+      });
+
+      await expect(service.deleteOrganization(org.id)).resolves.toEqual({
+        id: org.id,
+      });
+
+      expect(
+        await prisma.organization.findUnique({ where: { id: org.id } })
+      ).toBeNull();
+      expect(await prisma.file.findUnique({ where: { id: file.id } })).toBeNull();
+      const tasks = await prisma.storageCleanupTask.findMany({
+        where: { organizationId: org.id },
+      });
+      expect(tasks.map((task) => task.path)).toEqual(['/uploads/live.png']);
+    } finally {
+      if (orgId) {
+        await prisma.storageCleanupTask.deleteMany({
+          where: { organizationId: orgId },
+        });
+        await prisma.file.deleteMany({ where: { organizationId: orgId } });
+        await prisma.templateStoreSubmission.deleteMany({
+          where: { organizationId: orgId },
+        });
+        await prisma.storageProviderConfig.deleteMany({
+          where: { organizationId: orgId },
+        });
+        await prisma.auditLog.deleteMany({
+          where: { action: 'organization.delete', entityId: orgId },
+        });
+        await prisma.organization.deleteMany({ where: { id: orgId } });
+      }
+      await prisma.$disconnect();
+    }
+  });
+
+  it.each([
+    {
+      label: 'secondary storage-owner resolution',
+      configureStorage: (storage: Record<string, unknown>) => {
+        storage.resolveStorageConfigIdsForPaths = async () => {
+          throw new Error('config lookup failed');
+        };
+      },
+    },
+    {
+      label: 'adapter snapshot',
+      configureStorage: (storage: Record<string, unknown>) => {
+        storage.snapshotForConfig = async () => {
+          throw new Error('Storage config not found');
+        };
+      },
+    },
+  ])(
+    'does not commit the erasure when $label fails, preserving the File and config rows',
+    async ({ configureStorage }) => {
+      const prisma = getTestPrisma(inject('dbUrl'));
+      const prismaService = prisma as unknown as PrismaService;
+      const storage: Record<string, unknown> = {
+        resolveStorageConfigIdsForPaths: async () => new Map(),
+        snapshotForConfig: async () => {
+          throw new Error('unexpected snapshot call');
+        },
+        snapshotForBase: () => {
+          throw new Error('unexpected base snapshot call');
+        },
+      };
+      configureStorage(storage);
+      const cleanup = new StorageCleanupService(
+        new StorageCleanupRepository(prismaService),
+        storage as any,
+        {} as any
+      );
+      const service = new DeletionService(
+        prismaService,
+        {
+          create: async () => ({}),
+          createInTransaction: async () => ({}),
+        } as any,
+        cleanup
+      );
+      let orgId: string | undefined;
+      try {
+        const org = await prisma.organization.create({
+          data: { name: 'Erasure cleanup blocker' },
+        });
+        orgId = org.id;
+        const config = await prisma.storageProviderConfig.create({
+          data: {
+            organizationId: org.id,
+            type: StorageProviderType.S3,
+            name: 'BYO storage',
+            bucket: 'bucket',
+          },
+        });
+        const file = await prisma.file.create({
+          data: {
+            name: 'remote.mp4',
+            path: 's3/org/remote.mp4',
+            thumbnail: 's3/org/remote-thumb.jpg',
+            organizationId: org.id,
+            storageProviderId: config.id,
+          },
+        });
+
+        await expect(service.deleteOrganization(org.id)).rejects.toThrow(
+          /erasure aborted/
+        );
+
+        expect(
+          await prisma.organization.findUnique({ where: { id: org.id } })
+        ).not.toBeNull();
+        expect(
+          await prisma.file.findUnique({ where: { id: file.id } })
+        ).not.toBeNull();
+        expect(
+          await prisma.storageProviderConfig.findUnique({
+            where: { id: config.id },
+          })
+        ).not.toBeNull();
+        expect(
+          await prisma.storageCleanupTask.count({
+            where: { organizationId: org.id },
+          })
+        ).toBe(0);
+      } finally {
+        if (orgId) {
+          await prisma.storageCleanupTask.deleteMany({
+            where: { organizationId: orgId },
+          });
+          await prisma.file.deleteMany({ where: { organizationId: orgId } });
+          await prisma.storageProviderConfig.deleteMany({
+            where: { organizationId: orgId },
+          });
+          await prisma.auditLog.deleteMany({
+            where: { action: 'organization.delete', entityId: orgId },
+          });
+          await prisma.organization.deleteMany({ where: { id: orgId } });
+        }
+        await prisma.$disconnect();
+      }
+    }
+  );
 });
 
 async function waitForAdvisoryWaiter(db: PrismaClient): Promise<void> {
@@ -355,10 +565,7 @@ describe('DeletionService.deleteUser membership race (integration)', () => {
       prisma as unknown as PrismaService,
       { create: async () => ({}), createInTransaction: async () => ({}) } as any,
       {
-        queueOrganizationObjects: async () => ({
-          queued: 0,
-          unreachable: [] as string[],
-        }),
+        queueOrganizationObjects: async () => ({ queued: 0 }),
         processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
       } as any
     );
@@ -468,7 +675,6 @@ describe('DeletionService.deleteUser membership race (integration)', () => {
       {
         queueOrganizationObjects: async () => ({
           queued: 0,
-          unreachable: [] as string[],
         }),
         processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
       } as any
