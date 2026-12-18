@@ -5136,6 +5136,7 @@
   "comment_inbox.no_filtered_results": "Không có kết quả phù hợp với các bộ lọc này",
   "comment_inbox.clear_filters": "Xóa bộ lọc",
   "comment_inbox.load_more": "Tải thêm",
+  "comment_inbox.load_more_failed": "Không thể tải thêm bình luận",
   "comment_inbox.mark_handled": "Đánh dấu đã xử lý",
   "comment_inbox.filter_all": "Tất cả",
   "comment_inbox.filter_needs_reply": "Cần phản hồi",

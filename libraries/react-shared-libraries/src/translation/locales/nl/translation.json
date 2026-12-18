@@ -5136,6 +5136,7 @@
   "comment_inbox.no_filtered_results": "Niets komt overeen met deze filters",
   "comment_inbox.clear_filters": "Filters wissen",
   "comment_inbox.load_more": "Meer laden",
+  "comment_inbox.load_more_failed": "Kon niet meer reacties laden",
   "comment_inbox.mark_handled": "Markeren als behandeld",
   "comment_inbox.filter_all": "Alles",
   "comment_inbox.filter_needs_reply": "Antwoord nodig",
