@@ -1184,6 +1184,127 @@ export class NotificationService {
   }
 
   /**
+   * Durable per-user receipt for a failed or partially failed
+   * `POST /files/bulk/save`. Row writes are independent, so some rows may have
+   * committed while siblings were refused, and refused exports may still sit
+   * untracked in storage when best-effort cleanup could not remove them. Name
+   * both the saved rows and every refused export with its cleanup outcome so
+   * the caller does not have to inspect Files and storage by hand.
+   */
+  async notifyMediaBulkSaveFailed(params: {
+    orgId: string;
+    userId?: string;
+    saved?: string[];
+    refused: Array<{
+      name?: string;
+      path?: string;
+      removed?: boolean;
+      /** Every untracked path left behind when more than one remains. */
+      remainingPaths?: string[];
+    }>;
+    status?: number;
+    detail?: string;
+  }): Promise<void> {
+    const saved = (params.saved ?? [])
+      .filter(
+        (name): name is string =>
+          typeof name === 'string' && name.trim().length > 0
+      )
+      .map((name) => name.slice(0, 255));
+    const refused = (params.refused ?? [])
+      .map((item) => {
+        const removed = Boolean(item.removed);
+        const remainingPaths = removed
+          ? []
+          : (item.remainingPaths ?? [])
+              .filter(
+                (part): part is string =>
+                  typeof part === 'string' && part.trim().length > 0
+              )
+              .map((part) => part.slice(0, 1024));
+        const path = (item.path || remainingPaths[0] || '').slice(0, 1024);
+        return {
+          name: (item.name || 'file').slice(0, 255),
+          path,
+          removed,
+          ...(remainingPaths.length > 1 ? { remainingPaths } : {}),
+        };
+      })
+      .filter((item) => Boolean(item.name || item.path));
+    if (saved.length === 0 && refused.length === 0) return;
+
+    // Escape markup and defuse URL schemes: the notification list linkifies
+    // bare URLs, and a file name or path must never become a clickable phish.
+    const escape = (value: string) =>
+      this._escapeHtml(value).replace(/:\/\//g, '&#58;//');
+    const formatNames = (names: string[]) => {
+      const visible = names.slice(0, 3).map(escape).join(', ');
+      return names.length > 3 ? `${visible} +${names.length - 3}` : visible;
+    };
+    const formatRefused = () => {
+      const visible = refused
+        .slice(0, 3)
+        .map((item) => {
+          const label = `"${escape(item.name)}"`;
+          if (item.removed) {
+            return `${label} (removed from storage)`;
+          }
+          const remaining =
+            item.remainingPaths && item.remainingPaths.length > 0
+              ? item.remainingPaths
+              : item.path
+                ? [item.path]
+                : [];
+          return remaining.length > 0
+            ? `${label} (remains in storage at ${remaining.map(escape).join(', ')})`
+            : `${label} (could not be removed from storage)`;
+        })
+        .join('; ');
+      return refused.length > 3
+        ? `${visible}; +${refused.length - 3} more`
+        : visible;
+    };
+    const detail = (params.detail || '').trim().slice(0, 300);
+    const reason = detail ? ` (${escape(detail)})` : '';
+    const savedClause =
+      saved.length > 0 ? `Saved to Files: ${formatNames(saved)}.` : '';
+    const refusedClause =
+      refused.length === 0
+        ? ''
+        : refused.length === 1
+          ? `A file was uploaded but could not be added to your media library${reason}: ${formatRefused()}.`
+          : `These files were uploaded but could not be added to your media library${reason}: ${formatRefused()}.`;
+    const title =
+      saved.length > 0 && refused.length > 0
+        ? 'Some files were not added to Files'
+        : refused.length > 0
+          ? 'Files were not added to your media library'
+          : 'Files were added to your media library';
+    const message = [savedClause, refusedClause]
+      .filter((part) => part.length > 0)
+      .join(' ');
+
+    await this.notify({
+      orgId: params.orgId,
+      category: 'media',
+      title,
+      message,
+      link: '/files',
+      metadata: {
+        source: 'save-media',
+        outcome: refused.length > 0 ? 'bulk-save-failed' : 'saved',
+        saved,
+        refused,
+        ...(params.status === undefined ? {} : { status: params.status }),
+        ...(detail ? { detail } : {}),
+      },
+      targetUserIds: params.userId ? [params.userId] : undefined,
+      inAppTargetUserId: params.userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
    * A Transloadit batch persisted some of its artifacts even though a sibling
    * save request failed. The uploader's warning toast is transient and the
    * composer may already have closed, so record the saved rows as a durable
