@@ -3702,3 +3702,74 @@ describe('StorageService — storage path ownership (KAN-1886)', () => {
     expect(result?.configId).toBe('s3-default');
   });
 });
+
+describe('StorageService — migration identity metadata failures (KAN-2486)', () => {
+  const source = {
+    id: 'src',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'S3',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'src-bucket',
+    endpoint: null,
+    publicUrl: null,
+  };
+  const target = {
+    id: 'tgt',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'Target S3',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'tgt-bucket',
+    endpoint: null,
+    publicUrl: null,
+  };
+
+  it('passes the unresolved guard when storage identity metadata lookup rejects', async () => {
+    (adapterMock as any).type = StorageProviderType.S3;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10))
+      .mockResolvedValueOnce(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockResolvedValue(undefined);
+    const repo = makeRepo({
+      findById: vi
+        .fn()
+        .mockImplementation((_orgId: string, id: string) =>
+          Promise.resolve(id === 'src' ? source : target)
+        ),
+      findByOrg: vi.fn(async () => {
+        throw new Error('metadata unavailable');
+      }),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        {
+          id: 'm1',
+          name: 'a.png',
+          path: 'p1',
+          type: 'image',
+          fileSize: 10,
+          thumbnail: 'https://cdn.example.com/thumb.png',
+        },
+      ]),
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'target-folder' }),
+    });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'new-path',
+      'target-folder',
+      'tgt',
+      { unresolved: true },
+    );
+  });
+});

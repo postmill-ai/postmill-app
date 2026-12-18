@@ -239,11 +239,11 @@ export class AiDesignerCopywriterService implements OnModuleInit {
     raw: string,
     slots: { id: string; role?: string }[]
   ): Promise<Record<string, string>> {
-    // Layer 1: plain parse first, structured repair second (fenced/malformed
-    // JSON normalized). The order matters: repair() strips `//…` comments
-    // string-unaware, so copy carrying an https:// URL comes back mangled —
-    // and a mangled input still "repairs" into a partial map that used to
-    // return early and shadow the intact parse below.
+    // Layer 1: parseOrRepair parses valid JSON first and falls back to
+    // structured repair for fenced/malformed JSON. Repair 2.0 is string-aware:
+    // it removes real JSON comments while preserving https:// URLs, escaped
+    // strings and comment-like text. Parse-first keeps the common path cheap
+    // and avoids unnecessary rewriting of an already-valid reply.
     try {
       const repaired = await parseOrRepair(z.record(z.string(), z.string()), raw);
       if (repaired && typeof repaired === 'object' && !Array.isArray(repaired)) {
