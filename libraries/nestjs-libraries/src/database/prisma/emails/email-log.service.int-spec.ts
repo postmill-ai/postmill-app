@@ -4,6 +4,7 @@ import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
 import {
   PrismaRepository,
   PrismaService,
+  PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { EmailLogRepository } from './email-log.repository';
 import { EmailLogService } from './email-log.service';
@@ -22,6 +23,7 @@ describe('EmailLogService webhook concurrency (integration)', () => {
     prisma = getTestPrisma(inject('dbUrl'));
     repository = new EmailLogRepository(
       new PrismaRepository<'emailLog'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
     );
     service = new EmailLogService(repository);
   });
@@ -191,5 +193,126 @@ describe('EmailLogService webhook concurrency (integration)', () => {
       ['first@example.com', 'delivered'],
       ['second@example.com', 'bounced'],
     ]);
+  });
+
+  it('reconciles a webhook-created placeholder when markSent records the provider id', async () => {
+    const messageId = `webhook-first-${Date.now()}`;
+    const toAddress = 'webhook-first@example.com';
+    const campaignId = `campaign-${Date.now()}`;
+    const organizationId = `org-${Date.now()}`;
+    const deliveredAt = new Date('2024-06-15T10:00:00Z');
+    const sentAt = new Date('2024-06-15T09:59:00Z');
+    const queued = await prisma.emailLog.create({
+      data: {
+        provider,
+        toAddress,
+        fromAddress: 'sender@example.com',
+        subject: 'Campaign subject',
+        replyTo: 'reply@example.com',
+        status: 'queued',
+        organizationId,
+        campaignId,
+        sentAt,
+      },
+    });
+
+    await service.applyWebhookEvent(provider, {
+      providerMessageId: messageId,
+      recipient: toAddress,
+      status: 'delivered',
+      occurredAt: deliveredAt,
+    });
+
+    const marked = await service.markSent(queued.id, messageId, organizationId);
+
+    const rows = await prisma.emailLog.findMany({
+      where: { provider, providerMessageId: messageId, toAddress },
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: marked.id,
+      status: 'delivered',
+      campaignId,
+      organizationId,
+      replyTo: 'reply@example.com',
+      fromAddress: 'sender@example.com',
+      subject: 'Campaign subject',
+      deliveredAt,
+      sentAt,
+    });
+    expect(await prisma.emailLog.findUnique({ where: { id: queued.id } })).toBeNull();
+  });
+
+  it('preserves a terminal-negative webhook status while merging send metadata', async () => {
+    const messageId = `webhook-bounced-first-${Date.now()}`;
+    const toAddress = 'webhook-bounced@example.com';
+    const campaignId = `campaign-${Date.now()}`;
+    const organizationId = `org-${Date.now()}`;
+    const queued = await prisma.emailLog.create({
+      data: {
+        provider,
+        toAddress,
+        fromAddress: 'sender@example.com',
+        subject: 'Bounced campaign subject',
+        status: 'queued',
+        organizationId,
+        campaignId,
+      },
+    });
+
+    await service.applyWebhookEvent(provider, {
+      providerMessageId: messageId,
+      recipient: toAddress,
+      status: 'bounced',
+      occurredAt: new Date('2024-06-15T10:00:00Z'),
+    });
+
+    await service.markSent(queued.id, messageId, organizationId);
+
+    const rows = await prisma.emailLog.findMany({
+      where: { provider, providerMessageId: messageId, toAddress },
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      status: 'bounced',
+      campaignId,
+      organizationId,
+      fromAddress: 'sender@example.com',
+      subject: 'Bounced campaign subject',
+    });
+    expect(await prisma.emailLog.findUnique({ where: { id: queued.id } })).toBeNull();
+  });
+
+  it('keeps repeated sends to one recipient sent when the provider returns no message id', async () => {
+    const toAddress = 'no-provider-id@example.com';
+    const first = await prisma.emailLog.create({
+      data: {
+        provider,
+        toAddress,
+        fromAddress: 'sender@example.com',
+        subject: 'First send',
+        status: 'queued',
+      },
+    });
+    const second = await prisma.emailLog.create({
+      data: {
+        provider,
+        toAddress,
+        fromAddress: 'sender@example.com',
+        subject: 'Second send',
+        status: 'queued',
+      },
+    });
+
+    await service.markSent(first.id, null, null);
+    await service.markSent(second.id, null, null);
+
+    const rows = await prisma.emailLog.findMany({
+      where: { id: { in: [first.id, second.id] } },
+      orderBy: { id: 'asc' },
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.status === 'sent')).toBe(true);
+    expect(rows.every((row) => row.providerMessageId === null)).toBe(true);
   });
 });

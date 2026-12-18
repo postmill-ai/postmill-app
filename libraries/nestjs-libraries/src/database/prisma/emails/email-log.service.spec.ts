@@ -72,6 +72,17 @@ describe('EmailLogService', () => {
         { status: 'sent', providerMessageId: 'msg-1' },
       );
     });
+
+    it('stores null providerMessageId instead of a synthetic sentinel', async () => {
+      repoMock.updateById.mockResolvedValue({ id: 'log-1', status: 'sent' });
+
+      await service.markSent('log-1', null, null);
+
+      expect(repoMock.updateById).toHaveBeenCalledWith('log-1', null, {
+        status: 'sent',
+        providerMessageId: null,
+      });
+    });
   });
 
   describe('markFailed', () => {

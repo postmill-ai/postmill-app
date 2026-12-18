@@ -2,28 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { EmailLogRepository } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.repository';
 import type { EmailLogCreateData } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.repository';
 import { type EmailStatus, type EmailWebhookEvent } from '@postmill-ai/nestjs-libraries/emails/email-adapter.interface';
-
-const STATUS_PRECEDENCE: Record<EmailStatus, number> = {
-  queued: 10,
-  sent: 20,
-  failed: 25,
-  delivered: 30,
-  opened: 35,
-  clicked: 36,
-  bounced: 100,
-  complained: 100,
-};
-
-const TERMINAL_NEGATIVES: Set<EmailStatus> = new Set(['bounced', 'complained']);
-
-// Statuses that must not be overwritten by `incoming`: anything at or above its
-// precedence (including both terminal negatives, which rank highest).
-function blockedStatusesFor(incoming: EmailStatus): string[] {
-  const incomingRank = STATUS_PRECEDENCE[incoming] ?? -1;
-  return Object.keys(STATUS_PRECEDENCE).filter(
-    (status) => STATUS_PRECEDENCE[status as EmailStatus] >= incomingRank,
-  );
-}
+import {
+  STATUS_PRECEDENCE,
+  TERMINAL_NEGATIVES,
+  blockedStatusesFor,
+} from './email-log.status';
 
 @Injectable()
 export class EmailLogService {
@@ -47,7 +30,7 @@ export class EmailLogService {
     return this._repository.getCampaignStatus(campaignId);
   }
 
-  async markSent(id: string, providerMessageId: string, organizationId: string | null) {
+  async markSent(id: string, providerMessageId: string | null, organizationId: string | null) {
     return this._repository.updateById(
       id,
       organizationId,
