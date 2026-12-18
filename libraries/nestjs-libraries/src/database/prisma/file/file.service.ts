@@ -1227,6 +1227,10 @@ export class FileService {
     return this._fileRepository.getFileById(org, id);
   }
 
+  getFileRecordsByIds(org: string, ids: string[]) {
+    return this._fileRepository.getFileRecordsByIds(org, ids);
+  }
+
   async assertFileAvailable(org: string, id: string) {
     const file = await this._fileRepository.getFileById(org, id);
     if (!file || file.deletedAt) {
@@ -1928,9 +1932,12 @@ export class FileService {
   /**
    * Cross-provider move: copy the bytes through the adapters and repoint the
    * row. A read/write failure throws before any DB change, so the file stays
-   * in place. A failed row repoint removes the untracked destination copy; a
-   * failed source cleanup afterwards is warn-only because the row already
-   * points at the destination — the stale source copy is only a leak.
+   * in place. A failed row repoint is re-read: if the row already references
+   * the destination the move is committed and kept; only a fresh read proving
+   * no repoint removes the untracked destination copy, and a failed reread
+   * preserves it for reconciliation. A failed source cleanup afterwards is
+   * warn-only because the row already points at the destination — the stale
+   * source copy is only a leak.
    */
   async #migrateFileBytes(
     org: string,
@@ -2030,14 +2037,32 @@ export class FileService {
         identityOptions
       );
     } catch (err) {
-      // The destination copy is not tracked by any row until this update
-      // commits. Remove it so a failed repoint doesn't leave an orphan behind.
-      await this.#removeUntrackedDestination(
-        destination.adapter,
-        newPath,
-        file.id
-      );
-      throw err;
+      // The update may have committed before its response was lost. Reread the
+      // row before treating the destination as untracked; remove it only when
+      // a fresh read proves no repoint, and preserve it when the reread fails
+      // (KAN-2563).
+      let fresh: Awaited<ReturnType<FileRepository['getFileById']>>;
+      try {
+        fresh = await this._fileRepository.getFileById(org, file.id);
+      } catch (readErr) {
+        this._logger?.warn?.(
+          `Could not determine whether file ${file.id} was repointed to ${newPath}; preserving destination for reconciliation: ${(readErr as Error).message}`
+        );
+        throw err;
+      }
+      if (fresh && fresh.path === newPath) {
+        this._logger?.warn?.(
+          `Repoint for file ${file.id} reported an error but the row already references ${newPath}; treating the move as committed`
+        );
+        moved = fresh as Awaited<ReturnType<FileRepository['moveFileWithPath']>>;
+      } else {
+        await this.#removeUntrackedDestination(
+          destination.adapter,
+          newPath,
+          file.id
+        );
+        throw err;
+      }
     }
 
     // Another File row (same org or another tenant sharing the bucket) may

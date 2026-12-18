@@ -1299,6 +1299,11 @@ export class StorageService {
     for (const media of page) {
       lastId = media.id;
       let newPath: string | undefined;
+      let wroteTarget = false;
+      // True once the destination is either confirmed tracked by the row, or
+      // its tracking state could not be read and must be preserved for
+      // reconciliation. Prevents deleting a committed destination object.
+      let preserveTarget = false;
       try {
         const buffer = await sourceAdapter.readFile(media.path);
 
@@ -1320,6 +1325,7 @@ export class StorageService {
           buffer,
           mimeFromStoredFile(media)
         );
+        wroteTarget = true;
 
         // Verify the target object is complete before destroying the source (#51).
         const written = await targetAdapter.readFile(newPath);
@@ -1438,28 +1444,57 @@ export class StorageService {
             };
           }
         }
-        if (identityOptions) {
-          await this._storageRepository.updateMediaLocation(
-            orgId,
-            media.id,
-            newPath,
-            targetFolderId,
-            targetStorageProviderId,
-            identityOptions
-          );
-        } else {
-          await this._storageRepository.updateMediaLocation(
-            orgId,
-            media.id,
-            newPath,
-            targetFolderId,
-            targetStorageProviderId
-          );
+        try {
+          if (identityOptions) {
+            await this._storageRepository.updateMediaLocation(
+              orgId,
+              media.id,
+              newPath,
+              targetFolderId,
+              targetStorageProviderId,
+              identityOptions
+            );
+          } else {
+            await this._storageRepository.updateMediaLocation(
+              orgId,
+              media.id,
+              newPath,
+              targetFolderId,
+              targetStorageProviderId
+            );
+          }
+        } catch (repointErr) {
+          // The update may have committed before its response was lost. Reread
+          // the row before treating the destination as untracked; delete only
+          // when a fresh read proves the row still points elsewhere, and
+          // preserve the object when the read fails (KAN-2563).
+          let fresh: { path: string } | null | undefined;
+          try {
+            fresh = await this._storageRepository.findMediaLocation(
+              orgId,
+              media.id
+            );
+          } catch (readErr) {
+            preserveTarget = true;
+            this._logger.warn(
+              `Storage migration: repoint for media ${media.id} failed and its current path could not be reread; preserving destination ${newPath} for reconciliation: ${(readErr as Error).message}`
+            );
+            throw repointErr;
+          }
+          if (fresh?.path === newPath) {
+            preserveTarget = true;
+            this._logger.warn(
+              `Storage migration: repoint for media ${media.id} reported an error but the row already references ${newPath}; treating the move as committed`
+            );
+          } else {
+            throw repointErr;
+          }
         }
       } catch (err: any) {
-        // Any target object written before the row was repointed is untracked;
-        // remove it so retries don't accumulate duplicate copies.
-        if (newPath) {
+        // Only remove a destination that a fresh read proved untracked. A
+        // repoint that committed despite throwing, or whose state is unknown,
+        // keeps the destination object (KAN-2563).
+        if (wroteTarget && newPath && !preserveTarget) {
           try {
             await targetAdapter.removeFile(newPath);
           } catch (cleanupErr) {

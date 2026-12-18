@@ -3512,6 +3512,49 @@ describe('FileService — cross-provider move', () => {
     expect(srcAdapter.removeFile).not.toHaveBeenCalled();
   });
 
+  it('keeps a committed destination when the repoint throws after commit', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique
+      .mockResolvedValueOnce({ id: 'f-1', folderId: 'src-folder', path: 'old-path' })
+      .mockResolvedValueOnce({ id: 'f-1', folderId: 'dst-folder', path: 'new-path' });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('response lost'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    const result = await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(result).toEqual(expect.objectContaining({ path: 'new-path' }));
+    expect(dstAdapter.removeFile).not.toHaveBeenCalled();
+    expect(srcAdapter.removeFile).toHaveBeenCalledWith('old-path');
+  });
+
+  it('preserves the destination when the repoint fails and the reread also fails', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique
+      .mockResolvedValueOnce({ id: 'f-1', folderId: 'src-folder', path: 'old-path' })
+      .mockRejectedValueOnce(new Error('read timeout'));
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockRejectedValue(new Error('database unavailable'));
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const service = makeMoveService(fileRepo, (folderId) =>
+      folderId === 'src-folder'
+        ? { adapter: srcAdapter, configId: 'src-cfg' }
+        : { adapter: dstAdapter, configId: 'dst-cfg' }
+    );
+
+    await expect(service.moveFile('org-1', 'f-1', 'dst-folder')).rejects.toThrow(
+      'database unavailable'
+    );
+
+    expect(dstAdapter.removeFile).not.toHaveBeenCalled();
+    expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
   it('a cleanup failure on a failed repoint does not mask the DB error', async () => {
     const { fileRepo, model } = makeRepo();
     model.file.findUnique.mockResolvedValue({ id: 'f-1', folderId: 'src-folder', path: 'old-path' });

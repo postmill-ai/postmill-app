@@ -125,6 +125,7 @@ function makeRepo(overrides: Record<string, any> = {}) {
     getOrgQuota: vi.fn(),
     countSourceMedia: vi.fn(),
     findSourceMediaPage: vi.fn(),
+    findMediaLocation: vi.fn().mockResolvedValue({ path: 'p1' }),
     updateMediaLocation: vi.fn(),
     findMountFolder: vi.fn(),
     createMountFolder: vi.fn(),
@@ -1019,6 +1020,52 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(adapterMock.removeFile).toHaveBeenCalledTimes(1);
     expect(adapterMock.removeFile).toHaveBeenCalledWith('new-path');
     expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
+  });
+
+  it('preserves a committed destination when the repoint throws after commit', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    repo.updateMediaLocation.mockRejectedValue(new Error('response lost'));
+    repo.findMediaLocation.mockResolvedValue({ path: 'new-path' });
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.findMediaLocation).toHaveBeenCalledWith('org-1', 'm1');
+    // The destination is tracked by the committed row; only the source is removed.
+    expect(adapterMock.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('new-path');
+  });
+
+  it('preserves the destination when the repoint fails and the reread also fails', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    repo.updateMediaLocation.mockRejectedValue(new Error('database unavailable'));
+    repo.findMediaLocation.mockRejectedValue(new Error('read timeout'));
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('database unavailable');
+    // Tracing state is unknown: preserve both copies for reconciliation.
+    expect(adapterMock.removeFile).not.toHaveBeenCalled();
   });
 
   it('counts a repointed item as migrated when source cleanup fails', async () => {
@@ -4120,5 +4167,55 @@ describe('StorageService — migration identity metadata failures (KAN-2486)', (
       'tgt',
       { unresolved: true },
     );
+  });
+
+  it('preserves a committed destination when the identity-aware repoint throws after commit (KAN-2563)', async () => {
+    (adapterMock as any).type = StorageProviderType.S3;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10))
+      .mockResolvedValueOnce(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockResolvedValue(undefined);
+    const repo = makeRepo({
+      findById: vi
+        .fn()
+        .mockImplementation((_orgId: string, id: string) =>
+          Promise.resolve(id === 'src' ? source : target)
+        ),
+      findByOrg: vi.fn(async () => {
+        throw new Error('metadata unavailable');
+      }),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        {
+          id: 'm1',
+          name: 'a.png',
+          path: 'p1',
+          type: 'image',
+          fileSize: 10,
+          thumbnail: 'https://cdn.example.com/thumb.png',
+        },
+      ]),
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'target-folder' }),
+      findMediaLocation: vi.fn().mockResolvedValue({ path: 'new-path' }),
+      updateMediaLocation: vi.fn().mockRejectedValue(new Error('response lost')),
+    });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'new-path',
+      'target-folder',
+      'tgt',
+      { unresolved: true },
+    );
+    expect(repo.findMediaLocation).toHaveBeenCalledWith('org-1', 'm1');
+    expect(adapterMock.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('new-path');
   });
 });

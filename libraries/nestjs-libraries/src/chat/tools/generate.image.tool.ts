@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { AgentToolInterface } from '@postmill-ai/nestjs-libraries/chat/agent.tool.interface';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
@@ -65,6 +66,10 @@ export class GenerateImageTool implements AgentToolInterface {
         const imageUrl = await this._aiDefaults.textToImage(org.id, inputData.prompt, {
           userId: user.id,
         });
+        // Durable identity for the File row this attempt may commit. If
+        // saveFile rejects after commit, the row can still be reconciled and
+        // its bytes preserved instead of being deleted out from under it.
+        const saveAttemptKey = randomUUID();
 
         let written:
           | { adapter: { removeFile(path: string): Promise<void> }; path: string }
@@ -105,16 +110,29 @@ export class GenerateImageTool implements AgentToolInterface {
             fileName,
             undefined,
             buffer.byteLength,
+            { saveAttemptKey },
           );
         } catch (err) {
           if (written) {
-            // The object is already stored. A failed row save must not leave it
-            // orphaned — it would consume quota Files cannot show or delete.
-            await written.adapter.removeFile(written.path).catch((cleanupErr) => {
-              this._logger.warn(
-                `Failed to remove orphaned generated image ${written!.path}: ${(cleanupErr as Error).message}`,
-              );
-            });
+            const reconciled = await this._reconcileSaveAttempt(
+              org.id,
+              saveAttemptKey,
+            );
+            // The row committed even though saveFile's response failed. Return
+            // the durable File so its object is preserved and the caller sees
+            // the saved image instead of a false loss.
+            if (reconciled.status === 'committed') {
+              return reconciled.file;
+            }
+            // Delete only when a successful lookup proved no row landed. If the
+            // lookup itself failed, preserve the object: it may be referenced.
+            if (reconciled.status === 'absent') {
+              await written.adapter.removeFile(written.path).catch((cleanupErr) => {
+                this._logger.warn(
+                  `Failed to remove orphaned generated image ${written!.path}: ${(cleanupErr as Error).message}`,
+                );
+              });
+            }
           }
           const overQuota =
             err instanceof HttpException && err.getStatus() === HttpStatus.PAYMENT_REQUIRED;
@@ -131,6 +149,27 @@ export class GenerateImageTool implements AgentToolInterface {
         }
       },
     });
+  }
+
+  /**
+   * Determine whether a rejected saveFile call committed its File row. Only a
+   * successful lookup returning null proves the object is orphaned; a lookup
+   * failure is inconclusive and the caller must preserve the object.
+   */
+  private async _reconcileSaveAttempt(orgId: string, saveAttemptKey: string) {
+    try {
+      const file = await this._fileService.findBySaveAttemptKey(
+        orgId,
+        saveAttemptKey,
+      );
+      if (file) return { status: 'committed' as const, file };
+      return { status: 'absent' as const };
+    } catch (lookupErr) {
+      this._logger.warn(
+        `Failed to reconcile generated image save attempt: ${(lookupErr as Error)?.message}`,
+      );
+      return { status: 'inconclusive' as const };
+    }
   }
 
   /**
