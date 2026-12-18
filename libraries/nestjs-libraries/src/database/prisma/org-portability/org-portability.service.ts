@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import {
   createReadStream,
   createWriteStream,
@@ -43,6 +43,7 @@ import {
   ORG_PORTABILITY_BATCH_SIZE,
   ORG_PORTABILITY_JOB_TTL_HOURS,
   ORG_PORTABILITY_CLAIM_STALE_MS,
+  ORG_PORTABILITY_CLAIM_HEARTBEAT_MS,
   ORG_PORTABILITY_MAX_DOMAIN_BYTES,
   ORG_PORTABILITY_EXPORT_EVENT,
   orgPortabilityMaxArchiveBytes,
@@ -320,11 +321,12 @@ export class OrgPortabilityService {
       // of re-dispatching the same job forever.
       const exhausted = jobs.filter((job) => job.expiresAt.getTime() <= now);
       for (const job of exhausted) {
-        await this._repository.failExportJob(
+        const result = await this._repository.failExportJob(
           job.id,
           'Organization export was interrupted and could not be completed. Start a new export.',
+          job.claimToken ?? null,
         );
-        failed += 1;
+        if (result.count === 1) failed += 1;
       }
       const dispatchable = jobs.filter((job) => job.expiresAt.getTime() > now);
       if (dispatchable.length) {
@@ -558,14 +560,57 @@ export class OrgPortabilityService {
     }
   }
 
+  private async _withExportClaimHeartbeat<T>(
+    jobId: string,
+    claimToken: string,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    let renewalInFlight = false;
+    let lostOwnership = false;
+    let finished = false;
+    const heartbeat = setInterval(() => {
+      if (finished || renewalInFlight || lostOwnership) return;
+      renewalInFlight = true;
+      void this._repository.renewExportClaim(jobId, claimToken)
+        .then((result) => {
+          if (result.count === 0) {
+            lostOwnership = true;
+            if (!finished) {
+              this._logger.warn(`Organization export ${jobId} lost its claim while processing`);
+            }
+          }
+        })
+        .catch((error) => {
+          this._logger.warn(
+            `Failed to renew organization export claim ${jobId}: ${sanitizedError(error)}`,
+          );
+        })
+        .finally(() => {
+          renewalInFlight = false;
+        });
+    }, ORG_PORTABILITY_CLAIM_HEARTBEAT_MS);
+    heartbeat.unref?.();
+    try {
+      return await work();
+    } finally {
+      finished = true;
+      clearInterval(heartbeat);
+    }
+  }
+
   async processExport(jobId: string): Promise<void> {
-    const claimed = await this._repository.claimExportJob(jobId);
+    const claimToken = randomUUID();
+    const claimed = await this._repository.claimExportJob(jobId, claimToken);
     if (claimed.count !== 1) {
       const existing = await this._repository.getJob(jobId);
       if (existing?.kind === 'export' && existing.status === 'processing') {
         if (!existing.archiveKeyCiphertext) {
           this._logger.warn(`Organization export ${jobId} cannot recover: archive key is missing`);
-          await this._repository.failExportJob(jobId, 'Organization export archive key is missing');
+          await this._repository.failExportJob(
+            jobId,
+            'Organization export archive key is missing',
+            existing.claimToken ?? null,
+          );
           return;
         }
         // Returning here would checkpoint the Inngest step and silently complete an
@@ -575,137 +620,142 @@ export class OrgPortabilityService {
       }
       return;
     }
-    const job = await this._repository.getJob(jobId);
-    if (!job?.archiveKeyCiphertext) return;
-    const spoolRoot = path.resolve(process.env.ORG_PORTABILITY_SPOOL_DIR || path.join(tmpdir(), 'postmill-org-archives'));
-    const spoolPath = path.join(spoolRoot, `${job.id}.zip`);
-    const assetTemp = path.join(spoolRoot, `${job.id}.asset`);
-    let archiveKey: Buffer | undefined;
-    let writer: OrgArchiveWriter | undefined;
-    try {
-      archiveKey = Buffer.from(this._encryption.decrypt(job.archiveKeyCiphertext), 'base64');
-      ensureOrgSpoolDir(spoolRoot);
-      rmSync(spoolPath, { force: true });
-      rmSync(assetTemp, { force: true });
-      writer = await OrgArchiveWriter.create(spoolPath);
-      const counts: Record<string, number> = {};
-      const domainHashes: Record<string, string> = {};
-      const secrets: OrgPortabilitySecretRef[] = [];
-      const organization = await this._repository.organization(job.organizationId);
-      if (!organization) throw new Error('Organization not found during export');
-      // The File domain and the asset inventory must describe the same snapshot. Reading the
-      // files once and using that list for both prevents an upload racing between the two reads
-      // from leaving a stored asset with no File row (and therefore no owner to meter or delete).
-      const fileRows = await this._repository.files(job.organizationId);
-      await this._writeDomain(writer, counts, domainHashes, 'organization', asArray([this._cleanValue(organization)]));
-      await this._writeDomain(writer, counts, domainHashes, 'members', asArray(await this._repository.members(job.organizationId)));
-      await this._writeDomain(writer, counts, domainHashes, 'customRoles', asArray(await this._repository.customRoles(job.organizationId)));
+    await this._withExportClaimHeartbeat(jobId, claimToken, async () => {
+      const job = await this._repository.getJob(jobId);
+      if (!job?.archiveKeyCiphertext) return;
+      const spoolRoot = path.resolve(process.env.ORG_PORTABILITY_SPOOL_DIR || path.join(tmpdir(), 'postmill-org-archives'));
+      // Claim-specific paths keep a reclaimed worker from removing or corrupting the
+      // live worker's archive and asset scratch file.
+      const spoolPath = path.join(spoolRoot, `${job.id}.${claimToken}.zip`);
+      const assetTemp = path.join(spoolRoot, `${job.id}.${claimToken}.asset`);
+      let archiveKey: Buffer | undefined;
+      let writer: OrgArchiveWriter | undefined;
+      try {
+        archiveKey = Buffer.from(this._encryption.decrypt(job.archiveKeyCiphertext), 'base64');
+        ensureOrgSpoolDir(spoolRoot);
+        rmSync(spoolPath, { force: true });
+        rmSync(assetTemp, { force: true });
+        writer = await OrgArchiveWriter.create(spoolPath);
+        const counts: Record<string, number> = {};
+        const domainHashes: Record<string, string> = {};
+        const secrets: OrgPortabilitySecretRef[] = [];
+        const organization = await this._repository.organization(job.organizationId);
+        if (!organization) throw new Error('Organization not found during export');
+        // The File domain and the asset inventory must describe the same snapshot. Reading the
+        // files once and using that list for both prevents an upload racing between the two reads
+        // from leaving a stored asset with no File row (and therefore no owner to meter or delete).
+        const fileRows = await this._repository.files(job.organizationId);
+        await this._writeDomain(writer, counts, domainHashes, 'organization', asArray([this._cleanValue(organization)]));
+        await this._writeDomain(writer, counts, domainHashes, 'members', asArray(await this._repository.members(job.organizationId)));
+        await this._writeDomain(writer, counts, domainHashes, 'customRoles', asArray(await this._repository.customRoles(job.organizationId)));
 
-      for (const model of orgPortabilityModelNames()) {
-        const rows = model === 'File'
-          ? asArray(fileRows.map((row) => this._cleanRow('File', row, secrets)))
-          : this._modelRows(model, job.organizationId, secrets);
-        await this._writeDomain(writer, counts, domainHashes, model, rows);
-      }
-      for (const relation of ORG_PORTABILITY_RELATION_DOMAINS) {
-        const rows = relation === 'integrationWebhooks'
-          ? asArray(await this._repository.integrationWebhookPairs(job.organizationId))
-          : this._relatedRows(relation, job.organizationId);
-        await this._writeDomain(writer, counts, domainHashes, relation, rows);
-      }
+        for (const model of orgPortabilityModelNames()) {
+          const rows = model === 'File'
+            ? asArray(fileRows.map((row) => this._cleanRow('File', row, secrets)))
+            : this._modelRows(model, job.organizationId, secrets);
+          await this._writeDomain(writer, counts, domainHashes, model, rows);
+        }
+        for (const relation of ORG_PORTABILITY_RELATION_DOMAINS) {
+          const rows = relation === 'integrationWebhooks'
+            ? asArray(await this._repository.integrationWebhookPairs(job.organizationId))
+            : this._relatedRows(relation, job.organizationId);
+          await this._writeDomain(writer, counts, domainHashes, relation, rows);
+        }
 
-      const assets: Record<string, OrgPortabilityAssetManifest> = {};
-      const writtenAssets = new Set<string>();
-      let uniqueAssetBytes = 0n;
-      for (const file of fileRows) {
-        const metadata = file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
-          ? file.metadata as Record<string, unknown>
-          : {};
-        uniqueAssetBytes += await this._writeAsset(writer, assets, counts, writtenAssets, uniqueAssetBytes, assetTemp, {
-          id: file.id,
-          sourcePath: file.path,
-          declaredSize: BigInt(file.fileSize),
-          mime: String(metadata.mime || metadata.mimeType || file.type || 'application/octet-stream'),
-          kind: 'file',
-          adapter: (await this._storageService.resolveAdapterForFile(file, job.organizationId)).adapter,
-        });
-      }
-      const fontAdapter = await this._storageService.getLocalAdapterForOrg(job.organizationId, true);
-      for (const brand of await this._repository.brandFonts(job.organizationId)) {
-        const fonts = Array.isArray(brand.customFonts) ? brand.customFonts : [];
-        for (const [index, value] of fonts.entries()) {
-          if (!value || typeof value !== 'object' || Array.isArray(value) || typeof (value as any).path !== 'string' || !(value as any).path) {
-            continue;
-          }
-          const sourcePath = (value as any).path as string;
-          const extension = this._stripUrlQuery(sourcePath).toLowerCase().match(/\.(ttf|otf|woff2)$/)?.[1];
-          if (!extension) continue;
+        const assets: Record<string, OrgPortabilityAssetManifest> = {};
+        const writtenAssets = new Set<string>();
+        let uniqueAssetBytes = 0n;
+        for (const file of fileRows) {
+          const metadata = file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+            ? file.metadata as Record<string, unknown>
+            : {};
           uniqueAssetBytes += await this._writeAsset(writer, assets, counts, writtenAssets, uniqueAssetBytes, assetTemp, {
-            id: `font:${brand.id}:${index}`,
-            sourcePath,
-            mime: `font/${extension}`,
-            kind: 'font',
-            adapter: fontAdapter,
+            id: file.id,
+            sourcePath: file.path,
+            declaredSize: BigInt(file.fileSize),
+            mime: String(metadata.mime || metadata.mimeType || file.type || 'application/octet-stream'),
+            kind: 'file',
+            adapter: (await this._storageService.resolveAdapterForFile(file, job.organizationId)).adapter,
           });
         }
-      }
-      counts.assets = writtenAssets.size;
-      if (Object.keys(domainHashes).length + writtenAssets.size + 1 > 65_000) {
-        throw new Error('Organization export exceeds the 65,000-entry archive limit');
-      }
+        const fontAdapter = await this._storageService.getLocalAdapterForOrg(job.organizationId, true);
+        for (const brand of await this._repository.brandFonts(job.organizationId)) {
+          const fonts = Array.isArray(brand.customFonts) ? brand.customFonts : [];
+          for (const [index, value] of fonts.entries()) {
+            if (!value || typeof value !== 'object' || Array.isArray(value) || typeof (value as any).path !== 'string' || !(value as any).path) {
+              continue;
+            }
+            const sourcePath = (value as any).path as string;
+            const extension = this._stripUrlQuery(sourcePath).toLowerCase().match(/\.(ttf|otf|woff2)$/)?.[1];
+            if (!extension) continue;
+            uniqueAssetBytes += await this._writeAsset(writer, assets, counts, writtenAssets, uniqueAssetBytes, assetTemp, {
+              id: `font:${brand.id}:${index}`,
+              sourcePath,
+              mime: `font/${extension}`,
+              kind: 'font',
+              adapter: fontAdapter,
+            });
+          }
+        }
+        counts.assets = writtenAssets.size;
+        if (Object.keys(domainHashes).length + writtenAssets.size + 1 > 65_000) {
+          throw new Error('Organization export exceeds the 65,000-entry archive limit');
+        }
 
-      const keyWrap = (job.progress as any)?.keyWrap;
-      if (!keyWrap) throw new Error('Organization export key metadata is missing');
-      const core: Omit<OrgPortabilityManifest, 'integrity'> = {
-        schema: ORG_EXPORT_SCHEMA,
-        appVersion: this._appVersion(),
-        createdAt: new Date().toISOString(),
-        source: { organizationId: organization.id, name: organization.name },
-        counts,
-        domains: domainHashes,
-        assets,
-        crypto: {
-          ...keyWrap,
-          secrets: encryptOrgSecretRefs(secrets, archiveKey),
-        },
-      };
-      await writer.addJson('manifest.json', {
-        ...core,
-        integrity: { algorithm: 'hmac-sha256', mac: orgManifestMac(core, archiveKey) },
-      });
-      await writer.finish();
-      if (BigInt(statSync(spoolPath).size) > orgPortabilityMaxArchiveBytes()) {
-        throw new Error('Organization export exceeds the archive size limit');
-      }
-      const archiveSha256 = await sha256File(spoolPath);
-      const completed = await this._repository.completeExportJob(job.id, {
-        spoolPath,
-        archiveSha256,
-        progress: { counts, uniqueAssetBytes: uniqueAssetBytes.toString(), archiveBytes: statSync(spoolPath).size },
-      });
-      if (completed.count !== 1) {
-        // The claim was lost (expired or failed meanwhile): nothing references this archive.
+        const keyWrap = (job.progress as any)?.keyWrap;
+        if (!keyWrap) throw new Error('Organization export key metadata is missing');
+        const core: Omit<OrgPortabilityManifest, 'integrity'> = {
+          schema: ORG_EXPORT_SCHEMA,
+          appVersion: this._appVersion(),
+          createdAt: new Date().toISOString(),
+          source: { organizationId: organization.id, name: organization.name },
+          counts,
+          domains: domainHashes,
+          assets,
+          crypto: {
+            ...keyWrap,
+            secrets: encryptOrgSecretRefs(secrets, archiveKey),
+          },
+        };
+        await writer.addJson('manifest.json', {
+          ...core,
+          integrity: { algorithm: 'hmac-sha256', mac: orgManifestMac(core, archiveKey) },
+        });
+        await writer.finish();
+        if (BigInt(statSync(spoolPath).size) > orgPortabilityMaxArchiveBytes()) {
+          throw new Error('Organization export exceeds the archive size limit');
+        }
+        const archiveSha256 = await sha256File(spoolPath);
+        const completed = await this._repository.completeExportJob(job.id, {
+          spoolPath,
+          archiveSha256,
+          progress: { counts, uniqueAssetBytes: uniqueAssetBytes.toString(), archiveBytes: statSync(spoolPath).size },
+        }, claimToken);
+        if (completed.count !== 1) {
+          // The claim was lost (expired, failed, or reclaimed meanwhile): nothing references
+          // this archive, and the live owner may be using a different claim-scoped path.
+          rmSync(spoolPath, { force: true });
+          this._logger.warn(`Organization export ${jobId} lost its claim before completion; archive discarded`);
+          return;
+        }
+        await this._audit.record({
+          orgId: job.organizationId,
+          userId: job.ownerId,
+          action: 'org.export.completed',
+          resource: 'OrgPortabilityJob',
+          resourceId: job.id,
+          metadata: { counts, archiveSha256 },
+        });
+      } catch (error) {
+        writer?.abort();
         rmSync(spoolPath, { force: true });
-        this._logger.warn(`Organization export ${jobId} lost its claim before completion; archive discarded`);
-        return;
+        const message = sanitizedError(error);
+        this._logger.warn(`Organization export ${jobId} failed: ${message}`);
+        await this._repository.failExportJob(jobId, message, claimToken);
+      } finally {
+        archiveKey?.fill(0);
+        rmSync(assetTemp, { force: true });
       }
-      await this._audit.record({
-        orgId: job.organizationId,
-        userId: job.ownerId,
-        action: 'org.export.completed',
-        resource: 'OrgPortabilityJob',
-        resourceId: job.id,
-        metadata: { counts, archiveSha256 },
-      });
-    } catch (error) {
-      writer?.abort();
-      rmSync(spoolPath, { force: true });
-      const message = sanitizedError(error);
-      this._logger.warn(`Organization export ${jobId} failed: ${message}`);
-      await this._repository.failExportJob(jobId, message);
-    } finally {
-      archiveKey?.fill(0);
-      rmSync(assetTemp, { force: true });
-    }
+    });
   }
 }
