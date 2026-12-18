@@ -388,6 +388,43 @@ describe('FacebookProvider.post — multiple stories in one call', () => {
 });
 
 
+describe('FacebookProvider.replyToComment — KAN-2480', () => {
+  const integration = {
+    internalId: 'page-1',
+    name: 'Test Page',
+    profile: 'testpage',
+    picture: 'https://cdn.example.com/page.jpg',
+  } as any;
+
+  it('redacts credentials from raw fetch errors in the log', async () => {
+    const provider = new FacebookProvider();
+    const original = new Error(
+      'request failed: https://graph.facebook.com/v20.0/comment-1/comments?access_token=secret-token'
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw original;
+    });
+    const loggerError = vi
+      .spyOn((provider as any).logger, 'error')
+      .mockImplementation(() => undefined);
+
+    await provider
+      .replyToComment(
+        'page-1',
+        'secret-token',
+        'post-1',
+        'comment-1',
+        'hi',
+        integration
+      )
+      .catch(() => undefined);
+
+    expect(loggerError).toHaveBeenCalledTimes(1);
+    expect(loggerError.mock.calls[0][0]).toContain('access_token=[REDACTED]');
+    expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+  });
+});
+
 describe('FacebookProvider.fetchComments — KAN-2456', () => {
   it('passes a credential-free identifier so timeout errors cannot leak the access token', async () => {
     setupPorts(() => {
