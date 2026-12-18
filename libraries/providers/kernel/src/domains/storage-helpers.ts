@@ -821,11 +821,11 @@ class BoundedS3NodeHttpHandler extends NodeHttpHandler {
       let idleListener: (() => void) | undefined;
 
       const controller = new AbortController();
-      const callerSignal = options?.abortSignal;
+      const callerSignal = options?.abortSignal as S3AbortSignal | undefined;
       const onCallerAbort = () => controller.abort();
       if (callerSignal) {
         if (callerSignal.aborted) controller.abort();
-        else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+        else callerSignal.addEventListener?.('abort', onCallerAbort, { once: true });
       }
 
       const detachCallerSignal = () => {

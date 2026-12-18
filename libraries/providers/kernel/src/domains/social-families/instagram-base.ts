@@ -1347,13 +1347,22 @@ export class InstagramProvider
         )}&access_token=${pageAccessToken}`,
         {
           method: 'POST',
-        }
+        },
+        this.identifier
       );
 
       const json = await response.json() as any;
+      if (!json?.id) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(json),
+          '{}',
+          'Instagram createComment returned no comment id'
+        );
+      }
 
       return {
-        platformCommentId: json.id || '',
+        platformCommentId: json.id,
         author: {
           id: integration.internalId,
           name: integration.name,
@@ -1364,17 +1373,13 @@ export class InstagramProvider
         createdAt: new Date().toISOString(),
       };
     } catch (err) {
-      this.logger.error(`Instagram createComment error: ${(err as Error)?.message || String(err)}`);
-      return {
-        platformCommentId: '',
-        author: {
-          id: integration?.internalId || '',
-          name: integration?.name || '',
-          username: integration?.profile || '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      this.logger.error(
+        `Instagram createComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
+      );
+      throw err;
     }
   }
 
@@ -1399,13 +1404,22 @@ export class InstagramProvider
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ message }),
-        }
+        },
+        this.identifier
       );
 
       const json = await response.json() as any;
+      if (!json?.id) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(json),
+          '{}',
+          'Instagram replyToComment returned no comment id'
+        );
+      }
 
       return {
-        platformCommentId: json.id || '',
+        platformCommentId: json.id,
         parentPlatformCommentId: parentCommentId,
         author: {
           id: integration.internalId,
@@ -1417,18 +1431,13 @@ export class InstagramProvider
         createdAt: new Date().toISOString(),
       };
     } catch (err) {
-      this.logger.error(`Instagram replyToComment error: ${(err as Error)?.message || String(err)}`);
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration?.internalId || '',
-          name: integration?.name || '',
-          username: integration?.profile || '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      this.logger.error(
+        `Instagram replyToComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
+      );
+      throw err;
     }
   }
 }

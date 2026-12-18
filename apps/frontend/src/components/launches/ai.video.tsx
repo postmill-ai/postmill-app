@@ -8,6 +8,13 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
 import { createLockOwner } from '@postmill-ai/frontend/components/composer/lock-owner';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededResponse,
+} from '@postmill-ai/frontend/components/media-tools/budget-error';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 
 const POLL_INTERVAL_MS = 3000;
@@ -94,9 +101,20 @@ const AiVideoModal: FC<{
       });
 
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
+        if (await isBudgetExceededResponse(res)) {
+          toaster.show(
+            t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK),
+            'warning',
+            AI_SETUP_HREF,
+            t('provider_error_open_settings', 'Open settings')
+          );
+          return;
+        }
         toaster.show(
-          err.error || t('failed_to_generate_video', 'Failed to generate video'),
+          await readErrorMessage(
+            res,
+            t('failed_to_generate_video', 'Failed to generate video')
+          ),
           'warning'
         );
         return;

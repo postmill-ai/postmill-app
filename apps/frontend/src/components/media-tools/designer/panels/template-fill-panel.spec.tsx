@@ -26,6 +26,7 @@ vi.mock('@postmill-ai/frontend/components/media-tools/media-import', () => ({
 beforeEach(() => {
   pickerMocks.openWith.mockReset();
   mediaImportMocks.importStock.mockReset();
+  toasterMock.show.mockReset();
 });
 afterEach(cleanup);
 
@@ -80,6 +81,49 @@ describe('TemplateFillPanel image slots', () => {
     expect(hero(store)).toMatchObject({ src: '/uploads/licensed.png', fileId: 'licensed-1' });
   });
 
+  it('rejects a frozen format before minting a content-pack import', async () => {
+    const store = storeWithImageSlot();
+    store.getState().setOutputFrozen(0, true);
+    render(<TemplateFillPanel store={store} />);
+    const onSelect = openImageField();
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await onSelect({
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 1200, height: 800,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
+      });
+    });
+
+    expect(outcome).toBe(false);
+    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
+    expect(hero(store).src).toBe('');
+    expect(toasterMock.show).toHaveBeenCalledWith(
+      'This format is frozen. Unfreeze it to edit.',
+      'warning'
+    );
+  });
+
+  it('rejects a locked layer before minting a content-pack import', async () => {
+    const store = storeWithImageSlot();
+    store.getState().updateElement('hero', { locked: true });
+    render(<TemplateFillPanel store={store} />);
+    const onSelect = openImageField();
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await onSelect({
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 1200, height: 800,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
+      });
+    });
+
+    expect(outcome).toBe(false);
+    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
+    expect(hero(store).src).toBe('');
+    expect(toasterMock.show).toHaveBeenCalledWith('Layer is locked', 'warning');
+  });
+
   it('keeps a content-pack import failure out of the slot', async () => {
     const store = storeWithImageSlot();
     mediaImportMocks.importStock.mockRejectedValue(new Error('Licensed download unavailable'));
@@ -97,6 +141,64 @@ describe('TemplateFillPanel image slots', () => {
     expect(outcome).toBe(false);
     expect(toasterMock.show).toHaveBeenCalledWith('Licensed download unavailable', 'warning');
     expect(hero(store).src).toBe('');
+  });
+
+  it('does not record a history entry when a remote change rejects the fill', async () => {
+    const store = storeWithImageSlot();
+    let resolveImport!: (value: Record<string, unknown>) => void;
+    mediaImportMocks.importStock.mockReturnValue(
+      new Promise((resolve) => {
+        resolveImport = resolve;
+      })
+    );
+    render(<TemplateFillPanel store={store} />);
+    const onSelect = openImageField();
+
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = onSelect({
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 1200, height: 800,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
+      });
+    });
+
+    const doc = store.getState().doc;
+    const source = doc.outputs[0];
+    store.getState().replaceDocTrusted({
+      ...doc,
+      outputs: [
+        {
+          ...source,
+          frozen: true,
+          children: source.children.map((el) => ({ ...el, originId: undefined, opacity: 0.4 })),
+        },
+      ],
+    });
+    const historyBefore = store.getState().history;
+    const labelsBefore = store.getState().historyLabels;
+    const indexBefore = store.getState().historyIndex;
+
+    let outcome: unknown;
+    await act(async () => {
+      resolveImport({
+        source: 'file', url: '/uploads/licensed.png', fileId: 'licensed-1',
+        width: 1200, height: 800, type: 'image',
+      });
+      outcome = await pending;
+    });
+
+    expect(outcome).toBe(false);
+    expect(store.getState().history).toBe(historyBefore);
+    expect(store.getState().historyLabels).toBe(labelsBefore);
+    expect(store.getState().historyIndex).toBe(indexBefore);
+    expect(hero(store)).toMatchObject({ src: '', opacity: 0.4 });
+    expect(toasterMock.show).toHaveBeenCalledWith(
+      'This format is frozen. Unfreeze it to edit. The licensed image was imported and saved to Files, but the slot could not be filled.',
+      'warning',
+      '/files?highlight=licensed-1',
+      'Open Files',
+      true
+    );
   });
 
   it('stores a free stock image without an unnecessary import', async () => {

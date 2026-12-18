@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -227,6 +228,33 @@ describe('StorageMigration', () => {
 
     expect(readFileSync(path, 'utf8')).toBe('rollback');
     expect(remote.get('org-1/image.png')?.toString()).toBe('rollback');
+  });
+
+  it('removes the partial temporary file when a copy-back download fails mid-body', async () => {
+    const path = sourceFile('org-1/image.png', 'rollback');
+    await new StorageMigration().run('copy');
+    unlinkSync(path);
+    const fallback = send.getMockImplementation();
+    send.mockImplementation(async (command: any) => {
+      if (command.constructor.name === 'GetObjectCommand') {
+        return {
+          Body: Readable.from(
+            (async function* () {
+              yield Buffer.from('roll');
+              throw new Error('destination download aborted');
+            })(),
+          ),
+        };
+      }
+      return fallback!(command);
+    });
+
+    await expect(new StorageMigration().run('copy-back')).rejects.toThrow(
+      'destination download aborted',
+    );
+
+    expect(existsSync(path)).toBe(false);
+    expect(readdirSync(join(root, 'org-1'))).toEqual([]);
   });
 
   it('rejects an unsupported mode', async () => {

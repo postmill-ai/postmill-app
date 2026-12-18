@@ -437,3 +437,23 @@ describe('FacebookProvider.likeComment — KAN-2455', () => {
     expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
   });
 });
+
+describe('FacebookProvider.fetchComments — KAN-2456', () => {
+  it('passes a credential-free identifier so timeout errors cannot leak the access token', async () => {
+    setupPorts(() => {
+      throw Object.assign(new Error('The operation was aborted'), {
+        name: 'TimeoutError',
+      });
+    });
+    const provider = new FacebookProvider();
+
+    const err = await provider
+      .fetchComments('page-1', 'secret-token', 'post-1', undefined, {} as any)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.name).toBe('TimeoutError');
+    expect(err.message).toContain('Outbound request to facebook timed out');
+    expect(err.message).not.toContain('secret-token');
+  });
+});

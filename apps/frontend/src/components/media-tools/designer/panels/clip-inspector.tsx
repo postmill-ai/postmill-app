@@ -56,6 +56,8 @@ import { useMediaPicker } from '../../use-media-picker';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
 import { applyClipImageBackground, removeClipImageBackground, replaceClipImage } from '../clip-media';
 import { useContentPackImport } from '../use-content-pack-import';
+import { isContentPackSource } from '../../content-pack-sources';
+import { isOutputFrozen } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
 import { BackgroundRemovalDialog } from '../background-removal-dialog';
 import { BrandKitModalProvider } from '../brand-kit-context';
 import { QrCodeControls } from './qr-code-controls';
@@ -506,7 +508,19 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
     kinds: ['image'],
     usageAction: 'replace',
     onSelect: async (item) => {
-      if (locked) return false;
+      const initial = store.getState();
+      const initialOutput = initial.doc.outputs[outputIndex];
+      const initialTrack = initialOutput && 'tracks' in initialOutput
+        ? initialOutput.tracks.find((candidate: any) => candidate.id === trackId)
+        : undefined;
+      if (locked || initialTrack?.locked) return false;
+      if (isOutputFrozen(initialOutput)) {
+        toaster.show(
+          translate('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'),
+          'warning'
+        );
+        return false;
+      }
       let resolved = item;
       try {
         resolved = await importContentPack(item);
@@ -520,7 +534,28 @@ export const ClipInspector: FC<ClipInspectorProps> = ({ store, outputIndex, trac
           target: { outputIndex, trackId, clipId },
           item: resolved,
         });
-        return replaced && resolved.fileId ? [resolved.fileId] : replaced;
+        if (!replaced) {
+          const currentOutput = store.getState().doc.outputs[outputIndex];
+          const message = isOutputFrozen(currentOutput)
+            ? translate('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
+            : translate('designer_clip_update_rejected', 'That clip change could not be applied');
+          const importedFileId = item.source === 'stock' && isContentPackSource(item.stockSource)
+            ? resolved.fileId
+            : undefined;
+          if (importedFileId) {
+            toaster.show(
+              `${message} ${translate('saved_to_files', 'Saved to Files')}`,
+              'warning',
+              `/files?highlight=${encodeURIComponent(importedFileId)}`,
+              translate('open_files', 'Open Files'),
+              true
+            );
+          } else {
+            toaster.show(message, 'warning');
+          }
+          return false;
+        }
+        return resolved.fileId ? [resolved.fileId] : replaced;
       } catch {
         toaster.show(
           translate('designer_clip_update_rejected', 'That clip change could not be applied'),
