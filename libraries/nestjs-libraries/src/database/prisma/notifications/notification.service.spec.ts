@@ -1797,6 +1797,39 @@ describe('NotificationService', () => {
       ]);
     });
 
+    it('reports a leftover duplicate copy accurately when a concurrent save succeeded', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://cdn-b.example.com/duplicate-asset.png',
+        duplicateCopy: true,
+        remainingPaths: ['https://cdn-b.example.com/duplicate-asset.png'],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.title).toBe('A duplicate upload copy was not removed');
+      expect(options.message).toContain('was saved');
+      expect(options.message).toContain(
+        'https://cdn-b.example.com/duplicate-asset.png'
+      );
+      expect(options.metadata).toEqual({
+        fileName: 'asset.png',
+        path: 'https://cdn-b.example.com/duplicate-asset.png',
+        reason: 'save-media-duplicate',
+        remainingPaths: ['https://cdn-b.example.com/duplicate-asset.png'],
+      });
+      expect(options.targetUserIds).toEqual(['user-1']);
+      expect(options.channels).toEqual({
+        email: false,
+        push: false,
+        inApp: true,
+        comms: false,
+      });
+    });
+
     it('falls back to a generic reason and org-wide fan-out without a user', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
 
