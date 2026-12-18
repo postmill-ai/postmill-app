@@ -1,5 +1,6 @@
 import { Integration } from '@prisma/client';
 import { ChannelSetupDescriptor } from './social-provider';
+import { redactUrl } from '../redact';
 import type { PostResponse } from './social-provider';
 import type { SocialCommentDTO } from './social';
 import { randomBytes } from 'node:crypto';
@@ -296,6 +297,24 @@ function isRateLimited(status: number, body: string): boolean {
     /rate[_ -]?limit/i.test(body) ||
     isGraphThrottle(body)
   );
+}
+
+const IDEMPOTENT_METHODS = new Set([
+  'GET',
+  'HEAD',
+  'OPTIONS',
+  'TRACE',
+  'PUT',
+  'DELETE',
+]);
+
+// HTTP 500 is ambiguous: the platform may have already performed the write
+// before failing to send its response. Retrying a non-idempotent mutation
+// (POST/PATCH) can therefore duplicate a post or comment that was in fact
+// created, so surface the failure once and let the caller check before retrying.
+// Methods not on the idempotent list are treated as unsafe.
+function isIdempotentMethod(method: string | undefined): boolean {
+  return IDEMPOTENT_METHODS.has((method || 'GET').toUpperCase());
 }
 
 /**
@@ -663,7 +682,7 @@ export abstract class SocialAbstract {
     } catch (err: any) {
       if (timeoutSignal.aborted || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         const timeoutError = new Error(
-          `Outbound request to ${identifier || url} timed out after ${timeoutMs}ms`
+          `Outbound request to ${identifier || redactUrl(url)} timed out after ${timeoutMs}ms`
         );
         timeoutError.name = 'TimeoutError';
         throw timeoutError;
@@ -735,7 +754,9 @@ export abstract class SocialAbstract {
 
     if (
       rateLimited ||
-      (request.status === 500 && !handleError) ||
+      (request.status === 500 &&
+        !handleError &&
+        isIdempotentMethod(options.method)) ||
       handleError?.type === 'retry'
     ) {
       if (totalRetries > 2) {

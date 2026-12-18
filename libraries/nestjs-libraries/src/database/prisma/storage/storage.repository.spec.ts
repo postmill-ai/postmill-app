@@ -301,6 +301,75 @@ describe('StorageRepository', () => {
       });
     });
 
+    it('resolves the configured provider and persists bucket-scoped identities (KAN-2559)', async () => {
+      mockModel.file.findFirst.mockResolvedValueOnce({
+        path: 'https://acct.r2.cloudflarestorage.com/bucket-a/org-1/old/file.png',
+        thumbnail: null,
+        metadata: null,
+        storageProviderId: 'prov-1',
+        storageIdentityKeys: [],
+      });
+      mockModel.storageProviderConfig.findUnique.mockResolvedValue({
+        id: 'prov-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        bucket: 'bucket-a',
+        endpoint: 'https://acct.r2.cloudflarestorage.com',
+        publicUrl: null,
+        region: null,
+      });
+      mockModel.file.update.mockResolvedValue({ id: 'm1' });
+      const repo = makeRepo();
+
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'https://acct.r2.cloudflarestorage.com/bucket-a/org-1/new/file.png',
+        'folder-1',
+        'prov-1'
+      );
+
+      expect(mockModel.storageProviderConfig.findUnique).toHaveBeenCalledWith({
+        where: { id: 'prov-1', organizationId: 'org-1' },
+      });
+      const keys = mockModel.file.update.mock.calls[0][0].data.storageIdentityKeys;
+      expect(keys).toContain('storage-identity:v4');
+      expect(keys).toContain(
+        'flat:provider:prov-1|file.png'
+      );
+      expect(keys).toContain(
+        'flat:bucket:s3:https%3A%2F%2Facct.r2.cloudflarestorage.com:bucket-a|file.png'
+      );
+    });
+
+    it('fails closed with the unresolved guard when the provider config cannot be resolved', async () => {
+      mockModel.file.findFirst.mockResolvedValueOnce({
+        path: 'https://acct.r2.cloudflarestorage.com/bucket-a/org-1/old/file.png',
+        thumbnail: null,
+        metadata: null,
+        storageProviderId: 'prov-missing',
+        storageIdentityKeys: [],
+      });
+      mockModel.storageProviderConfig.findUnique.mockResolvedValue(null);
+      mockModel.file.update.mockResolvedValue({ id: 'm1' });
+      const repo = makeRepo();
+
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'https://acct.r2.cloudflarestorage.com/bucket-a/org-1/new/file.png',
+        'folder-1',
+        'prov-missing'
+      );
+
+      expect(mockModel.storageProviderConfig.findUnique).toHaveBeenCalledWith({
+        where: { id: 'prov-missing', organizationId: 'org-1' },
+      });
+      expect(mockModel.file.update.mock.calls[0][0].data.storageIdentityKeys).toEqual([
+        'unresolved',
+      ]);
+    });
+
     it('does not touch deletedAt so migrated trashed rows stay trashed', async () => {
       mockModel.file.findFirst.mockResolvedValueOnce({
         thumbnail: 'thumb-path',

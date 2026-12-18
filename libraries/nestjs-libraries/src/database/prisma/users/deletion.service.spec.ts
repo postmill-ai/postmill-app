@@ -26,7 +26,7 @@ const makeStorageCleanup = () =>
   ({
     queueOrganizationObjects: vi
       .fn()
-      .mockResolvedValue({ queued: 0, unreachable: [] }),
+      .mockResolvedValue({ queued: 0 }),
     processOrganizationTasks: vi
       .fn()
       .mockResolvedValue({ removed: 0, pending: 0 }),

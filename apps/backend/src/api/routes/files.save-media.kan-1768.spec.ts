@@ -148,6 +148,88 @@ describe('POST /files/save-media — refused save discards the export (KAN-1768)
     );
   });
 
+  it('discloses the remaining cross-provider copy when its cleanup fails and the source is discarded', async () => {
+    const { controller, storageService, repository, notificationService, root } = setup({
+      getFolder: vi.fn().mockResolvedValue({ id: 'folder-b', organizationId: org.id }),
+    });
+    const exported = writeExport(root, org.id, 'transloadit-export.png', Buffer.alloc(17, 5));
+    const copiedPath = 'https://cdn-b.example.com/copied-transloadit-export.png';
+    const destination = {
+      writeBuffer: vi.fn().mockResolvedValue(copiedPath),
+      removeFile: vi.fn().mockRejectedValue(new Error('AccessDenied')),
+    };
+    storageService.resolveAdapterForFolderWithConfigId.mockResolvedValueOnce({
+      adapter: destination,
+      configId: 'provider-b',
+    });
+    repository.saveFile.mockRejectedValueOnce(
+      new HttpException('Hosted storage limit reached', 402),
+    );
+
+    await expect(
+      controller.saveMedia(org, user, {
+        name: 'transloadit-export.png',
+        path: exported.url,
+        folderId: 'folder-b',
+      } as any),
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(destination.removeFile).toHaveBeenCalledWith(copiedPath);
+    expect(existsSync(exported.diskPath)).toBe(false);
+    expect(notificationService.notifyMediaSaveFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fileName: 'transloadit-export.png',
+        path: exported.url,
+        sourcePathRemoved: true,
+        remainingPaths: [copiedPath],
+      }),
+    );
+    expect(
+      notificationService.notifyMediaSaveFailed.mock.calls[0][0],
+    ).not.toHaveProperty('removed');
+  });
+
+  it('reports a duplicate cross-provider copy when the P2002 retry cleanup fails', async () => {
+    const existing = { id: 'file-win', path: 'https://cdn-b.example.com/winner.png' };
+    const { controller, storageService, repository, notificationService, root } = setup({
+      getFolder: vi.fn().mockResolvedValue({ id: 'folder-b', organizationId: org.id }),
+      findBySaveAttemptKey: vi
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(existing),
+    });
+    const exported = writeExport(root, org.id, 'transloadit-export.png', Buffer.alloc(17, 6));
+    const copiedPath = 'https://cdn-b.example.com/duplicate-transloadit-export.png';
+    const destination = {
+      writeBuffer: vi.fn().mockResolvedValue(copiedPath),
+      removeFile: vi.fn().mockRejectedValue(new Error('AccessDenied')),
+    };
+    storageService.resolveAdapterForFolderWithConfigId.mockResolvedValueOnce({
+      adapter: destination,
+      configId: 'provider-b',
+    });
+    repository.saveFile.mockRejectedValueOnce({ code: 'P2002' });
+
+    await expect(
+      controller.saveMedia(org, user, {
+        name: 'transloadit-export.png',
+        path: exported.url,
+        folderId: 'folder-b',
+        saveAttemptKey: 'attempt-1',
+      } as any),
+    ).resolves.toEqual(existing);
+
+    expect(destination.removeFile).toHaveBeenCalledWith(copiedPath);
+    expect(notificationService.notifyMediaSaveFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fileName: 'transloadit-export.png',
+        path: copiedPath,
+        duplicateCopy: true,
+        remainingPaths: [copiedPath],
+      }),
+    );
+  });
+
   it('keeps the object and leaves cleanup untouched when the save succeeds', async () => {
     const { controller, adapter, repository, root } = setup();
     const exported = writeExport(root, org.id, 'transloadit-export.png', Buffer.alloc(17, 3));

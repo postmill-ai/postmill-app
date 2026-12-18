@@ -102,6 +102,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     resolveAdapterForFolder: vi.fn(async () => local),
     resolveAdapterForFolderWithConfigId: vi.fn(async () => ({ adapter: local, configId: null })),
     resolveAdapterForFile: vi.fn(async () => ({ adapter: local, configId: null })),
+    getBaseAdapterForOrg: vi.fn(async () => local),
     getAdapter: vi.fn(async () => bound),
     getOrgStoragePublicPrefixes: vi.fn(async () => [
       '/uploads/org-1/',
@@ -772,7 +773,12 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
 
     expect(f.submission.errorCode).toBeNull();
     expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
-    expect(f.submission.renders[0].status).toBe('deleted');
+    expect(f.submission.renders[0]).toMatchObject({
+      outputId: 'output-1',
+      status: 'deleted',
+    });
+    expect(f.submission.renders[0].storagePath).toBeUndefined();
+    expect(f.submission.renders[0].storageProviderId).toBeUndefined();
   });
 
   it('refuses cancellation while upload is in flight', async () => {
@@ -851,6 +857,56 @@ describe('TemplateStoreSubmissionService reviewer regressions', () => {
     await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
     expect(f.local.removeFile).toHaveBeenCalledWith('missing-current.mp4');
     expect(f.bound.removeFile).toHaveBeenCalledWith('bound.mp4');
+    expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
+  });
+
+  it('falls back to the recorded platform render path when its live File row moved to BYO storage', async () => {
+    const f = fixture({
+      mode: 'video',
+      renders: [{
+        outputId: 'output-1', fileId: 'file-1', status: 'completed', sha256: sha256(renderBytes),
+        bytes: renderBytes.length, mime: 'video/mp4', storageProviderId: null, storagePath: 'platform/render.mp4',
+      }],
+    });
+    f.files.getFileById.mockResolvedValue({
+      id: 'file-1', folderId: null, path: 'byo/current.mp4', fileSize: renderBytes.length,
+      metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
+    });
+    f.storage.resolveAdapterForFile.mockResolvedValue({ adapter: f.bound, configId: 'bound-provider' });
+    f.storage.getBaseAdapterForOrg.mockResolvedValue(f.local);
+    f.bound.readFile.mockRejectedValue(Object.assign(new Error('missing key'), { code: 'NoSuchKey' }));
+    f.local.readFile.mockImplementation(async (path: string) =>
+      path === 'platform/render.mp4' ? renderBytes : archive
+    );
+    f.store.request.mockResolvedValue(response(202, { id: 'store-template-2', status: 'submitted', processingError: null }));
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.storage.getBaseAdapterForOrg).toHaveBeenCalledWith('org-1');
+    expect(f.local.readFile).toHaveBeenCalledWith('platform/render.mp4');
+    expect(f.submission.status).not.toBe('failed');
+  });
+
+  it('removes the recorded platform render path after its live File row moved to BYO storage', async () => {
+    const f = fixture({
+      mode: 'video', status: 'ready', archivePath: null,
+      renders: [{
+        outputId: 'output-1', fileId: 'file-1', status: 'completed', sha256: sha256(renderBytes),
+        bytes: renderBytes.length, mime: 'video/mp4', storageProviderId: null, storagePath: 'platform/render.mp4',
+      }],
+    });
+    f.files.getFileById.mockResolvedValue({
+      id: 'file-1', folderId: null, path: 'byo/current.mp4', fileSize: renderBytes.length,
+      metadata: { internal: 'design-submission', storageProviderId: 'bound-provider' },
+    });
+    f.storage.resolveAdapterForFile.mockResolvedValue({ adapter: f.bound, configId: 'bound-provider' });
+    f.storage.getBaseAdapterForOrg.mockResolvedValue(f.local);
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.storage.getBaseAdapterForOrg).toHaveBeenCalledWith('org-1');
+    expect(f.bound.removeFile).toHaveBeenCalledWith('byo/current.mp4');
+    expect(f.local.removeFile).toHaveBeenCalledWith('platform/render.mp4');
     expect(f.files.hardDeleteFileRecord).toHaveBeenCalledWith('org-1', 'file-1');
   });
 

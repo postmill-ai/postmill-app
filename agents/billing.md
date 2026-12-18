@@ -422,7 +422,11 @@ super-admin branch to the billing path.
   charge/cost writes, and `AIMediaJob.costUsd` is written best-effort only after that spend
   row exists — a failed cost-row mirror is logged with a sanitized warning without rejecting
   the accepted run, so a rejected submission stays uncharged and the reversal path leaves the
-  ledger untouched. The generic descriptor-driven studio route
+  ledger untouched. When persisting the provider reference fails after Replicate accepted the
+  prediction (async attach or the sync pending-job create), the runner retries idempotently;
+  if it still cannot persist, it records the accepted charge, terminates an existing local job
+  with `reverseSpend: false` (or throws with the prediction id for reconciliation when no row
+  can exist), and keeps the admission lease only when the charge itself could not be written. The generic descriptor-driven studio route
   (`POST /media/studio/:provider/generate` → `MediaStudioService.generate`) applies the same
   admission/charge/reversal contract to **every** provider studio (Replicate, Runway, Luma,
   MiniMax, Kling, …): Replicate uses its exact price table, the rest use the media facade's

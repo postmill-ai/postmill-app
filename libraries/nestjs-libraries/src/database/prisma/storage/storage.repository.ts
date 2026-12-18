@@ -3,8 +3,12 @@ import { Prisma, StorageProviderType } from '@prisma/client';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import {
+  canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
   storedFileStorageIdentityKeys,
+  type StorageConfigIdentityMetadata,
+  type StoredStorageIdentityOptions,
+  type StoredStorageObjectIdentityOptions,
 } from '../file/storage-object-path';
 
 @Injectable()
@@ -171,9 +175,11 @@ export class StorageRepository {
         name: true,
         originalName: true,
         path: true,
+        thumbnail: true,
         type: true,
         fileSize: true,
         metadata: true,
+        storageProviderId: true,
       },
     });
   }
@@ -190,28 +196,124 @@ export class StorageRepository {
     id: string,
     path: string,
     folderId: string | null,
-    storageProviderId: string | null
+    storageProviderId: string | null,
+    identityOptions?: StoredStorageIdentityOptions,
   ) {
     const existing =
       typeof this._file.model.file.findFirst === 'function'
         ? await this._file.model.file.findFirst({
             where: { id, organizationId: orgId },
-            select: { thumbnail: true, metadata: true },
+            select: {
+              path: true,
+              thumbnail: true,
+              metadata: true,
+              storageProviderId: true,
+              storageIdentityKeys: true,
+            },
           })
         : null;
+    let resolvedIdentityOptions = identityOptions;
+    if (!resolvedIdentityOptions && existing) {
+      const metadataByProvider = new Map<string, StorageConfigIdentityMetadata>();
+      const inferProviderId = (
+        candidate: string | null | undefined,
+      ): string | null | undefined => {
+        if (!candidate) return undefined;
+        const canonical = canonicalizeStoredStorageObjectPath(candidate);
+        const basename = canonical?.split('/').filter(Boolean).pop();
+        if (!basename) return undefined;
+        const suffix = `|${basename}`;
+        for (const key of existing.storageIdentityKeys ?? []) {
+          if (!key.startsWith('flat:provider:') || !key.endsWith(suffix)) {
+            continue;
+          }
+          const encoded = key.slice('flat:provider:'.length, -suffix.length);
+          try {
+            return decodeURIComponent(encoded);
+          } catch {
+            return encoded;
+          }
+        }
+        return undefined;
+      };
+      const poster = generatedPosterUrlFromMetadata(existing.metadata);
+      const secondaryOwners = new Map<string, string | null>();
+      for (const secondary of [existing.thumbnail, poster]) {
+        if (!secondary || secondary === path) continue;
+        secondaryOwners.set(
+          secondary,
+          inferProviderId(secondary) ?? existing.storageProviderId,
+        );
+      }
+      const providerIds = new Set(
+        [
+          storageProviderId,
+          existing.storageProviderId,
+          ...secondaryOwners.values(),
+        ].filter(
+          (value): value is string => typeof value === 'string' && !!value,
+        ),
+      );
+      const resolverAvailable = typeof this.findById === 'function';
+      let unresolved = false;
+      for (const providerId of providerIds) {
+        if (!resolverAvailable) continue;
+        const config = await this.findById(orgId, providerId);
+        if (!config) {
+          unresolved = true;
+          continue;
+        }
+        metadataByProvider.set(providerId, {
+          type: config.type,
+          bucket: config.bucket,
+          endpoint: config.endpoint,
+          publicUrl: config.publicUrl,
+          region: config.region,
+        });
+      }
+      if (unresolved) {
+        resolvedIdentityOptions = { unresolved: true };
+      } else {
+        const objectOptions = new Map<
+          string,
+          StoredStorageObjectIdentityOptions
+        >();
+        const makeOptions = (
+          providerId: string | null | undefined,
+        ): StoredStorageObjectIdentityOptions => ({
+          storageProviderId: providerId ?? null,
+          storageConfig:
+            providerId && metadataByProvider.has(providerId)
+              ? metadataByProvider.get(providerId) ?? null
+              : null,
+        });
+        objectOptions.set(path, makeOptions(storageProviderId));
+        for (const [secondary, ownerId] of secondaryOwners) {
+          objectOptions.set(secondary, makeOptions(ownerId));
+        }
+        resolvedIdentityOptions = {
+          ...makeOptions(storageProviderId),
+          objectOptions,
+        };
+      }
+    }
+    const poster = existing
+      ? generatedPosterUrlFromMetadata(existing.metadata)
+      : null;
     return this._file.model.file.update({
       where: { id, organizationId: orgId },
       data: {
         path,
         folderId,
         storageProviderId,
-        ...(existing
+        ...(existing && resolvedIdentityOptions
           ? {
               storageIdentityKeys: storedFileStorageIdentityKeys(
                 orgId,
                 path,
                 existing.thumbnail,
-                generatedPosterUrlFromMetadata(existing.metadata)
+                poster,
+                resolvedIdentityOptions
               ),
             }
           : {}),

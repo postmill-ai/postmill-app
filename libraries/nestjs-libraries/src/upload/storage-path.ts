@@ -1,3 +1,8 @@
+import {
+  canonicalizeStorageObjectPath,
+  canonicalizeStoragePrefix,
+} from '../database/prisma/file/storage-object-path';
+
 const stripQueryAndFragment = (value: string) => value.split(/[?#]/, 1)[0];
 
 /**
@@ -41,12 +46,24 @@ export const isStoragePathWithinPrefixes = (
   const target = stripQueryAndFragment(filePath || '');
   if (!target) return false;
 
-  for (const prefix of prefixes) {
+  const trimmedTarget = target.trim();
+  if (!trimmedTarget) return false;
+  // Accept both the raw spelling and its canonical storage-object form: stored
+  // rows written before canonicalization may carry uppercase hosts or outer
+  // whitespace, while configured prefixes are canonicalized.
+  const canonicalTarget = canonicalizeStorageObjectPath(trimmedTarget);
+  const targets = new Set<string>([target, trimmedTarget]);
+  if (canonicalTarget) targets.add(canonicalTarget);
+
+  for (const rawPrefix of prefixes) {
+    if (!rawPrefix) continue;
+    const prefix = canonicalizeStoragePrefix(rawPrefix);
     if (!prefix) continue;
-    const boundary = prefix.endsWith('/') ? prefix : `${prefix}/`;
-    if (!target.startsWith(boundary)) continue;
-    if (isSafeStorageKey(target.slice(boundary.length))) {
-      return true;
+    for (const candidate of targets) {
+      if (!candidate.startsWith(prefix)) continue;
+      if (isSafeStorageKey(candidate.slice(prefix.length))) {
+        return true;
+      }
     }
   }
   return false;

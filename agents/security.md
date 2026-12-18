@@ -570,6 +570,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `doGenerate` and `doStream` (`apps/backend/src/api/routes/copilot.controller.ts` `_chatModel`).
   Guardrails honour the `GuardrailService` master switch: `guardrailSettings.enabled === false`
   disables all input and output guardrails (unset/`true` keeps per-guardrail flags authoritative).
+  The guardrail chain's latency budget (`budget.maxLatencyMs`, default 500ms) also sets each
+  guardrail's timeout; `@reaatech/guardrail-chain` 0.1.1 charges measured wall-clock latency
+  and honours `skipSlowGuardrailsUnderPressure: false` (previously ignored by the builder).
   **No CopilotKit service
   adapter**: since `@copilotkit/runtime` 1.69 the single-route transport never calls
   `serviceAdapter.process()`, so any gate wrapped around it is dead code (Sentry
@@ -848,9 +851,9 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   403, and `OrganizationRepository.leaveOrganization` repeats the check under a transaction-scoped
   per-organization advisory lock before deleting anything. `User.isSuperAdmin` does not bypass
   this invariant.
-- The leave transaction also deletes that user's `NotificationDigestQueue` rows for the
-  organization (other organizations' rows stay), so a re-invite cannot deliver notifications
-  queued before the leave. It retires the membership's OAuth authorizations, federation grants, and
+- The leave transaction also deletes that user's `NotificationDigestQueue` and staged
+  `NotificationDigestDelivery` rows for the organization (other organizations' rows stay),
+  so a re-invite cannot deliver notifications queued before the leave. It retires the membership's OAuth authorizations, federation grants, and
   active API keys for that organization (matching `deleteTeamMember`); credentials for the user's
   other organizations stay untouched, and a re-invite cannot resurrect the old rows. The controller
   then moves the `showorg` cookie to the caller's next active organization, or clears it so the app
@@ -977,7 +980,16 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   S3 tenant key, or a local disk path) as well as canonical spelling variants. It keeps the object
   when any organization's `File` row (live or trashed) references it via `path`, `thumbnail`, or
   `metadata.generatedPosterUrl` under any equivalent owned public base — including a same-basename
-  flat-key alias under another directory. Removal always passes the canonical spelling so a raw C0,
+  flat-key alias under another directory of the same concrete bucket. Flat-key identities are
+  restricted to adapters that actually use flat keys and scoped to the concrete provider/bucket
+  (not the bare origin); unscoped basename or every-suffix identities must never be treated as
+  ownership, and each secondary object (thumbnail/poster) is scoped to its own owning provider, so
+  equal basenames in different directories, buckets, providers, or organizations do not block
+  deletion or strand the deleted object's bytes. Organization-erasure tasks resolve the same
+  bucket-scoped scope from their snapshot bucket/endpoint metadata. A failed or incomplete config-metadata
+  lookup during cleanup fails closed (keeping the row/object/task for retry) and during identity
+  persistence writes only the global unresolved guard without the v4 marker, never weaker provider-only
+  v4 scopes. Removal always passes the canonical spelling so a raw C0,
   whitespace, or backslash-dot alias that `importFromPath` accepted still unlinks the object.
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private

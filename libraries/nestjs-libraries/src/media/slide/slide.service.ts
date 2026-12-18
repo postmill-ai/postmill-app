@@ -7,7 +7,7 @@ import { parseDataUrl } from '@postmill-ai/provider-kernel';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults.errors';
 import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import { aspectBucketForDimensions, SlideAspect, SlideFitMode } from './slide-aspect';
@@ -133,6 +133,15 @@ export class SlideService {
       const finished = await this._lifecycle.getJob(job.id, orgId);
       return finished?.artifactUrl || job.id;
     } catch (err) {
+      if (err instanceof UnknownCompletionError) {
+        // Completion is ambiguous; the stored artifact is preserved for
+        // reconciliation. Never overwrite a possible success with failed.
+        this._logger.warn(
+          `Slide job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+        );
+        const finished = await this._lifecycle.getJob(job.id, orgId).catch(() => null);
+        return finished?.artifactUrl || job.id;
+      }
       await this._lifecycle.failJob(job, (err as Error).message);
       throw err;
     } finally {
