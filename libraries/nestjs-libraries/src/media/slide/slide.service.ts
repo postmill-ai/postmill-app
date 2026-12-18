@@ -10,9 +10,15 @@ import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/medi
 import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults.errors';
 import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { aspectBucketForDimensions, SlideAspect, SlideFitMode } from './slide-aspect';
 import type { TimelineMediaContext } from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 import { encodeImageSequenceToMp4 } from './image-sequence-encoder';
+
+// Bound the remote image bytes buffered for each slide, matching the Reel.Farm
+// slide download cap so an endless/chunked image URL cannot exhaust heap.
+export const MAX_SLIDE_IMAGE_BYTES = 25 * 1024 * 1024;
+export const SLIDE_IMAGE_TOO_LARGE_MESSAGE = 'Slide image exceeds the size limit (max 25 MB)';
 
 function getFfmpegPath(): string {
   try {
@@ -241,7 +247,15 @@ export class SlideService {
         `Image download failed (${res.status}) from ${redactUrlForTelemetry(url)}`,
       );
     }
-    const buffer = Buffer.from(await res.arrayBuffer());
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > MAX_SLIDE_IMAGE_BYTES) {
+      throw new Error(SLIDE_IMAGE_TOO_LARGE_MESSAGE);
+    }
+    const buffer = await readResponseCapped(
+      res,
+      MAX_SLIDE_IMAGE_BYTES,
+      SLIDE_IMAGE_TOO_LARGE_MESSAGE,
+    );
     fs.writeFileSync(destPath, buffer);
   }
 
