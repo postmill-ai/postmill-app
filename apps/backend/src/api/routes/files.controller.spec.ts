@@ -38,6 +38,7 @@ const mockGetFilesByFolder = vi.fn();
 const mockGetFiles = vi.fn();
 const mockRecordUsage = vi.fn();
 const mockImportFromUrl = vi.fn();
+const mockAssertImportFolderWritable = vi.fn();
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () => ({
   storagePathForLog: (filePath: string) => filePath,
@@ -71,6 +72,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
     getFiles = mockGetFiles;
     recordUsage = mockRecordUsage;
     importFromUrl = mockImportFromUrl;
+    assertImportFolderWritable = mockAssertImportFolderWritable;
   },
 }));
 
@@ -174,6 +176,7 @@ describe('FilesController', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockListManifests.mockReturnValue([]);
+    mockAssertImportFolderWritable.mockResolvedValue(undefined);
   });
 
   // ---------------------------------------------------------------------------
@@ -1037,6 +1040,35 @@ describe('FilesController', () => {
   // POST /import
   // ---------------------------------------------------------------------------
   describe('POST /import', () => {
+    it('rejects a content-pack import into an unwritable folder before minting', async () => {
+      const controller = makeController();
+      mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);
+      mockAssertImportFolderWritable.mockRejectedValue(
+        new HttpException(
+          'This folder belongs to an unmounted storage provider. Remount it or move the files first.',
+          400,
+        ),
+      );
+
+      await expect(
+        controller.importFromUrl(org, {
+          url: 'https://original.example/photo.jpg',
+          name: 'photo.jpg',
+          source: 'magnific',
+          downloadLocation: 'asset-123',
+          type: 'photo',
+          folderId: 'root-1',
+        } as any),
+      ).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining('unmounted'),
+      });
+
+      expect(mockAssertImportFolderWritable).toHaveBeenCalledWith('org-1', 'root-1');
+      expect(mockImportContentPackAsset).not.toHaveBeenCalled();
+      expect(mockImportFromUrl).not.toHaveBeenCalled();
+    });
+
     it('imports a content-pack asset through StockMediaService', async () => {
       const controller = makeController();
       mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);

@@ -101,4 +101,44 @@ describe('FilesController — writes into an unmounted provider folder', () => {
     });
     expect(adapter.uploadFile).not.toHaveBeenCalled();
   });
+
+  it('rejects a content-pack import into an unmounted folder without minting a provider download', async () => {
+    const storageService = makeStorageService();
+    const model = {
+      file: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+      fileFolder: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'root-1', organizationId: 'org-1' }),
+      },
+    };
+    const fileRepo = new FileRepository({ model } as any, { model } as any);
+    const fileService = new FileService(fileRepo, storageService);
+    const importContentPackAsset = vi.fn().mockResolvedValue({
+      url: 'https://cdn.r2.example.com/licensed.jpg',
+      capability: 'photos',
+    });
+    const controller = new FilesController(
+      fileService,
+      storageService,
+      { importContentPackAsset, triggerDownload: vi.fn() } as any,
+      { listManifests: vi.fn().mockReturnValue([{ providerId: 'magnific' }]) } as any,
+      {} as any,
+      {} as any,
+    );
+
+    await expect(
+      controller.importFromUrl(org, {
+        url: 'https://preview.example/photo.jpg',
+        name: 'photo.jpg',
+        source: 'magnific',
+        downloadLocation: 'asset-123',
+        type: 'photo',
+        folderId: 'root-1',
+      } as any),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining('unmounted'),
+    });
+    expect(importContentPackAsset).not.toHaveBeenCalled();
+    expect(adapter.uploadFile).not.toHaveBeenCalled();
+  });
 });

@@ -3028,6 +3028,58 @@ describe('FileService — importFromUrl download error mapping', () => {
   });
 });
 
+describe('FileService — assertImportFolderWritable', () => {
+  it('validates an owned folder for write using the resolved folder id', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({
+      id: 'root-1',
+      organizationId: 'org-1',
+    });
+    const { storageService } = makeServiceMocks();
+    const service = new FileService(fileRepo, storageService as any);
+
+    await service.assertImportFolderWritable('org-1', 'root-1');
+
+    expect(storageService.resolveStorageConfigIdForFolder).toHaveBeenCalledWith(
+      'root-1',
+      'org-1',
+      { forWrite: true },
+    );
+  });
+
+  it('falls back to the default folder for a foreign id', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue(null);
+    const { storageService } = makeServiceMocks();
+    const service = new FileService(fileRepo, storageService as any);
+
+    await service.assertImportFolderWritable('org-1', 'foreign-folder');
+
+    expect(storageService.resolveStorageConfigIdForFolder).toHaveBeenCalledWith(
+      undefined,
+      'org-1',
+      { forWrite: true },
+    );
+  });
+
+  it('propagates the unmounted-folder rejection', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.fileFolder.findFirst.mockResolvedValue({
+      id: 'root-1',
+      organizationId: 'org-1',
+    });
+    const { storageService } = makeServiceMocks();
+    storageService.resolveStorageConfigIdForFolder.mockRejectedValue(
+      new BadRequestException('This folder belongs to an unmounted storage provider. Remount it or move the files first.'),
+    );
+    const service = new FileService(fileRepo, storageService as any);
+
+    await expect(
+      service.assertImportFolderWritable('org-1', 'root-1'),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+});
+
 describe('FileService — save-media path import', () => {
   const filePath = 'https://app.example.com/uploads/org-1/result.png';
   const bytes = Buffer.from('bytes');

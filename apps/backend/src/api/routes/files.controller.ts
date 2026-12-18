@@ -880,6 +880,10 @@ export class FilesController {
       if (!capability) {
         throw new HttpException(`Unsupported content pack type: ${body.type}`, 400);
       }
+      // Validate the destination folder and its mount state before minting the
+      // licensed provider download, so a rejected import cannot consume the
+      // org's provider download quota.
+      await this._fileService.assertImportFolderWritable(org.id, body.folderId);
       try {
         const { url: licensedUrl, attribution } =
           await this._stockMediaService.importContentPackAsset(
