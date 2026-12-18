@@ -415,12 +415,31 @@ export class PostActivity {
       }
     }
 
-    const getPosts = await this._postService.getPostsRecursively(
+    let getPosts = await this._postService.getPostsRecursively(
       postId,
       true,
       orgId
     );
-    if (!getPosts || getPosts.length === 0 || getPosts[0].parentPostId) {
+    if (!getPosts || getPosts.length === 0) {
+      return [];
+    }
+    // A retried thread follow-up starts from the failed child row. Walk up to
+    // the thread root so the publish run has the already-published parent ids
+    // (root post id / previous comment id) needed to resume only that child.
+    const seen = new Set<string>();
+    while (getPosts[0].parentPostId && !seen.has(getPosts[0].id)) {
+      seen.add(getPosts[0].id);
+      const parentPosts = await this._postService.getPostsRecursively(
+        getPosts[0].parentPostId,
+        true,
+        orgId
+      );
+      if (!parentPosts || parentPosts.length === 0) {
+        return [];
+      }
+      getPosts = parentPosts;
+    }
+    if (getPosts[0].parentPostId) {
       return [];
     }
 
@@ -944,6 +963,15 @@ export class PostActivity {
 
   async updatePostSettings(id: string, settings: string, orgId: string) {
     await this._postService.updatePostSettings(id, settings, orgId);
+  }
+
+  async savePartialPost(
+    id: string,
+    releaseId: string,
+    releaseURL: string,
+    orgId: string
+  ) {
+    await this._postService.savePartialPost(id, releaseId, releaseURL, orgId);
   }
 
   async changeState(id: string, state: State, orgId: string, err?: any, body?: any) {

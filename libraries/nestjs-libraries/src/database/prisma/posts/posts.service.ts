@@ -241,6 +241,20 @@ export class PostsService {
     return this._postRepository.updatePostSettings(id, settings, orgId);
   }
 
+  savePartialPost(
+    id: string,
+    releaseId: string,
+    releaseURL: string,
+    orgId: string
+  ) {
+    return this._postRepository.savePartialPost(
+      id,
+      releaseId,
+      releaseURL,
+      orgId
+    );
+  }
+
   async getMissingContent(
     orgId: string,
     postId: string,

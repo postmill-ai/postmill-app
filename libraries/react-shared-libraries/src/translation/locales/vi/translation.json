@@ -9097,5 +9097,6 @@
   "generator_media_load_failed_description": "Không thể tải ảnh đính kèm trong bài đăng này. Hãy thử lại hoặc tiếp tục mà không có chúng.",
   "continue_without_media": "Tiếp tục không có phương tiện",
   "billing_manager_required_title": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể đăng ký",
-  "billing_manager_required_description": "Hãy yêu cầu chủ sở hữu hoặc người quản lý thanh toán trong không gian làm việc này thay đổi gói."
+  "billing_manager_required_description": "Hãy yêu cầu chủ sở hữu hoặc người quản lý thanh toán trong không gian làm việc này thay đổi gói.",
+  "designer_slot_import_saved": "Hình ảnh có giấy phép đã được nhập và lưu vào Tệp, nhưng không thể điền vào ô."
 }

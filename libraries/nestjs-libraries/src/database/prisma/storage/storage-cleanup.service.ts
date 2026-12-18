@@ -4,6 +4,7 @@ import { StorageCleanupRepository } from './storage-cleanup.repository';
 import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 import {
   canonicalizeStoredStorageObjectPath,
+  generatedPosterUrlFromMetadata,
   storageObjectIdentityKeys,
   unresolvedStorageIdentityKey,
 } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
@@ -17,12 +18,21 @@ type StorageCleanupTarget = {
   providerId?: string | null;
   base?: boolean;
   fileId?: string;
+  /**
+   * Secondary objects (thumbnail, generated poster) may still live on the
+   * source provider after a cross-provider move repointed the row's primary
+   * path and storageProviderId. Resolve their owner from the path itself before
+   * falling back to the row's provenance.
+   */
+  resolveProviderByPath?: boolean;
 };
 
 /**
  * Every stored object a File row owns: its primary path, separately stored
- * thumbnail, and rendered generated poster. A row's provenance is its own
- * storageProviderId (null = platform base), never its current folder.
+ * thumbnail, and rendered generated poster. The primary path uses the row's
+ * own storageProviderId (null = platform base), never its current folder;
+ * secondary objects resolve their owning provider from their path because
+ * cross-provider moves copy only the primary path.
  */
 function fileStorageTargets(file: {
   id: string;
@@ -33,15 +43,21 @@ function fileStorageTargets(file: {
 }): StorageCleanupTarget[] {
   const providerId = file.storageProviderId ?? null;
   const base = !providerId;
-  const metadata =
-    file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
-      ? (file.metadata as Record<string, unknown>)
-      : null;
-  const generatedPosterUrl = metadata?.generatedPosterUrl;
-  const paths = [file.path, file.thumbnail, generatedPosterUrl];
-  return paths
-    .filter((path): path is string => typeof path === 'string' && !!path)
-    .map((path) => ({ path, providerId, base, fileId: file.id }));
+  const generatedPosterUrl = generatedPosterUrlFromMetadata(file.metadata);
+  const targets: StorageCleanupTarget[] = [];
+  const seen = new Set<string>();
+  for (const path of [file.path, file.thumbnail, generatedPosterUrl]) {
+    if (typeof path !== 'string' || !path || seen.has(path)) continue;
+    seen.add(path);
+    targets.push({
+      path,
+      providerId,
+      base,
+      fileId: file.id,
+      ...(path === file.path ? {} : { resolveProviderByPath: true }),
+    });
+  }
+  return targets;
 }
 
 type PendingTask = {
@@ -180,6 +196,39 @@ export class StorageCleanupService {
       }
     }
 
+    const pathOwnedTargets = targets.filter(
+      (target) => target.resolveProviderByPath
+    );
+    const failedResolution = new Set<StorageCleanupTarget>();
+    if (pathOwnedTargets.length) {
+      const resolver = (this._storage as unknown as {
+        resolveStorageConfigIdsForPaths?: (
+          orgId: string,
+          filePaths: readonly string[]
+        ) => Promise<Map<string, string | null>>;
+      }).resolveStorageConfigIdsForPaths;
+      if (typeof resolver === 'function') {
+        try {
+          const resolved = await resolver.call(
+            this._storage,
+            orgId,
+            [...new Set(pathOwnedTargets.map((target) => target.path))]
+          );
+          for (const target of pathOwnedTargets) {
+            if (!resolved.has(target.path)) continue;
+            const configId = resolved.get(target.path) ?? null;
+            target.providerId = configId;
+            target.base = !configId;
+          }
+        } catch (error) {
+          for (const target of pathOwnedTargets) failedResolution.add(target);
+          this._logger.warn(
+            `Organization ${orgId}: could not resolve storage owners for secondary objects; skipping ${pathOwnedTargets.length} object(s) (${safeError(error)})`
+          );
+        }
+      }
+    }
+
     const tasks: Prisma.StorageCleanupTaskCreateManyInput[] = [];
     const unreachable: string[] = [];
     const seen = new Set<string>();
@@ -190,6 +239,10 @@ export class StorageCleanupService {
     const snapshots = new Map<string, Promise<StorageObjectSnapshot>>();
 
     for (const target of targets) {
+      if (failedResolution.has(target)) {
+        unreachable.push(target.path);
+        continue;
+      }
       let snapshot: StorageObjectSnapshot;
       try {
         const snapshotKey = this._snapshotCacheKey(target);

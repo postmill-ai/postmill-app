@@ -803,7 +803,10 @@ export class AnalyticsActivity {
       this.logger.error(`AnalyticsActivity: Error backfilling ${integration.id}:`, {
         integrationId: integration.id, providerId: integration.providerIdentifier, error: err?.message,
       });
-      return nextOffsetDays ? { nextOffsetDays } : undefined;
+      // Rethrow so Inngest retries this bounded window instead of memoizing
+      // the failed step as complete and permanently skipping its 30/60 days.
+      // Earlier step.run windows stay memoized.
+      throw err;
     }
   }
 

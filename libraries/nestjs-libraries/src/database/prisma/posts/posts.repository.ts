@@ -806,6 +806,26 @@ export class PostsRepository {
     });
   }
 
+  /**
+   * Persist a partial fan-out publish result (some platform targets already
+   * accepted) without flipping the row to PUBLISHED. The row stays in its
+   * current/ERROR state until every target succeeds, while the stored ids and
+   * links are retained so a retry can merge them instead of duplicating work.
+   */
+  savePartialPost(id: string, releaseId: string, releaseURL: string, orgId: string) {
+    return this._post.model.post.update({
+      where: {
+        id,
+        // 4.4a: org scoping is REQUIRED on the publish-path mutators.
+        organizationId: orgId,
+      },
+      data: {
+        ...(releaseId ? { releaseId } : {}),
+        ...(releaseURL ? { releaseURL } : {}),
+      },
+    });
+  }
+
   async updateReleaseId(id: string, orgId: string, releaseId: string) {
     try {
       return await this._post.model.post.update({
