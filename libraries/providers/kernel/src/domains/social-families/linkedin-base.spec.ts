@@ -745,6 +745,120 @@ describe('LinkedinProvider comment parents', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('fetches independent reply threads with bounded concurrency', async () => {
+    const provider = new LinkedinProvider();
+    const roots = Array.from({ length: 10 }, (_, index) => ({
+      actor: 'urn:li:person:parent',
+      id: `root-${index}`,
+      commentUrn: `urn:li:comment:(urn:li:activity:999,root-${index})`,
+      message: { text: `root ${index}` },
+      created: { time: 1 },
+      commentsSummary: { aggregatedTotalComments: 1 },
+    }));
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockImplementation(async (url: any) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          const decoded = decodeURIComponent(String(url));
+          if (decoded.includes('/socialActions/urn:li:share:123/comments')) {
+            return new Response(JSON.stringify({ elements: roots }), { status: 200 });
+          }
+          const match = decoded.match(
+            /urn:li:comment:\(urn:li:activity:999,(root-\d+)\)/
+          );
+          const rootId = match?.[1] ?? 'unknown';
+          return new Response(
+            JSON.stringify({
+              elements: [
+                {
+                  actor: 'urn:li:person:child',
+                  id: `reply-${rootId}`,
+                  parentComment: `urn:li:comment:(urn:li:activity:999,${rootId})`,
+                  message: { text: `reply to ${rootId}` },
+                  created: { time: 2 },
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        } finally {
+          inFlight--;
+        }
+      });
+
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'urn:li:share:123',
+      undefined,
+      {} as any
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(11);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(5);
+    expect(result.comments).toHaveLength(20);
+    expect(result.complete).toBeUndefined();
+  });
+
+  it('bounds nested reply requests per fetch and reports an incomplete sweep', async () => {
+    const provider = new LinkedinProvider();
+    const roots = Array.from({ length: 50 }, (_, index) => ({
+      actor: 'urn:li:person:parent',
+      id: `root-${index}`,
+      commentUrn: `urn:li:comment:(urn:li:activity:999,root-${index})`,
+      message: { text: `root ${index}` },
+      created: { time: 1 },
+      commentsSummary: { aggregatedTotalComments: 1 },
+    }));
+
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockImplementation(async (url: any) => {
+        const decoded = decodeURIComponent(String(url));
+        if (decoded.includes('/socialActions/urn:li:share:123/comments')) {
+          return new Response(JSON.stringify({ elements: roots }), { status: 200 });
+        }
+        const match = decoded.match(
+          /urn:li:comment:\(urn:li:activity:999,(root-\d+)\)/
+        );
+        const rootId = match?.[1] ?? 'unknown';
+        return new Response(
+          JSON.stringify({
+            elements: [
+              {
+                actor: 'urn:li:person:child',
+                id: `reply-${rootId}`,
+                parentComment: `urn:li:comment:(urn:li:activity:999,${rootId})`,
+                message: { text: `reply to ${rootId}` },
+                created: { time: 2 },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      });
+
+    const result = await provider.fetchComments(
+      'id',
+      'token',
+      'urn:li:share:123',
+      undefined,
+      {} as any
+    );
+
+    // One root page plus 24 budgeted reply requests.
+    expect(fetchMock).toHaveBeenCalledTimes(25);
+    expect(result.complete).toBe(false);
+    expect(result.comments).toHaveLength(50 + 24);
+  });
+
   it('propagates a failed nested reply request so reconciliation is skipped', async () => {
     const provider = new LinkedinProvider();
     const failure = new Error('nested comments unavailable');
