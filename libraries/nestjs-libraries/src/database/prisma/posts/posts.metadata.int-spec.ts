@@ -282,4 +282,128 @@ describe('PostsRepository metadata (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('only returns draft rows in a mixed-state group to pending when attaching it to a campaign', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      new PrismaRepository<'tags'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tagsPosts'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      {} as any,
+      new PrismaTransaction(prisma as unknown as PrismaService)
+    );
+
+    try {
+      await prisma.organization.create({
+        data: { id: 'metadata-mixed-org', name: 'Metadata mixed test org' },
+      });
+      await prisma.campaign.create({
+        data: {
+          id: 'metadata-mixed-campaign',
+          organizationId: 'metadata-mixed-org',
+          name: 'Destination campaign',
+        },
+      });
+      await prisma.post.createMany({
+        data: [
+          {
+            id: 'metadata-mixed-draft',
+            organizationId: 'metadata-mixed-org',
+            campaignId: null,
+            group: 'metadata-mixed-group-1',
+            content: 'Detached draft root',
+            state: 'DRAFT',
+            approvalStatus: 'approved',
+            approvedById: 'user-1',
+            approvedAt: new Date('2026-02-01T10:00:00.000Z'),
+          },
+          {
+            id: 'metadata-mixed-queue',
+            organizationId: 'metadata-mixed-org',
+            campaignId: null,
+            group: 'metadata-mixed-group-1',
+            content: 'Queued sibling',
+            state: 'QUEUE',
+            approvalStatus: null,
+          },
+          {
+            id: 'metadata-mixed-queue-root',
+            organizationId: 'metadata-mixed-org',
+            campaignId: null,
+            group: 'metadata-mixed-group-2',
+            content: 'Detached queued root',
+            state: 'QUEUE',
+            approvalStatus: null,
+          },
+          {
+            id: 'metadata-mixed-draft-sibling',
+            organizationId: 'metadata-mixed-org',
+            campaignId: null,
+            group: 'metadata-mixed-group-2',
+            content: 'Draft sibling',
+            state: 'DRAFT',
+            approvalStatus: 'approved',
+            approvedById: 'user-2',
+            approvedAt: new Date('2026-02-02T10:00:00.000Z'),
+          },
+        ],
+      });
+
+      await repository.updatePostMetadata(
+        'metadata-mixed-org',
+        'metadata-mixed-draft',
+        'metadata-mixed-campaign'
+      );
+      await repository.updatePostMetadata(
+        'metadata-mixed-org',
+        'metadata-mixed-queue-root',
+        'metadata-mixed-campaign'
+      );
+
+      const rows = await prisma.post.findMany({
+        where: { organizationId: 'metadata-mixed-org' },
+      });
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      expect(rows).toHaveLength(4);
+      expect(byId.get('metadata-mixed-draft')).toMatchObject({
+        campaignId: 'metadata-mixed-campaign',
+        state: 'DRAFT',
+        approvalStatus: 'pending',
+        approvedById: null,
+        approvedAt: null,
+      });
+      expect(byId.get('metadata-mixed-queue')).toMatchObject({
+        campaignId: 'metadata-mixed-campaign',
+        state: 'QUEUE',
+        approvalStatus: null,
+      });
+      expect(byId.get('metadata-mixed-queue-root')).toMatchObject({
+        campaignId: 'metadata-mixed-campaign',
+        state: 'QUEUE',
+        approvalStatus: null,
+      });
+      expect(byId.get('metadata-mixed-draft-sibling')).toMatchObject({
+        campaignId: 'metadata-mixed-campaign',
+        state: 'DRAFT',
+        approvalStatus: 'pending',
+        approvedById: null,
+        approvedAt: null,
+      });
+    } finally {
+      await prisma.post.deleteMany({
+        where: { organizationId: 'metadata-mixed-org' },
+      });
+      await prisma.campaign.deleteMany({
+        where: { organizationId: 'metadata-mixed-org' },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: 'metadata-mixed-org' },
+      });
+      await prisma.$disconnect();
+    }
+  });
 });

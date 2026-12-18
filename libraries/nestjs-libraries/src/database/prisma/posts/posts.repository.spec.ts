@@ -895,7 +895,12 @@ describe('PostsRepository', () => {
       await repository.updatePostMetadata('org-1', 'post-1', 'campaign-2', undefined);
 
       expect(updateMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          state: 'DRAFT',
+        },
         data: {
           campaignId: 'campaign-2',
           approvalStatus: 'pending',
@@ -908,6 +913,16 @@ describe('PostsRepository', () => {
           clientChangeNote: null,
         },
       });
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          state: { not: 'DRAFT' },
+        },
+        data: { campaignId: 'campaign-2' },
+      });
+      expect(updateMany).toHaveBeenCalledTimes(2);
     });
 
     it('keeps approval state when metadata saves the same campaign', async () => {

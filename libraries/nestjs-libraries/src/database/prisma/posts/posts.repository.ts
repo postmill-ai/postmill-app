@@ -20,7 +20,10 @@ import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/data
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { redactSecrets } from '@postmill-ai/provider-kernel';
 import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
-import { campaignAssignmentApprovalReset } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
+import {
+  ATTACHED_CAMPAIGN_APPROVAL_RESET,
+  campaignAssignmentApprovalReset,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 import {
   comparePublicPostIds,
   comparePublicPostsKeys,
@@ -2973,19 +2976,41 @@ export class PostsRepository {
     const operations: Prisma.PrismaPromise<any>[] = [];
 
     if (campaignId !== undefined) {
-      operations.push(
-        this._post.model.post.updateMany({
-          where: { organizationId: orgId, group: root.group, deletedAt: null },
-          data: {
-            campaignId,
-            ...campaignAssignmentApprovalReset(
-              root.campaignId,
+      const groupWhere = {
+        organizationId: orgId,
+        group: root.group,
+        deletedAt: null,
+      };
+      if (campaignId !== null && root.campaignId === null) {
+        // A group can mix DRAFT and non-draft rows. Only DRAFT rows start a
+        // fresh destination-campaign review; non-draft siblings just move.
+        operations.push(
+          this._post.model.post.updateMany({
+            where: { ...groupWhere, state: 'DRAFT' },
+            data: { campaignId, ...ATTACHED_CAMPAIGN_APPROVAL_RESET },
+          })
+        );
+        operations.push(
+          this._post.model.post.updateMany({
+            where: { ...groupWhere, state: { not: 'DRAFT' } },
+            data: { campaignId },
+          })
+        );
+      } else {
+        operations.push(
+          this._post.model.post.updateMany({
+            where: groupWhere,
+            data: {
               campaignId,
-              root.state
-            ),
-          },
-        })
-      );
+              ...campaignAssignmentApprovalReset(
+                root.campaignId,
+                campaignId,
+                root.state
+              ),
+            },
+          })
+        );
+      }
     }
 
     if (tagIds !== undefined) {
