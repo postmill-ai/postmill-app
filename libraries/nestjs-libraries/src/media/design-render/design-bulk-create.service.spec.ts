@@ -237,6 +237,11 @@ const makeService = () => {
     getFileById: vi.fn(async (_org: string, id: string) =>
       id === existingFile.id ? existingFile : remoteFiles.get(id) ?? null
     ),
+    getFileRecordsByIds: vi.fn(async (_org: string, ids: string[]) =>
+      ids
+        .map((id) => (id === existingFile.id ? existingFile : remoteFiles.get(id) ?? null))
+        .filter(Boolean)
+    ),
     getFileByPath: vi.fn(async () => null),
     saveGeneratedMedia: vi.fn(async (_org: string, data: any) => ({ id: `file-${++fileNumber}`, ...data })),
     saveMediaInformation: vi.fn(async () => ({})),
@@ -807,6 +812,12 @@ describe('DesignBulkCreateService processing', () => {
       '"name","image"\r\n"Ada","https://cdn.example.test/a.png"\r\n"Grace","https://cdn.example.test/b.png"'
     );
     expect(readFile.mock.calls.filter(([path]) => path === '/uploads/org/existing.png').length).toBe(1);
+    // Shared template assets keep their File metadata in the batch bundle cache:
+    // each new asset id is looked up once across all rows and the source bundle.
+    expect(fileService.getFileRecordsByIds.mock.calls.map(([, ids]) => ids)).toEqual([
+      ['existing-file', 'remote-a'],
+      ['remote-b'],
+    ]);
     expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
       'org-1',
       'job-1',
@@ -1021,8 +1032,8 @@ describe('DesignBulkCreateService processing', () => {
       name: 'local-portrait.png', originalName: 'local-portrait.png', fileSize: PORTRAIT_BYTES.length,
     };
     fileService.getFileByPath.mockResolvedValue(localFile);
-    fileService.getFileById.mockImplementation(async (_org: string, id: string) =>
-      id === localFile.id ? localFile : null
+    fileService.getFileRecordsByIds.mockImplementation(async (_org: string, ids: string[]) =>
+      ids.filter((id) => id === localFile.id).map(() => localFile)
     );
     readFile.mockResolvedValue(PORTRAIT_BYTES);
     seedPayload([{ name: 'Local', image: localFile.path }]);
@@ -1047,8 +1058,8 @@ describe('DesignBulkCreateService processing', () => {
       id: 'file-1', folderId: null, path: '/uploads/org/artifact-1',
       name: 'legacy.png', originalName: 'legacy.png', fileSize: PORTRAIT_BYTES.length,
     };
-    fileService.getFileById.mockImplementation(async (_org: string, id: string) =>
-      id === imported.id ? imported : null
+    fileService.getFileRecordsByIds.mockImplementation(async (_org: string, ids: string[]) =>
+      ids.filter((id) => id === imported.id).map(() => imported)
     );
     readFile.mockResolvedValue(PORTRAIT_BYTES);
     seedPayload([
