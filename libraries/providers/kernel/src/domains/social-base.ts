@@ -1,5 +1,7 @@
 import { Integration } from '@prisma/client';
 import { ChannelSetupDescriptor } from './social-provider';
+import { redactUrl } from '../redact';
+import type { PostResponse } from './social-provider';
 import type { SocialCommentDTO } from './social';
 import { randomBytes } from 'node:crypto';
 
@@ -339,6 +341,52 @@ export class SocialCommentPartialError extends Error {
   }
 }
 
+/**
+ * Thrown when a scheduled comment fan-out (for example a Reddit multi-subreddit
+ * thread comment) has already created one or more platform-side results and a
+ * later target failed. The successful per-target DTOs travel on the error so the
+ * publish pipeline can persist their ids/links and retry only the unfinished
+ * targets instead of starting the fan-out again from target zero.
+ */
+export class SocialPostPartialError extends Error {
+  readonly retryable = false;
+  readonly results: PostResponse[];
+  readonly partialResults: PostResponse[];
+
+  constructor(
+    public readonly identifier: string,
+    public readonly responses: PostResponse[],
+    public readonly totalTargets: number,
+    public readonly status: number | undefined,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SocialPostPartialError';
+    this.results = responses;
+    this.partialResults = responses;
+  }
+
+  get completedTargets(): number {
+    return this.responses.length;
+  }
+
+  get completed(): PostResponse[] {
+    return this.responses;
+  }
+
+  get completedResponses(): PostResponse[] {
+    return this.responses;
+  }
+}
+
+// Descriptive aliases for callers that name the partial result by the domain
+// object it carries (a PostResponse fan-out).
+export {
+  SocialPostPartialError as SocialPostResponsePartialError,
+  SocialPostPartialError as SocialPostFanoutPartialError,
+  SocialPostPartialError as SocialCommentFanoutPartialError,
+};
+
 export abstract class SocialAbstract {
   abstract identifier: string;
   maxConcurrentJob = 1;
@@ -616,7 +664,7 @@ export abstract class SocialAbstract {
     } catch (err: any) {
       if (timeoutSignal.aborted || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         const timeoutError = new Error(
-          `Outbound request to ${identifier || url} timed out after ${timeoutMs}ms`
+          `Outbound request to ${identifier || redactUrl(url)} timed out after ${timeoutMs}ms`
         );
         timeoutError.name = 'TimeoutError';
         throw timeoutError;

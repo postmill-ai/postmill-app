@@ -222,7 +222,7 @@ const savedMedia = (id: string, name: string) => ({
   type: 'image',
 });
 
-const renderUploader = () => {
+const renderUploader = (props: Record<string, unknown> = {}) => {
   const onUploadSuccess = vi.fn();
   const onStart = vi.fn();
   const onEnd = vi.fn();
@@ -232,6 +232,7 @@ const renderUploader = () => {
       onStart,
       onEnd,
       allowedFileTypes: 'image/*',
+      ...props,
     }),
   );
   return { onUploadSuccess, onStart, onEnd };
@@ -509,9 +510,9 @@ const localResultFile = (id: string, name: string, order: number) => ({
   response: { body: savedMedia(`media-${id}`, name) },
 });
 
-const renderLocalUploader = async () => {
+const renderLocalUploader = async (props: Record<string, unknown> = {}) => {
   h.transloadit = [];
-  const callbacks = renderUploader();
+  const callbacks = renderUploader(props);
   await act(async () => {});
   return { uppy: h.instances[h.instances.length - 1], ...callbacks };
 };
@@ -1019,6 +1020,86 @@ describe('useUppyUploader local upload NO_WORKSPACE handling', () => {
 
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
     expect(onUploadSuccess).toHaveBeenCalled();
+  });
+
+  it('releases the deferral when a single-file retry fails', async () => {
+    const { uppy } = await renderLocalUploader({
+      preserveFilesOnError: true,
+    });
+    const failed = {
+      id: 'file-1',
+      name: 'a.png',
+      meta: { addedOrder: '0' },
+      progress: { uploadStarted: 1 },
+    };
+    uppy.files['file-1'] = failed;
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await act(async () => {
+      await uppy.emit('upload-retry', failed);
+    });
+    uppy.currentUploads = { 'upload-retry': { fileIDs: ['file-1'] } };
+
+    // Uppy re-emits the error while the retry run is still in currentUploads,
+    // so the synchronous guard must keep the deferral.
+    await act(async () => {
+      await uppy.emit('error', new Error('Upload failed'));
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    // The retry's upload-error settles the file and no complete event follows;
+    // once the run has left currentUploads the batch must be released.
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        failed,
+        new Error('Upload failed'),
+        {
+          status: 400,
+          responseText: JSON.stringify({ message: 'Upload failed' }),
+        },
+      );
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('releases the deferral when a single-file retry succeeds', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader({
+      preserveFilesOnError: true,
+    });
+    const retried = {
+      id: 'file-1',
+      name: 'a.png',
+      meta: { addedOrder: '0' },
+      progress: { uploadStarted: 1 },
+    };
+    uppy.files['file-1'] = retried;
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await act(async () => {
+      await uppy.emit('upload-retry', retried);
+    });
+    uppy.currentUploads = { 'upload-retry': { fileIDs: ['file-1'] } };
+
+    // A single-file retryUpload emits upload-success but no complete; Uppy
+    // removes its finished run from currentUploads, then the batch releases.
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('upload-success', retried, {
+        status: 200,
+        body: savedMedia('media-1', 'a.png'),
+      });
+    });
+
+    expect(onUploadSuccess).toHaveBeenLastCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 
   it('keeps the deferral while another local upload is still running', async () => {

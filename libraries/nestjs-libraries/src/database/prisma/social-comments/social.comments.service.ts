@@ -1278,7 +1278,8 @@ export class SocialCommentsService {
     providerIdentifier: string,
     updates: SocialCommentUpdate[],
     nextCursor: string | undefined,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    providerConfigId?: string | null
   ): Promise<void> {
     const cursorKey = this._commentUpdateCursorKey(
       providerIdentifier,
@@ -1288,7 +1289,8 @@ export class SocialCommentsService {
       providerIdentifier,
       updates,
       nextCursor,
-      cursorKey
+      cursorKey,
+      { providerConfigId }
     );
   }
 
@@ -1347,6 +1349,7 @@ export class SocialCommentsService {
       {
         fallbackIntegrationId: post.integrationId ?? post.integration.id,
         newCommentOrgId: orgId,
+        providerConfigId: post.integration.providerConfigId ?? null,
       }
     );
   }
@@ -1399,6 +1402,7 @@ export class SocialCommentsService {
     options: {
       fallbackIntegrationId?: string;
       newCommentOrgId?: string;
+      providerConfigId?: string | null;
     } = {}
   ): Promise<string[]> {
     const newCommentIds: string[] = [];
@@ -1411,10 +1415,20 @@ export class SocialCommentsService {
 
     const chatIds = [...new Set(updates.map((u) => u.chatPlatformId).filter(Boolean))];
     const releaseIds = [...new Set(updates.map((u) => u.postPlatformId))];
+    // Scope both target lookups to the integrations that share the drained
+    // bot credential. The env app is shared by every unbound integration
+    // (providerConfigId null, across orgs); a BYO config only powers its bound
+    // integrations. Unknown scope stays unscoped (undefined).
+    const candidateIntegrationIds =
+      await this._socialCommentsRepository.getCommentQueueIntegrationIds(
+        providerIdentifier,
+        options.providerConfigId
+      );
     const targetPosts = await this._socialCommentsRepository.getPostsByCommentQueueTargets(
       providerIdentifier,
       chatIds,
-      releaseIds
+      releaseIds,
+      candidateIntegrationIds
     );
 
     const targetKey = (chatId: string, releaseId: string) =>
@@ -1457,7 +1471,8 @@ export class SocialCommentsService {
       ? await this._socialCommentsRepository.getCommentsByCommentQueueReplyTargets(
           providerIdentifier,
           chatIds,
-          parentCommentIds
+          parentCommentIds,
+          candidateIntegrationIds
         )
       : [];
     const commentTargets = new Map<

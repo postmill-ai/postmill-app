@@ -2,6 +2,10 @@ import React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
+import {
+  endNoWorkspaceSaveBatch,
+  isNoWorkspaceSaveBatchActive,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const mockToast = vi.fn();
 const mockAcquireLock = vi.fn();
@@ -206,6 +210,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  while (isNoWorkspaceSaveBatchActive()) {
+    endNoWorkspaceSaveBatch();
+  }
   vi.unstubAllGlobals();
 });
 
@@ -389,6 +396,69 @@ describe('useUppyUploader', () => {
     await waitFor(() =>
       expect(mockReleaseLock).toHaveBeenLastCalledWith(expect.any(String))
     );
+  });
+
+  it('releases the NO_WORKSPACE deferral after a single-file retry fails', async () => {
+    const { uppy } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    const id = uppy.addFile(makeFile('retry.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retry.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('retry.png').fail(400, { message: 'Temporary failure' });
+    });
+    await waitFor(() =>
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false)
+    );
+
+    let retryPromise: Promise<unknown> | undefined;
+    act(() => {
+      retryPromise = uppy.retryUpload(id);
+    });
+    await waitFor(() => expect(requestNamed('retry.png', 1)).toBeDefined());
+    await waitFor(() => expect(isNoWorkspaceSaveBatchActive()).toBe(true));
+    await act(async () => {
+      await requestNamed('retry.png', 1).fail(400, { message: 'Still failing' });
+      await retryPromise;
+    });
+
+    await waitFor(() =>
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false)
+    );
+  });
+
+  it('releases the NO_WORKSPACE deferral after a single-file retry succeeds', async () => {
+    const { uppy, onUploadSuccess } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    const id = uppy.addFile(makeFile('retry.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retry.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('retry.png').fail(400, { message: 'Temporary failure' });
+    });
+    await waitFor(() =>
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false)
+    );
+
+    let retryPromise: Promise<unknown> | undefined;
+    act(() => {
+      retryPromise = uppy.retryUpload(id);
+    });
+    await waitFor(() => expect(requestNamed('retry.png', 1)).toBeDefined());
+    await waitFor(() => expect(isNoWorkspaceSaveBatchActive()).toBe(true));
+    await act(async () => {
+      await requestNamed('retry.png', 1).succeed(savedFile('saved-2', 'retry.png'));
+      await retryPromise;
+    });
+
+    await waitFor(() =>
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false)
+    );
+    expect(onUploadSuccess).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: 'saved-2' }),
+    ]);
   });
 
   it('delivers a failed file retried by the next batch instead of saving it silently', async () => {

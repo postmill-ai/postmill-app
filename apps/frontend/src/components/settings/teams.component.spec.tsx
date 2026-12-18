@@ -143,7 +143,7 @@ describe('TeamsComponent', () => {
     expect(screen.queryByRole('button', { name: 'Invite your first member' })).toBeNull();
   });
 
-  it('keeps the invite modal open and shows the backend error on failure', async () => {
+  it('keeps the invite modal open and shows the localized fallback for generic errors', async () => {
     mocks.fetch.mockResolvedValue({
       ok: false,
       json: async () => ({ message: 'Forbidden' }),
@@ -159,8 +159,9 @@ describe('TeamsComponent', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send Invitation Link' }));
 
     await waitFor(() =>
-      expect(mocks.toast).toHaveBeenCalledWith('Forbidden', 'warning')
+      expect(mocks.toast).toHaveBeenCalledWith('Failed to send invitation', 'warning')
     );
+    expect(mocks.toast).not.toHaveBeenCalledWith('Forbidden', 'warning');
     expect(mocks.toast).not.toHaveBeenCalledWith('Link copied to clipboard', 'success');
     expect(mocks.copy).not.toHaveBeenCalled();
     expect(mocks.closeAll).not.toHaveBeenCalled();

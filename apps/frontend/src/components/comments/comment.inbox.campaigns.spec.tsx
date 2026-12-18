@@ -1,7 +1,8 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
+import { isPaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback: string) => fallback,
@@ -48,9 +49,19 @@ vi.mock('@postmill-ai/frontend/components/settings/roles/hooks/use-roles', () =>
 
 import { CommentInbox } from './comment.inbox';
 
+// Mirrors the app-wide policy from LayoutContext: bounded retries, with a
+// handled 402 skipped. The hook itself must also skip final 4xx refusals.
 const renderInbox = () =>
   render(
-    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+    <SWRConfig
+      value={{
+        provider: () => new Map(),
+        dedupingInterval: 0,
+        errorRetryCount: 3,
+        errorRetryInterval: 1,
+        shouldRetryOnError: (error) => !isPaymentRequiredError(error),
+      }}
+    >
       <CommentInbox />
     </SWRConfig>
   );
@@ -91,6 +102,54 @@ describe('CommentInbox campaign filter options', () => {
       expect(screen.getByTestId('campaign-count').textContent).toBe('0');
     }
   );
+
+  it.each([402, 403])(
+    'does not retry GET /campaigns after a final %i refusal',
+    async (status) => {
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url.startsWith('/campaigns')) {
+          return {
+            ok: false,
+            status,
+            json: async () => ({ statusCode: status, message: 'Request failed' }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+      });
+
+      renderInbox();
+
+      expect(await screen.findByTestId('page-header')).toBeTruthy();
+      expect(screen.getByTestId('campaign-count').textContent).toBe('0');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(
+        mockFetch.mock.calls.filter(([url]) => String(url).startsWith('/campaigns'))
+      ).toHaveLength(1);
+    }
+  );
+
+  it('keeps transient campaign failures retryable', async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.startsWith('/campaigns')) {
+        return {
+          ok: false,
+          status: 500,
+          json: async () => ({ statusCode: 500, message: 'Request failed' }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ comments: [] }) };
+    });
+
+    renderInbox();
+
+    expect(await screen.findByTestId('page-header')).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        mockFetch.mock.calls.filter(([url]) => String(url).startsWith('/campaigns')).length
+      ).toBeGreaterThan(1)
+    );
+    expect(screen.getByTestId('campaign-count').textContent).toBe('0');
+  });
 
   it('treats a malformed non-array campaign payload as an empty list', async () => {
     mockFetch.mockImplementation(async (url: string) => {

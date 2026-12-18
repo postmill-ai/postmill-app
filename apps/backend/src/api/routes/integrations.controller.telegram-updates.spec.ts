@@ -5,6 +5,7 @@ const getBotId = vi.fn();
 const getBotMe = vi.fn();
 const getClientInformation = vi.fn();
 const getQueuedCommentCursor = vi.fn();
+const persistQueuedCommentReplies = vi.fn();
 
 vi.mock('@postmill-ai/provider-telegram', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@postmill-ai/provider-telegram')>();
@@ -45,13 +46,14 @@ describe('IntegrationsController.getUpdates', () => {
     getBotMe.mockResolvedValue(undefined);
     getClientInformation.mockResolvedValue({ client_id: 'shared-bot' });
     getQueuedCommentCursor.mockResolvedValue(undefined);
+    persistQueuedCommentReplies.mockResolvedValue(undefined);
     controller = new IntegrationsController(
       { getClientInformation } as any,
       {} as any,
       {} as any,
       {} as any,
       {} as any,
-      { getQueuedCommentCursor } as any
+      { getQueuedCommentCursor, persistQueuedCommentReplies } as any
     );
   });
 
@@ -76,5 +78,40 @@ describe('IntegrationsController.getUpdates', () => {
     await expect(
       controller.getUpdates({ word: 'ab12' } as any, org)
     ).resolves.toEqual({});
+  });
+
+  it('scopes env-bot connect replies to unbound integrations', async () => {
+    getBotId.mockImplementation(async (_query, _integration, _info, options) => {
+      await options.persistReplies({ updates: [], nextCursor: '9' });
+      return { updates: [], nextCursor: '9' };
+    });
+
+    await controller.getUpdates({ word: 'ab12' } as any, org);
+
+    expect(persistQueuedCommentReplies).toHaveBeenCalledWith(
+      'telegram',
+      [],
+      '9',
+      { client_id: 'shared-bot' },
+      null
+    );
+  });
+
+  it('does not scope replies to unbound integrations when no env bot credentials resolved', async () => {
+    // `getClientInformation` warms the per-org cache, then returns undefined
+    // when no platform env bot exists. `getBotId` falls back to that warmed BYO
+    // credential, so its replies must not be restricted to providerConfigId null.
+    getClientInformation.mockResolvedValue(undefined);
+    getBotId.mockImplementation(async (_query, _integration, _info, options) => {
+      await options.persistReplies({ updates: [], nextCursor: '10' });
+      return { updates: [], nextCursor: '10' };
+    });
+
+    await controller.getUpdates({ word: 'ab12' } as any, org);
+
+    expect(persistQueuedCommentReplies).toHaveBeenCalledTimes(1);
+    const providerConfigId = persistQueuedCommentReplies.mock.calls[0][4];
+    expect(providerConfigId).not.toBeNull();
+    expect(providerConfigId).toBeUndefined();
   });
 });

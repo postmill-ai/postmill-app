@@ -297,7 +297,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     while (attempts < this.maxContainerStatusAttempts && Date.now() < deadline) {
       const { status, id, error_message } = await (
         await this.fetch(
-          `https://graph.threads.net/v1.0/${mediaContainerId}?fields=status,error_message&access_token=${accessToken}`
+          `https://graph.threads.net/v1.0/${mediaContainerId}?fields=status,error_message&access_token=${accessToken}`,
+          {},
+          this.identifier
         )
       ).json();
 
@@ -364,7 +366,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         `https://graph.threads.net/v1.0/${userId}/threads?${mediaParams.toString()}`,
         {
           method: 'POST',
-        }
+        },
+        this.identifier
       )
     ).json();
 
@@ -410,7 +413,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         `https://graph.threads.net/v1.0/${userId}/threads?${params.toString()}`,
         {
           method: 'POST',
-        }
+        },
+        this.identifier
       )
     ).json();
 
@@ -438,10 +442,14 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     }
 
     const { id: contentId, ...all } = await (
-      await this.fetch(`https://graph.threads.net/v1.0/${userId}/threads`, {
-        method: 'POST',
-        body: form,
-      })
+      await this.fetch(
+        `https://graph.threads.net/v1.0/${userId}/threads`,
+        {
+          method: 'POST',
+          body: form,
+        },
+        this.identifier
+      )
     ).json();
 
     return contentId;
@@ -459,7 +467,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         `https://graph.threads.net/v1.0/${userId}/threads_publish?creation_id=${creationId}&access_token=${accessToken}`,
         {
           method: 'POST',
-        }
+        },
+        this.identifier
       )
     ).json();
 
@@ -1054,7 +1063,10 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       };
     } catch (err) {
       this.logger.error(
-        `Threads replyToComment error: ${(err as Error)?.message || 'unknown'}`
+        `Threads replyToComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
       );
       throw err;
     }
