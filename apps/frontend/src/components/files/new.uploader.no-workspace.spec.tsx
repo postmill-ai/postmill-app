@@ -56,7 +56,11 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, currentUploads: this.currentUploads };
+      return {
+        files: this.files,
+        currentUploads: this.currentUploads,
+        info: [],
+      };
     }
 
     clear() {
@@ -899,6 +903,122 @@ describe('useUppyUploader local upload NO_WORKSPACE handling', () => {
       await uppy.emit('error', new Error('upload failed'));
     });
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('keeps the deferral when one overlapping run errors while a sibling is active', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    uppy.currentUploads = {
+      'upload-1': { fileIDs: ['file-1'] },
+      'upload-2': { fileIDs: ['file-2'] },
+    };
+    uppy.files['file-1'] = {
+      id: 'file-1',
+      name: 'a.png',
+      meta: { addedOrder: '0' },
+      error: 'Upload failed',
+      progress: { uploadStarted: 1 },
+    };
+
+    // An ordinary failure in one of two concurrent local runs must not drop
+    // the shared deferral while the sibling run is still active.
+    await act(async () => {
+      await uppy.emit('error', new Error('Upload failed'));
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    // The failed run settles on its own; the sibling still keeps the batch.
+    uppy.currentUploads = { 'upload-2': { fileIDs: ['file-2'] } };
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [],
+        failed: [uppy.files['file-1']],
+        transloadit: [],
+      });
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    // The workspace is revoked while the sibling is still uploading. Its row
+    // may already be stored, so the deferral must hold until it settles.
+    const stored = localResultFile('file-2', 'b.png', 1);
+    await emitLocalUploadSuccess(uppy, stored);
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        { id: 'file-2', name: 'b.png' },
+        new Error('Forbidden'),
+        noWorkspaceXhr(),
+      );
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(h.navigateToNoWorkspace).not.toHaveBeenCalled();
+
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [stored],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'b.png' }),
+    ]);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
+  it('keeps the deferral for a queued run before it enters currentUploads', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader();
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    // autoProceed has scheduled a second run for this file, but its timer has
+    // not created the `currentUploads` entry yet.
+    const queued = {
+      id: 'file-2',
+      name: 'b.png',
+      type: 'image/png',
+      size: 100,
+      meta: {},
+      progress: { uploadStarted: null, uploadComplete: false },
+    };
+    uppy.files['file-2'] = queued;
+    await act(async () => {
+      await uppy.emit('file-added', queued);
+    });
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [localResultFile('file-1', 'a.png', 0)],
+        failed: [],
+        transloadit: [],
+      });
+    });
+    // The first run is done, but the queued run still has to upload.
+    expect(isNoWorkspaceSaveBatchActive()).toBe(true);
+
+    queued.progress.uploadStarted = 123;
+    uppy.currentUploads = { 'upload-2': { fileIDs: ['file-2'] } };
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('complete', {
+        successful: [localResultFile('file-2', 'b.png', 1)],
+        failed: [],
+        transloadit: [],
+      });
+    });
+
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(onUploadSuccess).toHaveBeenCalled();
   });
 
   it('keeps the deferral while another local upload is still running', async () => {

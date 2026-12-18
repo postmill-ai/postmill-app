@@ -847,6 +847,36 @@ export function useUppyUploader(props: {
       return Object.keys(state?.currentUploads ?? {}).length > 0;
     };
 
+    // autoProceed schedules a run for newly added files before that run has a
+    // `currentUploads` entry (the timer has not fired, or `upload()` is still
+    // in pre-upload validation). A tracked file that has not started uploading
+    // yet and is not errored still belongs to the local batch, so an error or
+    // completion in an overlapping run must not release the deferral while it
+    // waits. Files a previous run failed keep their `.error` flag and are not
+    // mistaken for a queued run.
+    const hasQueuedLocalUploads = () => {
+      if (!isLocalUpload()) {
+        return false;
+      }
+      const state = uppy.getState() as any;
+      const inFlight = new Set(
+        Object.values(state?.currentUploads ?? {}).flatMap((upload: any) =>
+          Array.isArray(upload?.fileIDs) ? upload.fileIDs : []
+        )
+      );
+      return Object.values(state?.files ?? {}).some(
+        (file: any) =>
+          file &&
+          !file.error &&
+          !inFlight.has(file.id) &&
+          file.progress?.uploadStarted == null &&
+          pendingFileIds.has(file.id)
+      );
+    };
+
+    const hasUnsettledLocalUploads = () =>
+      hasActiveUploads() || hasQueuedLocalUploads();
+
     const releaseLocalBatch = () => {
       if (!localBatchActiveRef.current) {
         return;
@@ -1897,7 +1927,12 @@ export function useUppyUploader(props: {
         awaitingEnd = true;
         releaseLockIfIdle();
       }
-      releaseLocalBatch();
+      // An ordinary error in one overlapping run must not drop the shared
+      // NO_WORKSPACE deferral while another run is still active or queued;
+      // the last one out owns the release (and any lost-workspace redirect).
+      if (!hasUnsettledLocalUploads()) {
+        releaseLocalBatch();
+      }
     });
     uppy.on('cancel-all', () => {
       // The user (or the host) ended the batch before it could complete;
@@ -2085,7 +2120,7 @@ export function useUppyUploader(props: {
             notifySavedMediaWithoutHost(savedMedia, successful, failed);
           }
         }
-        if (!hasActiveUploads()) {
+        if (!hasUnsettledLocalUploads()) {
           releaseLocalBatch();
           try {
             uppy.destroy();
@@ -2171,7 +2206,7 @@ export function useUppyUploader(props: {
         // reported as a successful batch or read as a Transloadit assembly.
         if (!successful.length && !failed.length) {
           if (isLocalUpload() && localLostWorkspaceRef.current) {
-            if (!hasActiveUploads()) {
+            if (!hasUnsettledLocalUploads()) {
               routeLostLocalBatch();
             }
           }
@@ -2314,7 +2349,7 @@ export function useUppyUploader(props: {
           if (savedMedia.length > 0) {
             notifySavedMediaWithoutHost(savedMedia, sortedSuccessful, failed);
           }
-          if (!hasActiveUploads()) {
+          if (!hasUnsettledLocalUploads()) {
             releaseLocalBatch();
           }
           return;
@@ -2333,7 +2368,7 @@ export function useUppyUploader(props: {
         if (localLost) {
           // Wait for the last concurrent upload; it reports every stored row
           // and owns the redirect.
-          if (!hasActiveUploads()) {
+          if (!hasUnsettledLocalUploads()) {
             routeLostLocalBatch();
           }
           return;
@@ -2369,7 +2404,7 @@ export function useUppyUploader(props: {
               }))
           )
         );
-        if (!hasActiveUploads()) {
+        if (!hasUnsettledLocalUploads()) {
           releaseLocalBatch();
         }
       } catch (error) {
