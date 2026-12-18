@@ -132,7 +132,7 @@ Convenience senders already on the service — use them when they fit instead of
 notice for an unknown publish outcome; sends no `post.failed` webhook), `notifyPostPublished`
 (digest), `notifyPostRescheduleFailure`, `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyMediaSaved`, `notifyGeneratedImageSaved`, `notifyMediaSaveFailed`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
+`notifyMediaSaved`, `notifyMediaBulkSaveFailed`, `notifyGeneratedImageSaved`, `notifyMediaSaveFailed`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
 `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`,
@@ -288,6 +288,18 @@ copied destination object and only marks `removed` when no untracked path remain
 controller's catch block after the best-effort cleanup, and a notification failure is logged rather
 than allowed to mask the original save error. The uploader additionally refuses to hand a
 non-2xx/error-envelope response to its host.
+
+`notifyMediaBulkSaveFailed({ orgId, userId?, saved, refused: [{ name, path, removed }], status?, detail? })`
+is the durable per-user receipt for a failed or partially failed `POST /files/bulk/save`. Row writes
+are independent, so `bulkSaveWithOutcomes` returns the committed rows alongside the failed item
+indexes; `FilesController` persists one in-app-only `media` notice (link `/files`; email, push, and
+comms off; `targetUserIds` and `inAppTargetUserId` limited to the uploader) naming the saved rows
+and every refused export with whether best-effort cleanup removed its stored object or it remains
+in storage (including a copied destination object when cross-provider cleanup failed, so the
+reported `removed` flag is true only when no untracked path remains). File names, paths, and refusal
+details are HTML-escaped with URL schemes defused before
+interpolation. The controller runs this after cleanup in its catch block, treats a notification
+failure as a logged warning, and always rethrows the original save refusal.
 
 Media-job lifecycle notices (ready/failure and the `AI <operation> batch ready` aggregate) are
 in-app only (`email: false`, `push: false`) and addressed to the initiating member via both
