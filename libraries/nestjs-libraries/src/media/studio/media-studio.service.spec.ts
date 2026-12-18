@@ -26,6 +26,7 @@ function makeService() {
     failJob: vi.fn().mockResolvedValue(undefined),
     webhookUrlFor: vi.fn().mockReturnValue('https://api.example.com/webhook/job-1'),
     processJob: vi.fn().mockResolvedValue('completed'),
+    getJob: vi.fn().mockResolvedValue(null),
   };
 
   const aiSettings = {
@@ -1002,6 +1003,126 @@ describe('MediaStudioService', () => {
       // every pending job is driven, but never more than the concurrency cap at once
       expect(lifecycle.processJob).toHaveBeenCalledTimes(20);
       expect(maxInFlight).toBeLessThanOrEqual(3);
+    });
+  });
+
+  describe('getJob single-job polling', () => {
+    it('drives a pending job on read and returns the completed file id without a webhook', async () => {
+      const { service, lifecycle, fileService } = makeService();
+      const pending = {
+        id: 'job-1',
+        organizationId: 'org-1',
+        status: 'pending',
+        operation: 'image',
+        model: 'model-a',
+        artifactUrl: 'pending://upstream-1',
+        error: null,
+        createdAt: new Date(),
+      };
+      const completed = {
+        ...pending,
+        status: 'completed',
+        artifactUrl: '/uploads/org-1/generated.png',
+      };
+      lifecycle.getJob
+        .mockResolvedValueOnce(pending)
+        .mockResolvedValueOnce(completed);
+      lifecycle.processJob.mockResolvedValue('completed');
+      fileService.getFilesByPaths.mockResolvedValue([
+        { id: 'file-1', path: '/uploads/org-1/generated.png', type: 'image' },
+      ]);
+
+      const result = await service.getJob('org-1', 'job-1');
+
+      expect(lifecycle.getJob).toHaveBeenNthCalledWith(1, 'job-1', 'org-1');
+      expect(lifecycle.processJob).toHaveBeenCalledWith('job-1');
+      expect(lifecycle.getJob).toHaveBeenNthCalledWith(2, 'job-1', 'org-1');
+      expect(fileService.getFilesByPaths).toHaveBeenCalledWith('org-1', [
+        '/uploads/org-1/generated.png',
+      ]);
+      expect(result).toEqual(
+        expect.objectContaining({
+          id: 'job-1',
+          operation: 'image',
+          status: 'completed',
+          artifactUrl: '/uploads/org-1/generated.png',
+          fileId: 'file-1',
+          fileType: 'image',
+          error: null,
+        }),
+      );
+    });
+
+    it('returns the resolved file id for an already completed job without driving it', async () => {
+      const { service, lifecycle, fileService } = makeService();
+      lifecycle.getJob.mockResolvedValue({
+        id: 'job-2',
+        organizationId: 'org-1',
+        status: 'completed',
+        operation: 'video',
+        model: 'model-v',
+        artifactUrl: '/uploads/org-1/generated.mp4',
+        error: null,
+        createdAt: new Date(),
+      });
+      fileService.getFilesByPaths.mockResolvedValue([
+        { id: 'file-2', path: '/uploads/org-1/generated.mp4', type: 'video' },
+      ]);
+
+      const result = await service.getJob('org-1', 'job-2');
+
+      expect(lifecycle.processJob).not.toHaveBeenCalled();
+      expect(lifecycle.getJob).toHaveBeenCalledTimes(1);
+      expect(result).toEqual(
+        expect.objectContaining({
+          id: 'job-2',
+          status: 'completed',
+          fileId: 'file-2',
+          fileType: 'video',
+        }),
+      );
+    });
+
+    it('returns null for a missing or foreign-org job without driving it', async () => {
+      const { service, lifecycle, fileService } = makeService();
+      lifecycle.getJob.mockResolvedValue(null);
+
+      const result = await service.getJob('org-1', 'job-foreign');
+
+      expect(lifecycle.getJob).toHaveBeenCalledWith('job-foreign', 'org-1');
+      expect(lifecycle.processJob).not.toHaveBeenCalled();
+      expect(fileService.getFilesByPaths).not.toHaveBeenCalled();
+      expect(result).toBeNull();
+    });
+
+    it('still returns the refreshed status when driving a pending job fails transiently', async () => {
+      const { service, lifecycle } = makeService();
+      const processing = {
+        id: 'job-3',
+        organizationId: 'org-1',
+        status: 'processing',
+        operation: 'audio',
+        model: null,
+        artifactUrl: 'pending://upstream-3',
+        error: null,
+        createdAt: new Date(),
+      };
+      lifecycle.getJob
+        .mockResolvedValueOnce(processing)
+        .mockResolvedValueOnce(processing);
+      lifecycle.processJob.mockRejectedValue(new Error('transient poll failure'));
+
+      const result = await service.getJob('org-1', 'job-3');
+
+      expect(lifecycle.processJob).toHaveBeenCalledWith('job-3');
+      expect(result).toEqual(
+        expect.objectContaining({
+          id: 'job-3',
+          status: 'processing',
+          artifactUrl: null,
+          fileId: null,
+        }),
+      );
     });
   });
 
