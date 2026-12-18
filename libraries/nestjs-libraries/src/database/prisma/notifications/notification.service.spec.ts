@@ -1093,7 +1093,46 @@ describe('NotificationService', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
   });
 
+  describe('notifyPostPublishFailure', () => {
+    it('redacts credential-bearing errMessage in the message and metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+
+      await service.notifyPostPublishFailure(
+        'org-1',
+        'Facebook',
+        'post-1',
+        undefined,
+        'Outbound request to https://graph.facebook.com/v20.0/oauth/access_token?client_secret=topsecret&code=authcode&fb_exchange_token=exchange-token&access_token=live-token timed out after 30000ms'
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).not.toContain('topsecret');
+      expect(options.message).not.toContain('authcode');
+      expect(options.message).not.toContain('exchange-token');
+      expect(options.message).not.toContain('live-token');
+      expect(options.message).toContain('[REDACTED]');
+      expect(options.metadata.errMessage).not.toContain('topsecret');
+      expect(options.metadata.errMessage).toContain('[REDACTED]');
+    });
+  });
+
   describe('notifyPostPublishOutcomeUnknown', () => {
+    it('redacts credential-bearing errMessage in the message and metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'Facebook',
+        'post-1',
+        'Outbound request to https://graph.facebook.com/v20.0/me?access_token=live-token timed out after 30000ms'
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).not.toContain('live-token');
+      expect(options.message).toContain('access_token=[REDACTED]');
+      expect(options.metadata.errMessage).not.toContain('live-token');
+    });
+
     it('sends a neutral verification notice with no failure wording', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
 
