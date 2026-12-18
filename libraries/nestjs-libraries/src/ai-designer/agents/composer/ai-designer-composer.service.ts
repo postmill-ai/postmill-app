@@ -99,7 +99,12 @@ import { buildBadgePlate } from './badge-plate';
 import { buildExtraSlots, resolveIconSlots } from './extra-slots';
 import type { ResolvedIcon } from '../../../media/designer-doc/icon-resolver';
 import { emphasise, emphasisTokens } from './rich-text';
-import { applyKnockouts, knockoutRequests } from './subject-knockout';
+import {
+  applyKnockouts,
+  knockoutRequests,
+  MAX_KNOCKOUTS_PER_DESIGN,
+  type KnockoutRequest,
+} from './subject-knockout';
 import {
   groupByRole,
   layoutSlots,
@@ -6536,49 +6541,72 @@ export class AiDesignerComposerService implements OnModuleInit {
       return doc;
     }
 
-    let changed = false;
-    const outputs: typeof doc.outputs = [];
+    // Resolve each distinct knockout source ONCE for the whole design, then
+    // apply the resulting patch to every output that paints that element.
+    // Previously this called applyKnockouts per output, paying for an identical
+    // background removal once per format on a multi-format design.
+    const uniqueRequests: KnockoutRequest[] = [];
+    const seen = new Set<string>();
     for (const out of doc.outputs) {
-      throwIfAborted(signal);
-      if (!('children' in out) || !Array.isArray(out.children)) {
-        outputs.push(out);
-        continue;
+      if (!('children' in out) || !Array.isArray(out.children)) continue;
+      for (const request of knockoutRequests(plan.slots, out.children)) {
+        const key = `${request.slot.id}\0${request.element.src ?? ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        uniqueRequests.push(request);
+        if (uniqueRequests.length >= MAX_KNOCKOUTS_PER_DESIGN) break;
       }
-
-      const requests = knockoutRequests(plan.slots, out.children);
-      if (!requests.length) {
-        outputs.push(out);
-        continue;
-      }
-
-      const patches = await applyKnockouts(
-        requests,
-        {
-          removeBackground: (url, org) =>
-            (media as unknown as {
-              removeBackground(u: string, o?: { orgId?: string }): Promise<string | undefined>;
-            }).removeBackground(url, { orgId: org }),
-          importFromUrl: async (url) => ({ path: url }),
-          warn: (message) => this._logger.warn(message, AiDesignerComposerService.name),
-        },
-        orgId,
-        signal
-      );
-      throwIfAborted(signal);
-      if (!patches.size) {
-        outputs.push(out);
-        continue;
-      }
-
-      changed = true;
-      outputs.push({
-        ...out,
-        children: out.children.map((el) => {
-          const patch = patches.get(el.id) || patches.get(el.originId || '');
-          return patch ? { ...el, ...patch } : el;
-        }),
-      });
+      if (uniqueRequests.length >= MAX_KNOCKOUTS_PER_DESIGN) break;
     }
+    if (!uniqueRequests.length) return doc;
+
+    let changed = false;
+    const patches = await applyKnockouts(
+      uniqueRequests,
+      {
+        removeBackground: (url, org) =>
+          (media as unknown as {
+            removeBackground(u: string, o?: { orgId?: string }): Promise<string | undefined>;
+          }).removeBackground(url, { orgId: org }),
+        importFromUrl: async (url) => ({ path: url }),
+        warn: (message) => this._logger.warn(message, AiDesignerComposerService.name),
+      },
+      orgId,
+      signal
+    );
+    throwIfAborted(signal);
+    if (!patches.size) return doc;
+
+    const bySlotAndSource = new Map<string, Partial<DesignerElement>>();
+    for (const request of uniqueRequests) {
+      const patch =
+        patches.get(request.element.id || request.slot.id) ??
+        patches.get(request.slot.id);
+      if (!patch) continue;
+      bySlotAndSource.set(
+        `${request.slot.id}\0${request.element.src ?? ''}`,
+        patch
+      );
+    }
+    if (!bySlotAndSource.size) return doc;
+
+    const outputs = doc.outputs.map((out) => {
+      throwIfAborted(signal);
+      if (!('children' in out) || !Array.isArray(out.children)) return out;
+      let outChanged = false;
+      const children = out.children.map((el) => {
+        if (el.type !== 'image') return el;
+        const slotId = el.originId || el.id;
+        if (!slotId) return el;
+        const patch = bySlotAndSource.get(`${slotId}\0${el.src ?? ''}`);
+        if (!patch) return el;
+        outChanged = true;
+        return { ...el, ...patch };
+      });
+      if (!outChanged) return out;
+      changed = true;
+      return { ...out, children } as DesignerOutput;
+    });
 
     return changed ? ({ ...doc, outputs } as DesignerDoc) : doc;
   }

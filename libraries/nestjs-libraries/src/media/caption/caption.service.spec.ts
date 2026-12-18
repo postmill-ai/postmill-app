@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CaptionService, MAX_WORDS_PER_SEGMENT } from './caption.service';
+import { UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 
 const mockSafeFetch = vi.fn();
 
@@ -162,6 +163,21 @@ describe('CaptionService', () => {
     expect(metadata.segments[1].text.split(' ')).toHaveLength(1);
 
     expect(result).toBe('/uploads/captioned.mp4');
+  });
+
+  it('does not fail a caption job whose completion state is unknown', async () => {
+    const { service, mocks } = makeService(5);
+    mocks.lifecycle.completeJobWithBuffer.mockRejectedValueOnce(
+      new UnknownCompletionError(new Error('database read unavailable')),
+    );
+
+    const result = await service.captionVideo({
+      orgId: 'org-1',
+      videoUrl: 'https://cdn.example.com/video.mp4',
+    });
+
+    expect(result).toBe('/uploads/captioned.mp4');
+    expect(mocks.lifecycle.failJob).not.toHaveBeenCalled();
   });
 
   it('redacts the source video URL before persisting it in job inputJson', async () => {
