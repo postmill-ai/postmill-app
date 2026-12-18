@@ -641,12 +641,14 @@ function splitArgumentSpans(sql, start, end) {
 // A function call or subquery that supplies a run-time value (e.g.
 // `quote_ident('x')`, `lower('X')`, `(SELECT 'x')`) is flattened to a single
 // identifier placeholder; `concat()` joins all of its arguments as command text,
-// a `format` format string stays visible so its `%I`/`%L`/`%s` placeholders
-// stand in for the identifiers and values it interpolates, a `%s` format
-// placeholder supplies raw SQL and marks the expression unresolved, and every
-// remaining argument (plus any other call argument or scalar subquery) is
-// scanned as its own execution scope so string literals inside it are not
-// silently dropped. A trailing `INTO`/`USING` clause or the `LOOP` that ends
+// a `format` format string stays visible so its `%I`/`%L` placeholders stand in
+// for the identifiers and values it interpolates while each `%s` placeholder is
+// replaced in place with its corresponding argument's command text (so clauses
+// split across the format string and its arguments are still one statement), a
+// `%s` format placeholder still marks the expression unresolved, and every
+// argument not consumed as raw `%s` SQL (plus any other call argument or scalar
+// subquery) is scanned as its own execution scope so string literals inside it
+// are not silently dropped. A trailing `INTO`/`USING` clause or the `LOOP` that ends
 // `FOR ... IN EXECUTE` is not part of the command string.
 // Returns { code, map, end, unresolved, extraBodies, hasSqlPlaceholder }, where
 // map[i] is the source offset of code[i], `unresolved` is true when the
@@ -658,7 +660,7 @@ function readExecuteExpression(
   sql,
   start,
   limit = sql.length,
-  { argument = false, formatString = false } = {}
+  { argument = false, formatString = false, formatArgs = null, formatState = null } = {}
 ) {
   let i = start;
   let depth = 0;
@@ -690,12 +692,36 @@ function readExecuteExpression(
   };
   const appendContent = (text, sourceOf) => {
     for (let k = 0; k < text.length; ) {
-      const placeholder = /^%(?:\d+\$)?[ILs]/.exec(text.slice(k));
+      const placeholder = /^%(?:(\d+)\$)?[ILs]/.exec(text.slice(k));
       if (placeholder) {
-        if (formatString && placeholder[0].endsWith('s')) hasSqlPlaceholder = true;
+        const spec = placeholder[0];
+        const type = spec[spec.length - 1];
+        let argIndex = -1;
+        if (formatString && formatState) {
+          if (placeholder[1] !== undefined) {
+            argIndex = Number(placeholder[1]) - 1;
+            formatState.nextIndex = Math.max(formatState.nextIndex, argIndex + 1);
+          } else {
+            argIndex = formatState.nextIndex++;
+          }
+        }
+        if (type === 's') {
+          if (formatString) hasSqlPlaceholder = true;
+          const argResult =
+            formatString && formatArgs && argIndex >= 0 ? formatArgs[argIndex] : null;
+          if (argResult) {
+            // `%s` splices the argument as raw SQL: compose its command text at
+            // the placeholder position so a clause split across the format
+            // string and the argument is scanned as one statement.
+            if (formatState) formatState.used.add(argIndex);
+            appendResult(argResult);
+            k += spec.length;
+            continue;
+          }
+        }
         code += 'x';
         map.push(sourceOf(k));
-        k += placeholder[0].length;
+        k += spec.length;
       } else {
         code += text[k];
         map.push(sourceOf(k));
@@ -810,33 +836,49 @@ function readExecuteExpression(
           const callEnd = Math.min(matchingParenEnd(sql, callOpen), limit);
           const functionName = word[0].toUpperCase();
           if (functionName === 'FORMAT') {
-            // The format string is SQL text with placeholders, and `%s`
-            // interpolates a value as raw SQL; the remaining arguments supply
-            // values, but a string literal argument can still carry the
-            // executed SQL (or a %s value), so scan each as an execution scope.
+            // The format string is SQL text with placeholders. `%s` interpolates
+            // its corresponding argument as raw SQL, so compose the argument's
+            // command text at the placeholder position; `%I`/`%L` stay
+            // identifier/value placeholders. Any argument not consumed as raw
+            // `%s` SQL (or any unresolved argument) still scans as its own
+            // execution scope so SQL literals inside it are not dropped.
             pending = -1;
             const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
-            if (args.length > 0 && args[0].start < args[0].end) {
+            const hasFormatArg = args.length > 0 && args[0].start < args[0].end;
+            const argResults = args.slice(1).map((arg) =>
+              arg.start < arg.end
+                ? readExecuteExpression(sql, arg.start, arg.end, { argument: true })
+                : null
+            );
+            if (hasFormatArg) {
+              const formatState = { used: new Set(), nextIndex: 0 };
               const formatArg = readExecuteExpression(sql, args[0].start, args[0].end, {
                 argument: true,
                 formatString: true,
+                formatArgs: argResults,
+                formatState,
               });
               appendResult(formatArg);
               if (formatArg.unresolved || formatArg.hasSqlPlaceholder) unresolved = true;
               extraBodies.push(...formatArg.extraBodies);
+              for (let idx = 0; idx < argResults.length; idx++) {
+                const argResult = argResults[idx];
+                if (!argResult) continue;
+                if (argResult.unresolved || argResult.hasSqlPlaceholder) unresolved = true;
+                extraBodies.push(...argResult.extraBodies);
+                if (!formatState.used.has(idx) && argResult.code.trim()) {
+                  extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+                }
+              }
             } else {
               emitPlaceholder(i);
-            }
-            for (const arg of args.slice(1)) {
-              if (arg.start >= arg.end) continue;
-              const argResult = readExecuteExpression(sql, arg.start, arg.end, {
-                argument: true,
-              });
-              if (argResult.unresolved) unresolved = true;
-              if (argResult.hasSqlPlaceholder) unresolved = true;
-              extraBodies.push(...argResult.extraBodies);
-              if (argResult.code.trim()) {
-                extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+              for (const argResult of argResults) {
+                if (!argResult) continue;
+                if (argResult.unresolved || argResult.hasSqlPlaceholder) unresolved = true;
+                extraBodies.push(...argResult.extraBodies);
+                if (argResult.code.trim()) {
+                  extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+                }
               }
             }
           } else if (functionName === 'CONCAT') {

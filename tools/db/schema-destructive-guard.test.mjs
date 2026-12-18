@@ -378,6 +378,25 @@ test('scans format() value arguments and variables for clauses and renames', () 
   assert.equal((result.stderr.match(/\[RENAME TABLE\]/g) ?? []).length, 2, result.stderr);
 });
 
+test('composes format() %s placeholders with their argument text before scanning', () => {
+  // Regression for KAN-2627 review: PostgreSQL substitutes %s arguments as raw
+  // SQL, so a clause split between the format string and its argument must be
+  // composed into one statement scope before required-column and rename checks.
+  const sql =
+    `DO $$ BEGIN EXECUTE format('ALTER TABLE x %s', 'ADD COLUMN c TEXT NOT NULL'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('ALTER TABLE x %s', 'RENAME TO y'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('ALTER TABLE x ALTER COLUMN c SET NOT %s', 'NULL'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('%s', 'ALTER TABLE x ADD COLUMN c TEXT NOT ') || 'NULL'; END $$;\n` +
+    `DO 'BEGIN EXECUTE format(''ALTER TABLE x %s'', ''ADD COLUMN d TEXT NOT NULL''); END';`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 3, result.stderr);
+  assert.equal((result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? []).length, 1, result.stderr);
+  assert.equal((result.stderr.match(/\[RENAME TABLE\]/g) ?? []).length, 1, result.stderr);
+});
+
 test('a doubled quote inside a dollar body does not hide a later unsafe clause', () => {
   // The dollar-quoted body is literal code: its inner `''` must stay a SQL
   // escape, not be decoded before the body is scanned.
