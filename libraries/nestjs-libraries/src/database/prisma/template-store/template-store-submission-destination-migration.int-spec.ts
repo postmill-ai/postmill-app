@@ -146,6 +146,7 @@ describe('Template Store submission destination migration (integration)', () => 
 
       const accepted = await service.get(asOrg, 'legacy-accepted');
       expect(accepted.destinationMismatch).toBe(true);
+      expect(accepted.destinationUnbound).toBe(true);
       const acceptedRow = await prisma.templateStoreSubmission.findUniqueOrThrow({
         where: { id: 'legacy-accepted' },
       });

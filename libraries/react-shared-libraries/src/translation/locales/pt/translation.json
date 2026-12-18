@@ -9106,5 +9106,11 @@
   "continue_without_media": "Continuar sem mídia",
   "billing_manager_required_title": "Apenas um proprietário ou gestor de faturação pode subscrever",
   "billing_manager_required_description": "Peça a um proprietário ou gestor de faturação nesta área de trabalho para alterar o plano.",
-  "designer_slot_import_saved": "A imagem licenciada foi importada e salva em Arquivos, mas o espaço não pôde ser preenchido."
+  "designer_slot_import_saved": "A imagem licenciada foi importada e salva em Arquivos, mas o espaço não pôde ser preenchido.",
+  "sell_cancel_submission": "Cancelar envio",
+  "sell_cancel_error": "Não foi possível cancelar o envio. Verifique a ligação e tente novamente.",
+  "sell_legacy_destination_title": "Conta da loja original não registada",
+  "sell_legacy_destination_notice": "Este envio foi criado antes de o Postmill registar a conta da loja. A conta original nunca foi guardada, por isso o Postmill não pode retomá-lo nem atualizar o estado. Inicie um novo envio para publicar novamente este design.",
+  "sell_legacy_confirm_description": "A loja pode já ter uma listagem deste envio anterior à atualização. Verifique primeiro o painel de vendas. Continuar pode criar uma listagem duplicada.",
+  "sell_error_destination_unbound": "Este envio foi criado antes de o Postmill registar a conta da loja, por isso não pode ser retomado nem atualizado. Cancele-o e inicie um novo envio."
 }

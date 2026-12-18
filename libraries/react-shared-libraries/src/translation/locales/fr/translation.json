@@ -9106,5 +9106,11 @@
   "continue_without_media": "Continuer sans médias",
   "billing_manager_required_title": "Seul un propriétaire ou un responsable de la facturation peut s'abonner",
   "billing_manager_required_description": "Demandez à un propriétaire ou à un responsable de la facturation de cet espace de travail de modifier l'offre.",
-  "designer_slot_import_saved": "L’image sous licence a été importée et enregistrée dans Fichiers, mais l’emplacement n’a pas pu être rempli."
+  "designer_slot_import_saved": "L’image sous licence a été importée et enregistrée dans Fichiers, mais l’emplacement n’a pas pu être rempli.",
+  "sell_cancel_submission": "Annuler la soumission",
+  "sell_cancel_error": "La soumission n'a pas pu être annulée. Vérifiez la connexion et réessayez.",
+  "sell_legacy_destination_title": "Compte boutique d'origine non enregistré",
+  "sell_legacy_destination_notice": "Cette soumission a été créée avant que Postmill n'enregistre son compte boutique. Le compte d'origine n'a jamais été sauvegardé, Postmill ne peut donc ni la reprendre ni actualiser son statut. Lancez une nouvelle soumission pour publier à nouveau ce design.",
+  "sell_legacy_confirm_description": "La boutique a peut-être déjà une fiche issue de cette soumission antérieure à la mise à niveau. Consultez d'abord le tableau de bord des ventes. Continuer peut créer une fiche en double.",
+  "sell_error_destination_unbound": "Cette soumission a été créée avant que Postmill n'enregistre son compte boutique, elle ne peut donc être ni reprise ni actualisée. Annulez-la et lancez une nouvelle soumission."
 }

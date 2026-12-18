@@ -568,8 +568,19 @@ describe('TemplateStoreSubmissionService destination binding', () => {
     const result = await f.service.get({ id: 'org-1' } as any, f.submission.id);
 
     expect(result.destinationMismatch).toBe(true);
+    expect(result.destinationUnbound).toBe(true);
     expect(f.store.request).not.toHaveBeenCalled();
     expect(f.submission.status).toBe('live');
+  });
+
+  it('marks legacy unbound active submissions in the API presentation', async () => {
+    const f = fixture({ status: 'ready', storeOrigin: null, storeAccountId: null });
+
+    const result = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(result.destinationUnbound).toBe(true);
+    expect(result.destinationMismatch).toBeUndefined();
+    expect(f.store.request).not.toHaveBeenCalled();
   });
 
   it('requires explicit reconciliation before resuming a legacy submission with no destination', async () => {
@@ -831,6 +842,21 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
     const f = fixture({ status: 'uploading' });
     await expect(f.service.cancel({ id: 'org-1' } as any, f.submission.id)).rejects.toThrow('in flight');
     expect(f.repository.transitionSubmission).not.toHaveBeenCalled();
+  });
+
+  it.each(['uploading', 'uncertain'])('allows cancelling a legacy unbound %s submission for reconciliation', async (status) => {
+    const f = fixture({ status, storeOrigin: null, storeAccountId: null });
+
+    await expect(f.service.cancel({ id: 'org-1' } as any, f.submission.id)).resolves.toEqual({ cancelled: true });
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.errorCode).toBeNull();
+  });
+
+  it('still refuses to cancel an accepted legacy submission locally', async () => {
+    const f = fixture({ status: 'live', storeTemplateId: 'store-1', storeOrigin: null, storeAccountId: null });
+
+    await expect(f.service.cancel({ id: 'org-1' } as any, f.submission.id)).rejects.toThrow('cannot be cancelled locally');
+    expect(f.submission.status).toBe('live');
   });
 
   it('returns an unfinished intent for the same design', async () => {

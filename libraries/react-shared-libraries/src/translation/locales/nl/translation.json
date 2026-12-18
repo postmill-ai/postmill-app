@@ -9098,5 +9098,11 @@
   "continue_without_media": "Doorgaan zonder media",
   "billing_manager_required_title": "Alleen een eigenaar of factuurbeheerder kan een abonnement afsluiten",
   "billing_manager_required_description": "Vraag een eigenaar of factuurbeheerder in deze werkruimte om het abonnement te wijzigen.",
-  "designer_slot_import_saved": "De gelicentieerde afbeelding is geïmporteerd en opgeslagen in Bestanden, maar de slot kon niet worden gevuld."
+  "designer_slot_import_saved": "De gelicentieerde afbeelding is geïmporteerd en opgeslagen in Bestanden, maar de slot kon niet worden gevuld.",
+  "sell_cancel_submission": "Inzending annuleren",
+  "sell_cancel_error": "De inzending kon niet worden geannuleerd. Controleer de verbinding en probeer het opnieuw.",
+  "sell_legacy_destination_title": "Oorspronkelijke winkelaccount niet vastgelegd",
+  "sell_legacy_destination_notice": "Deze inzending is gemaakt voordat Postmill het winkelaccount vastlegde. Het oorspronkelijke account is nooit opgeslagen, dus Postmill kan de inzending niet hervatten of de status vernieuwen. Start een nieuwe inzending om dit ontwerp opnieuw te publiceren.",
+  "sell_legacy_confirm_description": "De winkel heeft mogelijk al een vermelding van deze inzending van vóór de upgrade. Controleer eerst het verkoopdashboard. Doorgaan kan een dubbele vermelding creëren.",
+  "sell_error_destination_unbound": "Deze inzending is gemaakt voordat Postmill het winkelaccount vastlegde en kan daarom niet worden hervat of vernieuwd. Annuleer de inzending en start een nieuwe."
 }

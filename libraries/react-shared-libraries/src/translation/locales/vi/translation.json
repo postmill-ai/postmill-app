@@ -9098,5 +9098,11 @@
   "continue_without_media": "Tiếp tục không có phương tiện",
   "billing_manager_required_title": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể đăng ký",
   "billing_manager_required_description": "Hãy yêu cầu chủ sở hữu hoặc người quản lý thanh toán trong không gian làm việc này thay đổi gói.",
-  "designer_slot_import_saved": "Hình ảnh có giấy phép đã được nhập và lưu vào Tệp, nhưng không thể điền vào ô."
+  "designer_slot_import_saved": "Hình ảnh có giấy phép đã được nhập và lưu vào Tệp, nhưng không thể điền vào ô.",
+  "sell_cancel_submission": "Hủy gửi",
+  "sell_cancel_error": "Không thể hủy gửi. Kiểm tra kết nối và thử lại.",
+  "sell_legacy_destination_title": "Chưa ghi lại tài khoản cửa hàng gốc",
+  "sell_legacy_destination_notice": "Lần gửi này được tạo trước khi Postmill ghi lại tài khoản cửa hàng. Tài khoản gốc chưa bao giờ được lưu, nên Postmill không thể tiếp tục hay làm mới trạng thái của nó. Hãy bắt đầu một lần gửi mới để đăng lại thiết kế này.",
+  "sell_legacy_confirm_description": "Cửa hàng có thể đã có một danh mục từ lần gửi trước khi nâng cấp này. Hãy kiểm tra bảng điều khiển bán hàng trước. Nếu tiếp tục có thể tạo danh mục trùng lặp.",
+  "sell_error_destination_unbound": "Lần gửi này được tạo trước khi Postmill ghi lại tài khoản cửa hàng, nên không thể tiếp tục hay làm mới. Hãy hủy và bắt đầu một lần gửi mới."
 }

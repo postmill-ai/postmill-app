@@ -9098,5 +9098,11 @@
   "continue_without_media": "Ohne Medien fortfahren",
   "billing_manager_required_title": "Nur ein Eigentümer oder Abrechnungsmanager kann ein Abonnement abschließen",
   "billing_manager_required_description": "Bitte einen Eigentümer oder Abrechnungsmanager in diesem Workspace, den Plan zu ändern.",
-  "designer_slot_import_saved": "Das lizenzierte Bild wurde importiert und in Dateien gespeichert, aber der Slot konnte nicht ausgefüllt werden."
+  "designer_slot_import_saved": "Das lizenzierte Bild wurde importiert und in Dateien gespeichert, aber der Slot konnte nicht ausgefüllt werden.",
+  "sell_cancel_submission": "Übermittlung abbrechen",
+  "sell_cancel_error": "Die Übermittlung konnte nicht abgebrochen werden. Prüfe die Verbindung und versuche es erneut.",
+  "sell_legacy_destination_title": "Ursprüngliches Shop-Konto nicht aufgezeichnet",
+  "sell_legacy_destination_notice": "Diese Übermittlung wurde erstellt, bevor Postmill das Shop-Konto aufgezeichnet hat. Das ursprüngliche Konto wurde nie gespeichert, daher kann Postmill sie weder fortsetzen noch ihren Status aktualisieren. Starte eine neue Übermittlung, um dieses Design erneut zu veröffentlichen.",
+  "sell_legacy_confirm_description": "Der Shop hat für diese Übermittlung von vor dem Upgrade möglicherweise bereits ein Angebot. Prüfe zuerst das Verkaufs-Dashboard. Wenn du fortfährst, kann ein doppeltes Angebot entstehen.",
+  "sell_error_destination_unbound": "Diese Übermittlung wurde erstellt, bevor Postmill das Shop-Konto aufgezeichnet hat, daher kann sie weder fortgesetzt noch aktualisiert werden. Brich sie ab und starte eine neue Übermittlung."
 }

@@ -9278,5 +9278,11 @@
   "continue_without_media": "Kontynuuj bez multimediów",
   "billing_manager_required_title": "Subskrypcję może kupić tylko właściciel lub menedżer rozliczeń",
   "billing_manager_required_description": "Poproś właściciela lub menedżera rozliczeń w tej przestrzeni roboczej o zmianę planu.",
-  "designer_slot_import_saved": "Licencjonowany obraz został zaimportowany i zapisany w Plikach, ale nie udało się wypełnić pola."
+  "designer_slot_import_saved": "Licencjonowany obraz został zaimportowany i zapisany w Plikach, ale nie udało się wypełnić pola.",
+  "sell_cancel_submission": "Anuluj zgłoszenie",
+  "sell_cancel_error": "Nie udało się anulować zgłoszenia. Sprawdź połączenie i spróbuj ponownie.",
+  "sell_legacy_destination_title": "Nie zapisano pierwotnego konta sklepu",
+  "sell_legacy_destination_notice": "To zgłoszenie utworzono, zanim Postmill zaczął zapisywać konto sklepu. Pierwotne konto nigdy nie zostało zapisane, więc Postmill nie może go wznowić ani odświeżyć jego statusu. Rozpocznij nowe zgłoszenie, aby ponownie opublikować ten projekt.",
+  "sell_legacy_confirm_description": "Sklep może już mieć ofertę pochodzącą z tego zgłoszenia sprzed aktualizacji. Najpierw sprawdź panel sprzedaży. Kontynuowanie może utworzyć zduplikowaną ofertę.",
+  "sell_error_destination_unbound": "To zgłoszenie utworzono, zanim Postmill zaczął zapisywać konto sklepu, więc nie można go wznowić ani odświeżyć. Anuluj je i rozpocznij nowe zgłoszenie."
 }

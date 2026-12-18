@@ -385,10 +385,13 @@ export class TemplateStoreSubmissionService {
     }
   }
 
+  private destinationUnbound(submission: any) {
+    return !submission.storeOrigin || !submission.storeAccountId;
+  }
+
   private destinationMatches(submission: any, pairing: any) {
     return !!pairing
-      && !!submission.storeOrigin
-      && !!submission.storeAccountId
+      && !this.destinationUnbound(submission)
       && submission.storeOrigin === pairing.storeOrigin
       && submission.storeAccountId === pairing.storeAccountId;
   }
@@ -1261,6 +1264,7 @@ export class TemplateStoreSubmissionService {
       storeOrigin: submission.storeOrigin || this._store.storeOrigin(),
       organizationId: org.id,
       ...(destinationMismatch ? { destinationMismatch: true } : {}),
+      ...(this.destinationUnbound(submission) ? { destinationUnbound: true } : {}),
     };
   }
 
@@ -1391,13 +1395,17 @@ export class TemplateStoreSubmissionService {
     const submission = await this._repository.findSubmission(org.id, id);
     if (!submission) throw new NotFoundException('Submission not found');
     if (submission.storeTemplateId) throw new BadRequestException('An accepted store submission cannot be cancelled locally');
-    if (['uploading', 'uncertain'].includes(submission.status)) {
+    const unbound = this.destinationUnbound(submission);
+    if (!unbound && ['uploading', 'uncertain'].includes(submission.status)) {
       throw new BadRequestException('This upload is already in flight or has an unknown outcome; refresh its status instead');
     }
+    const cancellable = unbound
+      ? ACTIVE_SUBMISSION_STATUSES
+      : ['queued', 'rendering', 'packaging', 'ready', 'awaiting_credits'];
     const cancelled = await this._repository.transitionSubmission(
       org.id,
       id,
-      ['queued', 'rendering', 'packaging', 'ready', 'awaiting_credits'],
+      cancellable,
       { status: 'cancelled', errorCode: null, errorMessage: null, nextAttemptAt: null }
     );
     if (!cancelled.count) throw new BadRequestException('This submission can no longer be cancelled');

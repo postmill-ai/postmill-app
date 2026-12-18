@@ -250,8 +250,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261212120002_add_ai_budget_reservations` creates `AIBudgetReservation` for in-flight AI budget
     leases.
   - `20261212120003_template_store_submission_destination` adds nullable
-    `TemplateStoreSubmission.storeOrigin` and `storeAccountId`, backfilling them from each
-    organization's current `TemplateStorePairing`.
+    `TemplateStoreSubmission.storeOrigin` and `storeAccountId` and leaves existing rows unbound
+    (`NULL`); it does not backfill from each organization's mutable current
+    `TemplateStorePairing`, because that pairing may have changed since the row was created.
+    Legacy unbound submissions cannot upload or enrich and must be reconciled through a new
+    submission.
   - `20261212120004_remove_whisper_text_defaults` deletes stored `whisper-1` AI text defaults from
     `OrgDefaultModel` and clears `defaultModel`/`reasoningModel` on `AIOrgProviderConfig` rows that
     reference `whisper-1`.

@@ -9098,5 +9098,11 @@
   "continue_without_media": "继续但不添加媒体",
   "billing_manager_required_title": "只有所有者或账单管理员才能订阅",
   "billing_manager_required_description": "请此工作空间中的所有者或账单管理员更改套餐。",
-  "designer_slot_import_saved": "已导入授权图片并保存到“文件”，但无法填充该槽位。"
+  "designer_slot_import_saved": "已导入授权图片并保存到“文件”，但无法填充该槽位。",
+  "sell_cancel_submission": "取消提交",
+  "sell_cancel_error": "无法取消提交。请检查连接后重试。",
+  "sell_legacy_destination_title": "未记录原始商店账户",
+  "sell_legacy_destination_notice": "此提交是在 Postmill 开始记录其商店账户之前创建的。原始账户从未保存，因此 Postmill 无法恢复提交或刷新其状态。请开始新的提交以重新发布此设计。",
+  "sell_legacy_confirm_description": "商店可能已有来自此升级前提交的刊登。请先检查销售仪表板。继续可能会创建重复刊登。",
+  "sell_error_destination_unbound": "此提交是在 Postmill 开始记录其商店账户之前创建的，因此无法恢复或刷新。请取消并开始新的提交。"
 }

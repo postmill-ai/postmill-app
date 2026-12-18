@@ -9098,5 +9098,11 @@
   "continue_without_media": "メディアなしで続行",
   "billing_manager_required_title": "サブスクリプションを開始できるのはオーナーまたは請求管理者のみです",
   "billing_manager_required_description": "このワークスペースのオーナーまたは請求管理者にプランの変更を依頼してください。",
-  "designer_slot_import_saved": "ライセンス画像をインポートしてファイルに保存しましたが、スロットに入力できませんでした。"
+  "designer_slot_import_saved": "ライセンス画像をインポートしてファイルに保存しましたが、スロットに入力できませんでした。",
+  "sell_cancel_submission": "送信をキャンセル",
+  "sell_cancel_error": "送信をキャンセルできませんでした。接続を確認して、もう一度お試しください。",
+  "sell_legacy_destination_title": "元のストアアカウントは記録されていません",
+  "sell_legacy_destination_notice": "この送信は Postmill がストアアカウントを記録する前に作成されました。元のアカウントは保存されていないため、Postmill は再開やステータスの更新ができません。このデザインを再び公開するには、新しい送信を開始してください。",
+  "sell_legacy_confirm_description": "ストアには、このアップグレード前の送信による出品がすでにある可能性があります。先に販売ダッシュボードを確認してください。続行すると重複した出品が作成される可能性があります。",
+  "sell_error_destination_unbound": "この送信は Postmill がストアアカウントを記録する前に作成されたため、再開も更新もできません。キャンセルして新しい送信を開始してください。"
 }
