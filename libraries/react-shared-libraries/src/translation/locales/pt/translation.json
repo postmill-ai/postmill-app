@@ -9109,5 +9109,8 @@
   "continue_without_media": "Continuar sem mídia",
   "billing_manager_required_title": "Apenas um proprietário ou gestor de faturação pode subscrever",
   "billing_manager_required_description": "Peça a um proprietário ou gestor de faturação nesta área de trabalho para alterar o plano.",
-  "designer_slot_import_saved": "A imagem licenciada foi importada e salva em Arquivos, mas o espaço não pôde ser preenchido."
+  "designer_slot_import_saved": "A imagem licenciada foi importada e salva em Arquivos, mas o espaço não pôde ser preenchido.",
+  "comment_inbox.mark_handled_failed": "Não foi possível marcar este comentário como tratado — tente novamente",
+  "comment_inbox.status_update_failed": "Não foi possível atualizar o status do comentário — tente novamente",
+  "comment_inbox.assign_failed": "Não foi possível atualizar a atribuição do comentário — tente novamente"
 }

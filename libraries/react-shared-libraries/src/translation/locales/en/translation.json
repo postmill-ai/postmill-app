@@ -9101,5 +9101,8 @@
   "continue_without_media": "Continue without media",
   "billing_manager_required_title": "Only an owner or billing manager can subscribe",
   "billing_manager_required_description": "Ask an owner or billing manager in this workspace to change the plan.",
-  "designer_slot_import_saved": "The licensed image was imported and saved to Files, but the slot could not be filled."
+  "designer_slot_import_saved": "The licensed image was imported and saved to Files, but the slot could not be filled.",
+  "comment_inbox.mark_handled_failed": "Couldn't mark this comment as handled — please try again",
+  "comment_inbox.status_update_failed": "Couldn't update the comment status — please try again",
+  "comment_inbox.assign_failed": "Couldn't update the comment assignment — please try again"
 }

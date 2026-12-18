@@ -9101,5 +9101,8 @@
   "continue_without_media": "继续但不添加媒体",
   "billing_manager_required_title": "只有所有者或账单管理员才能订阅",
   "billing_manager_required_description": "请此工作空间中的所有者或账单管理员更改套餐。",
-  "designer_slot_import_saved": "已导入授权图片并保存到“文件”，但无法填充该槽位。"
+  "designer_slot_import_saved": "已导入授权图片并保存到“文件”，但无法填充该槽位。",
+  "comment_inbox.mark_handled_failed": "无法将此评论标记为已处理 — 请重试",
+  "comment_inbox.status_update_failed": "无法更新评论状态 — 请重试",
+  "comment_inbox.assign_failed": "无法更新评论分配 — 请重试"
 }

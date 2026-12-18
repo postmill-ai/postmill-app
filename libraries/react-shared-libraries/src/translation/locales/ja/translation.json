@@ -9101,5 +9101,8 @@
   "continue_without_media": "メディアなしで続行",
   "billing_manager_required_title": "サブスクリプションを開始できるのはオーナーまたは請求管理者のみです",
   "billing_manager_required_description": "このワークスペースのオーナーまたは請求管理者にプランの変更を依頼してください。",
-  "designer_slot_import_saved": "ライセンス画像をインポートしてファイルに保存しましたが、スロットに入力できませんでした。"
+  "designer_slot_import_saved": "ライセンス画像をインポートしてファイルに保存しましたが、スロットに入力できませんでした。",
+  "comment_inbox.mark_handled_failed": "このコメントを対応済みにできませんでした — もう一度お試しください",
+  "comment_inbox.status_update_failed": "コメントのステータスを更新できませんでした — もう一度お試しください",
+  "comment_inbox.assign_failed": "コメントの担当者を更新できませんでした — もう一度お試しください"
 }

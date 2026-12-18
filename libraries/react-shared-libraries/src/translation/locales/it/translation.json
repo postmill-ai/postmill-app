@@ -9109,5 +9109,8 @@
   "continue_without_media": "Continua senza media",
   "billing_manager_required_title": "Solo un proprietario o un responsabile della fatturazione può abbonarsi",
   "billing_manager_required_description": "Chiedi a un proprietario o a un responsabile della fatturazione in questo spazio di lavoro di cambiare piano.",
-  "designer_slot_import_saved": "L'immagine con licenza è stata importata e salvata in File, ma lo slot non può essere compilato."
+  "designer_slot_import_saved": "L'immagine con licenza è stata importata e salvata in File, ma lo slot non può essere compilato.",
+  "comment_inbox.mark_handled_failed": "Impossibile contrassegnare questo commento come gestito — riprova",
+  "comment_inbox.status_update_failed": "Impossibile aggiornare lo stato del commento — riprova",
+  "comment_inbox.assign_failed": "Impossibile aggiornare l'assegnazione del commento — riprova"
 }

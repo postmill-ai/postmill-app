@@ -9101,5 +9101,8 @@
   "continue_without_media": "Lanjutkan tanpa media",
   "billing_manager_required_title": "Hanya pemilik atau manajer penagihan yang dapat berlangganan",
   "billing_manager_required_description": "Minta pemilik atau manajer penagihan di ruang kerja ini untuk mengubah paket.",
-  "designer_slot_import_saved": "Gambar berlisensi telah diimpor dan disimpan ke File, tetapi slot tidak dapat diisi."
+  "designer_slot_import_saved": "Gambar berlisensi telah diimpor dan disimpan ke File, tetapi slot tidak dapat diisi.",
+  "comment_inbox.mark_handled_failed": "Tidak dapat menandai komentar ini sebagai ditangani — coba lagi",
+  "comment_inbox.status_update_failed": "Tidak dapat memperbarui status komentar — coba lagi",
+  "comment_inbox.assign_failed": "Tidak dapat memperbarui penetapan komentar — coba lagi"
 }

@@ -9101,5 +9101,8 @@
   "continue_without_media": "Medyasız devam et",
   "billing_manager_required_title": "Yalnızca bir sahip veya faturalandırma yöneticisi abone olabilir",
   "billing_manager_required_description": "Bu çalışma alanındaki bir sahipten veya faturalandırma yöneticisinden planı değiştirmesini isteyin.",
-  "designer_slot_import_saved": "Lisanslı görsel içe aktarıldı ve Dosyalar'a kaydedildi, ancak yuva doldurulamadı."
+  "designer_slot_import_saved": "Lisanslı görsel içe aktarıldı ve Dosyalar'a kaydedildi, ancak yuva doldurulamadı.",
+  "comment_inbox.mark_handled_failed": "Bu yorum işlendi olarak işaretlenemedi — lütfen tekrar deneyin",
+  "comment_inbox.status_update_failed": "Yorum durumu güncellenemedi — lütfen tekrar deneyin",
+  "comment_inbox.assign_failed": "Yorum ataması güncellenemedi — lütfen tekrar deneyin"
 }
