@@ -4080,6 +4080,7 @@
   "designer_label_h": "H",
   "designer_locked": "مقفل",
   "designer_layer_locked": "الطبقة مقفلة",
+  "designer_slot_layer_missing": "طبقة هذه الخانة لم تعد متاحة.",
   "designer_unlocked": "غير مقفل",
   "designer_label_lock": "قفل",
   "designer_label_flip": "قلب",
@@ -9440,5 +9441,6 @@
   "generator_media_load_failed_description": "تعذر تحميل الصور المرفقة بهذه المنشور. أعد المحاولة أو تابع بدونها.",
   "continue_without_media": "المتابعة بدون وسائط",
   "billing_manager_required_title": "يمكن للمالك أو مدير الفوترة فقط الاشتراك",
-  "billing_manager_required_description": "اطلب من المالك أو مدير الفوترة في مساحة العمل هذه تغيير الخطة."
+  "billing_manager_required_description": "اطلب من المالك أو مدير الفوترة في مساحة العمل هذه تغيير الخطة.",
+  "designer_slot_import_saved": "تم استيراد الصورة المرخصة وحفظها في الملفات، لكن تعذر ملء الخانة."
 }

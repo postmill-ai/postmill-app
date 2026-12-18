@@ -386,3 +386,180 @@ describe('FacebookProvider.post — multiple stories in one call', () => {
     expect(publishCalls).toHaveLength(4);
   });
 });
+
+
+describe('FacebookProvider.fetchComments — KAN-2456', () => {
+  it('passes a credential-free identifier so timeout errors cannot leak the access token', async () => {
+    setupPorts(() => {
+      throw Object.assign(new Error('The operation was aborted'), {
+        name: 'TimeoutError',
+      });
+    });
+    const provider = new FacebookProvider();
+
+    const err = await provider
+      .fetchComments('page-1', 'secret-token', 'post-1', undefined, {} as any)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.name).toBe('TimeoutError');
+    expect(err.message).toContain('Outbound request to facebook timed out');
+    expect(err.message).not.toContain('secret-token');
+  });
+});
+
+describe('FacebookProvider — KAN-2467 credential-free fetch identifiers', () => {
+  const clientInfo = {
+    client_id: 'app-123',
+    client_secret: 'client-secret-value',
+    instanceUrl: '',
+  };
+
+  it.each([0, 1, 2, 3])(
+    'authenticate timeout on fetch %i names facebook and omits OAuth secrets',
+    async (timeoutAt) => {
+      const provider = new FacebookProvider();
+      setupPorts((_url, _init, callIndex) => {
+        if (callIndex === timeoutAt) {
+          throw Object.assign(new Error('The operation was aborted'), {
+            name: 'TimeoutError',
+          });
+        }
+        if (callIndex === 0) return mockResponse({ access_token: 'short-token' });
+        if (callIndex === 1) return mockResponse({ access_token: 'long-token' });
+        if (callIndex === 2) {
+          return mockResponse({
+            data: provider.scopes.map((permission) => ({
+              status: 'granted',
+              permission,
+            })),
+          });
+        }
+        return mockResponse({});
+      });
+
+      const err = await provider
+        .authenticate(
+          {
+            code: 'auth-code-value',
+            codeVerifier: 'verifier',
+          },
+          clientInfo
+        )
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(Error);
+      expect(err.message).toContain('Outbound request to facebook timed out');
+      expect(err.message).not.toContain('client-secret-value');
+      expect(err.message).not.toContain('auth-code-value');
+      expect(err.message).not.toContain('short-token');
+      expect(err.message).not.toContain('long-token');
+    }
+  );
+
+  it('video-story status poll timeout names facebook and omits the access token', async () => {
+    const provider = new FacebookProvider();
+    setupPorts((url) => {
+      if (url.includes('/video_stories?upload_phase=start')) {
+        return mockResponse({
+          video_id: 'video-1',
+          upload_url: 'https://upload.example.com/video-1',
+        });
+      }
+      if (url === 'https://upload.example.com/video-1') {
+        return mockResponse({});
+      }
+      if (url.includes('/video-1?fields=status')) {
+        throw Object.assign(new Error('The operation was aborted'), {
+          name: 'TimeoutError',
+        });
+      }
+      return mockResponse({});
+    });
+
+    const err = await provider
+      .post('page-1', 'secret-page-token', [
+        {
+          id: 'post-1',
+          message: 'story',
+          settings: { post_type: 'story' },
+          media: [{ path: 'https://cdn.example.com/story.mp4' }],
+        },
+      ] as any)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('Outbound request to facebook timed out');
+    expect(err.message).not.toContain('secret-page-token');
+  });
+
+  it('postAnalytics passes the provider identifier', async () => {
+    const provider = new FacebookProvider();
+    let identifier: string | undefined;
+    (provider as any).fetch = vi.fn(async (_url: string, _opts: any, id: string) => {
+      identifier = id;
+      throw Object.assign(new Error('The operation was aborted'), {
+        name: 'TimeoutError',
+      });
+    });
+
+    await expect(
+      provider.postAnalytics('integration-1', 'secret-token', 'post-1', 7)
+    ).resolves.toEqual([]);
+    expect(identifier).toBe('facebook');
+  });
+});
+
+describe('FacebookProvider — comment timeout redaction (KAN-2467)', () => {
+  function timeoutPorts() {
+    setupPorts(() => {
+      throw Object.assign(new Error('The operation was aborted'), {
+        name: 'TimeoutError',
+      });
+    });
+  }
+
+  it('replyToComment timeout names facebook and omits the access token from logs', async () => {
+    const provider = new FacebookProvider();
+    const logError = vi
+      .spyOn((provider as any).logger, 'error')
+      .mockImplementation(() => {});
+    timeoutPorts();
+
+    const result = await provider.replyToComment(
+      'page-1',
+      'secret-token',
+      'post-1',
+      'comment-1',
+      'hello',
+      {} as any
+    );
+
+    expect(result.platformCommentId).toBe('');
+    const logged = String(logError.mock.calls[0][0]);
+    expect(logged).toContain('Outbound request to facebook timed out');
+    expect(logged).not.toContain('secret-token');
+  });
+
+  it.each([true, false])(
+    'likeComment(%s) timeout names facebook and omits the access token from logs and errors',
+    async (like) => {
+      const provider = new FacebookProvider();
+      const logError = vi
+        .spyOn((provider as any).logger, 'error')
+        .mockImplementation(() => {});
+      timeoutPorts();
+
+      const err = await provider
+        .likeComment('page-1', 'secret-token', 'post-1', 'comment-1', like, {} as any)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(Error);
+      expect(err.message).toContain('Outbound request to facebook timed out');
+      expect(err.message).not.toContain('secret-token');
+      const logged = String(logError.mock.calls[0][0]);
+      expect(logged).toContain('Outbound request to facebook timed out');
+      expect(logged).not.toContain('secret-token');
+    }
+  );
+});

@@ -21,6 +21,7 @@ export class SocialCommentsRepository {
     private _userOrganization: PrismaRepository<'userOrganization'>,
     private _post: PrismaRepository<'post'>,
     private _savedReply: PrismaRepository<'inboxSavedReply'>,
+    private _integration: PrismaRepository<'integration'>,
   ) {}
 
   private _cursorWhere(cursor?: string, cursorId?: string) {
@@ -364,25 +365,54 @@ export class SocialCommentsRepository {
     });
   }
 
+  // Candidate integrations that share the bot credential a comment queue drain
+  // read. The platform env bot is shared by every unbound integration
+  // (`providerConfigId: null`), while a BYO bot config is only used by
+  // integrations bound to that config id. Callers pass `undefined` when the
+  // bot identity is unknown so the lookup stays unscoped rather than dropping
+  // legitimate targets.
+  async getCommentQueueIntegrationIds(
+    providerIdentifier: string,
+    providerConfigId?: string | null
+  ): Promise<string[]> {
+    const rows = await this._integration.model.integration.findMany({
+      where: {
+        providerIdentifier,
+        deletedAt: null,
+        ...(providerConfigId !== undefined ? { providerConfigId } : {}),
+      },
+      select: { id: true },
+    });
+    return rows.map((row) => row.id);
+  }
+
   // Resolve stored comments that a bot-wide comment queue refers to. A nested
   // reply's `reply_to_message.message_id` is another comment, not the post, so
   // a post lookup by that id misses. Match (chat, platform comment id) instead
   // and return the post/org the comment belongs to; the sync service then stores
   // the reply with `parentPlatformCommentId` set to this comment. Like the post
-  // lookup below this crosses organizations (a shared bot drains every org's
-  // replies) and may not compare the encrypted integration token in SQL.
+  // lookup below this crosses organizations when the bot is shared (env app),
+  // and may not compare the encrypted integration token in SQL. When the
+  // caller resolved the bot's candidate integrations, scope to those ids so
+  // matching numeric message ids in unrelated tenants are not fetched or
+  // token-decrypted.
   async getCommentsByCommentQueueReplyTargets(
     providerIdentifier: string,
     chatIds: string[],
-    platformCommentIds: string[]
+    platformCommentIds: string[],
+    integrationIds?: string[]
   ) {
     if (!chatIds.length || !platformCommentIds.length) {
+      return [];
+    }
+    if (integrationIds && !integrationIds.length) {
       return [];
     }
     const chats = new Set(chatIds);
     const candidates = await this._socialComment.model.socialComment.findMany({
       where: {
         platformCommentId: { in: platformCommentIds },
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
         post: {
           deletedAt: null,
           integration: {
@@ -469,9 +499,13 @@ export class SocialCommentsRepository {
   async getPostsByCommentQueueTargets(
     providerIdentifier: string,
     chatIds: string[],
-    releaseIds: string[]
+    releaseIds: string[],
+    integrationIds?: string[]
   ) {
     if (!chatIds.length || !releaseIds.length) {
+      return [];
+    }
+    if (integrationIds && !integrationIds.length) {
       return [];
     }
     const chats = new Set(chatIds);
@@ -492,6 +526,7 @@ export class SocialCommentsRepository {
     const candidates = await this._post.model.post.findMany({
       where: {
         deletedAt: null,
+        ...(integrationIds ? { integrationId: { in: integrationIds } } : {}),
         integration: {
           is: {
             providerIdentifier,

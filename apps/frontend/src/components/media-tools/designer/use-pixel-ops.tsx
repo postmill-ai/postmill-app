@@ -689,8 +689,9 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
       approveDanger: true,
     });
     if (!ok) return;
-    store.getState().updateElement(el.id, flattenSmartFilters());
-    store.getState().pushHistory();
+    if (store.getState().updateElement(el.id, flattenSmartFilters())) {
+      store.getState().pushHistory();
+    }
   }, [selectedLayer, decision, t, store]);
 
   const hasSmartFilters = useCallback(
