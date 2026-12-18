@@ -494,6 +494,43 @@ test('still blocks DROP TABLE, DROP COLUMN and DROP CONSTRAINT', () => {
   assert.match(result.stderr, /DROP CONSTRAINT/);
 });
 
+test('does not flag DROP TABLE for temporary tables created in the same migration', () => {
+  // Regression: a TEMP table is session-local, so creating and dropping it in
+  // one migration is not a destructive schema change (KAN-2670).
+  const sql =
+    'CREATE TEMP TABLE "_EmailLog_delivery_ranked" AS SELECT 1;\n' +
+    'DROP TABLE "_EmailLog_delivery_ranked";\n' +
+    'CREATE TEMPORARY TABLE IF NOT EXISTS scratch (id int);\n' +
+    'DROP TABLE IF EXISTS scratch;\n' +
+    'CREATE LOCAL TEMP TABLE "pg_temp"."Quoted Name" (id int);\n' +
+    'DROP TABLE "pg_temp"."Quoted Name";\n' +
+    'CREATE TEMP TABLE "pg_temp"."Bare Name" (id int);\n' +
+    'DROP TABLE "Bare Name";\n' +
+    'CREATE GLOBAL TEMPORARY TABLE schema.scratch2 (id int);\n' +
+    'DROP TABLE schema.scratch2;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still flags persistent DROP TABLE when a temporary table exists', () => {
+  const sql =
+    'CREATE TEMP TABLE scratch (id int);\n' +
+    'DROP TABLE public.scratch;\n' +
+    'DROP TABLE persistent;\n' +
+    '-- CREATE TEMP TABLE "Gone";\n' +
+    'DROP TABLE "Gone";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 5\)/);
+});
+
 test('ignores DROP keywords in SQL comments', () => {
   const sql =
     '-- DROP TABLE is only a comment\n' +

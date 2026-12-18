@@ -461,6 +461,90 @@ function isIdentifierToken(token) {
   return token === '"' || IDENTIFIER.test(token);
 }
 
+// The normalized name of the identifier token at `token`: unquoted names fold
+// to lowercase while quoted names keep their case with doubled quotes undone.
+function normalizedIdentifier(sql, token) {
+  const raw = sql.slice(token.start, token.end);
+  if (token.token === '"') return raw.slice(1, -1).replaceAll('""', '"');
+  return raw.toLowerCase();
+}
+
+// Skip an optional `IF [NOT] EXISTS` clause at `index`, returning the offset of
+// the following token.
+function skipIfExistsClause(sql, index) {
+  let token = tokenAt(sql, index);
+  if (token.token !== 'IF') return index;
+  let next = tokenAt(sql, token.end);
+  if (next.token === 'NOT') next = tokenAt(sql, next.end);
+  if (next.token !== 'EXISTS') return index;
+  return next.end;
+}
+
+// Parse a possibly schema-qualified relation name at `index` in the original
+// SQL. Returns its normalized identifier segments and the offset after it.
+function relationNameAt(sql, index) {
+  const first = tokenAt(sql, index);
+  if (!isIdentifierToken(first.token)) return null;
+  const parts = [normalizedIdentifier(sql, first)];
+  let end = first.end;
+  for (;;) {
+    const dot = tokenAt(sql, end);
+    if (dot.token !== '.') break;
+    const segment = tokenAt(sql, dot.end);
+    if (!isIdentifierToken(segment.token)) break;
+    parts.push(normalizedIdentifier(sql, segment));
+    end = segment.end;
+  }
+  return { parts, end };
+}
+
+// Collect normalized names of temporary tables created in the migration. A
+// TEMP table is session-local, so dropping it in the same script is safe.
+function findTemporaryTableNames(sql, maskedUpper) {
+  const names = new Set();
+  const pattern = /\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP|TEMPORARY)\s+TABLE\b/g;
+  let match;
+  while ((match = pattern.exec(maskedUpper))) {
+    if (!isStandaloneKeyword(maskedUpper, match.index, match[0].length)) continue;
+    const afterClause = skipIfExistsClause(sql, match.index + match[0].length);
+    const name = relationNameAt(sql, afterClause);
+    if (name) names.add(JSON.stringify(name.parts));
+  }
+  return names;
+}
+
+// True when the relation named by `parts` is one of the temporary tables
+// created in the script. An unqualified TEMP table can also be dropped through
+// its `pg_temp` schema qualifier.
+function isTemporaryTable(parts, temporaryTables) {
+  if (temporaryTables.has(JSON.stringify(parts))) return true;
+  if (parts.length === 2 && parts[0] === 'pg_temp') {
+    return temporaryTables.has(JSON.stringify([parts[1]]));
+  }
+  if (parts.length === 1) {
+    return temporaryTables.has(JSON.stringify(['pg_temp', parts[0]]));
+  }
+  return false;
+}
+
+// True when a `DROP TABLE` at `index` only drops temporary tables created in
+// the same migration; returns false when a persistent relation is targeted or
+// the target list cannot be parsed (in which case the guard stays conservative).
+function dropsOnlyTemporaryTables(sql, index, keywordLength, temporaryTables) {
+  if (temporaryTables.size === 0) return false;
+  let cursor = skipIfExistsClause(sql, index + keywordLength);
+  const targets = [];
+  for (;;) {
+    const name = relationNameAt(sql, cursor);
+    if (!name) return false;
+    targets.push(name.parts);
+    const next = tokenAt(sql, name.end);
+    if (next.token !== ',') break;
+    cursor = next.end;
+  }
+  return targets.length > 0 && targets.every((parts) => isTemporaryTable(parts, temporaryTables));
+}
+
 // True when the DROP/ADD/ALTER keyword ending at `index` acts on a column:
 // `COLUMN`, or an optional `IF [NOT] EXISTS` and then a column name rather than
 // the verb's non-column object/action keywords.
@@ -1400,8 +1484,13 @@ function findDestructive(sql) {
   // newlines, so the reported line is still the line where the keyword starts.
   // Deduplicate per line and kind to keep one finding per statement line.
   const seen = new Set();
+  const temporaryTables = findTemporaryTableNames(sql, maskedUpper);
   const dropPatterns = [
-    [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
+    [
+      /\bDROP\s+TABLE\b/g,
+      'DROP TABLE',
+      (index, length) => !dropsOnlyTemporaryTables(sql, index, length, temporaryTables),
+    ],
     [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
     // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`. A DROP
     // that is an ALTER COLUMN subaction (`DROP NOT NULL`, `DROP DEFAULT`, …)
@@ -1424,7 +1513,7 @@ function findDestructive(sql) {
       // reports a DROP boundary. Require the keyword to stand alone, otherwise
       // a symbol-led name would look like an action (`ADD ©drop int`).
       if (!isStandaloneKeyword(maskedUpper, match.index, match[0].length)) continue;
-      if (accept && !accept(match.index)) continue;
+      if (accept && !accept(match.index, match[0].length)) continue;
       const line = lineNumberAt(maskedUpper, match.index);
       const key = `${line}:${kind}`;
       if (seen.has(key)) continue;
