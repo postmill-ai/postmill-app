@@ -1,11 +1,21 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
   PrismaRepository: vi.fn(function() { return { model: {} }; }),
+  PrismaTransaction: vi.fn(function() { return { model: {} }; }),
 }));
 
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { AiSettingsRepository } from './ai-settings.repository';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import { getBillingMonthStart } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.limits';
+
+const mockTx = {
+  organization: { findUnique: vi.fn() },
+  credits: { aggregate: vi.fn() },
+  aIMediaJob: { count: vi.fn(), create: vi.fn(), findUnique: vi.fn() },
+  $queryRaw: vi.fn().mockResolvedValue([]),
+};
 
 describe('AiSettingsRepository', () => {
   let repository: AiSettingsRepository;
@@ -19,6 +29,7 @@ describe('AiSettingsRepository', () => {
   let mockPromptLibraryItem: Record<string, ReturnType<typeof vi.fn>>;
   let mockContentIndex: Record<string, ReturnType<typeof vi.fn>>;
   let mockOrgProviderConfig: Record<string, ReturnType<typeof vi.fn>>;
+  let mockMediaJobQueryRaw: ReturnType<typeof vi.fn>;
 
   function makeRepoMock(modelName: string, methods: Record<string, ReturnType<typeof vi.fn>>) {
     const repo = new (PrismaRepository as any)();
@@ -88,17 +99,33 @@ describe('AiSettingsRepository', () => {
       delete: vi.fn().mockResolvedValue({}),
     };
 
+    const mediaJobRepo = makeRepoMock('aIMediaJob', mockMediaJob);
+    mockMediaJobQueryRaw = vi.fn().mockResolvedValue([]);
+    (mediaJobRepo as any).$queryRaw = mockMediaJobQueryRaw;
+    const transactionRepo = new (PrismaTransaction as any)();
+    transactionRepo.model = {
+      $transaction: vi.fn(async (callback: (client: typeof mockTx) => unknown) =>
+        callback(mockTx)
+      ),
+    };
+
     repository = new AiSettingsRepository(
       makeRepoMock('aISystemSettings', mockSystemSettings),
       makeRepoMock('aISpendLog', mockSpendLog),
       makeRepoMock('aISettingsAudit', mockAudit),
       makeRepoMock('aIBrandProfile', mockBrandProfile),
       makeRepoMock('aIPromptTemplate', mockPromptTemplate),
-      makeRepoMock('aIMediaJob', mockMediaJob),
+      mediaJobRepo,
       makeRepoMock('aIPromptLibraryItem', mockPromptLibraryItem),
       makeRepoMock('aIContentIndex', mockContentIndex),
       makeRepoMock('aIOrgProviderConfig', mockOrgProviderConfig),
+      makeRepoMock('organization', {}),
+      transactionRepo,
     );
+  });
+
+  afterEach(() => {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
   });
 
   // ── AISystemSettings ──
@@ -476,6 +503,43 @@ describe('AiSettingsRepository', () => {
     });
   });
 
+  describe('createMediaJobIdempotently', () => {
+    it('returns the existing org-scoped job after a unique-key race', async () => {
+      const data = {
+        organizationId: 'org1',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        creditType: 'video_export',
+        idempotencyKey: 'attempt-1',
+      };
+      const existing = { id: 'job-1', ...data };
+      mockMediaJob.create.mockRejectedValue({ code: 'P2002' });
+      mockMediaJob.findUnique.mockResolvedValue(existing);
+
+      await expect(repository.createMediaJobIdempotently(data)).resolves.toEqual(existing);
+      expect(mockMediaJob.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_idempotencyKey: {
+            organizationId: 'org1',
+            idempotencyKey: 'attempt-1',
+          },
+        },
+      });
+    });
+
+    it('does not hide unrelated database failures behind a replay', async () => {
+      mockMediaJob.create.mockRejectedValue(new Error('database unavailable'));
+
+      await expect(repository.createMediaJobIdempotently({
+        organizationId: 'org1',
+        provider: 'chromium-ffmpeg',
+        operation: 'video',
+        idempotencyKey: 'attempt-1',
+      })).rejects.toThrow('database unavailable');
+      expect(mockMediaJob.findUnique).not.toHaveBeenCalled();
+    });
+  });
+
   describe('updateMediaJob', () => {
     it('updates a media job scoped by org', async () => {
       const updated = { id: 'mj1', status: 'completed', artifactUrl: 'https://cdn.example.com/img.png' };
@@ -502,7 +566,7 @@ describe('AiSettingsRepository', () => {
 
       expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
         where: { id: 'mj1', organizationId: 'org-1', status: { in: ['pending', 'processing'] } },
-        data: { status: 'landing' },
+        data: { status: 'landing', updatedAt: expect.any(Date) },
       });
       expect(count).toBe(1);
     });
@@ -511,54 +575,242 @@ describe('AiSettingsRepository', () => {
       mockMediaJob.updateMany.mockResolvedValue({ count: 0 });
       expect(await repository.claimMediaJobStatus('org-1', 'mj1', ['pending'], 'processing')).toBe(0);
     });
-  });
 
-  describe('reclaimStaleLandingJobs (§3.1 crash-recovery)', () => {
-    it('resets only `landing` rows older than the cutoff back to `processing`', async () => {
-      mockMediaJob.updateMany.mockResolvedValue({ count: 2 });
-      const cutoff = new Date('2026-07-05T00:00:00.000Z');
+    it('applies an error patch when expiring a pending job', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
 
-      const count = await repository.reclaimStaleLandingJobs(cutoff);
+      await repository.claimMediaJobStatus('org-1', 'mj1', ['pending'], 'failed', {
+        error: 'Bulk Create payload expired — please start the batch again',
+      });
 
       expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
-        where: { status: 'landing', updatedAt: { lt: cutoff } },
-        data: { status: 'processing' },
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['pending'] } },
+        data: {
+          status: 'failed',
+          error: 'Bulk Create payload expired — please start the batch again',
+          updatedAt: expect.any(Date),
+        },
       });
-      expect(count).toBe(2);
+    });
+
+    it('applies the outcome patch in the same conditional write', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.claimMediaJobStatus('org-1', 'mj1', ['processing'], 'completed', {
+        artifactUrl: 'https://cdn.example.com/x.zip',
+        error: null,
+      });
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['processing'] } },
+        data: { status: 'completed', artifactUrl: 'https://cdn.example.com/x.zip', error: null, updatedAt: expect.any(Date) },
+      });
+    });
+  });
+
+  describe('getPendingExtraArtifactBatches (§6.2 crash-recovery)', () => {
+    it('selects outstanding extra-artifact plans oldest-first with the requested limit', async () => {
+      mockMediaJob.findMany.mockResolvedValue([{ id: 'primary-1' }]);
+
+      const rows = await repository.getPendingExtraArtifactBatches(15);
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { extraBatchPending: true },
+        orderBy: { updatedAt: 'asc' },
+        take: 15,
+      });
+      expect(rows).toEqual([{ id: 'primary-1' }]);
+    });
+
+    it('defaults to a bounded page of 20 outstanding plans', async () => {
+      await repository.getPendingExtraArtifactBatches();
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { extraBatchPending: true },
+        orderBy: { updatedAt: 'asc' },
+        take: 20,
+      });
+    });
+  });
+
+  describe('claimExtraArtifactBatchState (§6.2 crash-recovery)', () => {
+    it('compare-and-swaps the plan only when the expected snapshot still matches', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const claimed = await repository.claimExtraArtifactBatchState(
+        'org-1',
+        'primary-1',
+        '{"urls":[],"total":0}',
+        '{"urls":[],"total":0,"finalizing":true}',
+      );
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'primary-1',
+          organizationId: 'org-1',
+          extraBatchPending: true,
+          extraArtifactsJson: '{"urls":[],"total":0}',
+        },
+        data: { extraArtifactsJson: '{"urls":[],"total":0,"finalizing":true}' },
+      });
+      expect(claimed).toBe(true);
+    });
+
+    it('returns false when another worker already advanced the plan', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 0 });
+
+      expect(
+        await repository.claimExtraArtifactBatchState('org-1', 'primary-1', 'old', 'next'),
+      ).toBe(false);
+    });
+  });
+
+  describe('clearExtraArtifactBatch (§6.2 crash-recovery)', () => {
+    it('clears the plan and pending flag while the batch is still outstanding', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const count = await repository.clearExtraArtifactBatch('org-1', 'primary-1');
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'primary-1', organizationId: 'org-1', extraBatchPending: true },
+        data: { extraArtifactsJson: null, extraBatchPending: false },
+      });
+      expect(count).toBe(1);
+    });
+  });
+
+  describe('getStaleLandingJobs (§3.1 crash-recovery)', () => {
+    it('lists only `landing` rows older than the cutoff, oldest first', async () => {
+      mockMediaJob.findMany.mockResolvedValue([{ id: 'mj1' }]);
+      const cutoff = new Date('2026-07-05T00:00:00.000Z');
+
+      const rows = await repository.getStaleLandingJobs(cutoff, 25);
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { status: 'landing', updatedAt: { lt: cutoff } },
+        orderBy: { updatedAt: 'asc' },
+        take: 25,
+      });
+      expect(rows).toHaveLength(1);
+    });
+  });
+
+  describe('completeMediaJobFromArtifact (§3.1 crash-recovery)', () => {
+    it('atomically completes a stale landing row with the reused artifact path', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const count = await repository.completeMediaJobFromArtifact(
+        'org-1',
+        'mj1',
+        ['landing'],
+        '/uploads/org-1/render.mp4',
+      );
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['landing'] } },
+        data: { status: 'completed', artifactUrl: '/uploads/org-1/render.mp4', error: null },
+      });
+      expect(count).toBe(1);
+    });
+
+    it('returns 0 when another sweeper already resumed the row', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 0 });
+      expect(
+        await repository.completeMediaJobFromArtifact('org-1', 'mj1', ['landing'], '/x.mp4'),
+      ).toBe(0);
+    });
+  });
+
+  describe('failMediaJobFromStatuses (§3.1 crash-recovery)', () => {
+    it('atomically fails a stale landing row with the actionable error', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const count = await repository.failMediaJobFromStatuses(
+        'org-1',
+        'mj1',
+        ['landing'],
+        'The merge was interrupted while saving; run it again.',
+      );
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['landing'] } },
+        data: {
+          status: 'failed',
+          error: 'The merge was interrupted while saving; run it again.',
+        },
+      });
+      expect(count).toBe(1);
+    });
+
+    it('returns 0 when another sweeper already resumed or failed the row', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 0 });
+      expect(
+        await repository.failMediaJobFromStatuses('org-1', 'mj1', ['landing'], 'x'),
+      ).toBe(0);
     });
   });
 
   describe('getPendingMediaJobs (fair sweep §6.2)', () => {
-    it('over-fetches oldest-first (limit*3) and passes through when the pool fits', async () => {
-      mockMediaJob.findMany.mockResolvedValue([{ id: 'a', organizationId: 'o1' }]);
+    it('ranks the full queue per organization with reserved slots ahead of overflow', async () => {
+      mockMediaJobQueryRaw.mockResolvedValue([{ id: 'b0' }]);
+      mockMediaJob.findMany.mockResolvedValue([
+        { id: 'b0', organizationId: 'orgB', createdAt: new Date(2) },
+      ]);
 
-      const result = await repository.getPendingMediaJobs(10);
+      await repository.getPendingMediaJobs(10);
 
+      const [sql, perOrgCap, limit] = mockMediaJobQueryRaw.mock.calls[0];
+      // per-org cap = ceil(10/5); the LIMIT bounds the sweep, not the candidate scan.
+      expect(perOrgCap).toBe(2);
+      expect(limit).toBe(10);
+      expect(sql.join(' ')).toContain('ROW_NUMBER() OVER');
+      expect(sql.join(' ')).toContain('PARTITION BY "organizationId"');
+      expect(sql.join(' ')).toContain(`"status" IN ('pending', 'processing')`);
+      // Rank 1 for every org sorts before rank 2, which sorts before overflow
+      // (rank > cap), so the LIMIT cannot displace an organization's reserved slot.
+      expect(sql.join(' ').replace(/\s+/g, ' ')).toContain(
+        'ORDER BY LEAST(ranked."rowNumber", '
+      );
       expect(mockMediaJob.findMany).toHaveBeenCalledWith({
-        where: { status: { in: ['pending', 'processing'] } },
-        orderBy: { createdAt: 'asc' },
-        take: 30,
+        where: { id: { in: ['b0'] } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
-      expect(result).toHaveLength(1);
     });
 
-    it('caps a flooding org so other orgs are not starved from the window', async () => {
-      const pool = [
-        ...Array.from({ length: 25 }, (_, i) => ({ id: `a${i}`, organizationId: 'orgA' })),
-        ...Array.from({ length: 3 }, (_, i) => ({ id: `b${i}`, organizationId: 'orgB' })),
-        ...Array.from({ length: 2 }, (_, i) => ({ id: `c${i}`, organizationId: 'orgC' })),
-      ];
-      mockMediaJob.findMany.mockResolvedValue(pool);
+    it('fills capped levels and oldest overflow in one ranked query', async () => {
+      const selectedIds = Array.from({ length: 20 }, (_, i) => ({ id: `a${i}` }));
+      mockMediaJobQueryRaw.mockResolvedValue(selectedIds);
+      mockMediaJob.findMany.mockResolvedValue(
+        selectedIds.map((job) => ({ ...job, organizationId: 'orgA' }))
+      );
 
-      const selected = await repository.getPendingMediaJobs(10);
-      const countOf = (org: string) => selected.filter((j: any) => j.organizationId === org).length;
+      const selected = await repository.getPendingMediaJobs(20);
 
-      expect(selected).toHaveLength(10);
-      // per-org cap = ceil(10/5) = 2 → orgB and orgC get in despite orgA flooding the head;
-      // the leftover pass fills the remaining slots from orgA's overflow.
-      expect(countOf('orgB')).toBe(2);
-      expect(countOf('orgC')).toBe(2);
-      expect(countOf('orgA')).toBe(6);
+      expect(selected).toHaveLength(20);
+      expect(mockMediaJobQueryRaw).toHaveBeenCalledTimes(1);
+      expect(mockMediaJob.findMany).toHaveBeenCalledTimes(1);
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { id: { in: selectedIds.map((job) => job.id) } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+    });
+
+    it('never issues a second leftover query after the ranked sweep', async () => {
+      const selectedIds = Array.from({ length: 5 }, (_, i) => ({ id: `j${i}` }));
+      mockMediaJobQueryRaw.mockResolvedValue(selectedIds);
+      mockMediaJob.findMany.mockResolvedValue(selectedIds.map((job) => ({ ...job })));
+
+      const selected = await repository.getPendingMediaJobs(5);
+
+      expect(selected).toHaveLength(5);
+      expect(mockMediaJob.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns an empty selection without fetching rows when the queue is empty', async () => {
+      const selected = await repository.getPendingMediaJobs(100);
+
+      expect(selected).toEqual([]);
+      expect(mockMediaJob.findMany).not.toHaveBeenCalled();
     });
   });
 
@@ -593,6 +845,16 @@ describe('AiSettingsRepository', () => {
       });
     });
 
+    it('filters by design id so a timeline only sees its own jobs', async () => {
+      await repository.getMediaJobs('org1', 100, { designId: 'design-1' });
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org1', designId: 'design-1' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 100,
+      });
+    });
+
     it("matches both spellings of finished when filtering by 'completed'", async () => {
       await repository.getMediaJobs('org1', 10, { status: 'completed' });
 
@@ -603,29 +865,70 @@ describe('AiSettingsRepository', () => {
       });
     });
 
-    it('skips the cursor row so pages do not repeat their boundary job', async () => {
+    it('anchors the next page on the cursor job createdAt/id keyset (no cursor+skip)', async () => {
+      const cursorCreatedAt = new Date('2026-01-01T00:00:00.000Z');
+      mockMediaJob.findUnique.mockResolvedValue({ createdAt: cursorCreatedAt });
+
       await repository.getMediaJobs('org1', 10, { cursor: 'job-9' });
 
+      expect(mockMediaJob.findUnique).toHaveBeenCalledWith({
+        where: { id: 'job-9', organizationId: 'org1' },
+        select: { createdAt: true },
+      });
       expect(mockMediaJob.findMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org1' },
+        where: {
+          organizationId: 'org1',
+          AND: [
+            {
+              OR: [
+                { createdAt: { lt: cursorCreatedAt } },
+                { createdAt: cursorCreatedAt, id: { lt: 'job-9' } },
+              ],
+            },
+          ],
+        },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 10,
-        cursor: { id: 'job-9' },
-        skip: 1,
+      });
+    });
+
+    it('keeps the status/provider filter when paging with a cursor', async () => {
+      const cursorCreatedAt = new Date('2026-01-02T00:00:00.000Z');
+      mockMediaJob.findUnique.mockResolvedValue({ createdAt: cursorCreatedAt });
+
+      await repository.getMediaJobs('org1', 10, {
+        status: 'pending',
+        provider: 'runway',
+        cursor: 'job-9',
+      });
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org1',
+          status: 'pending',
+          provider: 'runway',
+          AND: [
+            {
+              OR: [
+                { createdAt: { lt: cursorCreatedAt } },
+                { createdAt: cursorCreatedAt, id: { lt: 'job-9' } },
+              ],
+            },
+          ],
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 10,
       });
     });
 
     it('falls back to the first page when the cursor row no longer exists', async () => {
-      mockMediaJob.findMany
-        .mockRejectedValueOnce(
-          Object.assign(new Error('RecordNotFound'), { code: 'P2025' })
-        )
-        .mockResolvedValueOnce([{ id: 'job-1' }]);
+      mockMediaJob.findUnique.mockResolvedValue(null);
+      mockMediaJob.findMany.mockResolvedValue([{ id: 'job-1' }]);
 
       const result = await repository.getMediaJobs('org1', 10, { cursor: 'gone' });
 
-      expect(mockMediaJob.findMany).toHaveBeenCalledTimes(2);
-      expect(mockMediaJob.findMany).toHaveBeenLastCalledWith({
+      expect(mockMediaJob.findMany).toHaveBeenCalledTimes(1);
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
         where: { organizationId: 'org1' },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 10,
@@ -662,6 +965,258 @@ describe('AiSettingsRepository', () => {
       expect(where.OR[1].status).toBe('processing');
       expect(where.OR[1].updatedAt.gte).toBeInstanceOf(Date);
       expect(where.OR[1].updatedAt.gte.getTime()).toBeLessThanOrEqual(Date.now());
+    });
+  });
+
+  describe('createMediaJobWithinVideoExportLimit (KAN-1111)', () => {
+    const data = {
+      organizationId: 'org-1',
+      provider: 'chromium-ffmpeg',
+      operation: 'video',
+      status: 'pending',
+      creditType: 'video_export',
+    };
+
+    beforeEach(() => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      mockTx.organization.findUnique.mockResolvedValue({
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        subscription: {
+          subscriptionTier: 'STARTER',
+          extraVideoExports: 0,
+        },
+      });
+      mockTx.credits.aggregate.mockResolvedValue({ _sum: { credits: 0 } });
+      mockTx.aIMediaJob.count.mockResolvedValue(0);
+      mockTx.aIMediaJob.create.mockResolvedValue({ id: 'job-1' });
+      mockTx.aIMediaJob.findUnique.mockResolvedValue(null);
+    });
+
+    it('re-reads credits and in-flight jobs under the org lock, then inserts the job', async () => {
+      const result = await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(result).toEqual({ id: 'job-1' });
+      expect(mockTx.$queryRaw).toHaveBeenCalled();
+      expect(mockTx.credits.aggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organizationId: 'org-1',
+            type: 'video_export',
+          }),
+        })
+      );
+      expect(mockTx.aIMediaJob.count).toHaveBeenCalled();
+      expect(mockTx.aIMediaJob.create).toHaveBeenCalledWith({ data });
+    });
+
+    it('refuses admission when recorded credits plus in-flight jobs fill the cap', async () => {
+      mockTx.credits.aggregate.mockResolvedValue({ _sum: { credits: 14 } });
+      mockTx.aIMediaJob.count.mockResolvedValue(1);
+
+      await expect(
+        repository.createMediaJobWithinVideoExportLimit(data)
+      ).rejects.toBeInstanceOf(QuotaExceededException);
+      expect(mockTx.aIMediaJob.create).not.toHaveBeenCalled();
+    });
+
+    it('anchors the billing window on a live subscription', async () => {
+      const subscriptionCreatedAt = new Date('2026-06-15T00:00:00.000Z');
+      mockTx.organization.findUnique.mockResolvedValue({
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        subscription: {
+          subscriptionTier: 'STARTER',
+          extraVideoExports: 0,
+          createdAt: subscriptionCreatedAt,
+        },
+      });
+
+      await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(mockTx.credits.aggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdAt: { gte: getBillingMonthStart(subscriptionCreatedAt).toDate() },
+          }),
+        })
+      );
+    });
+
+    it('anchors a grace-lapsed subscription on the organization createdAt', async () => {
+      const organizationCreatedAt = new Date('2026-01-01T00:00:00.000Z');
+      mockTx.organization.findUnique.mockResolvedValue({
+        createdAt: organizationCreatedAt,
+        subscription: {
+          subscriptionTier: 'STARTER',
+          extraVideoExports: 0,
+          createdAt: new Date('2026-06-15T00:00:00.000Z'),
+          gracePeriodEnd: new Date('2000-01-01T00:00:00.000Z'),
+        },
+      });
+
+      await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(mockTx.credits.aggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdAt: { gte: getBillingMonthStart(organizationCreatedAt).toDate() },
+          }),
+        })
+      );
+    });
+
+    it('anchors a cancelAt-lapsed subscription on the organization createdAt', async () => {
+      const organizationCreatedAt = new Date('2026-01-01T00:00:00.000Z');
+      mockTx.organization.findUnique.mockResolvedValue({
+        createdAt: organizationCreatedAt,
+        subscription: {
+          subscriptionTier: 'STARTER',
+          extraVideoExports: 0,
+          createdAt: new Date('2026-06-15T00:00:00.000Z'),
+          cancelAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+        },
+      });
+
+      await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(mockTx.credits.aggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdAt: { gte: getBillingMonthStart(organizationCreatedAt).toDate() },
+          }),
+        })
+      );
+    });
+
+    it('keeps the subscription anchor while cancelAt is within the 24h slack', async () => {
+      const subscriptionCreatedAt = new Date('2026-06-15T00:00:00.000Z');
+      const organizationCreatedAt = new Date('2026-01-01T00:00:00.000Z');
+      mockTx.organization.findUnique.mockResolvedValue({
+        createdAt: organizationCreatedAt,
+        subscription: {
+          subscriptionTier: 'STARTER',
+          extraVideoExports: 0,
+          createdAt: subscriptionCreatedAt,
+          cancelAt: new Date(Date.now() - 60 * 60 * 1000),
+        },
+      });
+
+      await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(mockTx.credits.aggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdAt: { gte: getBillingMonthStart(subscriptionCreatedAt).toDate() },
+          }),
+        })
+      );
+    });
+
+    it('returns an existing org-scoped job for an idempotency key before admission below the cap', async () => {
+      const existing = { id: 'job-existing', ...data, idempotencyKey: 'attempt-1' };
+      mockTx.aIMediaJob.findUnique.mockResolvedValue(existing);
+
+      const result = await repository.createMediaJobWithinVideoExportLimit({
+        ...data,
+        idempotencyKey: 'attempt-1',
+      });
+
+      expect(result).toEqual(existing);
+      expect(mockTx.aIMediaJob.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_idempotencyKey: {
+            organizationId: 'org-1',
+            idempotencyKey: 'attempt-1',
+          },
+        },
+      });
+      expect(mockTx.credits.aggregate).not.toHaveBeenCalled();
+      expect(mockTx.aIMediaJob.count).not.toHaveBeenCalled();
+      expect(mockTx.aIMediaJob.create).not.toHaveBeenCalled();
+    });
+
+    it('replays the existing job at the cap instead of returning 402', async () => {
+      const existing = { id: 'job-existing', ...data, idempotencyKey: 'attempt-1' };
+      mockTx.aIMediaJob.findUnique.mockResolvedValue(existing);
+      mockTx.credits.aggregate.mockResolvedValue({ _sum: { credits: 14 } });
+      mockTx.aIMediaJob.count.mockResolvedValue(1);
+
+      const result = await repository.createMediaJobWithinVideoExportLimit({
+        ...data,
+        idempotencyKey: 'attempt-1',
+      });
+
+      expect(result).toEqual(existing);
+      expect(mockTx.aIMediaJob.create).not.toHaveBeenCalled();
+    });
+
+    it('resolves a P2002 unique-key race to the existing org-scoped job', async () => {
+      const existing = { id: 'job-existing', ...data, idempotencyKey: 'attempt-1' };
+      mockTx.aIMediaJob.findUnique.mockResolvedValue(null);
+      mockTx.aIMediaJob.create.mockRejectedValue({ code: 'P2002' });
+      mockMediaJob.findUnique.mockResolvedValue(existing);
+
+      const result = await repository.createMediaJobWithinVideoExportLimit({
+        ...data,
+        idempotencyKey: 'attempt-1',
+      });
+
+      expect(result).toEqual(existing);
+      expect(mockMediaJob.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_idempotencyKey: {
+            organizationId: 'org-1',
+            idempotencyKey: 'attempt-1',
+          },
+        },
+      });
+    });
+
+    it('rethrows P2002 when no job exists for the idempotency key', async () => {
+      const error = { code: 'P2002' };
+      mockTx.aIMediaJob.findUnique.mockResolvedValue(null);
+      mockTx.aIMediaJob.create.mockRejectedValue(error);
+      mockMediaJob.findUnique.mockResolvedValue(null);
+
+      await expect(
+        repository.createMediaJobWithinVideoExportLimit({ ...data, idempotencyKey: 'attempt-1' })
+      ).rejects.toBe(error);
+    });
+
+    it('creates directly without a lock when billing is disabled', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      mockMediaJob.create.mockResolvedValue({ id: 'job-direct' });
+
+      const result = await repository.createMediaJobWithinVideoExportLimit(data);
+
+      expect(result).toEqual({ id: 'job-direct' });
+      expect(mockMediaJob.create).toHaveBeenCalledWith({ data });
+      expect(mockTx.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('replays an existing idempotency-key job with billing disabled', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      const existing = { id: 'job-existing', ...data, idempotencyKey: 'attempt-1' };
+      mockMediaJob.create.mockRejectedValue({ code: 'P2002' });
+      mockMediaJob.findUnique.mockResolvedValue(existing);
+
+      const result = await repository.createMediaJobWithinVideoExportLimit({
+        ...data,
+        idempotencyKey: 'attempt-1',
+      });
+
+      expect(result).toEqual(existing);
+      expect(mockMediaJob.create).toHaveBeenCalledWith({
+        data: { ...data, idempotencyKey: 'attempt-1' },
+      });
+      expect(mockMediaJob.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_idempotencyKey: {
+            organizationId: 'org-1',
+            idempotencyKey: 'attempt-1',
+          },
+        },
+      });
+      expect(mockTx.$queryRaw).not.toHaveBeenCalled();
     });
   });
 

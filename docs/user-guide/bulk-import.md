@@ -1,7 +1,7 @@
 # Bulk Import
 
 The bulk import tool lets you schedule many posts at once by uploading a CSV file. Open it from the
-**+** create menu → **Bulk Import**; it submits to `POST /posts/bulk`. Each row is created
+**+** create menu → **Bulk import posts**; it submits to `POST /posts/bulk`. Each row is created
 independently, and the batch returns per-row results so individual failures don't block the rest.
 
 ## Data format
@@ -35,8 +35,10 @@ media library (it appears there like any other upload), and attaches it to each 
 
 - The URL must be `https://` and point to a public host — `http://`, private/internal addresses, and
   URLs that redirect to them are rejected.
-- Supported types: images (JPEG, PNG, GIF, WebP, AVIF, BMP, TIFF) and video (MP4, WebM,
-  QuickTime). Audio and other file types are rejected.
+- Supported types: images (JPEG, PNG, GIF, WebP) and video (MP4) — the same formats the
+  composer and API accept. The type is checked on the downloaded file, so a URL without a file
+  extension works. Audio, AVIF, BMP, TIFF, WebM, QuickTime and other files fail the row with
+  "media_url must point to a supported image or video".
 - Maximum size is 512 MB, and the file counts toward your organisation's storage quota.
 - If the download fails for any reason (bad URL, the source returns an error, unsupported type, too
   large, quota exceeded), the **whole row fails** with an error starting "Could not import
@@ -98,6 +100,6 @@ creation. This means:
 - **Pre-flight channels** — verify all target channels are connected and healthy before importing;
   unknown or disabled channels are skipped.
 - **Date formats** — ISO 8601 (`2026-06-09T14:30:00Z`) is required. Include timezone offsets to
-  avoid ambiguity.
+  avoid ambiguity; a time without an offset is treated as UTC.
 
-> Verified against v1.6.0
+> Verified against v2.0.0

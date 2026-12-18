@@ -62,7 +62,7 @@ export const CutoutRefineControls: FC<{
         {t('designer_cutout_refinement', 'Cutout refinement')}
       </div>
       {!target.originalSrc && (
-        <p className="text-[11px] text-textColor/50">
+        <p className="text-[11px] text-newTableText">
           {t('designer_cutout_original_unavailable', 'Original background is unavailable for this flattened cutout.')}
         </p>
       )}
@@ -117,8 +117,9 @@ export const CutoutRefineControls: FC<{
             <button
               type="button"
               onClick={() => {
-                updateCutoutTarget(store, targetId, { maskEnabled: target.maskEnabled === false });
-                store.getState().pushHistory('Toggle cutout mask');
+                if (updateCutoutTarget(store, targetId, { maskEnabled: target.maskEnabled === false })) {
+                  store.getState().pushHistory('toggle_cutout_mask');
+                }
               }}
               className="px-3 py-2 rounded-sm border border-studioBorder text-[12px] text-textColor hover:bg-boxHover"
             >

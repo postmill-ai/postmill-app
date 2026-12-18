@@ -51,6 +51,12 @@ export interface AiCredentialField {
   required: boolean;
   options?: { label: string; value: string }[];
   placeholder?: string;
+  /**
+   * Optional anchored regular-expression source enforced by the settings service
+   * before credentials are persisted. Use it for values that become part of a
+   * request destination (hosts, paths) so a hostile value never reaches storage.
+   */
+  pattern?: string;
 }
 
 // When adding a new scope, update SURFACE_DEFAULTS in ai-model.provider.ts

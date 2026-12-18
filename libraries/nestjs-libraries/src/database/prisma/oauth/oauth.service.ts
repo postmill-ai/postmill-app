@@ -4,10 +4,14 @@ import { CreateOAuthAppDto } from '@postmill-ai/nestjs-libraries/dtos/oauth/crea
 import { UpdateOAuthAppDto } from '@postmill-ai/nestjs-libraries/dtos/oauth/update-oauth-app.dto';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import crypto from 'crypto';
+import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 
 @Injectable()
 export class OAuthService {
-  constructor(private _oauthRepository: OAuthRepository) {}
+  constructor(
+    private _oauthRepository: OAuthRepository,
+    private _fileService: FileService,
+  ) {}
 
   private lookupHash(value: string) {
     return `sha256:${crypto.createHash('sha256').update(value).digest('hex')}`;
@@ -17,6 +21,29 @@ export class OAuthService {
     // sha256 lookup-hash only — the legacy deterministic-CBC comparison legs
     // were removed in v1.0.0.
     return stored === this.lookupHash(plain);
+  }
+
+  /**
+   * A code may only be exchanged for an activated user with an enabled
+   * membership in the authorization's own organization. Same rule as
+   * `OAuthRepository.hasEnabledMembership`, re-checked at the token-issue
+   * boundary so a disabled/removed member never gets a `pos_` token pair.
+   */
+  private hasEnabledMembership(auth: {
+    organizationId: string;
+    user: {
+      activated: boolean;
+      organizations: Array<{ organizationId: string; disabled: boolean }>;
+    };
+  }) {
+    return (
+      auth.user.activated &&
+      auth.user.organizations.some(
+        (membership) =>
+          membership.organizationId === auth.organizationId &&
+          !membership.disabled
+      )
+    );
   }
 
   async getApp(orgId: string) {
@@ -33,6 +60,10 @@ export class OAuthService {
         'You can only have one OAuth application per organization',
         HttpStatus.BAD_REQUEST
       );
+    }
+
+    if (dto.pictureId) {
+      await this._fileService.assertFileAvailable(orgId, dto.pictureId);
     }
 
     const clientId = 'pca_' + makeId(32);
@@ -52,6 +83,9 @@ export class OAuthService {
   }
 
   async updateApp(orgId: string, dto: UpdateOAuthAppDto) {
+    if (dto.pictureId) {
+      await this._fileService.assertFileAvailable(orgId, dto.pictureId);
+    }
     return this._oauthRepository.updateApp(orgId, {
       ...(dto.name && { name: dto.name }),
       ...(dto.description !== undefined && { description: dto.description }),
@@ -168,7 +202,14 @@ export class OAuthService {
 
     const encryptedCode = this.lookupHash(code);
     const auth = await this._oauthRepository.findByCode(encryptedCode);
-    if (!auth || auth.oauthAppId !== app.id) {
+    // A code issued before the granting user was deactivated or their
+    // membership disabled/removed must not mint tokens. The repository already
+    // filters these out; re-check at the issue boundary (fail closed).
+    if (
+      !auth ||
+      auth.oauthAppId !== app.id ||
+      !this.hasEnabledMembership(auth)
+    ) {
       throw new HttpException(
         { error: 'invalid_grant' },
         HttpStatus.BAD_REQUEST
@@ -224,13 +265,11 @@ export class OAuthService {
     const tokenExpiresAt = new Date(Date.now() + 3600 * 1000); // 1 hour
     const refreshTokenExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000); // 30 days
 
-    const {
-      organizationId,
-      organization: { paymentId },
-    } = await this._oauthRepository.exchangeCodeForToken(
+    const { count } = await this._oauthRepository.exchangeCodeForToken(
       auth.id,
       auth.organizationId,
       auth.userId,
+      encryptedCode,
       encryptedToken,
       {
         refreshToken: encryptedRefreshToken,
@@ -240,9 +279,18 @@ export class OAuthService {
       },
     );
 
+    // Another request consumed the code after our read: lose the race without
+    // returning credentials or touching the winner's persisted token.
+    if (count !== 1) {
+      throw new HttpException(
+        { error: 'invalid_grant' },
+        HttpStatus.BAD_REQUEST
+      );
+    }
+
     return {
-      id: organizationId,
-      cus: paymentId,
+      id: auth.organizationId,
+      cus: auth.organization.paymentId,
       access_token: token,
       token_type: 'bearer',
       expires_in: 3600,
@@ -269,14 +317,31 @@ export class OAuthService {
 
     const encryptedRefresh = this.lookupHash(refreshToken);
     const auth = await this._oauthRepository.findByRefreshToken(encryptedRefresh);
-    if (!auth || auth.oauthAppId !== app.id) {
+    if (!auth) {
+      const previousAuth = await this._oauthRepository.findByPreviousRefreshToken(encryptedRefresh);
+      if (previousAuth?.oauthAppId === app.id) {
+        await this._oauthRepository.revokeAuthorization(previousAuth.userId, previousAuth.id);
+      }
       throw new HttpException(
         { error: 'invalid_grant' },
         HttpStatus.BAD_REQUEST
       );
     }
 
-    if (auth.revokedAt || (auth.refreshTokenExpiresAt && new Date() > auth.refreshTokenExpiresAt)) {
+    if (auth.oauthAppId !== app.id) {
+      throw new HttpException(
+        { error: 'invalid_grant' },
+        HttpStatus.BAD_REQUEST
+      );
+    }
+
+    // Fail closed on a missing expiry, like findByAccessToken: a row with a
+    // refresh token but no refreshTokenExpiresAt must not refresh forever.
+    if (
+      auth.revokedAt ||
+      !auth.refreshTokenExpiresAt ||
+      new Date() > auth.refreshTokenExpiresAt
+    ) {
       throw new HttpException(
         { error: 'invalid_grant', error_description: 'Refresh token expired or revoked' },
         HttpStatus.BAD_REQUEST
@@ -291,12 +356,20 @@ export class OAuthService {
     const tokenExpiresAt = new Date(Date.now() + 3600 * 1000);
     const refreshTokenExpiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000);
 
-    await this._oauthRepository.updateTokens(auth.id, auth.organizationId, auth.userId, {
+    const rotation = await this._oauthRepository.updateTokens(auth.id, auth.organizationId, auth.userId, {
       accessToken: encryptedNewToken,
       refreshToken: encryptedNewRefresh,
+      previousRefreshToken: encryptedRefresh,
       tokenExpiresAt,
       refreshTokenExpiresAt,
     });
+
+    if (!rotation.count) {
+      throw new HttpException(
+        { error: 'invalid_grant' },
+        HttpStatus.BAD_REQUEST
+      );
+    }
 
     return {
       access_token: newToken,
@@ -308,7 +381,24 @@ export class OAuthService {
 
   async getOrgByOAuthToken(token: string) {
     const encrypted = this.lookupHash(token);
-    return this._oauthRepository.findByAccessToken(encrypted);
+    const authorization = await this._oauthRepository.findByAccessToken(encrypted);
+    if (!authorization) {
+      return null;
+    }
+
+    // The grant is personal to the user + org it was issued for. Token expiry
+    // and revocation are not enough: leaving or being removed from the org
+    // deletes the membership but not this row, so the access token would
+    // otherwise keep authenticating. Fail closed (the middleware maps null to
+    // 401) unless an enabled membership for the granting org still exists.
+    const membership = authorization.user?.organizations?.find(
+      (org) => org.organizationId === authorization.organizationId
+    );
+    if (!membership || membership.disabled) {
+      return null;
+    }
+
+    return authorization;
   }
 
   async getApprovedApps(userId: string) {

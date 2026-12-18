@@ -93,7 +93,7 @@ describe('createSymbol', () => {
     const store = withTwo();
     store.getState().createSymbol();
     const labels = store.getState().historyLabels;
-    expect(labels[labels.length - 1]).toBe('Create symbol');
+    expect(labels[labels.length - 1]).toBe('create_symbol');
   });
 
   it('does nothing with an empty selection', () => {

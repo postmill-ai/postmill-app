@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { StorageProviderType } from '@prisma/client';
 
 const mockModel = {
@@ -21,6 +21,8 @@ const mockModel = {
   },
   file: {
     findMany: vi.fn(),
+    findFirst: vi.fn(),
+    findUnique: vi.fn(),
     count: vi.fn(),
     aggregate: vi.fn(),
     groupBy: vi.fn(),
@@ -108,10 +110,97 @@ describe('StorageRepository', () => {
       expect(result.count).toBe(3);
       expect(result.totalBytes).toBe(BigInt(2048));
     });
+
+    // KAN-1244: a descendant folder inherits its mount root's provider. The
+    // File row records that backend, so selecting by `Folder.storageProviderId`
+    // would omit every nested file and silently finish the migration early.
+    it('selects a cloud source by the File provenance, not the folder relation', async () => {
+      mockModel.file.count.mockResolvedValue(2);
+      mockModel.file.aggregate.mockResolvedValue({ _sum: { fileSize: 20 } });
+      const repo = makeRepo();
+
+      await repo.countSourceMedia('org-1', {
+        id: 'cloud-1',
+        type: StorageProviderType.S3,
+      });
+
+      expect(mockModel.file.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          storageProviderId: 'cloud-1',
+        },
+      });
+    });
+  });
+
+  describe('LOCAL source selection (KAN-1171)', () => {
+    const envKeys = [
+      'STORAGE_PROVIDER',
+      'S3_ACCESS_KEY_ID',
+      'S3_SECRET_ACCESS_KEY',
+      'S3_BUCKET',
+      'S3_REGION',
+      'S3_PUBLIC_URL',
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+
+    beforeEach(() => {
+      for (const key of envKeys) saved.set(key, process.env[key]);
+    });
+
+    afterEach(() => {
+      for (const key of envKeys) {
+        const value = saved.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      saved.clear();
+    });
+
+    it('selects null and the LOCAL id when local disk is the platform base', async () => {
+      for (const key of envKeys) delete process.env[key];
+      mockModel.file.count.mockResolvedValue(1);
+      mockModel.file.aggregate.mockResolvedValue({ _sum: { fileSize: 0 } });
+
+      await makeRepo().countSourceMedia('org-1', {
+        id: 'local-1',
+        type: StorageProviderType.LOCAL,
+      });
+
+      expect(mockModel.file.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          storageProviderId: { in: [null, 'local-1'] },
+        },
+      });
+    });
+
+    it('selects only the LOCAL id when the platform base is S3', async () => {
+      process.env.STORAGE_PROVIDER = 's3';
+      process.env.S3_ACCESS_KEY_ID = 'key';
+      process.env.S3_SECRET_ACCESS_KEY = 'secret';
+      process.env.S3_BUCKET = 'bucket';
+      process.env.S3_REGION = 'us-east-1';
+      process.env.S3_PUBLIC_URL = 'https://bucket.example.com';
+      mockModel.file.count.mockResolvedValue(1);
+      mockModel.file.aggregate.mockResolvedValue({ _sum: { fileSize: 0 } });
+
+      await makeRepo().countSourceMedia('org-1', {
+        id: 'local-1',
+        type: StorageProviderType.LOCAL,
+      });
+
+      expect(mockModel.file.count).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          storageProviderId: 'local-1',
+        },
+      });
+    });
   });
 
   describe('findSourceMediaPage', () => {
-    it('returns a page of media with cursor', async () => {
+    it('pages by id greater than the cursor without skip', async () => {
       mockModel.file.findMany.mockResolvedValue([
         { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
       ]);
@@ -125,12 +214,16 @@ describe('StorageRepository', () => {
       expect(result).toHaveLength(1);
       expect(mockModel.file.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: expect.any(Object),
+          where: expect.objectContaining({
+            organizationId: 'org-1',
+            id: { gt: 'cursor-1' },
+          }),
           take: 25,
-          skip: 1,
-          cursor: { id: 'cursor-1' },
         })
       );
+      const call = mockModel.file.findMany.mock.calls[0][0];
+      expect(call).not.toHaveProperty('cursor');
+      expect(call).not.toHaveProperty('skip');
     });
 
     it('starts from the beginning without a cursor', async () => {
@@ -145,20 +238,155 @@ describe('StorageRepository', () => {
       const call = mockModel.file.findMany.mock.calls[0][0];
       expect(call).not.toHaveProperty('cursor');
       expect(call).not.toHaveProperty('skip');
+      expect(call.where).not.toHaveProperty('id');
+    });
+
+    // KAN-1244: nested folders are not part of the predicate, so a file in a
+    // descendant folder is paged as long as its File row carries the source id.
+    it('pages a cloud source by File provenance without a folder filter', async () => {
+      mockModel.file.findMany.mockResolvedValue([]);
+      const repo = makeRepo();
+
+      await repo.findSourceMediaPage('org-1', {
+        id: 'cloud-1',
+        type: StorageProviderType.S3,
+      }, undefined, 25);
+
+      const call = mockModel.file.findMany.mock.calls[0][0];
+      expect(call.where).toEqual({
+        organizationId: 'org-1',
+        storageProviderId: 'cloud-1',
+      });
+      expect(call.where).not.toHaveProperty('folder');
+      // KAN-2276: trashed rows still hold bytes on the source and must migrate.
+      expect(call.where).not.toHaveProperty('deletedAt');
+    });
+  });
+
+  describe('findMediaLocation', () => {
+    it('reads the current file path scoped to the org', async () => {
+      mockModel.file.findUnique.mockResolvedValue({ path: 'new-path' });
+      const repo = makeRepo();
+
+      const result = await repo.findMediaLocation('org-1', 'm1');
+
+      expect(result).toEqual({ path: 'new-path' });
+      expect(mockModel.file.findUnique).toHaveBeenCalledWith({
+        where: { id: 'm1', organizationId: 'org-1' },
+        select: { path: true },
+      });
     });
   });
 
   describe('updateMediaLocation', () => {
-    it('updates a media item path and folder scoped by org', async () => {
+    it('stamps the destination provider on the migrated file', async () => {
       mockModel.file.update.mockResolvedValue({ id: 'm1' });
       const repo = makeRepo();
 
-      await repo.updateMediaLocation('org-1', 'm1', 'new-path', 'folder-1');
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'new-path',
+        'folder-1',
+        'target-provider'
+      );
 
       expect(mockModel.file.update).toHaveBeenCalledWith({
         where: { id: 'm1', organizationId: 'org-1' },
-        data: { path: 'new-path', folderId: 'folder-1' },
+        data: {
+          path: 'new-path',
+          folderId: 'folder-1',
+          storageProviderId: 'target-provider',
+        },
       });
+    });
+
+    it('resolves the configured provider and persists bucket-scoped identities (KAN-2559)', async () => {
+      mockModel.file.findFirst.mockResolvedValueOnce({
+        path: 'https://acct.r2.cloudflarestorage.com/bucket-a/org-1/old/file.png',
+        thumbnail: null,
+        metadata: null,
+        storageProviderId: 'prov-1',
+        storageIdentityKeys: [],
+      });
+      mockModel.storageProviderConfig.findUnique.mockResolvedValue({
+        id: 'prov-1',
+        organizationId: 'org-1',
+        type: StorageProviderType.S3,
+        bucket: 'bucket-a',
+        endpoint: 'https://acct.r2.cloudflarestorage.com',
+        publicUrl: null,
+        region: null,
+      });
+      mockModel.file.update.mockResolvedValue({ id: 'm1' });
+      const repo = makeRepo();
+
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'https://acct.r2.cloudflarestorage.com/bucket-a/org-1/new/file.png',
+        'folder-1',
+        'prov-1'
+      );
+
+      expect(mockModel.storageProviderConfig.findUnique).toHaveBeenCalledWith({
+        where: { id: 'prov-1', organizationId: 'org-1' },
+      });
+      const keys = mockModel.file.update.mock.calls[0][0].data.storageIdentityKeys;
+      expect(keys).toContain('storage-identity:v4');
+      expect(keys).toContain(
+        'flat:provider:prov-1|file.png'
+      );
+      expect(keys).toContain(
+        'flat:bucket:s3:https%3A%2F%2Facct.r2.cloudflarestorage.com:bucket-a|file.png'
+      );
+    });
+
+    it('fails closed with the unresolved guard when the provider config cannot be resolved', async () => {
+      mockModel.file.findFirst.mockResolvedValueOnce({
+        path: 'https://acct.r2.cloudflarestorage.com/bucket-a/org-1/old/file.png',
+        thumbnail: null,
+        metadata: null,
+        storageProviderId: 'prov-missing',
+        storageIdentityKeys: [],
+      });
+      mockModel.storageProviderConfig.findUnique.mockResolvedValue(null);
+      mockModel.file.update.mockResolvedValue({ id: 'm1' });
+      const repo = makeRepo();
+
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'https://acct.r2.cloudflarestorage.com/bucket-a/org-1/new/file.png',
+        'folder-1',
+        'prov-missing'
+      );
+
+      expect(mockModel.storageProviderConfig.findUnique).toHaveBeenCalledWith({
+        where: { id: 'prov-missing', organizationId: 'org-1' },
+      });
+      expect(mockModel.file.update.mock.calls[0][0].data.storageIdentityKeys).toEqual([
+        'unresolved',
+      ]);
+    });
+
+    it('does not touch deletedAt so migrated trashed rows stay trashed', async () => {
+      mockModel.file.findFirst.mockResolvedValueOnce({
+        thumbnail: 'thumb-path',
+      });
+      mockModel.file.update.mockResolvedValue({ id: 'm1' });
+      const repo = makeRepo();
+
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'new-path',
+        'folder-1',
+        'target-provider'
+      );
+
+      const data = mockModel.file.update.mock.calls[0][0].data;
+      expect(data).not.toHaveProperty('deletedAt');
     });
   });
 
@@ -176,7 +404,7 @@ describe('StorageRepository', () => {
     });
   });
 
-  describe('removeOrDetachMountFolders', () => {
+  describe('removeEmptyMountFolders', () => {
     it('deletes empty mount folders in one batch scoped to org', async () => {
       mockModel.fileFolder.findMany.mockResolvedValue([
         {
@@ -195,7 +423,7 @@ describe('StorageRepository', () => {
       mockModel.fileFolder.deleteMany = vi.fn().mockResolvedValue({ count: 2 });
       const repo = makeRepo();
 
-      await repo.removeOrDetachMountFolders('org-1', 'provider-1');
+      await repo.removeEmptyMountFolders('org-1', 'provider-1');
 
       expect(mockModel.fileFolder.findMany).toHaveBeenCalledWith({
         where: { organizationId: 'org-1', storageProviderId: 'provider-1' },
@@ -206,7 +434,7 @@ describe('StorageRepository', () => {
       });
     });
 
-    it('detaches non-empty folders in one batch instead of deleting scoped to org', async () => {
+    it('keeps non-empty folders attached so their files keep resolving to the provider', async () => {
       mockModel.fileFolder.findMany.mockResolvedValue([
         {
           id: 'folder-1',
@@ -221,17 +449,14 @@ describe('StorageRepository', () => {
           _count: { files: 0, children: 1 },
         },
       ]);
-      mockModel.fileFolder.updateMany = vi
-        .fn()
-        .mockResolvedValue({ count: 2 });
+      mockModel.fileFolder.updateMany = vi.fn();
+      mockModel.fileFolder.deleteMany = vi.fn();
       const repo = makeRepo();
 
-      await repo.removeOrDetachMountFolders('org-1', 'provider-1');
+      await repo.removeEmptyMountFolders('org-1', 'provider-1');
 
-      expect(mockModel.fileFolder.updateMany).toHaveBeenCalledWith({
-        where: { id: { in: ['folder-1', 'folder-2'] }, organizationId: 'org-1' },
-        data: { storageProviderId: null },
-      });
+      expect(mockModel.fileFolder.updateMany).not.toHaveBeenCalled();
+      expect(mockModel.fileFolder.deleteMany).not.toHaveBeenCalled();
     });
   });
 

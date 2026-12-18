@@ -2,15 +2,17 @@
 
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- custom pointer-driven mask painting surface */
 
-import React, { FC, useCallback, useRef, useState } from 'react';
+import React, { FC, useCallback, useEffect, useRef, useState } from 'react';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useMediaToolsStatus } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
+import { useAiActive } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Slider } from '../controls';
 import type { DesignerElement } from '../designer.store';
 import {
+  aiDetectSubject,
   aiImageToImage,
   aiInpaint,
   aiRemoveBackground,
@@ -20,6 +22,8 @@ import {
 import { OutpaintDialog, type OutpaintRequest } from '../outpaint-dialog';
 import { applyAiOutpaint, applyWholePageOutpaint, cleanupOutpaintCandidate, prepareAiOutpaint, prepareWholePageOutpaint } from '../outpaint';
 import { BackgroundRemovalDialog } from '../background-removal-dialog';
+import { BrandKitModalProvider } from '../brand-kit-context';
+import { saveStickerToBrand } from '../sticker-export';
 import { prepareStaticMagicGrab, applyStaticMagicGrab } from '../magic-grab';
 import { openMagicGrabReview } from '../magic-grab-modal';
 import { trySetPointerCapture } from '../pointer-capture';
@@ -43,18 +47,32 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
   const fetch = useFetch();
   const modals = useModals();
   const { operationAvailable } = useMediaToolsStatus();
+  const aiActive = useAiActive();
   const [expanded, setExpanded] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<string | false>(false);
   const [upscaleScale, setUpscaleScale] = useState(2);
   const [inpaintPrompt, setInpaintPrompt] = useState('');
   const [imageToImagePrompt, setImageToImagePrompt] = useState('');
   const [inpaintMaskUrl, setInpaintMaskUrl] = useState<string | null>(null);
+  const [inpaintMaskSource, setInpaintMaskSource] = useState<string | undefined>();
   const [masking, setMasking] = useState(false);
   const [brushSize, setBrushSize] = useState(14);
   const [isDrawingMask, setIsDrawingMask] = useState(false);
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewImgRef = useRef<HTMLImageElement | null>(null);
+  const maskSourceRef = useRef(element.src);
+
+  useEffect(() => {
+    maskSourceRef.current = element.src;
+    setMasking(false);
+    setIsDrawingMask(false);
+    maskCanvasRef.current = null;
+    overlayCanvasRef.current = null;
+    previewImgRef.current = null;
+  }, [element.src]);
+
+  const maskReady = !!inpaintMaskUrl && inpaintMaskSource === element.src;
 
   const toggle = (id: string) => setExpanded((current) => current === id ? null : id);
   const outdated = () => toaster.show(
@@ -75,18 +93,29 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
         title: t('designer_review_background_removal', 'Review background removal'),
         size: 720,
         children: (close: () => void) => (
-          <BackgroundRemovalDialog
-            originalUrl={candidate.before.src!}
-            asset={candidate.asset}
-            onCancel={close}
-            onApply={async (fit) => {
-              const state = store.getState();
-              const output = state.doc.outputs[state.currentOutput];
-              const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch });
-              if (applied) close();
-              else throw new Error(t('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
-            }}
-          />
+          <BrandKitModalProvider store={store}>
+            <BackgroundRemovalDialog
+              originalUrl={candidate.before.src!}
+              asset={candidate.asset}
+              onCancel={close}
+              onApply={async (fit, sticker) => {
+                const state = store.getState();
+                const output = state.doc.outputs[state.currentOutput];
+                const applied = await applyAiRemoveBackground({ store, candidate, output, fit, fetch, sticker });
+                if (applied) close();
+                else throw new Error(t('designer_bg_result_outdated', 'The design changed while this result was being prepared. Please generate it again.'));
+              }}
+              onSaveSticker={async (settings, brand) => {
+                await saveStickerToBrand({
+                  fetch,
+                  doc: store.getState().doc,
+                  asset: candidate.asset,
+                  settings,
+                  brand,
+                });
+              }}
+            />
+          </BrandKitModalProvider>
         ),
       });
     } catch (err) {
@@ -136,7 +165,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
   };
 
   const handleInpaint = async () => {
-    if (!inpaintPrompt.trim() || !inpaintMaskUrl) return;
+    if (!inpaintPrompt.trim() || !maskReady) return;
     setAiLoading('inpaint');
     try {
       if (!await aiInpaint(
@@ -218,6 +247,18 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
     });
   };
 
+  const handleDetectSubject = async () => {
+    if (!element.src) return;
+    setAiLoading('detect-subject');
+    try {
+      await aiDetectSubject({ fetch, store, elementId: element.id });
+    } catch (err) {
+      toaster.show((err as Error)?.message || t('subject_detection_failed', 'Subject detection failed'), 'warning');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   const initMaskCanvases = useCallback(() => {
     const img = previewImgRef.current;
     if (!img) return;
@@ -280,6 +321,7 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
   const uploadMask = async () => {
     const mask = maskCanvasRef.current;
     if (!mask) return;
+    const requestedSource = maskSourceRef.current;
     setAiLoading('mask-upload');
     try {
       const blob = await new Promise<Blob | null>((resolve) => mask.toBlob(resolve, 'image/png'));
@@ -292,7 +334,9 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
       const data = await res.json();
       const url = data.path || data.url;
       if (!url) throw new Error('No mask URL');
+      if (maskSourceRef.current !== requestedSource) return;
       setInpaintMaskUrl(url);
+      setInpaintMaskSource(requestedSource);
       setMasking(false);
     } catch {
       toaster.show(t('designer_mask_upload_failed', 'Mask upload failed'), 'warning');
@@ -458,13 +502,13 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
                 onClick={() => setMasking(true)}
                 disabled={!!aiLoading}
               >
-                {inpaintMaskUrl ? t('designer_edit_mask', 'Edit mask') : t('designer_draw_mask', 'Draw mask…')}
+                {maskReady ? t('designer_edit_mask', 'Edit mask') : t('designer_draw_mask', 'Draw mask…')}
               </button>
             )}
-            {inpaintMaskUrl && !masking && <div className="text-[10px] text-positive">{t('designer_mask_ready', 'Mask ready')}</div>}
+            {maskReady && !masking && <div className="text-[10px] text-(--positive)">{t('designer_mask_ready', 'Mask ready')}</div>}
             <AiGenerateButton
               busy={aiLoading === 'inpaint'}
-              disabled={!!aiLoading || !element.src || !inpaintPrompt.trim() || !inpaintMaskUrl}
+              disabled={!!aiLoading || !element.src || !inpaintPrompt.trim() || !maskReady}
               onClick={handleInpaint}
             />
           </AiToolCard>
@@ -479,6 +523,24 @@ export const ImageAiTools: FC<ImageAiToolsProps> = ({ element, store }) => {
             onToggle={() => toggle('outpaint')}
           >
             <AiGenerateButton disabled={!!aiLoading || !element.src} onClick={handleOutpaint} />
+          </AiToolCard>
+        )}
+
+        {aiActive && (
+          <AiToolCard
+            id="auto-detect-subject"
+            title={t('designer_auto_detect_subject', 'Auto-detect Subject')}
+            description={t('designer_ai_detect_subject_desc', 'Find the main subject and set the focal point so crops and frames keep it in view.')}
+            expanded={expanded === 'detect-subject'}
+            onToggle={() => toggle('detect-subject')}
+          >
+            <AiGenerateButton
+              busy={aiLoading === 'detect-subject'}
+              busyLabelKey="designer_detecting_ellipsis"
+              busyLabel="Detecting…"
+              disabled={!!aiLoading || !element.src}
+              onClick={handleDetectSubject}
+            />
           </AiToolCard>
         )}
       </div>

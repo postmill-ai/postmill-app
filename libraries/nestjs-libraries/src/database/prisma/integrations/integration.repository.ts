@@ -1,12 +1,19 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
-import { Integration } from '@prisma/client';
+import { Integration, Prisma } from '@prisma/client';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { IntegrationTimeDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { PlugDto } from '@postmill-ai/nestjs-libraries/dtos/plugs/plug.dto';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { decryptIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
+import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import { acquireQuotaLock } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.lock';
+import { effectiveChannelLimit } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/effective.limits';
 
 @Injectable()
 export class IntegrationRepository {
@@ -14,8 +21,73 @@ export class IntegrationRepository {
     private _integration: PrismaRepository<'integration'>,
     private _posts: PrismaRepository<'post'>,
     private _plugs: PrismaRepository<'plugs'>,
-    private _mentions: PrismaRepository<'mentions'>
+    private _mentions: PrismaRepository<'mentions'>,
+    private _transaction: PrismaTransaction
   ) {}
+
+  /**
+   * The same population the CHANNEL entitlement gate counts: every live row
+   * that is not waiting on re-authentication. Disabled rows still occupy a
+   * stored channel until the user deletes them, so they count here too.
+   */
+  private _channelSlotsInUse(tx: Prisma.TransactionClient, org: string) {
+    return tx.integration.count({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        refreshNeeded: false,
+      },
+    });
+  }
+
+  private async _effectiveChannelLimit(
+    tx: Prisma.TransactionClient,
+    org: string
+  ) {
+    const subscription = await tx.subscription.findFirst({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+      },
+      select: {
+        subscriptionTier: true,
+        totalChannels: true,
+        extraStorageGb: true,
+        extraVideoExports: true,
+        extraChannels: true,
+        extraTeamMembers: true,
+        extraPosts: true,
+        extraBrandKits: true,
+        extraWebhooks: true,
+        extraCompetitors: true,
+        limitOverrides: true,
+        gracePeriodEnd: true,
+        cancelAt: true,
+        deletedAt: true,
+      },
+    });
+    return effectiveChannelLimit(subscription);
+  }
+
+  /**
+   * Fail (and roll back the write) only when this transaction pushed the org
+   * over its cap. A pre-existing over-cap state is left alone so a re-auth or
+   * page save of a channel that was already counted never fails needlessly.
+   */
+  private async _assertNoChannelOvershoot(
+    tx: Prisma.TransactionClient,
+    org: string,
+    occupiedBefore: number
+  ) {
+    const occupiedAfter = await this._channelSlotsInUse(tx, org);
+    if (occupiedAfter <= occupiedBefore) {
+      return;
+    }
+    const limit = await this._effectiveChannelLimit(tx, org);
+    if (occupiedAfter > limit) {
+      throw new QuotaExceededException('channel');
+    }
+  }
 
   getMentions(platform: string, q: string) {
     return this._mentions.model.mentions.findMany({
@@ -72,11 +144,15 @@ export class IntegrationRepository {
    * Facebook/Instagram; equal to internalId for Instagram-standalone/Threads).
    * Used by Meta's deauthorize / data-deletion callbacks, which carry no org.
    */
-  findByMetaUser(identifiers: string[], userId: string) {
+  findByMetaUser(
+    identifiers: string[],
+    userId: string,
+    options: { includeDeleted?: boolean } = {},
+  ) {
     return this._integration.model.integration.findMany({
       where: {
         providerIdentifier: { in: identifiers },
-        deletedAt: null,
+        ...(options.includeDeleted ? {} : { deletedAt: null }),
         OR: [{ rootInternalId: userId }, { internalId: userId }],
       },
     });
@@ -145,14 +221,25 @@ export class IntegrationRepository {
    * upstream by the plug flow itself.
    */
   getPlugForSystem(plugId: string) {
-    return this._plugs.model.plugs.findFirst({
-      where: {
-        id: plugId,
-      },
-      include: {
-        integration: true,
-      },
-    });
+    return this._plugs.model.plugs
+      .findFirst({
+        where: {
+          id: plugId,
+        },
+        include: {
+          integration: true,
+        },
+      })
+      .then((plug) => {
+        // The plug worker calls the provider directly with this row. Decrypt the
+        // included integration, exactly like the posts repository does for
+        // publish-time provider calls; otherwise the provider receives `v2:`
+        // ciphertext as the channel token.
+        if (plug?.integration) {
+          decryptIntegrationTokens(plug.integration);
+        }
+        return plug;
+      });
   }
 
   async getPlugs(orgId: string, integrationId: string) {
@@ -174,58 +261,130 @@ export class IntegrationRepository {
   }
 
   async updateIntegration(id: string, params: Partial<Integration>) {
-    const existing = await this._integration.model.integration.findUnique({
-      where: {
-        organizationId_internalId: {
-          organizationId: params.organizationId!,
-          internalId: params.internalId,
-        },
-      },
-    });
+    const organizationId = params.organizationId!;
+    const data: Partial<Integration> = {
+      ...params,
+      // Token-bearing writes must match the create path (v2: via
+      // fixedEncryption) — a plaintext token bricks every reader through
+      // fixedDecryption (observed live: /integrations/list 500'd after a
+      // page save wrote the raw provider token here).
+      ...(params.token
+        ? { token: AuthService.fixedEncryption(params.token) }
+        : {}),
+      ...(params.refreshToken
+        ? { refreshToken: AuthService.fixedEncryption(params.refreshToken) }
+        : {}),
+      disabled: false,
+      deletedAt: null,
+    };
 
-    if (existing) {
-      await this._posts.model.post.updateMany({
+    // The duplicate lookup and every write are one unit of work: a failed
+    // page replacement must not leave posts moved or the previous matching
+    // channel renamed while the replacement stays uninstalled.
+    return this._transaction.model.$transaction(async (tx) => {
+      // A page-selection save can revive a soft-deleted row (and clears
+      // `disabled`), which would add a live channel. Do it under the same
+      // channel lock as a fresh connect so a page save cannot race the cap.
+      const enforceCap = billingEnabled();
+      if (enforceCap) {
+        await acquireQuotaLock(tx, organizationId, 'channels');
+      }
+      const occupiedBefore = enforceCap
+        ? await this._channelSlotsInUse(tx, organizationId)
+        : 0;
+
+      const existing = await tx.integration.findUnique({
         where: {
-          integrationId: id,
-          organizationId: params.organizationId!,
-        },
-        data: {
-          deletedAt: new Date(),
+          organizationId_internalId: {
+            organizationId,
+            internalId: params.internalId,
+          },
         },
       });
 
-      await this._integration.model.integration.update({
-        where: {
-          id: existing.id,
-          organizationId: params.organizationId!,
-        },
-        data: {
-          internalId: `deleted_${params.internalId}_${makeId(10)}`,
-          deletedAt: new Date(),
-        },
-      });
-    }
+      // Re-selecting the page this channel already points at is a refresh (for
+      // example after a failed token refresh), not a replacement. Touch no
+      // posts and keep the channel live.
+      if (existing && existing.id === id) {
+        const updated = await tx.integration.update({
+          where: { id, organizationId },
+          data,
+        });
+        if (enforceCap) {
+          await this._assertNoChannelOvershoot(tx, organizationId, occupiedBefore);
+        }
+        return updated;
+      }
 
-    return this._integration.model.integration.update({
-      where: {
-        id,
-        organizationId: params.organizationId!,
-      },
-      data: {
-        ...params,
-        // Token-bearing writes must match the create path (v2: via
-        // fixedEncryption) — a plaintext token bricks every reader through
-        // fixedDecryption (observed live: /integrations/list 500'd after a
-        // page save wrote the raw provider token here).
-        ...(params.token
-          ? { token: AuthService.fixedEncryption(params.token) }
-          : {}),
-        ...(params.refreshToken
-          ? { refreshToken: AuthService.fixedEncryption(params.refreshToken) }
-          : {}),
-        disabled: false,
-        deletedAt: null,
-      },
+      if (existing) {
+        // The page belongs to another channel row (a replacement). Retire that
+        // row, but move its live posts to the surviving channel so they stay
+        // visible and publishable. Never soft-delete posts already attached to
+        // the replacement.
+        //
+        // Per-post rows carry their own integrationId. Move them with the posts
+        // first: the comment sync upserts on (integrationId, platformCommentId),
+        // so leaving them on the retired row would re-create every stored
+        // comment on the live channel and duplicate threads in the inbox.
+        const movedPosts = {
+          integrationId: existing.id,
+          organizationId,
+          deletedAt: null,
+        };
+        await tx.socialComment.updateMany({
+          where: { integrationId: existing.id, post: movedPosts },
+          data: { integrationId: id },
+        });
+        await tx.postAnalyticsSnapshot.updateMany({
+          where: { integrationId: existing.id, post: movedPosts },
+          data: { integrationId: id },
+        });
+
+        await tx.post.updateMany({
+          where: {
+            integrationId: existing.id,
+            organizationId,
+            deletedAt: null,
+          },
+          data: {
+            integrationId: id,
+          },
+        });
+
+        await tx.integration.update({
+          where: {
+            id: existing.id,
+            organizationId,
+          },
+          data: {
+            internalId: `deleted_${params.internalId}_${makeId(10)}`,
+            deletedAt: new Date(),
+          },
+        });
+
+        // Same invariant as deleteChannel: a soft-deleted channel takes its
+        // channel-scoped alert rules with it (the schema's Cascade only covers a
+        // hard delete). Otherwise a reconnect-duplicate leaves a rule that keeps
+        // firing against the retired channel's retained snapshots.
+        await tx.analyticsAlertRule.deleteMany({
+          where: {
+            organizationId,
+            integrationId: existing.id,
+          },
+        });
+      }
+
+      const updated = await tx.integration.update({
+        where: {
+          id,
+          organizationId,
+        },
+        data,
+      });
+      if (enforceCap) {
+        await this._assertNoChannelOvershoot(tx, organizationId, occupiedBefore);
+      }
+      return updated;
     });
   }
 
@@ -267,7 +426,7 @@ export class IntegrationRepository {
     timezone?: number,
     customInstanceDetails?: string,
     providerConfigId?: string,
-    providerVersion = 'v1',
+    providerVersion?: string,
     rootInternalId?: string
   ) {
     const postTimes = timezone
@@ -286,7 +445,38 @@ export class IntegrationRepository {
       ? AuthService.fixedEncryption(refreshToken)
       : '';
 
-    const upsert = await this._integration.model.integration.upsert({
+    return this._transaction.model.$transaction(async (tx) => {
+      // Connecting a channel is an admission decision, not just an upsert: the
+      // `@CheckPolicies` guard counted channels before this request reached the
+      // repository, so a concurrent connect for the last free slot could both
+      // pass. Take the same per-org channel lock as `enableChannel`, then verify
+      // that this write did not push the org past its effective cap. Re-auth of
+      // an already-counted channel is excluded below, matching the gate's
+      // refresh exemption.
+      const enforceCap = billingEnabled();
+      if (enforceCap) {
+        await acquireQuotaLock(tx, org, 'channels');
+      }
+      const occupiedBefore = enforceCap
+        ? await this._channelSlotsInUse(tx, org)
+        : 0;
+      // Read the target row before the write. A reconnect of a live row —
+      // including one flagged `refreshNeeded` — is not a new channel and must
+      // keep working at the cap, exactly as the CHANNEL gate exempts refreshes.
+      // Only a fresh insert or a soft-deleted revival adds a slot.
+      const prior = enforceCap
+        ? await tx.integration.findUnique({
+            where: {
+              organizationId_internalId: {
+                organizationId: org,
+                internalId,
+              },
+            },
+            select: { deletedAt: true },
+          })
+        : null;
+
+      const upsert = await tx.integration.upsert({
       where: {
         organizationId_internalId: {
           internalId,
@@ -309,15 +499,22 @@ export class IntegrationRepository {
         ...postTimes,
         organizationId: org,
         refreshNeeded: false,
+        commentsRefreshNeeded: false,
         rootInternalId: rootInternalId || internalId,
         ...(customInstanceDetails ? { customInstanceDetails } : {}),
         ...(providerConfigId ? { providerConfigId } : {}),
-        providerVersion,
+        // A brand-new row starts on the version the caller connected with
+        // (default v1); an existing row keeps its pin until an explicit
+        // upgrade, so a token/cookie refresh must not reset it.
+        providerVersion: providerVersion ?? 'v1',
         additionalSettings: additionalSettings
           ? JSON.stringify(additionalSettings)
           : '[]',
       },
       update: {
+        ...(provider === 'pinterest' && name.trim()
+          ? { name: name.trim() }
+          : {}),
         ...(additionalSettings
           ? { additionalSettings: JSON.stringify(additionalSettings) }
           : {}),
@@ -344,14 +541,29 @@ export class IntegrationRepository {
         organizationId: org,
         deletedAt: null,
         refreshNeeded: false,
-        providerVersion,
+        // Only an explicit version (a connect or an explicit upgrade) may
+        // change the pin. Refresh/re-auth callers omit it, so the stored
+        // version survives — see AGENTS.md: rows keep their version until an
+        // explicit upgrade.
+        ...(providerVersion ? { providerVersion } : {}),
+        // A user-initiated reconnect re-authorizes the channel and may have
+        // granted the scopes comment sync was waiting for. Token refreshes
+        // (no username) must leave the comment pause in place.
+        ...(username ? { commentsRefreshNeeded: false } : {}),
       },
-    });
+      });
 
-    if (oneTimeToken) {
-      const rootId =
+      // Check right after the target row's upsert: the shared one-time-token
+      // propagation below can clear `refreshNeeded` on sibling rows during a
+      // background refresh, which is not a connect creating a new channel.
+      if (enforceCap && (!prior || prior.deletedAt)) {
+        await this._assertNoChannelOvershoot(tx, org, occupiedBefore);
+      }
+
+      if (oneTimeToken) {
+        const rootId =
         (
-          await this._integration.model.integration.findFirst({
+          await tx.integration.findFirst({
             where: {
               organizationId: org,
               internalId: internalId,
@@ -359,11 +571,13 @@ export class IntegrationRepository {
           })
         )?.rootInternalId || internalId;
 
-      await this._integration.model.integration.updateMany({
+      await tx.integration.updateMany({
         where: {
           id: {
             not: upsert.id,
           },
+          organizationId: org,
+          providerIdentifier: provider,
           rootInternalId: rootId,
         },
         data: {
@@ -377,9 +591,9 @@ export class IntegrationRepository {
       });
     }
 
-    return upsert;
+      return upsert;
+    });
   }
-
   needsToBeRefreshed() {
     return this._integration.model.integration.findMany({
       where: {
@@ -416,6 +630,18 @@ export class IntegrationRepository {
     });
   }
 
+  commentsRefreshNeeded(org: string, id: string) {
+    return this._integration.model.integration.update({
+      where: {
+        id,
+        organizationId: org,
+      },
+      data: {
+        commentsRefreshNeeded: true,
+      },
+    });
+  }
+
   updateNameAndUrl(org: string, id: string, name: string, url: string) {
     return this._integration.model.integration.update({
       where: {
@@ -426,6 +652,18 @@ export class IntegrationRepository {
         ...(name ? { name } : {}),
         ...(url ? { picture: url } : {}),
       },
+    });
+  }
+
+  // Narrow write used after a best-effort picture import so a slow/failing
+  // upload never needs to sit between a token rotation and its DB write.
+  updateIntegrationPicture(org: string, id: string, picture: string) {
+    return this._integration.model.integration.update({
+      where: {
+        id,
+        organizationId: org,
+      },
+      data: { picture },
     });
   }
 
@@ -441,6 +679,24 @@ export class IntegrationRepository {
       },
       select: { id: true },
     });
+  }
+
+  // The provider version pinned on an existing channel. A refresh or a plain
+  // re-add of the same account must keep that pin (AGENTS.md: rows keep their
+  // version until an explicit upgrade); only a new row takes the credential
+  // source's version. A soft-deleted row is a new connect, so it returns
+  // undefined and the credential source's version applies when it is revived.
+  async getProviderVersion(org: string, internalId: string) {
+    const row = await this._integration.model.integration.findUnique({
+      where: {
+        organizationId_internalId: {
+          organizationId: org,
+          internalId,
+        },
+      },
+      select: { providerVersion: true, deletedAt: true },
+    });
+    return row && !row.deletedAt ? row.providerVersion : undefined;
   }
 
   async getIntegrationById(org: string, id: string) {
@@ -471,7 +727,25 @@ export class IntegrationRepository {
         organizationId: org,
         deletedAt: null,
       },
+      orderBy: { id: 'asc' },
     }).then((integrations) => integrations.map(decryptIntegrationTokens));
+  }
+
+  // Lightweight existence probe for the public is-connected contract: a
+  // channel only counts when it is not soft-deleted, not disabled, finished
+  // connecting, and does not need reauthentication.
+  async hasActiveIntegration(org: string): Promise<boolean> {
+    const row = await this._integration.model.integration.findFirst({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        disabled: false,
+        refreshNeeded: false,
+        inBetweenSteps: false,
+      },
+      select: { id: true },
+    });
+    return !!row;
   }
 
   // Id-only list for ownership checks — unlike getIntegrationsList this does
@@ -497,6 +771,7 @@ export class IntegrationRepository {
         id: true,
         name: true,
         providerIdentifier: true,
+        providerVersion: true,
         picture: true,
         refreshNeeded: true,
         disabled: true,
@@ -518,15 +793,48 @@ export class IntegrationRepository {
     });
   }
 
-  async enableChannel(org: string, id: string) {
-    await this._integration.model.integration.update({
-      where: {
-        id,
-        organizationId: org,
-      },
-      data: {
-        disabled: false,
-      },
+  /**
+   * Enable one channel without ever exceeding the effective channel cap.
+   *
+   * The caller passes the merged plan limit (plan + add-ons + overrides). The
+   * enabled-channel count is re-read inside a per-org advisory lock, so two
+   * concurrent enables for the last free slot cannot both commit. Re-enabling
+   * an already-enabled channel stays idempotent and does not need a slot.
+   */
+  async enableChannel(org: string, id: string, limit?: number) {
+    return this._transaction.model.$transaction(async (tx) => {
+      const enforceCap = billingEnabled() && typeof limit === 'number';
+      if (enforceCap) {
+        await acquireQuotaLock(tx, org, 'channels');
+      }
+
+      const current = await tx.integration.findFirst({
+        where: { id, organizationId: org },
+        select: { disabled: true },
+      });
+
+      if (enforceCap && typeof limit === 'number' && current?.disabled) {
+        const enabledChannels = await tx.integration.count({
+          where: {
+            organizationId: org,
+            deletedAt: null,
+            disabled: false,
+          },
+        });
+        if (enabledChannels >= limit) {
+          throw new QuotaExceededException('channel');
+        }
+      }
+
+      return tx.integration.update({
+        where: {
+          id,
+          organizationId: org,
+        },
+        data: {
+          disabled: false,
+        },
+      });
     });
   }
 
@@ -542,14 +850,28 @@ export class IntegrationRepository {
   }
 
   deleteChannel(org: string, id: string) {
-    return this._integration.model.integration.update({
-      where: {
-        id,
-        organizationId: org,
-      },
-      data: {
-        deletedAt: new Date(),
-      },
+    // The channel is soft-deleted (posts/history retained), so the schema's
+    // `onDelete: Cascade` on AnalyticsAlertRule.integrationId never fires.
+    // Delete the channel-scoped rules in the same transaction: a dangling rule
+    // would keep evaluating against the retained snapshots and keep firing for
+    // a channel the user removed. Org-wide rules (integrationId null) and other
+    // channels' rules are untouched.
+    return this._transaction.model.$transaction(async (tx) => {
+      await tx.analyticsAlertRule.deleteMany({
+        where: {
+          organizationId: org,
+          integrationId: id,
+        },
+      });
+      return tx.integration.update({
+        where: {
+          id,
+          organizationId: org,
+        },
+        data: {
+          deletedAt: new Date(),
+        },
+      });
     });
   }
 
@@ -599,6 +921,7 @@ export class IntegrationRepository {
     });
   }
 
+
   createOrUpdatePlug(org: string, integrationId: string, body: PlugDto) {
     return this._plugs.model.plugs.upsert({
       where: {
@@ -637,15 +960,16 @@ export class IntegrationRepository {
   }
 
 
-  async getPostingTimes(orgId: string, integrationsId?: string) {
+  async getPostingTimes(orgId: string, integrationIds?: string[]) {
     return this._integration.model.integration.findMany({
       where: {
-        ...(integrationsId ? { id: integrationsId } : {}),
+        ...(integrationIds ? { id: { in: integrationIds } } : {}),
         organizationId: orgId,
         disabled: false,
         deletedAt: null,
       },
       select: {
+        id: true,
         postingTimes: true,
       },
     });

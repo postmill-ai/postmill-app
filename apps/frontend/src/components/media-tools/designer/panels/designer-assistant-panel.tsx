@@ -4,6 +4,7 @@ import React, { FC, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { ensureFontLoaded } from '../fonts';
+import { throttledMessage } from '../../throttled-reason';
 import {
   applyDesignerSuggestionAction,
   captureDesignerSuggestionScope,
@@ -54,7 +55,7 @@ export const DesignerAssistantPanel: FC<{
       state.updateClip(clipTarget.outputIndex, clipTarget.trackId, clipTarget.clipId, { text });
     } else if (selectedElementId) {
       state.updateElement(selectedElementId, { text, richText: undefined });
-      state.pushHistory('Apply AI copy');
+      state.pushHistory('apply_ai_copy');
     }
   };
   const applyStyle = (style: NonNullable<Suggestion['style']>) => {
@@ -64,7 +65,7 @@ export const DesignerAssistantPanel: FC<{
       state.updateClip(clipTarget.outputIndex, clipTarget.trackId, clipTarget.clipId, style);
     } else if (selectedElementId) {
       state.updateElement(selectedElementId, style);
-      state.pushHistory('Apply design suggestion');
+      state.pushHistory('apply_design_suggestion');
     }
   };
   const actionMessage = (status: DesignerSuggestionActionStatus) => {
@@ -99,7 +100,14 @@ export const DesignerAssistantPanel: FC<{
             }),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data?.message || data?.error || t('designer_assistant_failed', 'AI assistant request failed'));
+      if (!response.ok) {
+        const reason = data?.message || data?.error;
+        throw new Error(
+          throttledMessage(response.status, reason) ||
+            reason ||
+            t('designer_assistant_failed', 'AI assistant request failed')
+        );
+      }
       if (operation === 'copy') setVariants(Array.isArray(data.variants) ? data.variants : []);
       else {
         store.getState().setAssistantSuggestions(assistantCacheKey, {

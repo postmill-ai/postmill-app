@@ -1,4 +1,5 @@
 import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { lockProviderActivation } from '@postmill-ai/nestjs-libraries/database/prisma/provider-activation.lock';
 import { Injectable } from '@nestjs/common';
 
 @Injectable()
@@ -41,7 +42,7 @@ export class OrgShortLinkSettingsRepository {
 
   getActive(orgId: string) {
     return this._orgShortLinkConfig.model.orgShortLinkConfig.findFirst({
-      where: { organizationId: orgId, isActive: true },
+      where: { organizationId: orgId, isActive: true, enabled: true },
     });
   }
 
@@ -99,7 +100,7 @@ export class OrgShortLinkSettingsRepository {
       customDomain?: string;
       extraConfig?: string;
       name?: string;
-      accountFingerprint?: string;
+      accountFingerprint?: string | null;
       version?: string;
     },
   ) {
@@ -122,20 +123,31 @@ export class OrgShortLinkSettingsRepository {
   }
 
   async setActive(orgId: string, identifier: string, version?: string) {
-    await this._orgShortLinkConfig.model.orgShortLinkConfig.updateMany({
-      where: { organizationId: orgId, isActive: true },
-      data: { isActive: false },
-    });
-    const config = await this.getByIdentifier(orgId, identifier);
-    if (!config) throw new Error('Configuration not found');
-    const data: { isActive: true; enabled: true; version?: string } = {
-      isActive: true,
-      enabled: true,
-    };
-    if (version) data.version = version;
-    return this._orgShortLinkConfig.model.orgShortLinkConfig.update({
-      where: { id: config.id, organizationId: orgId },
-      data,
+    return this._transaction.model.$transaction(async (tx) => {
+      // Serialize per-org activations (see lockProviderActivation) so the
+      // target read, clear, and set are one atomic step. Reading the target
+      // inside the transaction also means a concurrently deleted target aborts
+      // the transaction, restoring the previously active row instead of
+      // clearing it.
+      await lockProviderActivation(tx, orgId);
+      const config = await tx.orgShortLinkConfig.findFirst({
+        where: { organizationId: orgId, identifier },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!config) throw new Error('Configuration not found');
+      const data: { isActive: true; enabled: true; version?: string } = {
+        isActive: true,
+        enabled: true,
+      };
+      if (version) data.version = version;
+      await tx.orgShortLinkConfig.updateMany({
+        where: { organizationId: orgId, isActive: true },
+        data: { isActive: false },
+      });
+      return tx.orgShortLinkConfig.update({
+        where: { id: config.id, organizationId: orgId },
+        data,
+      });
     });
   }
 
@@ -154,6 +166,20 @@ export class OrgShortLinkSettingsRepository {
   findLinkByShortUrl(orgId: string, shortUrl: string) {
     return this._shortLink.model.shortLink.findUnique({
       where: { organizationId_shortUrl: { organizationId: orgId, shortUrl } },
+    });
+  }
+
+  // Resolve the org's stored short links for a set of candidate URLs. Used by
+  // statistics so links created before a custom-domain change are still
+  // recognised after the active domain moves on.
+  findLinksByShortUrls(orgId: string, provider: string, shortUrls: string[]) {
+    if (shortUrls.length === 0) return Promise.resolve([]);
+    return this._shortLink.model.shortLink.findMany({
+      where: {
+        organizationId: orgId,
+        provider,
+        shortUrl: { in: shortUrls },
+      },
     });
   }
 
@@ -240,5 +266,17 @@ export class OrgShortLinkSettingsRepository {
       include: { shortLink: true },
       orderBy: { date: 'asc' },
     });
+  }
+
+  getLatestClicksBefore(orgId: string, from: Date) {
+    return this._shortLinkSnapshot.$queryRaw<
+      Array<{ shortLinkId: string; clicks: number }>
+    >`
+      SELECT DISTINCT ON ("shortLinkId") "shortLinkId", "clicks"
+      FROM "ShortLinkSnapshot"
+      WHERE "organizationId" = ${orgId}
+        AND "date" < ${from}
+      ORDER BY "shortLinkId", "date" DESC
+    `;
   }
 }

@@ -23,6 +23,9 @@ describe('CommentReplyTool', () => {
   it('replies to a comment when commentId is provided', async () => {
     const replyDto = makeReplyDto();
     const socialCommentsService = {
+      getCommentReplyCapability: vi
+        .fn()
+        .mockResolvedValue({ canReply: true, channelName: 'X' }),
       replyToComment: vi.fn().mockResolvedValue(replyDto),
       replyToPost: vi.fn(),
     };
@@ -68,6 +71,9 @@ describe('CommentReplyTool', () => {
   it('posts a top-level comment when commentId is omitted', async () => {
     const replyDto = makeReplyDto({ platformCommentId: 'top-level-1' });
     const socialCommentsService = {
+      getCommentReplyCapability: vi
+        .fn()
+        .mockResolvedValue({ canReply: true, channelName: 'X' }),
       replyToComment: vi.fn(),
       replyToPost: vi.fn().mockResolvedValue(replyDto),
     };
@@ -101,6 +107,9 @@ describe('CommentReplyTool', () => {
 
   it('passes the guardrailed message to the service', async () => {
     const socialCommentsService = {
+      getCommentReplyCapability: vi
+        .fn()
+        .mockResolvedValue({ canReply: true, channelName: 'X' }),
       replyToComment: vi.fn().mockResolvedValue(makeReplyDto()),
       replyToPost: vi.fn(),
     };
@@ -160,6 +169,9 @@ describe('CommentReplyTool', () => {
 
   it('returns a draft (needsConfirmation) without dispatching in a UI session', async () => {
     const socialCommentsService = {
+      getCommentReplyCapability: vi
+        .fn()
+        .mockResolvedValue({ canReply: true, channelName: 'X' }),
       replyToComment: vi.fn(),
       replyToPost: vi.fn(),
     };
@@ -198,11 +210,56 @@ describe('CommentReplyTool', () => {
     expect(socialCommentsService.replyToPost).not.toHaveBeenCalled();
   });
 
+  it('returns an unsupported result (no draft) when the channel cannot reply', async () => {
+    const socialCommentsService = {
+      getCommentReplyCapability: vi.fn().mockResolvedValue({
+        canReply: false,
+        channelName: 'Dev.to',
+      }),
+      replyToComment: vi.fn(),
+      replyToPost: vi.fn(),
+    };
+    const guardrailService = {
+      checkOutput: vi.fn().mockImplementation((c: string) => Promise.resolve(c)),
+    };
+    const tool = new CommentReplyTool(
+      socialCommentsService as any,
+      guardrailService as any
+    );
+
+    const result = await executeTool(tool, {
+      inputData: {
+        postId: 'post-1',
+        commentId: 'comment-1',
+        message: 'Thanks for the kind words!',
+      },
+      organization: org,
+      user,
+      access: { mode: 'user' },
+      ui: true,
+    });
+
+    expect(result).toEqual({
+      canReply: false,
+      channel: 'Dev.to',
+      message:
+        "Replies aren't supported on Dev.to. Reply directly on the platform instead.",
+    });
+    expect(result.needsConfirmation).toBeUndefined();
+    // No draft is produced and nothing is dispatched for an unsupported channel.
+    expect(guardrailService.checkOutput).not.toHaveBeenCalled();
+    expect(socialCommentsService.replyToComment).not.toHaveBeenCalled();
+    expect(socialCommentsService.replyToPost).not.toHaveBeenCalled();
+  });
+
   it('still drafts in a UI session even when a model-supplied confirmed flag is passed', async () => {
     // The gate is non-forgeable: `confirmed` is not an accepted input, so an LLM
     // that sets it (steered by an injected comment) cannot self-approve. A UI
     // session ALWAYS drafts; the human approves out-of-band via the REST route.
     const socialCommentsService = {
+      getCommentReplyCapability: vi
+        .fn()
+        .mockResolvedValue({ canReply: true, channelName: 'X' }),
       replyToComment: vi.fn(),
       replyToPost: vi.fn(),
     };
@@ -236,6 +293,9 @@ describe('CommentReplyTool', () => {
   it('dispatches directly for a non-UI (MCP) session with no confirmation', async () => {
     const replyDto = makeReplyDto({ platformCommentId: 'top-level-1' });
     const socialCommentsService = {
+      getCommentReplyCapability: vi
+        .fn()
+        .mockResolvedValue({ canReply: true, channelName: 'X' }),
       replyToComment: vi.fn(),
       replyToPost: vi.fn().mockResolvedValue(replyDto),
     };
@@ -261,6 +321,9 @@ describe('CommentReplyTool', () => {
 
   it('surfaces service errors', async () => {
     const socialCommentsService = {
+      getCommentReplyCapability: vi
+        .fn()
+        .mockResolvedValue({ canReply: true, channelName: 'X' }),
       replyToComment: vi.fn().mockRejectedValue(new Error('Comment not found')),
       replyToPost: vi.fn(),
     };

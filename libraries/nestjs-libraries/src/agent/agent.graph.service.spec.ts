@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { HttpException } from '@nestjs/common';
 
 const mockLangchainModel = {
   withStructuredOutput: vi.fn().mockReturnValue({}),
@@ -39,19 +40,30 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service', () 
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () => ({
   FileService: class {
-    saveFile = vi.fn().mockResolvedValue('uploaded-file-id-123');
+    saveFile = vi.fn().mockResolvedValue({
+      id: 'uploaded-file-id-123',
+      name: 'uploaded.png',
+      path: '/uploads/uploaded.png',
+    });
+    findBySaveAttemptKey = vi.fn().mockResolvedValue(null);
   },
 }));
 
-const { mockUploadAdapter } = vi.hoisted(() => ({
+const { mockUploadAdapter, mockStorageService } = vi.hoisted(() => ({
   mockUploadAdapter: {
     uploadSimple: vi.fn().mockResolvedValue('https://storage.example.com/uploaded.png'),
+    readFile: vi.fn().mockResolvedValue(Buffer.from('stored-image')),
+    removeFile: vi.fn().mockResolvedValue(undefined),
+  },
+  mockStorageService: {
+    assertWithinQuota: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service', () => ({
   StorageService: class {
     getLocalAdapterForOrg = vi.fn().mockResolvedValue(mockUploadAdapter);
+    assertWithinQuota = mockStorageService.assertWithinQuota;
   },
 }));
 
@@ -132,8 +144,10 @@ import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/post
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
-import { AgentGraphService } from './agent.graph.service';
+import { ChatOpenAI } from '@langchain/openai';
+import { AgentGraphService, contentZod } from './agent.graph.service';
 import type { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
+import type { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 
 describe('AgentGraphService', () => {
   let service: AgentGraphService;
@@ -144,6 +158,7 @@ describe('AgentGraphService', () => {
   let aiMediaService: { generateImage: ReturnType<typeof vi.fn> };
   let budget: { checkBudget: ReturnType<typeof vi.fn>; recordSpend: ReturnType<typeof vi.fn> };
   let guardrails: { checkOutput: ReturnType<typeof vi.fn> };
+  let notificationService: { notify: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -161,6 +176,7 @@ describe('AgentGraphService', () => {
     guardrails = {
       checkOutput: vi.fn().mockImplementation((c: string) => Promise.resolve(c)),
     };
+    notificationService = { notify: vi.fn().mockResolvedValue(undefined) };
     service = new AgentGraphService(
       postsService,
       fileService,
@@ -169,6 +185,7 @@ describe('AgentGraphService', () => {
       aiMediaService as unknown as AiMediaService,
       budget as any,
       guardrails as any,
+      notificationService as unknown as NotificationService,
     );
   });
 
@@ -195,6 +212,69 @@ describe('AgentGraphService', () => {
       const model = await (service as any)._getModel('org-456');
 
       expect(model).toBe(mockLangchainModel);
+    });
+  });
+
+  describe('contentZod (OpenAI strict json_schema)', () => {
+    // Capture what ChatOpenAI actually puts in the request body's
+    // `response_format.json_schema.schema` — the same conversion the model
+    // performs on invoke. OpenAI strict mode rejects any property listed in
+    // `properties` but missing from `required`.
+    const sentContentSchema = (
+      isPicture: boolean,
+      format: 'one_short' | 'one_long' | 'thread_short' | 'thread_long'
+    ) => {
+      const model = new ChatOpenAI({ apiKey: 'sk-test', model: 'gpt-4.1' });
+      const structured: any = model.withStructuredOutput(
+        contentZod(isPicture, format)
+      );
+      const responseFormat = (model as any)._getResponseFormat(
+        structured.first.defaultOptions.response_format
+      );
+      return responseFormat.json_schema;
+    };
+
+    const expectEveryPropertyRequired = (node: any): void => {
+      if (!node || typeof node !== 'object') return;
+      if (node.properties) {
+        expect(new Set(node.required ?? [])).toEqual(
+          new Set(Object.keys(node.properties))
+        );
+        expect(node.additionalProperties).toBe(false);
+      }
+      for (const value of Object.values(node)) {
+        if (Array.isArray(value)) value.forEach(expectEveryPropertyRequired);
+        else expectEveryPropertyRequired(value);
+      }
+    };
+
+    it.each([
+      ['one_short', false],
+      ['one_long', false],
+      ['thread_short', false],
+      ['one_short', true],
+    ] as const)(
+      '%s schema (isPicture=%s) lists every property in required',
+      (format, isPicture) => {
+        const jsonSchema = sentContentSchema(isPicture, format);
+
+        expect(jsonSchema.strict).toBe(true);
+        expectEveryPropertyRequired(jsonSchema.schema);
+
+        const content = jsonSchema.schema.properties.content;
+        const item = content.type === 'array' ? content.items : content;
+        expect(item.required).toContain('website');
+        expect(item.properties.website.anyOf).toContainEqual({
+          type: 'null',
+        });
+      }
+    );
+
+    it('keeps the image prompt required when pictures are enabled', () => {
+      const jsonSchema = sentContentSchema(true, 'one_short');
+      const content = jsonSchema.schema.properties.content;
+
+      expect(content.required).toContain('prompt');
     });
   });
 
@@ -278,7 +358,7 @@ describe('AgentGraphService', () => {
     it('creates a graph invocation with streamEvents', async () => {
       const result = await service.start('org-99', body);
 
-      expect(budget.checkBudget).toHaveBeenCalledWith('agent', 'org-99', 'openai');
+      expect(budget.checkBudget).toHaveBeenCalledWith('agent', 'org-99', 'openai', { checkOnly: true });
       expect(Array.isArray(result)).toBe(true);
     });
 
@@ -340,12 +420,193 @@ describe('AgentGraphService', () => {
       const result = await service.uploadPictures(state);
 
       expect(mockUploadAdapter.uploadSimple).toHaveBeenCalledWith('https://cdn.example.com/img.png');
+      expect(mockUploadAdapter.readFile).toHaveBeenCalledWith(
+        'https://storage.example.com/uploaded.png',
+      );
+      expect(mockStorageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 12);
       expect(fileService.saveFile).toHaveBeenCalledWith(
         'org-1',
         'uploaded.png',
         'https://storage.example.com/uploaded.png',
+        undefined,
+        undefined,
+        12,
+        { saveAttemptKey: expect.stringMatching(/^[0-9a-f-]{36}$/) },
       );
-      expect(result.content[0].image).toBe('uploaded-file-id-123');
+      expect(result.content[0].image).toEqual({
+        id: 'uploaded-file-id-123',
+        name: 'uploaded.png',
+        path: '/uploads/uploaded.png',
+      });
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('leaves one persistent in-app notice linking to the saved picture', async () => {
+      const state = {
+        orgId: 'org-1',
+        userId: 'user-1',
+        content: [{ image: 'https://cdn.example.com/img.png' }],
+      } as any;
+
+      await service.uploadPictures(state);
+
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Generated picture ready',
+        message: 'Your generated picture "uploaded.png" was saved to Files.',
+        link: '/files?highlight=uploaded-file-id-123',
+        metadata: {
+          fileIds: ['uploaded-file-id-123'],
+          operation: 'generator',
+        },
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+    });
+
+    it('sends one aggregate notice for multiple saved pictures', async () => {
+      (fileService.saveFile as any)
+        .mockResolvedValueOnce({
+          id: 'file-1',
+          name: 'first.png',
+          path: '/uploads/first.png',
+        })
+        .mockResolvedValueOnce({
+          id: 'file-2',
+          name: 'second.png',
+          path: '/uploads/second.png',
+        });
+      const state = {
+        orgId: 'org-1',
+        userId: 'user-1',
+        content: [
+          { image: 'https://cdn.example.com/one.png' },
+          { image: 'https://cdn.example.com/two.png' },
+        ],
+      } as any;
+
+      await service.uploadPictures(state);
+
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Generated pictures ready',
+          message: '2 generated pictures for your post were saved to Files.',
+          link: '/files?highlight=file-1',
+          metadata: { fileIds: ['file-1', 'file-2'], operation: 'generator' },
+          targetUserIds: ['user-1'],
+          inAppTargetUserId: 'user-1',
+        })
+      );
+    });
+
+    it('does not notify when no picture was saved', async () => {
+      mockUploadAdapter.uploadSimple.mockRejectedValueOnce(new Error('Upload failed'));
+      const state = {
+        orgId: 'org-1',
+        userId: 'user-1',
+        content: [{ image: 'bad-url' }],
+      } as any;
+
+      await service.uploadPictures(state);
+
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('still returns the uploaded pictures when the notice fails', async () => {
+      notificationService.notify.mockRejectedValueOnce(new Error('notification down'));
+      const state = {
+        orgId: 'org-1',
+        userId: 'user-1',
+        content: [{ image: 'https://cdn.example.com/img.png' }],
+      } as any;
+
+      const result = await service.uploadPictures(state);
+
+      expect(result.content[0].image.id).toBe('uploaded-file-id-123');
+    });
+
+    it('removes the stored object and rethrows when the upload is over quota', async () => {
+      const state = {
+        orgId: 'org-1',
+        content: [{ image: 'https://cdn.example.com/img.png' }],
+      } as any;
+      const quotaError = new HttpException('Hosted storage limit reached', 402);
+      mockStorageService.assertWithinQuota.mockRejectedValueOnce(quotaError);
+
+      await expect(service.uploadPictures(state)).rejects.toBe(quotaError);
+
+      expect(fileService.saveFile).not.toHaveBeenCalled();
+      expect(mockUploadAdapter.removeFile).toHaveBeenCalledWith(
+        'https://storage.example.com/uploaded.png',
+      );
+    });
+
+    it('removes the stored object and rethrows when the save fails with 402', async () => {
+      const state = {
+        orgId: 'org-1',
+        content: [{ image: 'https://cdn.example.com/img.png' }],
+      } as any;
+      const quotaError = new HttpException('Hosted storage limit reached', 402);
+      fileService.saveFile.mockRejectedValueOnce(quotaError);
+
+      await expect(service.uploadPictures(state)).rejects.toBe(quotaError);
+
+      expect(mockUploadAdapter.removeFile).toHaveBeenCalledWith(
+        'https://storage.example.com/uploaded.png',
+      );
+    });
+
+    it('keeps the committed row and object when saveFile rejects after commit', async () => {
+      const committed = {
+        id: 'committed-file-id',
+        name: 'uploaded.png',
+        path: '/uploads/uploaded.png',
+      };
+      (fileService.saveFile as any).mockRejectedValueOnce(
+        new Error('response lost after commit'),
+      );
+      (fileService.findBySaveAttemptKey as any).mockResolvedValueOnce(committed);
+      const state = {
+        orgId: 'org-1',
+        userId: 'user-1',
+        content: [{ image: 'https://cdn.example.com/img.png' }],
+      } as any;
+
+      const result = await service.uploadPictures(state);
+
+      const saveAttemptKey = (fileService.saveFile as any).mock.calls[0][6]
+        .saveAttemptKey;
+      expect(fileService.findBySaveAttemptKey).toHaveBeenCalledWith(
+        'org-1',
+        saveAttemptKey,
+      );
+      expect(mockUploadAdapter.removeFile).not.toHaveBeenCalled();
+      expect(result.content[0].image).toEqual(committed);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: { fileIds: ['committed-file-id'], operation: 'generator' },
+        }),
+      );
+    });
+
+    it('keeps the uploaded object when the reconciliation lookup is inconclusive', async () => {
+      (fileService.saveFile as any).mockRejectedValueOnce(new Error('db down'));
+      (fileService.findBySaveAttemptKey as any).mockRejectedValueOnce(
+        new Error('lookup failed'),
+      );
+      const state = {
+        orgId: 'org-1',
+        content: [{ image: 'https://cdn.example.com/img.png' }],
+      } as any;
+
+      const result = await service.uploadPictures(state);
+
+      expect(mockUploadAdapter.removeFile).not.toHaveBeenCalled();
+      expect(result.content[0].image).toBe('https://cdn.example.com/img.png');
     });
 
     it('skips entries without an image', async () => {

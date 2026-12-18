@@ -26,7 +26,10 @@ import {
  * return <><button onClick={picker.open} />{picker.element}</>;
  * ```
  */
-export type MediaPickerOptions = Omit<MediaSelectorModalProps, 'open' | 'onClose'>;
+export type MediaPickerOptions = Omit<
+  MediaSelectorModalProps,
+  'open' | 'onClose' | 'uploadDestinations' | 'onUploadDestinationsChange'
+>;
 
 export interface MediaPicker {
   /**
@@ -46,6 +49,10 @@ export interface MediaPicker {
 export const useMediaPicker = (options: MediaPickerOptions = {}): MediaPicker => {
   const [isOpen, setIsOpen] = useState(false);
   const [overrides, setOverrides] = useState<MediaPickerOptions | null>(null);
+  // Own the destination receipt here, not in the modal: `element` is null while
+  // closed, so a late save settling after close still updates this mounted hook
+  // and the receipt is there when the picker reopens.
+  const [uploadDestinations, setUploadDestinations] = useState<(string | null)[]>([]);
 
   const open = useCallback(() => {
     setOverrides(null);
@@ -66,7 +73,14 @@ export const useMediaPicker = (options: MediaPickerOptions = {}): MediaPicker =>
   // inside them) must be this render's, not the ones captured when it opened.
   // Per-open overrides win over the hook's defaults.
   const element = isOpen ? (
-    <MediaSelectorModal open onClose={close} {...options} {...(overrides ?? {})} />
+    <MediaSelectorModal
+      {...options}
+      {...(overrides ?? {})}
+      open
+      onClose={close}
+      uploadDestinations={uploadDestinations}
+      onUploadDestinationsChange={setUploadDestinations}
+    />
   ) : null;
 
   return { open, openWith, close, isOpen, element };

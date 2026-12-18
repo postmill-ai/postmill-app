@@ -1,13 +1,19 @@
 'use client';
 
-import { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { OnboardingEmptyState } from '@postmill-ai/frontend/components/ui/onboarding-empty-state';
+import { FilterIcon, InboxIcon } from '@postmill-ai/frontend/components/ui/icons';
 import { RepliesFilterBar } from './filters/replies.filter.bar';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
@@ -15,10 +21,17 @@ import {
   useTeamMembers,
   TeamMemberItem,
 } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
+import { useBrands, Brand } from '@postmill-ai/frontend/components/settings/brand/use-brands';
+import { groupCommentsByPost } from './comment.grouping';
+import { loadCampaignCatalog } from '@postmill-ai/frontend/components/campaigns/hooks/campaign-catalog';
+import { ReconnectButton } from '@postmill-ai/frontend/components/analytics/kit/reconnect-button';
 
 interface InboxResponse {
   comments: InboxComment[];
   nextCursor?: string;
+  /** False when the org has no active AI provider — hides "Draft with AI". */
+  aiSuggestionsEnabled?: boolean;
+  nextCursorId?: string;
 }
 
 // Inbox-local filter shape. Channels/campaigns are multi-select (arrays) — sent to the
@@ -29,6 +42,7 @@ interface ReplyFilters {
   assigneeId?: string;
   integrationIds: string[];
   campaignIds: string[];
+  brandIds: string[];
   unreadOnly: boolean;
   sentiment?: 'positive' | 'neutral' | 'negative';
   priority?: 'high' | 'medium' | 'low';
@@ -48,6 +62,7 @@ const filtersFromParams = (params: URLSearchParams): ReplyFilters => {
     assigneeId: params.get('assigneeId') || undefined,
     integrationIds: list('integrationId'),
     campaignIds: list('campaignId'),
+    brandIds: list('brandId'),
     unreadOnly: params.get('unreadOnly') === 'true',
     sentiment: (params.get('sentiment') as ReplyFilters['sentiment']) || undefined,
     priority: (params.get('priority') as ReplyFilters['priority']) || undefined,
@@ -57,6 +72,11 @@ const filtersFromParams = (params: URLSearchParams): ReplyFilters => {
 export const CommentInbox: FC = () => {
   const t = useT();
   const fetch = useFetch();
+  const toaster = useToaster();
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('comments', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('comments', 'update');
+  const canSync = canUpdate;
   const searchParams = useSearchParams();
   const highlightCommentId = searchParams.get('comment');
   // Initial state only — after mount the filter bar owns the filters, so
@@ -73,24 +93,54 @@ export const CommentInbox: FC = () => {
   // accumulates instead of swapping (the cursor never enters the SWR key).
   const [extraPages, setExtraPages] = useState<InboxResponse[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
+  const filterGeneration = useRef(0);
 
   const updateFilters = useCallback((patch: Partial<ReplyFilters>) => {
+    filterGeneration.current += 1;
+    setExtraPages([]);
     setFilters((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const hasActiveFilters = Boolean(
+    filters.status ||
+      filters.assigneeId ||
+      filters.integrationIds.length ||
+      filters.campaignIds.length ||
+      filters.brandIds.length ||
+      filters.unreadOnly ||
+      filters.sentiment ||
+      filters.priority ||
+      search.trim()
+  );
+
+  const clearFilters = useCallback(() => {
+    setSearch('');
+    filterGeneration.current += 1;
+    setExtraPages([]);
+    setFilters((prev) => ({
+      integrationIds: [],
+      campaignIds: [],
+      brandIds: [],
+      unreadOnly: false,
+      sortBy: prev.sortBy,
+    }));
   }, []);
 
   // Query string for the current filters, plus an optional pagination cursor.
   const buildParams = useCallback(
-    (cursor?: string) => {
+    (cursor?: string, cursorId?: string) => {
       const params = new URLSearchParams();
       if (filters.status) params.set('status', filters.status);
       if (filters.unreadOnly) params.set('unreadOnly', 'true');
       if (filters.assigneeId) params.set('assigneeId', filters.assigneeId);
       if (filters.integrationIds.length) params.set('integrationId', filters.integrationIds.join(','));
       if (filters.campaignIds.length) params.set('campaignId', filters.campaignIds.join(','));
+      if (filters.brandIds.length) params.set('brandId', filters.brandIds.join(','));
       if (filters.sentiment) params.set('sentiment', filters.sentiment);
       if (filters.priority) params.set('priority', filters.priority);
       if (filters.sortBy) params.set('sortBy', filters.sortBy);
       if (cursor) params.set('cursor', cursor);
+      if (cursorId) params.set('cursorId', cursorId);
       return params.toString();
     },
     [filters]
@@ -101,10 +151,21 @@ export const CommentInbox: FC = () => {
     async (key: string) => {
       const res = await fetch(key);
       setStatusCode(res.status);
-      if (!res.ok) throw new Error(res.status === 402 ? 'UPGRADE_REQUIRED' : 'Failed to fetch inbox');
+      if (!res.ok) {
+        // The 402 already opened the payment dialog (LayoutContext.afterRequest);
+        // marking it keeps SWR from retrying into the same prompt.
+        if (res.status === 402) {
+          throw new PaymentRequiredError('UPGRADE_REQUIRED');
+        }
+        // Tag the status so SWR skips retrying final 4xx refusals (e.g. 403)
+        // while 5xx and network failures stay retryable.
+        throw Object.assign(new Error('Failed to fetch inbox'), {
+          status: res.status,
+        });
+      }
       return res.json();
     },
-    { revalidateOnFocus: false }
+    { revalidateOnFocus: false, shouldRetryOnError: shouldRetryReadError }
   );
 
   // A fresh page-1 payload (filters changed / revalidation) resets accumulated pages.
@@ -114,11 +175,8 @@ export const CommentInbox: FC = () => {
 
   // Keep the sortBy filter in sync with the priority-sort toggle.
   useEffect(() => {
-    setFilters((prev) => ({
-      ...prev,
-      sortBy: prioritySort ? 'priority' : undefined,
-    }));
-  }, [prioritySort]);
+    updateFilters({ sortBy: prioritySort ? 'priority' : undefined });
+  }, [prioritySort, updateFilters]);
 
   // --- Filter option sources -------------------------------------------------
   const { data: integrationsData } = useIntegrationList();
@@ -126,19 +184,36 @@ export const CommentInbox: FC = () => {
     () => (integrationsData || []) as Integrations[],
     [integrationsData]
   );
-  const { data: campaignData } = useSWR('/campaigns', (url: string) =>
-    fetch(url).then((r) => r.json())
+  const channelsPausedForComments = useMemo(
+    () => integrations.filter((integration) => integration.commentsRefreshNeeded),
+    [integrations]
   );
-  const campaigns = useMemo(
+  const { data: campaignData } = useSWR(
+    '/campaigns',
     () =>
-      ((campaignData as Array<{ id: string; name: string }>) || []).map((c) => ({
-        id: c.id,
-        name: c.name,
-      })),
-    [campaignData]
+      // A failed campaign list must not take down the inbox: the filter bar
+      // simply shows no campaign options. Never decode an error body as a list.
+      loadCampaignCatalog(fetch, (response) => {
+        // The 402 already opened the payment dialog; tag it so SWR does not
+        // retry into the same prompt (and skip other final 4xx refusals too).
+        if (response.status === 402) {
+          throw new PaymentRequiredError('UPGRADE_REQUIRED');
+        }
+        throw Object.assign(new Error('Failed to load campaigns'), {
+          status: response.status,
+        });
+      }),
+    { shouldRetryOnError: shouldRetryReadError }
   );
+  const campaigns = useMemo(() => {
+    // Shared SWR key: a malformed non-array payload must not crash on `.map`.
+    const list = Array.isArray(campaignData) ? campaignData : [];
+    return list.map((c) => ({ id: c.id, name: c.name }));
+  }, [campaignData]);
   const { data: teamData } = useTeamMembers();
   const teamMembers = useMemo(() => (teamData || []) as TeamMemberItem[], [teamData]);
+  const { data: brandData } = useBrands();
+  const brands = useMemo(() => (brandData || []) as Brand[], [brandData]);
 
   // --- Pagination ------------------------------------------------------------
   const comments = useMemo(
@@ -159,39 +234,60 @@ export const CommentInbox: FC = () => {
         (c.authorUsername || '').toLowerCase().includes(q)
     );
   }, [comments, search]);
+
+  // Group the loaded replies under their post, newest activity first by default.
+  // Active priority sorting retains the API's priority/date ordering. Grouping
+  // happens after pagination accumulation, so a group grows instead of forking.
+  const groups = useMemo(
+    () =>
+      groupCommentsByPost(
+        visibleComments,
+        filters.sortBy === 'priority' && filters.status !== 'handled'
+      ),
+    [visibleComments, filters.sortBy, filters.status]
+  );
+
   const moreCursor = extraPages.length
     ? extraPages[extraPages.length - 1].nextCursor
     : data?.nextCursor;
+  const moreCursorId = extraPages.length
+    ? extraPages[extraPages.length - 1].nextCursorId
+    : data?.nextCursorId;
 
   const loadMore = useCallback(async () => {
     if (!moreCursor || loadingMore) return;
+    const generation = filterGeneration.current;
     setLoadingMore(true);
     try {
-      const res = await fetch(`/posts/inbox?${buildParams(moreCursor)}`);
+      const res = await fetch(`/posts/inbox?${buildParams(moreCursor, moreCursorId)}`);
       if (res.ok) {
         const page: InboxResponse = await res.json();
-        setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor }]);
+        if (generation !== filterGeneration.current) return;
+        setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId }]);
       }
     } finally {
       setLoadingMore(false);
     }
-  }, [moreCursor, loadingMore, buildParams, fetch]);
+  }, [moreCursor, moreCursorId, loadingMore, buildParams, fetch]);
 
   const handleSyncNow = useCallback(async () => {
+    if (!canSync) return;
     setSyncing(true);
     try {
       const res = await fetch('/posts/inbox/sync', { method: 'POST' });
-      if (res.ok) {
-        const data = await res.json();
-        setLastSynced(data.timestamp);
-        mutate();
+      if (!res.ok) {
+        toaster.show(t('comment_inbox.sync_failed', 'Failed to sync comments'), 'warning');
+        return;
       }
+      const data = await res.json();
+      setLastSynced(data.timestamp);
+      mutate();
     } catch {
-      // sync failure is non-fatal
+      toaster.show(t('comment_inbox.sync_failed', 'Failed to sync comments'), 'warning');
     } finally {
       setSyncing(false);
     }
-  }, [fetch, mutate]);
+  }, [fetch, mutate, canSync, toaster, t]);
 
   const syncAction = (
     <div className="flex items-center gap-[8px] shrink-0">
@@ -200,15 +296,17 @@ export const CommentInbox: FC = () => {
           {t('comment_inbox.last_synced', 'Last synced')}: {dayjs(lastSynced).format('HH:mm')}
         </span>
       )}
-      <button
-        onClick={handleSyncNow}
-        disabled={syncing}
-        className="px-[12px] py-[6px] bg-btnPrimary text-white text-[12px] font-medium rounded-[6px] transition-colors hover:bg-btnPrimary/90 disabled:opacity-50 disabled:cursor-not-allowed"
-      >
-        {syncing
-          ? t('comment_inbox.syncing', 'Syncing...')
-          : t('comment_inbox.sync_now', 'Sync now')}
-      </button>
+      {canSync && (
+        <button
+          onClick={handleSyncNow}
+          disabled={syncing}
+          className="px-[12px] py-[6px] bg-btnPrimary text-white text-[12px] font-medium rounded-[6px] transition-colors hover:bg-btnPrimary/90 disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {syncing
+            ? t('comment_inbox.syncing', 'Syncing...')
+            : t('comment_inbox.sync_now', 'Sync now')}
+        </button>
+      )}
     </div>
   );
 
@@ -238,8 +336,8 @@ export const CommentInbox: FC = () => {
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder={t('comment_inbox.search', 'Search replies...')}
-          aria-label={t('comment_inbox.search', 'Search replies')}
+          placeholder={t('comment_inbox.search', 'Search the inbox…')}
+          aria-label={t('comment_inbox.search', 'Search the inbox…')}
           className="w-[190px] h-[42px] ps-[32px] pe-[26px] rounded-[8px] bg-newBgColorInner border border-newTableBorder text-[14px] text-textColor outline-hidden focus:border-btnPrimary placeholder:text-newTableText"
         />
         {!!search && (
@@ -277,6 +375,9 @@ export const CommentInbox: FC = () => {
           campaigns={campaigns}
           selectedCampaigns={filters.campaignIds}
           onCampaignsChange={(ids) => updateFilters({ campaignIds: ids })}
+          brands={brands.map((b) => ({ id: b.id, name: b.name }))}
+          selectedBrands={filters.brandIds}
+          onBrandsChange={(ids) => updateFilters({ brandIds: ids })}
           teamMembers={teamMembers}
           assigneeId={filters.assigneeId}
           onAssigneeChange={(assigneeId) => updateFilters({ assigneeId })}
@@ -298,7 +399,7 @@ export const CommentInbox: FC = () => {
                 checked={prioritySort}
                 onChange={(e) => setPrioritySort(e.target.checked)}
               />
-              <div className="relative w-[36px] h-[20px] shrink-0 bg-newTableBorder rounded-full peer-checked:bg-btnPrimary after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:rounded-full after:h-[16px] after:w-[16px] after:transition-all peer-checked:after:translate-x-full" />
+              <div className="relative w-[36px] h-[20px] shrink-0 bg-newTableBorder rounded-full peer-checked:bg-btnPrimary after:content-[''] after:absolute after:top-[2px] after:inset-s-[2px] after:bg-white after:rounded-full after:h-[16px] after:w-[16px] after:transition-all peer-checked:after:translate-x-full peer-focus-visible:ring-2 peer-focus-visible:ring-btnPrimary peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-newBgColorInner" />
               {t('comment_inbox.sort_priority_first', 'High priority first')}
             </label>
           }
@@ -317,7 +418,7 @@ export const CommentInbox: FC = () => {
           </svg>
         </div>
         <p className="text-textColor text-[14px] font-medium mb-[8px]">
-          {t('comment_inbox.upgrade_required', 'The reply inbox is a Pro, Team, and Agency feature')}
+          {t('comment_inbox.upgrade_required', 'The inbox is a Pro, Team, and Agency feature')}
         </p>
         <p className="text-newTableText text-[12px] mb-[16px] max-w-[360px]">
           {t('comment_inbox.upgrade_description', 'Upgrade your plan to manage and reply to comments across all your social channels in one place.')}
@@ -373,30 +474,126 @@ export const CommentInbox: FC = () => {
     <div className="flex flex-col gap-[16px] min-w-0">
       <PageHeader
         title={t('inbox', 'Inbox')}
-        description={t('inbox_description', 'Manage and respond to replies across channels')}
+        description={t(
+          'inbox_description',
+          'Comments and replies on your posts from every channel, in one place.'
+        )}
         action={syncAction}
       />
 
-      {filterBar}
-
-      {visibleComments.length === 0 && (
-        <div className="flex items-center justify-center h-[200px] text-newTableText">
-          {t('comment_inbox.no_comments', 'No replies found matching your filters')}
+      {channelsPausedForComments.length > 0 && (
+        <div className="flex flex-wrap items-center gap-[12px] rounded-[8px] border border-priorityMedium/40 bg-priorityMedium/10 px-[14px] py-[12px]">
+          <div className="min-w-[220px] flex-1">
+            <p className="text-[13px] font-medium text-textColor">
+              {t(
+                'comment_inbox.reconnect_required_title',
+                'Comment sync and replies are paused for {{channels}}',
+                {
+                  channels: channelsPausedForComments
+                    .map((integration) => integration.name)
+                    .join(', '),
+                }
+              )}
+            </p>
+            <p className="mt-[2px] text-[12px] text-newTableText">
+              {t(
+                'comment_inbox.reconnect_required_description',
+                'Reconnect to grant the permissions comment sync needs. Scheduled publishing keeps working meanwhile.'
+              )}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-[8px]">
+            {channelsPausedForComments.map((integration) => (
+              <ReconnectButton
+                key={integration.id}
+                integrationId={integration.id}
+                identifier={integration.identifier}
+                providerConfigId={integration.providerConfigId}
+                customFields={integration.customFields}
+              />
+            ))}
+          </div>
         </div>
       )}
 
-      <div className="flex flex-col gap-[8px]">
-        {visibleComments.map((comment) => (
-          <CommentCard
-            key={comment.id}
-            comment={comment}
-            onChanged={mutate}
-            enableReply
-            enableLike
-            enableStatusCycle
-            teamMembers={teamMembers}
-            highlighted={comment.id === highlightCommentId}
+      {filterBar}
+
+      {visibleComments.length === 0 &&
+        (hasActiveFilters ? (
+          <OnboardingEmptyState
+            icon={<FilterIcon />}
+            title={t('comment_inbox.no_filtered_results', 'Nothing matches these filters')}
+            description={t(
+              'empty_state_clear_filters_description',
+              'Clear the filters to see your content again.'
+            )}
+            topic="inbox"
+            filtered
+            onClearFilters={clearFilters}
+            clearFiltersLabel={t('comment_inbox.clear_filters', 'Clear filters')}
           />
+        ) : (
+          <OnboardingEmptyState
+            icon={<InboxIcon />}
+            title={t('comment_inbox.no_comments', 'No comments yet.')}
+            description={t(
+              'comment_inbox.no_comments_description',
+              'Comments on your published posts will show up here.'
+            )}
+            topic="inbox"
+            isInboxPage
+          />
+        ))}
+
+      <div className="flex flex-col gap-[14px]">
+        {groups.map((group) => (
+          <section key={group.key} className="flex flex-col gap-[8px]">
+            {group.post && (
+              <div className="flex items-start gap-[10px] rounded-[8px] border border-newTableBorder bg-newBgColor px-[12px] py-[10px]">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-[8px] flex-wrap text-[11px] text-newTableText">
+                    <span className="font-medium text-textColor">
+                      {t('comment_inbox.on_this_post', 'On this post')}
+                    </span>
+                    {group.post.integration?.name && (
+                      <span>{group.post.integration.name}</span>
+                    )}
+                    {group.post.brand?.name && (
+                      <span className="px-[6px] py-px rounded-full border border-newTableBorder">
+                        {group.post.brand.name}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-[2px] text-[13px] text-textColor line-clamp-2">
+                    {group.post.content ||
+                      t('comment_inbox.untitled_post', 'Untitled post')}
+                  </p>
+                </div>
+                <span className="shrink-0 text-[11px] text-newTableText">
+                  {group.comments.length}{' '}
+                  {group.comments.length === 1
+                    ? t('comment_inbox.reply_one', 'reply')
+                    : t('comment_inbox.reply_many', 'replies')}
+                </span>
+              </div>
+            )}
+            {group.comments.map((comment) => (
+              <CommentCard
+                key={comment.id}
+                comment={comment}
+                onChanged={mutate}
+                enableReply={canCreate}
+                enableLike={canUpdate}
+                enableStatusCycle={canUpdate}
+                enableMarkHandled={canUpdate}
+                teamMembers={canUpdate ? teamMembers : undefined}
+                highlighted={comment.id === highlightCommentId}
+                enableAiSuggestions={data?.aiSuggestionsEnabled !== false}
+                enableSavedReplies
+                brandId={group.post?.brandId}
+              />
+            ))}
+          </section>
         ))}
       </div>
 

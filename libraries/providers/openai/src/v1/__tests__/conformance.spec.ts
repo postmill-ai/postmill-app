@@ -12,6 +12,17 @@ describe('openai provider conformance', () => {
     });
   });
 
+  it('exposes cost guidance on the registered AI module', () => {
+    const ai = defaultModules.find((m) => m.manifest.domain === 'ai');
+
+    expect(ai?.manifest).toMatchObject({
+      costNote: 'You pay OpenAI directly for API usage. Chat subscriptions are separate.',
+      docsUrl: 'https://platform.openai.com/docs',
+      keysUrl: 'https://platform.openai.com/api-keys',
+      universalCredentialFrom: 'ai',
+    });
+  });
+
   it('media module conforms', () => {
     const media = defaultModules.find((m) => m.manifest.domain === 'media');
     expect(media).toBeDefined();

@@ -1,11 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { createHash } from 'crypto';
 import { strFromU8, unzipSync } from 'fflate';
 import {
+  ORG_PORTABILITY_BATCH_SIZE,
+  ORG_PORTABILITY_CLAIM_HEARTBEAT_MS,
+  ORG_PORTABILITY_CLAIM_STALE_MS,
+  ORG_PORTABILITY_JOB_TTL_HOURS,
   ORG_PORTABILITY_MAX_ARCHIVE_BYTES,
   orgPortabilityMaxArchiveBytes,
 } from './org-portability.types';
@@ -15,6 +29,7 @@ import {
   unwrapOrgArchiveKey,
   wrapOrgArchiveKey,
 } from './org-portability.crypto';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 
 const redis = new Map<string, string>();
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
@@ -30,9 +45,13 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
     }),
   },
 }));
+const inngestMock = vi.hoisted(() => ({
+  enabled: false,
+  send: vi.fn(),
+}));
 vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
-  inngest: { send: vi.fn() },
-  isInngestEnabled: () => false,
+  inngest: { send: inngestMock.send },
+  isInngestEnabled: () => inngestMock.enabled,
 }));
 
 import { OrgPortabilityService } from './org-portability.service';
@@ -51,6 +70,7 @@ const makeService = () => {
     status: 'processing',
     progress: { keyWrap: wrapOrgArchiveKey(archiveKey, passphrase) },
     archiveKeyCiphertext: archiveKey.toString('base64'),
+    claimToken: 'previous-claim',
     archiveSha256: null,
     spoolPath: null,
     expiresAt: new Date(Date.now() + 60_000),
@@ -73,16 +93,22 @@ const makeService = () => {
     getOwnedJob: vi.fn(async () => job),
     listOwnedJobs: vi.fn(async () => [job]),
     claimExportJob: vi.fn(async () => ({ count: 1 })),
+    renewExportClaim: vi.fn(async () => ({ count: 1 })),
     getJob: vi.fn(async () => job),
-    completeExportJob: vi.fn(async (_id: string, update: any) => {
-      Object.assign(job, update, { status: 'completed', archiveKeyCiphertext: null });
+    completeExportJob: vi.fn(async (_id: string, update: any, _claimToken: string) => {
+      Object.assign(job, update, { status: 'completed', archiveKeyCiphertext: null, claimToken: null });
       return { count: 1 };
     }),
-    failExportJob: vi.fn(async (_id: string, error: string) => {
-      Object.assign(job, { status: 'failed', error, archiveKeyCiphertext: null });
+    failExportJob: vi.fn(async (_id: string, error: string, _claimToken: string | null) => {
+      Object.assign(job, { status: 'failed', error, archiveKeyCiphertext: null, claimToken: null });
       return { count: 1 };
     }),
     expireJobs: vi.fn(async () => []),
+    spoolPaths: vi.fn(async () => []),
+    expiredArchives: vi.fn(async () => []),
+    clearExpiredArchive: vi.fn(async () => ({ count: 1 })),
+    recordExpiredArchiveFailure: vi.fn(async () => ({ count: 1 })),
+    staleExportJobs: vi.fn(async () => []),
     organization: vi.fn(async () => ({ id: 'org-1', name: 'Example Org', description: null })),
     members: vi.fn(async () => []),
     customRoles: vi.fn(async () => []),
@@ -107,11 +133,16 @@ const makeService = () => {
   };
   const storageService = {
     resolveAdapterForFolder: vi.fn(async () => adapter),
+    resolveAdapterForFile: vi.fn(async () => ({ adapter, configId: null })),
     getLocalAdapterForOrg: vi.fn(async () => adapter),
   };
   const encryption = {
     encrypt: vi.fn((value: string) => value),
-    decrypt: vi.fn((value: string) => value === 'v2:encrypted-provider-token' ? 'plain-provider-token' : value),
+    decrypt: vi.fn((value: string) => {
+      if (value === 'v2:encrypted-provider-token') return 'plain-provider-token';
+      if (value === 'v2:unreadable') throw new Error('decrypt failed');
+      return value;
+    }),
   };
   const audit = { record: vi.fn(async () => undefined) };
   const service = new OrgPortabilityService(
@@ -120,7 +151,7 @@ const makeService = () => {
     encryption as any,
     audit as any,
   );
-  return { service, repository, adapter, job, audit };
+  return { service, repository, adapter, job, audit, encryption };
 };
 
 beforeEach(() => {
@@ -134,6 +165,7 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
   if (previousSpool === undefined) delete process.env.ORG_PORTABILITY_SPOOL_DIR;
   else process.env.ORG_PORTABILITY_SPOOL_DIR = previousSpool;
+  inngestMock.enabled = false;
   vi.clearAllMocks();
 });
 
@@ -177,6 +209,162 @@ describe('OrgPortabilityService export', () => {
     expect((await service.consumeDownload(token)).id).toBe(job.id);
     await expect(service.consumeDownload(token)).rejects.toThrow('expired or already used');
     expect(adapter.readFileStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('heartbeats a live export claim across the stale threshold and keeps its paths claim-scoped', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const { service, repository, job } = makeService();
+      const fileRows = [1, 2].map((number) => ({
+        id: `file-${number}`,
+        organizationId: 'org-1',
+        type: 'image',
+        path: `https://cdn.example.test/shared.png?signature=secret-${number}`,
+        fileSize: 11,
+        folderId: null,
+        metadata: { mime: 'image/png' },
+      }));
+      let releaseFiles!: () => void;
+      const filesGate = new Promise<void>((resolve) => {
+        releaseFiles = resolve;
+      });
+      repository.files.mockImplementation(async () => {
+        await filesGate;
+        return fileRows;
+      });
+
+      const pending = service.processExport(job.id);
+      while (!repository.files.mock.calls.length) await vi.advanceTimersByTimeAsync(1);
+      const claimToken = repository.claimExportJob.mock.calls[0][1] as string;
+
+      await vi.advanceTimersByTimeAsync(ORG_PORTABILITY_CLAIM_STALE_MS);
+      expect(repository.renewExportClaim.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(repository.renewExportClaim).toHaveBeenCalledWith(job.id, claimToken);
+      expect(repository.completeExportJob).not.toHaveBeenCalled();
+
+      releaseFiles();
+      await pending;
+      expect(repository.completeExportJob).toHaveBeenCalledWith(
+        job.id,
+        expect.objectContaining({
+          spoolPath: path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.${claimToken}.zip`),
+        }),
+        claimToken,
+      );
+      const renewals = repository.renewExportClaim.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(ORG_PORTABILITY_CLAIM_HEARTBEAT_MS * 2);
+      expect(repository.renewExportClaim).toHaveBeenCalledTimes(renewals);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('writes notification delivery rows into their relation domain', async () => {
+    const { service, repository, job } = makeService();
+    repository.relatedBatch.mockImplementation(async (model: string) => {
+      if (model !== 'notificationDelivery') return [];
+      return [{
+        id: 'delivery-1',
+        notificationId: 'notification-1',
+        userId: 'member-1',
+        readAt: null,
+        deletedAt: '2026-01-03T00:00:00.000Z',
+      }];
+    });
+
+    await service.processExport(job.id);
+
+    const entries = unzipSync(readFileSync(job.spoolPath));
+    const manifest = JSON.parse(strFromU8(entries['manifest.json']));
+    expect(manifest.counts.notificationDelivery).toBe(1);
+    expect(JSON.parse(strFromU8(entries['domains/notificationDelivery.ndjson']))).toMatchObject({
+      id: 'delivery-1',
+      notificationId: 'notification-1',
+      userId: 'member-1',
+      deletedAt: '2026-01-03T00:00:00.000Z',
+    });
+  });
+
+  it('builds the File domain and asset inventory from one files snapshot', async () => {
+    const { service, repository, adapter, job } = makeService();
+    const snapshot = [{
+      id: 'file-snapshot',
+      organizationId: 'org-1',
+      type: 'image',
+      path: 'https://cdn.example.test/snapshot.png',
+      fileSize: 11,
+      folderId: null,
+      metadata: { mime: 'image/png' },
+    }];
+    repository.files.mockResolvedValue(snapshot);
+    repository.modelBatch.mockImplementation(async (model: string) => {
+      if (model === 'file') {
+        return [...snapshot, {
+          id: 'file-uploaded-later',
+          organizationId: 'org-1',
+          type: 'image',
+          path: 'https://cdn.example.test/later.png',
+          fileSize: 11,
+          folderId: null,
+          metadata: { mime: 'image/png' },
+        }];
+      }
+      return [];
+    });
+
+    await service.processExport(job.id);
+
+    const entries = unzipSync(readFileSync(job.spoolPath));
+    const manifest = JSON.parse(strFromU8(entries['manifest.json']));
+    const fileDomain = strFromU8(entries['domains/File.ndjson']).trim().split('\n').map((line) => JSON.parse(line));
+    expect(fileDomain.map((row) => row.id)).toEqual(['file-snapshot']);
+    expect(manifest.counts.File).toBe(1);
+    expect(Object.keys(manifest.assets)).toEqual(['file-snapshot']);
+    expect(adapter.readFileStream).toHaveBeenCalledTimes(1);
+    expect(repository.modelBatch.mock.calls.filter(([model]) => model === 'file')).toHaveLength(0);
+  });
+
+  it('recovers a legacy Skool cookie JWT and skips unreadable secrets instead of failing', async () => {
+    const previousSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = 'org-export-legacy-secret';
+    try {
+      const { service, repository, job } = makeService();
+      const legacyJwt = AuthService.signJWT({
+        client_id: 'client-1',
+        auth_token: 'cookie-secret',
+      });
+      repository.modelBatch.mockImplementation(async (model: string) => {
+        if (model !== 'integration') return [];
+        return [{
+          id: 'integration-1',
+          organizationId: 'org-1',
+          name: 'Skool',
+          token: 'v2:unreadable',
+          refreshToken: '',
+          customInstanceDetails: legacyJwt,
+        }];
+      });
+
+      await service.processExport(job.id);
+
+      expect(repository.failExportJob).not.toHaveBeenCalled();
+      expect(repository.completeExportJob).toHaveBeenCalled();
+      const entries = unzipSync(readFileSync(job.spoolPath));
+      const manifest = JSON.parse(strFromU8(entries['manifest.json']));
+      expect(manifest.counts.Integration).toBe(1);
+      const archiveKey = unwrapOrgArchiveKey(manifest.crypto, passphrase);
+      expect(decryptOrgSecretRefs(manifest.crypto.secrets, archiveKey)).toEqual([{
+        model: 'Integration',
+        id: 'integration-1',
+        field: 'customInstanceDetails',
+        value: JSON.stringify({ client_id: 'client-1', auth_token: 'cookie-secret' }),
+      }]);
+      expect(strFromU8(entries['domains/Integration.ndjson'])).not.toContain('cookie-secret');
+    } finally {
+      if (previousSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = previousSecret;
+    }
   });
 
   it('inventories custom brand fonts through base storage with path sanitization and deduplication', async () => {
@@ -246,35 +434,154 @@ describe('OrgPortabilityService export', () => {
     expect(statSync(job.spoolPath).mode & 0o777).toBe(0o600);
   });
 
-  it('discards its archive and records nothing when the claim was lost before completion', async () => {
+  it('discards its claim-scoped archive and records nothing when the claim was lost before completion', async () => {
     const { service, repository, job, audit } = makeService();
     repository.completeExportJob.mockResolvedValueOnce({ count: 0 });
 
     await service.processExport(job.id);
 
-    expect(existsSync(path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.zip`))).toBe(false);
+    const claimToken = repository.claimExportJob.mock.calls[0][1] as string;
+    expect(repository.completeExportJob).toHaveBeenCalledWith(
+      job.id,
+      expect.objectContaining({
+        spoolPath: path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.${claimToken}.zip`),
+      }),
+      claimToken,
+    );
+    expect(existsSync(path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.${claimToken}.zip`))).toBe(false);
     expect(repository.failExportJob).not.toHaveBeenCalled();
     expect(audit.record).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'org.export.completed' }));
   });
 
-  it('purges only the archives of rows the sweep actually expired', async () => {
+  it('fails the step instead of acknowledging a claim held by a still-processing retry', async () => {
+    const { service, repository, job, audit } = makeService();
+    repository.claimExportJob.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.processExport(job.id)).rejects.toThrow(`Organization export ${job.id} is still processing`);
+
+    expect(repository.completeExportJob).not.toHaveBeenCalled();
+    expect(repository.failExportJob).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('records a terminal failure for a processing row that lost its archive key', async () => {
+    const { service, repository, job } = makeService();
+    repository.claimExportJob.mockResolvedValueOnce({ count: 0 });
+    job.archiveKeyCiphertext = null;
+
+    await service.processExport(job.id);
+
+    expect(repository.failExportJob).toHaveBeenCalledWith(
+      job.id,
+      'Organization export archive key is missing',
+      'previous-claim',
+    );
+    expect(repository.completeExportJob).not.toHaveBeenCalled();
+  });
+
+  it('returns without rebuilding when the job already reached a terminal state', async () => {
+    const { service, repository, job } = makeService();
+    repository.claimExportJob.mockResolvedValueOnce({ count: 0 });
+    job.status = 'completed';
+
+    await expect(service.processExport(job.id)).resolves.toBeUndefined();
+
+    expect(repository.completeExportJob).not.toHaveBeenCalled();
+    expect(repository.failExportJob).not.toHaveBeenCalled();
+  });
+
+  it('does not purge archives that no expiry sweep has claimed', async () => {
     const { service, repository, job } = makeService();
     await service.processExport(job.id);
-    repository.expireJobs.mockResolvedValue([]);
 
     await expect(service.purgeExpired()).resolves.toBe(0);
 
     expect(existsSync(job.spoolPath)).toBe(true);
+    expect(repository.clearExpiredArchive).not.toHaveBeenCalled();
   });
 
-  it('purges expired private archives', async () => {
+  it('purges expired private archives and clears their pointers', async () => {
     const { service, repository, job } = makeService();
     await service.processExport(job.id);
-    repository.expireJobs.mockResolvedValue([job]);
+    job.status = 'expired';
+    repository.expiredArchives.mockResolvedValue([job]);
 
     await expect(service.purgeExpired()).resolves.toBe(1);
 
     expect(existsSync(job.spoolPath)).toBe(false);
+    expect(repository.clearExpiredArchive).toHaveBeenCalledWith(job.id, job.spoolPath);
+  });
+
+  it('retries an expired archive after a failed deletion until it is actually removed', async () => {
+    const { service, repository, job } = makeService();
+    await service.processExport(job.id);
+    job.status = 'expired';
+    // rmSync without `recursive` fails on a directory, standing in for a transient
+    // filesystem error (EACCES/EPERM/EIO) that leaves the archive behind.
+    rmSync(job.spoolPath, { force: true });
+    mkdirSync(job.spoolPath);
+    writeFileSync(path.join(job.spoolPath, 'archive'), 'still here');
+    repository.expiredArchives.mockResolvedValue([job]);
+
+    await expect(service.purgeExpired()).rejects.toThrow('Failed to purge 1 expired organization archive');
+    expect(existsSync(path.join(job.spoolPath, 'archive'))).toBe(true);
+    expect(repository.recordExpiredArchiveFailure).toHaveBeenCalledWith(
+      job.id,
+      job.spoolPath,
+      expect.stringContaining('ERR_FS_EISDIR'),
+    );
+    expect(repository.clearExpiredArchive).not.toHaveBeenCalled();
+
+    rmSync(job.spoolPath, { recursive: true, force: true });
+    writeFileSync(job.spoolPath, 'archive');
+
+    await expect(service.purgeExpired()).resolves.toBe(1);
+
+    expect(existsSync(job.spoolPath)).toBe(false);
+    expect(repository.clearExpiredArchive).toHaveBeenCalledWith(job.id, job.spoolPath);
+  });
+
+  it('sweeps old unreferenced spool files but keeps referenced and fresh ones', async () => {
+    const { service, repository, job } = makeService();
+    await service.processExport(job.id);
+    const spoolDir = process.env.ORG_PORTABILITY_SPOOL_DIR!;
+    const orphan = path.join(spoolDir, 'orphaned-job.zip');
+    const fresh = path.join(spoolDir, 'fresh-orphan.zip');
+    writeFileSync(orphan, 'orphan', { mode: 0o600 });
+    writeFileSync(fresh, 'fresh', { mode: 0o600 });
+    const stale = new Date(
+      Date.now() - (ORG_PORTABILITY_JOB_TTL_HOURS + 1) * 3_600_000,
+    );
+    utimesSync(orphan, stale, stale);
+    utimesSync(job.spoolPath, stale, stale);
+    repository.spoolPaths.mockResolvedValue([{ spoolPath: job.spoolPath }]);
+
+    await expect(service.purgeExpired()).resolves.toBe(0);
+
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(job.spoolPath)).toBe(true);
+    expect(existsSync(fresh)).toBe(true);
+  });
+
+  it('cleans up a large expired-archive backlog in cursor-paged batches', async () => {
+    const { service, repository } = makeService();
+    const firstPage = Array.from({ length: ORG_PORTABILITY_BATCH_SIZE }, (_, index) => ({
+      id: `job-${String(index).padStart(4, '0')}`,
+      spoolPath: `/spool/${index}.zip`,
+    }));
+    const last = { id: 'job-last', spoolPath: '/spool/last.zip' };
+    repository.expiredArchives.mockImplementation(async (cursor?: string) => (
+      cursor ? [last] : firstPage
+    ));
+
+    await expect(service.purgeExpired()).resolves.toBe(ORG_PORTABILITY_BATCH_SIZE + 1);
+
+    expect(repository.expiredArchives).toHaveBeenNthCalledWith(1, undefined);
+    expect(repository.expiredArchives).toHaveBeenNthCalledWith(
+      2,
+      firstPage[firstPage.length - 1].id,
+    );
+    expect(repository.clearExpiredArchive).toHaveBeenCalledTimes(ORG_PORTABILITY_BATCH_SIZE + 1);
   });
 
   it('removes partial output and records a sanitized failure', async () => {
@@ -282,9 +589,14 @@ describe('OrgPortabilityService export', () => {
     adapter.readFileStream.mockRejectedValue(new Error('Cannot read https://cdn.example.test/asset?signature=secret'));
     await service.processExport(job.id);
 
-    expect(repository.failExportJob).toHaveBeenCalledWith(job.id, expect.not.stringContaining('signature=secret'));
+    const claimToken = repository.claimExportJob.mock.calls[0][1] as string;
+    expect(repository.failExportJob).toHaveBeenCalledWith(
+      job.id,
+      expect.not.stringContaining('signature=secret'),
+      claimToken,
+    );
     expect(repository.completeExportJob).not.toHaveBeenCalled();
-    expect(existsSync(path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.zip`))).toBe(false);
+    expect(existsSync(path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.${claimToken}.zip`))).toBe(false);
   });
 
   it('marks missing source objects and completes the remaining archive', async () => {
@@ -320,5 +632,140 @@ describe('OrgPortabilityService export', () => {
       if (previous === undefined) delete process.env.ORG_PORTABILITY_MAX_ARCHIVE_BYTES;
       else process.env.ORG_PORTABILITY_MAX_ARCHIVE_BYTES = previous;
     }
+  });
+
+  it('lists only export jobs on the organization export surface', async () => {
+    const { service, repository, job } = makeService();
+    repository.listOwnedJobs.mockResolvedValueOnce([
+      job,
+      { ...job, id: 'import-1', kind: 'import', status: 'completed', spoolPath: null },
+    ]);
+
+    const jobs = await service.listJobs('org-1', 'owner-1');
+
+    expect(jobs.map((listed: any) => listed.id)).toEqual(['job-1']);
+  });
+});
+
+describe('OrgPortabilityService interrupted export recovery', () => {
+  it('re-dispatches stale processing exports with claim-deterministic event ids', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    repository.staleExportJobs.mockResolvedValue([job]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    const staleBefore = repository.staleExportJobs.mock.calls[0][0] as Date;
+    expect(staleBefore.getTime()).toBeLessThanOrEqual(Date.now() - 3_600_000);
+    expect(staleBefore.getTime()).toBeGreaterThan(Date.now() - 3_601_000);
+    expect(inngestMock.send).toHaveBeenCalledWith([{
+      name: 'org/portability.export',
+      data: { jobId: job.id },
+      id: `org-portability-export-recovery-job-1-${job.updatedAt.getTime()}`,
+    }]);
+  });
+
+  it('reuses the same event id when an unchanged recovery step is retried', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    repository.staleExportJobs.mockResolvedValue([job]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    expect(inngestMock.send).toHaveBeenCalledTimes(2);
+    const first = inngestMock.send.mock.calls[0][0];
+    const second = inngestMock.send.mock.calls[1][0];
+    expect(first).toEqual([{
+      name: 'org/portability.export',
+      data: { jobId: job.id },
+      id: `org-portability-export-recovery-job-1-${job.updatedAt.getTime()}`,
+    }]);
+    expect(second).toEqual(first);
+  });
+
+  it('uses a fresh event id after the claim updatedAt changes', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    repository.staleExportJobs.mockResolvedValueOnce([job]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    const reclaimed = { ...job, updatedAt: new Date(job.updatedAt.getTime() + 60_000) };
+    repository.staleExportJobs.mockResolvedValueOnce([reclaimed]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    const first = inngestMock.send.mock.calls[0][0][0].id;
+    const second = inngestMock.send.mock.calls[1][0][0].id;
+    expect(second).not.toBe(first);
+  });
+
+  it('does not dispatch while Inngest is disabled', async () => {
+    const { service, repository, job } = makeService();
+    repository.staleExportJobs.mockResolvedValue([job]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(0);
+
+    expect(inngestMock.send).not.toHaveBeenCalled();
+  });
+
+  it('fails a stale export past its 24-hour window instead of re-dispatching it forever', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    const live = { ...job, id: 'job-live', expiresAt: new Date(Date.now() + 3_600_000) };
+    const exhausted = { ...job, id: 'job-exhausted', expiresAt: new Date(Date.now() - 60_000) };
+    repository.staleExportJobs.mockResolvedValue([exhausted, live]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    expect(repository.failExportJob).toHaveBeenCalledTimes(1);
+    expect(repository.failExportJob).toHaveBeenCalledWith(
+      'job-exhausted',
+      'Organization export was interrupted and could not be completed. Start a new export.',
+      'previous-claim',
+    );
+    expect(inngestMock.send).toHaveBeenCalledWith([{
+      name: 'org/portability.export',
+      data: { jobId: 'job-live' },
+      id: `org-portability-export-recovery-job-live-${live.updatedAt.getTime()}`,
+    }]);
+  });
+
+  it('re-dispatches a large stale-export backlog in cursor-paged batches', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    const firstPage = Array.from({ length: ORG_PORTABILITY_BATCH_SIZE }, (_, index) => ({
+      ...job,
+      id: `job-${String(index).padStart(4, '0')}`,
+    }));
+    const last = { ...job, id: 'job-last' };
+    repository.staleExportJobs.mockImplementation(async (_staleBefore: Date, cursor?: string) => (
+      cursor ? [last] : firstPage
+    ));
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(ORG_PORTABILITY_BATCH_SIZE + 1);
+
+    expect(repository.staleExportJobs).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Date),
+      firstPage[firstPage.length - 1].id,
+    );
+    expect(inngestMock.send).toHaveBeenCalledTimes(2);
+    expect(inngestMock.send.mock.calls[0][0]).toHaveLength(ORG_PORTABILITY_BATCH_SIZE);
+    expect(inngestMock.send.mock.calls[1][0]).toEqual([{
+      name: 'org/portability.export',
+      data: { jobId: 'job-last' },
+      id: expect.stringMatching(/^org-portability-export-recovery-job-last-/),
+    }]);
+  });
+
+  it('does nothing when no export claim is stale', async () => {
+    const { service } = makeService();
+    inngestMock.enabled = true;
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(0);
+
+    expect(inngestMock.send).not.toHaveBeenCalled();
   });
 });

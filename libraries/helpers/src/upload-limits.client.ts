@@ -11,7 +11,7 @@ const GB = 1024 * MB;
 
 export const UPLOAD_LIMITS = {
   image: {
-    maxBytes: 10 * MB,
+    maxBytes: 50 * MB,
   },
   video: {
     maxBytes: 1 * GB,
@@ -26,37 +26,135 @@ export const UPLOAD_LIMITS = {
   maxBytes: 1 * GB,
 } as const;
 
-export const UPLOAD_ALLOWED_MIME_TYPES = new Set([
+/**
+ * The upload allowlist, plus the filename extension each allowed MIME is stored
+ * under. This table is the single source of truth for both uploads and post
+ * attachments: `UPLOAD_ALLOWED_MIME_TYPES` and the post media extension list are
+ * derived from it, so the two cannot drift.
+ *
+ * Keep an entry's extensions aligned with what `file-type` reports, because the
+ * upload pipe rewrites the stored filename to the sniffed extension.
+ */
+export const UPLOAD_MIME_EXTENSIONS: Record<string, readonly string[]> = {
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/png': ['png'],
+  'image/gif': ['gif'],
+  'image/webp': ['webp'],
+  'image/avif': ['avif'],
+  'image/bmp': ['bmp'],
+  'image/tiff': ['tif', 'tiff'],
+  'video/mp4': ['mp4'],
+  // MediaRecorder output (mic voiceover recordings): Chrome/Firefox produce
+  // webm; file-type sniffs an audio-only webm/opus blob as video/webm, so both
+  // spellings must be whitelisted for the upload to survive the pipe.
+  'video/webm': ['webm'],
+  'audio/webm': ['webm'],
+  'audio/mpeg': ['mp3'],
+  'audio/mp4': ['m4a'],
+  'audio/wav': ['wav'],
+  'audio/ogg': ['ogg'],
+  // Safari voice recordings and M4A/MOV variants sniff to these; rejecting
+  // them dropped mic recordings at the upload pipe.
+  'audio/x-m4a': ['m4a'],
+  'audio/aac': ['aac'],
+  'audio/x-wav': ['wav'],
+  'video/quicktime': ['mov'],
+  'application/pdf': ['pdf'],
+  'text/plain': ['txt'],
+  'text/markdown': ['md'],
+  'text/csv': ['csv'],
+  'text/tab-separated-values': ['tsv'],
+  'application/json': ['json'],
+};
+
+export const UPLOAD_ALLOWED_MIME_TYPES = new Set(
+  Object.keys(UPLOAD_MIME_EXTENSIONS)
+);
+
+/**
+ * Image/video MIME types that can be attached to a post. This is an explicit
+ * subset of the upload allowlist, not every image/video MIME: providers detect
+ * video by a `.mp4` extension and send everything else down their image path,
+ * so AVIF/BMP/TIFF and WebM/MOV stay upload-only (media library, Designer).
+ * Documents and audio are upload-only too: posts embed media, they do not
+ * attach files. Per-provider limits (e.g. Lemmy's pict-rs cover processing) are
+ * enforced by the provider's `checkValidity`, not here.
+ */
+export const POSTABLE_MEDIA_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
   'image/gif',
   'image/webp',
+  'video/mp4',
+]);
+
+/**
+ * MIME types accepted by the legacy URL-import entry points (the public
+ * `/upload-from-url` route and the agent `upload_from_url` tool). AVIF, BMP,
+ * and TIFF remain accepted here for existing API/agent clients even though they
+ * are upload-only for post attachments (`POSTABLE_MEDIA_MIME_TYPES`); TIFF is
+ * converted to PNG by the import handlers.
+ */
+export const URL_IMPORT_MEDIA_MIME_TYPES = new Set([
+  ...POSTABLE_MEDIA_MIME_TYPES,
   'image/avif',
   'image/bmp',
   'image/tiff',
-  'video/mp4',
-  // MediaRecorder output (mic voiceover recordings): Chrome/Firefox produce
-  // webm; file-type sniffs an audio-only webm/opus blob as video/webm, so both
-  // spellings must be whitelisted for the upload to survive the pipe.
-  'video/webm',
-  'audio/webm',
-  'audio/mpeg',
-  'audio/mp4',
-  'audio/wav',
-  'audio/ogg',
-  // Safari voice recordings and M4A/MOV variants sniff to these; rejecting
-  // them dropped mic recordings at the upload pipe.
-  'audio/x-m4a',
-  'audio/aac',
-  'audio/x-wav',
-  'video/quicktime',
-  'application/pdf',
-  'text/plain',
-  'text/markdown',
-  'text/csv',
-  'text/tab-separated-values',
-  'application/json',
 ]);
+
+const extensionsForMimeTypes = (
+  mimeTypes: Iterable<string>,
+): readonly string[] => [
+  ...new Set(
+    [...mimeTypes].flatMap((mime) => UPLOAD_MIME_EXTENSIONS[mime] ?? []),
+  ),
+];
+
+const hasMediaExtension = (
+  path: string | undefined | null,
+  extensions: Set<string>,
+): boolean => {
+  if (!path) {
+    return false;
+  }
+  const filename = path.toLowerCase().split('?', 1)[0];
+  for (const extension of extensions) {
+    if (filename.endsWith(`.${extension}`)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * Filename extensions accepted for post media, derived from the same table as
+ * the upload allowlist. Case-insensitive; the path may carry a query string.
+ */
+export const POSTABLE_MEDIA_EXTENSIONS: readonly string[] =
+  extensionsForMimeTypes(POSTABLE_MEDIA_MIME_TYPES);
+
+const POSTABLE_MEDIA_EXTENSION_SET = new Set(POSTABLE_MEDIA_EXTENSIONS);
+
+export function hasPostableMediaExtension(
+  path: string | undefined | null,
+): boolean {
+  return hasMediaExtension(path, POSTABLE_MEDIA_EXTENSION_SET);
+}
+
+/**
+ * Filename extensions accepted by the legacy URL-import entry points, derived
+ * from `URL_IMPORT_MEDIA_MIME_TYPES`.
+ */
+export const URL_IMPORT_MEDIA_EXTENSIONS: readonly string[] =
+  extensionsForMimeTypes(URL_IMPORT_MEDIA_MIME_TYPES);
+
+const URL_IMPORT_MEDIA_EXTENSION_SET = new Set(URL_IMPORT_MEDIA_EXTENSIONS);
+
+export function hasUrlImportMediaExtension(
+  path: string | undefined | null,
+): boolean {
+  return hasMediaExtension(path, URL_IMPORT_MEDIA_EXTENSION_SET);
+}
 
 export interface UploadLimitCheckFile {
   size: number;

@@ -1,7 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { randomUUID } from 'crypto';
+import type { Redis } from 'ioredis';
 import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service';
 import { replaceCredentialsMap, clearOrgCredentials, type CredentialEntry } from '@postmill-ai/nestjs-libraries/integrations/credentials';
 import { CHANNEL_ENV_MAPPINGS, getEnvClientInfo } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
+import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 
 type DecryptedConfig = {
   id: string;
@@ -26,44 +29,109 @@ type OrgCache = {
   enabledIdentifiers: string[];
   lastRefresh: number;
   refreshPromise: Promise<void> | null;
+  // Bumped on invalidation. A refresh captures it before reading and commits
+  // only if it still matches, so a write that lands mid-refresh cannot be
+  // overwritten by the older snapshot.
+  generation: number;
 };
 
 const REFRESH_INTERVAL_MS = 60_000;
+const INVALIDATE_CHANNEL = 'config:invalidate:org-provider';
 
 @Injectable()
-export class OrgProviderConfigManager {
+export class OrgProviderConfigManager implements OnModuleInit, OnModuleDestroy {
   private orgCaches = new Map<string, OrgCache>();
+  private readonly _logger = new Logger(OrgProviderConfigManager.name);
+  private readonly _instanceId = randomUUID();
+  private _subscriber: Redis | null = null;
 
   constructor(private _orgProviderConfigService: OrgProviderConfigService) {}
+
+  onModuleInit() {
+    const client = ioRedis as any;
+    if (!client || typeof client.duplicate !== 'function' || this._subscriber) {
+      return;
+    }
+
+    try {
+      const subscriber: Redis = client.duplicate();
+      this._subscriber = subscriber;
+      subscriber.on('message', (channel: string, message: string) => {
+        if (channel !== INVALIDATE_CHANNEL) return;
+        try {
+          const payload = JSON.parse(message);
+          if (payload.instanceId === this._instanceId || typeof payload.orgId !== 'string') {
+            return;
+          }
+          this.#invalidateLocal(payload.orgId);
+        } catch {
+          // Ignore malformed messages; only this deployment writes the channel.
+        }
+      });
+      subscriber.subscribe(INVALIDATE_CHANNEL).catch((err: Error) => {
+        // The duplicate opened a dedicated connection; release it when the
+        // subscription is rejected (e.g. Redis ACL denies SUBSCRIBE), otherwise
+        // it stays open for the life of the process.
+        subscriber.disconnect();
+        this._subscriber = null;
+        this._logger.error(`Failed to subscribe to provider config invalidation: ${err.message}`);
+      });
+    } catch (err: any) {
+      this._subscriber = null;
+      this._logger.error(`Failed to set up provider config invalidation: ${err?.message}`);
+    }
+  }
+
+  async onModuleDestroy() {
+    if (!this._subscriber) return;
+    try {
+      await this._subscriber.unsubscribe(INVALIDATE_CHANNEL);
+      await this._subscriber.quit();
+    } catch {
+      // Best-effort teardown.
+    }
+    this._subscriber = null;
+  }
 
   async ensureFresh(orgId: string) {
     let cache = this.orgCaches.get(orgId);
     if (!cache) {
-      cache = { byId: new Map(), configs: new Map(), enabledIdentifiers: [], lastRefresh: 0, refreshPromise: null };
+      cache = {
+        byId: new Map(),
+        configs: new Map(),
+        enabledIdentifiers: [],
+        lastRefresh: 0,
+        refreshPromise: null,
+        generation: 0,
+      };
       this.orgCaches.set(orgId, cache);
     }
 
-    if (Date.now() - cache.lastRefresh <= REFRESH_INTERVAL_MS) return;
-    if (cache.refreshPromise) {
+    // Loop rather than refresh once: an invalidation that lands while the query
+    // is in flight supersedes that refresh, so the waiters must pick up the
+    // next refresh instead of reading a cache that was never populated.
+    while (Date.now() - cache.lastRefresh > REFRESH_INTERVAL_MS) {
+      if (!cache.refreshPromise) {
+        const generation = cache.generation;
+        cache.refreshPromise = this.#doRefresh(orgId, cache, generation).finally(() => {
+          cache.refreshPromise = null;
+        });
+      }
       await cache.refreshPromise;
-      return;
-    }
-
-    cache.refreshPromise = this.#doRefresh(orgId, cache);
-    try {
-      await cache.refreshPromise;
-    } finally {
-      cache.refreshPromise = null;
     }
   }
 
-  async #doRefresh(orgId: string, cache: OrgCache) {
+  async #doRefresh(orgId: string, cache: OrgCache, generation: number) {
     const newById = new Map<string, DecryptedConfig>();
     const newByIdentifier = new Map<string, DecryptedConfig>();
     const newEnabled = new Set<string>();
     const newCredentials = new Map<string, CredentialEntry>();
 
     const allConfigs = await this._orgProviderConfigService.getDecryptedConfigs(orgId);
+
+    // The org was invalidated while the query was in flight. Drop this snapshot;
+    // ensureFresh sees the stale timestamp and refetches with the new generation.
+    if (cache.generation !== generation) return;
 
     for (const config of allConfigs) {
       const entry: DecryptedConfig = {
@@ -140,9 +208,31 @@ export class OrgProviderConfigManager {
     replaceCredentialsMap(orgId, newCredentials);
   }
 
-  invalidateOrg(orgId: string) {
-    this.orgCaches.delete(orgId);
+  #invalidateLocal(orgId: string) {
+    const cache = this.orgCaches.get(orgId);
+    if (cache) {
+      // Keep the entry (and any in-flight refresh promise) alive: a refresh
+      // already running for the old generation will discard its snapshot and
+      // refetch, so readers never observe a missing cache.
+      cache.generation += 1;
+      cache.lastRefresh = 0;
+    }
     clearOrgCredentials(orgId);
+  }
+
+  async invalidateOrg(orgId: string) {
+    this.#invalidateLocal(orgId);
+
+    const client = ioRedis as any;
+    if (!client || typeof client.publish !== 'function') return;
+    try {
+      await client.publish(
+        INVALIDATE_CHANNEL,
+        JSON.stringify({ instanceId: this._instanceId, orgId })
+      );
+    } catch (err: any) {
+      this._logger.error(`Failed to publish provider config invalidation: ${err?.message}`);
+    }
   }
 
   async getConfig(orgId: string, identifier: string): Promise<DecryptedConfig | undefined> {

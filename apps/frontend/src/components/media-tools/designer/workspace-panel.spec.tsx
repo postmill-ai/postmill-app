@@ -50,7 +50,7 @@ vi.mock('./panels/layers-panel', () => ({
     </div>
   ),
 }));
-vi.mock('./panels/layers-footer', () => ({ LayersFooter: () => <div>Layers footer content</div> }));
+vi.mock('./panels/layers-actions', () => ({ LayersActions: () => <div>Layers actions content</div> }));
 
 const renderPanel = (activeTab: WorkspaceTab, onTabChange = vi.fn(), collapsed = false) => {
   const store = createDesignerStore();
@@ -81,6 +81,32 @@ describe('DesktopWorkspacePanel', () => {
     expect(props.onTabChange).toHaveBeenCalledWith('elements');
   });
 
+  it('uses container folding and promotes a tail active tab into the inline slots', () => {
+    const { container } = renderPanel('brand');
+
+    const tablist = screen.getByRole('tablist', { name: 'Workspace panels' });
+    expect(tablist.parentElement?.className).toContain('@container');
+    const inline = [...container.querySelectorAll('[data-overflow-slot="inline"]')];
+    expect(inline.map((element) => element.textContent)).toEqual(['Inspector', 'Layers', 'Brand']);
+    expect(inline.map((element) => element.getAttribute('aria-selected')))
+      .toEqual(['false', 'false', 'true']);
+    for (const element of container.querySelectorAll('[data-overflow-slot="desktop-only"]')) {
+      expect(element.className).toContain('@max-[1025px]:hidden');
+    }
+  });
+
+  it('hides the workspace through an icon button with an accessible name and tooltip', () => {
+    const { props } = renderPanel('inspector');
+    const hide = screen.getByRole('button', { name: 'Hide panel', exact: true });
+
+    expect(hide.getAttribute('data-tooltip-id')).toBe('tooltip');
+    expect(hide.getAttribute('data-tooltip-content')).toBe('Hide panel');
+    expect(hide.querySelector('svg')).not.toBeNull();
+    expect(hide.textContent).toBe('');
+    fireEvent.click(hide);
+    expect(props.onClose).toHaveBeenCalledOnce();
+  });
+
   it('mounts AI and Brand on first activation and keeps them hidden afterwards', async () => {
     const { rerender, props } = renderPanel('inspector');
     expect(screen.getByText('Canvas panel content')).toBeDefined();
@@ -90,7 +116,7 @@ describe('DesktopWorkspacePanel', () => {
 
     rerender(<DesktopWorkspacePanel {...props} activeTab="layers" />);
     expect(screen.getByText('Layers panel content')).toBeDefined();
-    expect(screen.getByText('Layers footer content')).toBeDefined();
+    expect(screen.getByText('Layers actions content')).toBeDefined();
     expect(screen.queryByText('Brand panel content')).toBeNull();
     expect(screen.queryByText('AI panel content')).toBeNull();
 

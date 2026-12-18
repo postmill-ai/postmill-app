@@ -1,4 +1,5 @@
 import React from 'react';
+import i18next from 'i18next';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { PostDetailBody, PostAnalyticsDrawer } from './post-analytics.drawer';
@@ -15,9 +16,9 @@ vi.mock('./post.detail.chart', () => ({
   PostDetailChart: () => <div data-testid="post-detail-chart" />,
 }));
 
-vi.mock('./kit/channel-avatar', () => ({
-  ChannelAvatar: ({ name }: { name: string }) => (
-    <div data-testid="channel-avatar">{name}</div>
+vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
+  ChannelIdentity: ({ accountName }: { accountName: string }) => (
+    <div data-testid="channel-identity">{accountName}</div>
   ),
 }));
 
@@ -34,14 +35,17 @@ vi.mock('./hooks/usePostShortlinkStats', () => ({
 const postDetail: PostDetail = {
   postId: 'p1',
   content: 'Hello world post',
-  integration: { id: 'i1', name: 'Twitter', identifier: '@tw', picture: '/p.png' },
+  integration: { id: 'i1', name: 'Twitter', identifier: 'x', providerName: 'X', picture: '/p.png' },
   publishedAt: '2026-01-01T00:00:00.000Z',
   metrics: { likes: 10, comments: 5 },
   series: { likes: [{ date: '2026-01-01', value: 10 }] },
 };
 
 describe('PostDetailBody', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    localStorage.removeItem('timezone');
+    vi.clearAllMocks();
+  });
 
   it('renders the loading header and skeleton', () => {
     const { container } = render(
@@ -70,12 +74,45 @@ describe('PostDetailBody', () => {
     );
     // Header shows the post content (not the "Post Detail" fallback).
     expect(screen.getAllByText('Hello world post').length).toBeGreaterThan(0);
-    expect(screen.getByTestId('channel-avatar')).toBeTruthy();
+    expect(screen.getByTestId('channel-identity')).toBeTruthy();
     expect(screen.getByText('likes')).toBeTruthy();
     expect(screen.getByText('10')).toBeTruthy();
     expect(screen.getByText('comments')).toBeTruthy();
     expect(screen.getByText('5')).toBeTruthy();
     expect(screen.getByTestId('post-detail-chart')).toBeTruthy();
+  });
+
+  it('renders the publication instant in the configured timezone', () => {
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+    render(
+      <PostDetailBody
+        isLoading={false}
+        postDetail={{ ...postDetail, publishedAt: '2026-01-02T01:00:00.000Z' }}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('01/01/2026 5:00 PM')).toBeTruthy();
+  });
+
+  it('renders the publication instant in the UI language and configured timezone', () => {
+    const previousLanguage = i18next.resolvedLanguage;
+    i18next.resolvedLanguage = 'de';
+    localStorage.setItem('timezone', 'America/Los_Angeles');
+
+    try {
+      render(
+        <PostDetailBody
+          isLoading={false}
+          postDetail={{ ...postDetail, publishedAt: '2026-01-02T01:00:00.000Z' }}
+          onClose={vi.fn()}
+        />
+      );
+
+      expect(screen.getByText('01.01.2026 17:00')).toBeTruthy();
+    } finally {
+      i18next.resolvedLanguage = previousLanguage;
+    }
   });
 
   it('falls back to "Post Detail" header when content is empty', () => {
@@ -163,5 +200,25 @@ describe('PostAnalyticsDrawer', () => {
     mockUsePostShortlinkStats.mockReturnValue({ data: { clicks: [] } });
     render(<PostAnalyticsDrawer postId="p1" open onClose={vi.fn()} />);
     expect(screen.queryByText('Short Links Statistics')).toBeNull();
+  });
+
+  it('preserves post detail and offers retry when short-link statistics fail', () => {
+    const retry = vi.fn();
+    mockUsePostDetail.mockReturnValue({
+      data: postDetail,
+      isLoading: false,
+      error: undefined,
+    });
+    mockUsePostShortlinkStats.mockReturnValue({
+      error: new Error('Failed'),
+      mutate: retry,
+    });
+    render(<PostAnalyticsDrawer postId="p1" open onClose={vi.fn()} />);
+
+    expect(screen.getAllByText('Hello world post').length).toBeGreaterThan(0);
+    expect(screen.getByText('Failed to fetch short-link statistics')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledWith();
   });
 });

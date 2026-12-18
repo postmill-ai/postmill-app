@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openComposer } from './lib/composer';
+import { openComposer, selectFirstChannel } from './lib/composer';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -19,7 +19,7 @@ test('composer flow - multiple submission paths', async ({ page }) => {
   const findings: any[] = [];
 
   const scenarios = [
-    { name: 'draft-only', submitBtn: /save as draft/i },
+    { name: 'draft-only', submitBtn: /save draft/i },
     { name: 'with-schedule', submitBtn: /add to calendar|schedule/i },
   ];
 
@@ -37,7 +37,7 @@ test('composer flow - multiple submission paths', async ({ page }) => {
 
     page.on('response', (r) => {
       const u = r.url();
-      if (u.includes('/api/posts')) {
+      if (/\/(?:api\/)?posts(?:\/|\?|$)/.test(u)) {
         apiCalls.push(`${r.status()} ${u.split('?')[0].replace('https://app.postmill.ai/api/posts', '')}`);
       }
     });
@@ -49,7 +49,7 @@ test('composer flow - multiple submission paths', async ({ page }) => {
     try {
       // Step 1: Navigate to calendar
       result.steps.push('navigate-to-calendar');
-      await page.goto('/launches', { timeout: 20000 });
+      await page.goto('/launches');
       await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
       await page.waitForTimeout(1000);
 
@@ -65,13 +65,8 @@ test('composer flow - multiple submission paths', async ({ page }) => {
 
       // Step 3: Select channel(s)
       result.steps.push('select-channel');
-      const channelPicker = page.locator('div.cursor-pointer.rounded-full:has(img[alt])').first();
-      if (await channelPicker.count()) {
-        await channelPicker.click().catch(() => {});
-        await page.waitForTimeout(1500);
-      } else {
-        result.errors.push('NO_CHANNEL_PICKER_FOUND');
-      }
+      await selectFirstChannel(page);
+      await page.waitForTimeout(1500);
 
       // Step 4: Fill editor
       result.steps.push('type-content');
@@ -139,5 +134,6 @@ test('composer flow - multiple submission paths', async ({ page }) => {
     if (f.errors.length) console.log(`  Errors: ${f.errors.join(', ')}`);
     if (f.apiCalls.length) console.log(`  API: ${f.apiCalls.slice(0, 3).join(' | ')}`);
     if (f.consoleErrors.length) console.log(`  Console: ${f.consoleErrors.slice(0, 2).join(' | ')}`);
+    expect(f.errors, `${f.scenario} completed without errors`).toEqual([]);
   }
 });

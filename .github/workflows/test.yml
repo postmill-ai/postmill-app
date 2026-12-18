@@ -27,6 +27,11 @@ jobs:
         with:
           node-version: '24.19.0'
 
+      # Railway builds with nixpacks, not this workflow. Keep its Node pin (in
+      # railway.toml) aligned with the engines.node range CI and Docker enforce.
+      - name: Railway Node version matches engines.node
+        run: node tools/deploy/check-node-version.mjs
+
       - name: Install pnpm
         uses: pnpm/action-setup@v6
         with:
@@ -48,34 +53,7 @@ jobs:
             ${{ runner.os }}-pnpm-${{ hashFiles('**/pnpm-lock.yaml') }}-
 
       - name: Install native dependencies for node-canvas
-        run: |
-          # azure.archive.ubuntu.com (the runner default) has been stalling/crawling for
-          # days (2026-08-18/19). Try it once with bounded timeouts; on failure rewrite
-          # the apt sources to archive.ubuntu.com and try again. apt's 25s socket timeouts
-          # catch dead connections; the outer `timeout` bounds a crawling-but-alive mirror.
-          ok=0
-          for i in 1 2; do
-            if [ "$i" = "2" ]; then
-              echo "::warning::default mirror failed; switching apt sources to archive.ubuntu.com"
-              # GitHub runners route Ubuntu packages through a mirror list
-              # (mirror+file:/etc/apt/apt-mirrors.txt) that currently resolves to the
-              # stalling azure.archive.ubuntu.com. Rewrite the LIST FILE — that covers
-              # every mirror+file: source regardless of format — plus any direct URLs.
-              echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt
-              sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' \
-                /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
-            fi
-            if timeout 300 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 update \
-              && timeout 900 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 install -y \
-                libcairo2-dev libjpeg-dev libpango1.0-dev libgif-dev build-essential g++ libpixman-1-dev; then
-              ok=1; break
-            fi
-            echo "::warning::apt attempt $i failed or stalled"
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::apt-get failed on both mirrors"
-            exit 1
-          fi
+        uses: ./.github/actions/install-apt-packages
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -83,9 +61,14 @@ jobs:
       - name: Lint
         run: pnpm exec eslint . --report-unused-disable-directives
 
+      - name: Type-check provider packages
+        # Each provider tsconfig includes its specs, so this catches spec type
+        # errors that the backend/frontend build programs never see.
+        run: pnpm run typecheck:providers
+
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
 
@@ -122,34 +105,7 @@ jobs:
           run_install: false
 
       - name: Install native dependencies for node-canvas
-        run: |
-          # azure.archive.ubuntu.com (the runner default) has been stalling/crawling for
-          # days (2026-08-18/19). Try it once with bounded timeouts; on failure rewrite
-          # the apt sources to archive.ubuntu.com and try again. apt's 25s socket timeouts
-          # catch dead connections; the outer `timeout` bounds a crawling-but-alive mirror.
-          ok=0
-          for i in 1 2; do
-            if [ "$i" = "2" ]; then
-              echo "::warning::default mirror failed; switching apt sources to archive.ubuntu.com"
-              # GitHub runners route Ubuntu packages through a mirror list
-              # (mirror+file:/etc/apt/apt-mirrors.txt) that currently resolves to the
-              # stalling azure.archive.ubuntu.com. Rewrite the LIST FILE — that covers
-              # every mirror+file: source regardless of format — plus any direct URLs.
-              echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt
-              sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' \
-                /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
-            fi
-            if timeout 300 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 update \
-              && timeout 900 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 install -y \
-                libcairo2-dev libjpeg-dev libpango1.0-dev libgif-dev build-essential g++ libpixman-1-dev; then
-              ok=1; break
-            fi
-            echo "::warning::apt attempt $i failed or stalled"
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::apt-get failed on both mirrors"
-            exit 1
-          fi
+        uses: ./.github/actions/install-apt-packages
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -170,6 +126,9 @@ jobs:
         env:
           DATABASE_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postmill-db-local
         run: |
+          # Reject duplicate 14-digit migration timestamp prefixes so apply order
+          # stays unambiguous (the two intentional KAN-2351 pairs are allowlisted).
+          node tools/db/migration-timestamp-guard.mjs
           # Apply the committed migrations (0_init + any new ones) to the empty CI DB.
           # The deployed migrations must reconstruct the full schema — a schema.prisma
           # edit committed WITHOUT a matching migration leaves the DB behind and is caught
@@ -184,8 +143,45 @@ jobs:
             --to-schema-datamodel libraries/nestjs-libraries/src/database/prisma/schema.prisma \
             --exit-code
 
+      - name: Database tooling unit tests
+        run: node --test tools/db/schema-destructive-guard.test.mjs tools/db/entrypoint-migrations.test.mjs tools/db/migration-timestamp-guard.test.mjs
+
+      - name: Deployment entrypoint unit tests
+        run: node --test docker/entrypoint.test.mjs
+
+      - name: SDK publish tag contract unit tests
+        run: node --test tools/release/publish-sdk-tag-contract.test.mjs
+
+      - name: Prisma reset regression test
+        env:
+          TEST_DATABASE_ADMIN_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres
+        run: node --test tools/db/prisma-reset.test.mjs
+
+      - name: Migration upgrade regression test
+        env:
+          TEST_DATABASE_ADMIN_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres
+          MIGRATION_UPGRADE_BASE_REF: release/v1.7.0
+        run: node --test tools/db/migration-upgrade.test.mjs
+
+      - name: Provider credential guard unit tests
+        run: node --test tools/security/check-provider-credentials.test.mjs
+
+      - name: Stripe orphaned add-on selection unit tests
+        run: node --test tools/stripe/orphaned-addons.test.mjs
+
+      - name: Release deploy verification unit tests
+        run: node --test tools/release/verify-deploy.test.mjs
+
+      - name: SDK publish workflow unit tests
+        run: node --test tools/release/publish-sdk-workflow.test.mjs
+
+      - name: Legacy AGENCY audit tests
+        env:
+          AUDIT_TEST_DATABASE_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postmill-db-local
+        run: node --test tools/db/audit-legacy-agency-orgs.test.mjs
+
       - name: Destructive schema guard (vs origin/main)
-        # The guard blocks DROP/rename/NOT-NULL-without-default by default. When a branch
+        # The guard blocks DROP/rename and unsafe NOT NULL changes by default. When a branch
         # carries reviewed, expand/contract-planned destructive changes, set the repository
         # variable ALLOW_DESTRUCTIVE_SCHEMA=true (Settings → Secrets and variables → Actions
         # → Variables) to acknowledge them. Unset (the default) keeps the guard enforcing.
@@ -209,3 +205,8 @@ jobs:
 
       - name: Studio descriptor metadata drift gate
         run: node tools/codegen/generate-studio-descriptor-registry.mjs --check
+
+      - name: Replicate catalog metadata drift gate
+        # Offline mode never calls Replicate: it re-emits the committed fields from
+        # the allowlists so a hand-edit or a dropped model id fails CI.
+        run: node tools/codegen/snapshot-replicate-catalog.mjs --offline --check

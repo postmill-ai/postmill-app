@@ -60,7 +60,7 @@ const CHANNELS: ChannelSpec[] = [
 // Channels the inbox can realistically show comments for (subset of the seeded
 // set that has comments capability in PROVIDER_CAPABILITIES).
 const COMMENT_CHANNELS = new Set([
-  'x', 'linkedin', 'instagram', 'facebook', 'threads', 'youtube', 'tiktok',
+  'x', 'linkedin', 'instagram', 'facebook', 'threads', 'youtube',
   'mastodon', 'discord', 'telegram', 'bluesky',
 ]);
 
@@ -192,6 +192,10 @@ export class DemoSeeder {
       return;
     }
     const { orgId, userId } = target;
+    await this._prisma.organization.updateMany({
+      where: { id: orgId, setupCompletedAt: null },
+      data: { setupCompletedAt: new Date() },
+    });
 
     if (!reset && (await this._ledger.wasApplied(LEDGER_KEY))) {
       this._logger.log(
@@ -683,19 +687,21 @@ export class DemoSeeder {
       });
       linkIds.push(id);
     }
-    // 14 days of rising daily clicks per link (~600-900 total across links).
+    // 14 days of cumulative lifetime click levels per link, matching the sweep.
     await this._prisma.shortLinkSnapshot.deleteMany({
       where: { shortLinkId: { in: linkIds } },
     });
     const rows: any[] = [];
     for (const [i, id] of linkIds.entries()) {
+      let total = 0;
       for (let d = 13; d >= 0; d--) {
         const age = 13 - d;
+        total += Math.round((6 + i * 3) * Math.pow(1.13, age) * (0.8 + rand() * 0.4));
         rows.push({
           organizationId: orgId,
           shortLinkId: id,
-          clicks: Math.round((6 + i * 3) * Math.pow(1.13, age) * (0.8 + rand() * 0.4)),
-          date: dayjs().subtract(d, 'day').startOf('day').toDate(),
+          clicks: total,
+          date: dayjs.utc().subtract(d, 'day').startOf('day').toDate(),
         });
       }
     }
@@ -1270,7 +1276,7 @@ export class DemoSeeder {
         reach: Math.round(3400 * scale),
       };
       for (let d = SNAPSHOT_DAYS - 1; d >= 0; d--) {
-        const date = dayjs().subtract(d, 'day').startOf('day');
+        const date = dayjs.utc().subtract(d, 'day').startOf('day');
         const age = SNAPSHOT_DAYS - 1 - d; // 0 oldest → newest
         const dow = date.day();
         const weekend = dow === 0 || dow === 6 ? 0.93 : 1; // dip, never net-negative WoW
@@ -1311,7 +1317,7 @@ export class DemoSeeder {
       for (let d = daysLive; d >= 0; d--) {
         const t = (daysLive - d + 1) / (daysLive + 1); // 0→1 over the post's life
         const curve = Math.pow(t, 0.55); // fast start, keeps climbing
-        const date = dayjs().subtract(d, 'day').startOf('day');
+        const date = dayjs.utc().subtract(d, 'day').startOf('day');
         postRows.push(
           { organizationId: orgId, postId: p.id, integrationId: p.integrationId, metric: 'views', value: Math.round((p.views ?? 0) * curve), date: date.toDate() },
           { organizationId: orgId, postId: p.id, integrationId: p.integrationId, metric: 'likes', value: Math.round((p.likes ?? 0) * curve), date: date.toDate() },
@@ -1327,7 +1333,7 @@ export class DemoSeeder {
     // One POSITIVE spike anomaly matching the seeded curve, root-caused to the
     // hero post; plus an enabled alert rule so the alerts UI is populated.
     const hero = posts.find((p) => p.hero);
-    const spikeDate = dayjs().subtract(SPIKE_DAYS_AGO, 'day').startOf('day').toDate();
+    const spikeDate = dayjs.utc().subtract(SPIKE_DAYS_AGO, 'day').startOf('day').toDate();
     const anomalyId = `${DEMO_ID_PREFIX}${short}-anomaly-1`;
     await this._prisma.analyticsAnomaly.upsert({
       where: { id: anomalyId },
@@ -1369,7 +1375,7 @@ export class DemoSeeder {
         organizationId: orgId,
         token: this._hex64(orgId, 'analytics-share'),
         enabled: true,
-        config: { rangePreset: 'last30' },
+        config: { rangePreset: '30d' },
       },
       update: { enabled: true },
     });
@@ -1712,6 +1718,9 @@ export class DemoSeeder {
       { id: `${DEMO_ID_PREFIX}${short}-ntf-10`, type: 'streak', title: '14-day streak!', content: 'You have published every weekday for two weeks straight. 🔥', hoursAgo: 4, read: true },
     ];
     for (const n of items) {
+      const readAt = n.read
+        ? dayjs().subtract(n.hoursAgo, 'hour').toDate()
+        : null;
       await this._prisma.notifications.upsert({
         where: { id: n.id },
         create: {
@@ -1721,20 +1730,28 @@ export class DemoSeeder {
           title: n.title,
           content: n.content,
           metadata: { demoSeed: true },
+          recipientScoped: true,
           createdAt: dayjs().subtract(n.hoursAgo, 'hour').toDate(),
         },
         update: {},
       });
-      if (n.read) {
-        const existing = await this._prisma.notificationRead.findFirst({
-          where: { notificationId: n.id, userId: mainUserId },
-        });
-        if (!existing) {
-          await this._prisma.notificationRead.create({
-            data: { notificationId: n.id, userId: mainUserId },
-          });
-        }
-      }
+      // Every demo notification has a delivery row for its reader; read ones
+      // also carry readAt. Unread rows must exist too, or they are invisible
+      // now that in-app listing is recipient-scoped.
+      await this._prisma.notificationDelivery.upsert({
+        where: {
+          notificationId_userId: {
+            notificationId: n.id,
+            userId: mainUserId,
+          },
+        },
+        create: {
+          notificationId: n.id,
+          userId: mainUserId,
+          readAt,
+        },
+        update: {},
+      });
     }
   }
 

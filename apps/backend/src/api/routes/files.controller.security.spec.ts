@@ -1,18 +1,26 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Organization } from '@prisma/client';
+import { Organization, User } from '@prisma/client';
 import { HttpException } from '@nestjs/common';
 import { ContentPackDailyCapError } from '@postmill-ai/nestjs-libraries/media/stock/content-packs/content-pack.interface';
 
 import { FilesController } from './files.controller';
 
 const org: Organization = { id: 'org-1' } as any;
+const user: User = { id: 'user-1' } as any;
 
 function makeController() {
   const adapter = {
-    readFile: vi.fn(),
+    readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')),
   };
   const storageService = {
-    getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue(['https://app.example.com/uploads/']),
+    getOrgStoragePublicPrefixes: vi.fn().mockResolvedValue([
+      '/uploads/org-1/',
+      'https://app.example.com/uploads/org-1/',
+    ]),
+    isOrgStoragePath: vi.fn(async (orgId: string, filePath: string) => {
+      const prefixes = await storageService.getOrgStoragePublicPrefixes(orgId);
+      return prefixes.some((prefix: string) => filePath.startsWith(prefix));
+    }),
     resolveAdapterForFolder: vi.fn().mockResolvedValue(adapter),
   };
   const fileService = {
@@ -22,16 +30,16 @@ function makeController() {
     bulkMove: vi.fn().mockResolvedValue({ count: 0 }),
     importFromUrl: vi.fn().mockResolvedValue({ id: 'file-1' }),
     saveFile: vi.fn().mockResolvedValue({ id: 'file-1' }),
+    discardUntrackedStorageObject: vi.fn().mockResolvedValue(true),
     bulkSave: vi.fn().mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]),
     importFromPath: vi.fn(async (orgId: string, filePath: string, folderId?: string | null) => {
-      const prefixes = await storageService.getOrgStoragePublicPrefixes(orgId);
-      if (!prefixes.some((prefix: string) => filePath.startsWith(prefix))) {
+      if (!(await storageService.isOrgStoragePath(orgId, filePath))) {
         throw new HttpException('Invalid storage path', 400);
       }
       const resolvedAdapter = await storageService.resolveAdapterForFolder(folderId, orgId);
       try {
         const buffer = await resolvedAdapter.readFile(filePath);
-        return { buffer, fileSize: buffer.length };
+        return { buffer, fileSize: buffer.length, configId: null };
       } catch (err) {
         throw new HttpException('Storage object not found', 404);
       }
@@ -70,6 +78,7 @@ function makeController() {
     stockMediaService as any,
     resolution as any,
     {} as any,
+    {} as any,
   );
   return { ctrl, fileService, storageService, adapter, stockMediaService, resolution };
 }
@@ -103,19 +112,40 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       // requested [own-1, foreign-1]; org only owns own-1
       fileService.getByIds.mockResolvedValue([{ id: 'own-1' }]);
 
-      await ctrl.bulkMove(org, { ids: ['own-1', 'foreign-1'], folderId: 'dest' } as any);
+      const result = await ctrl.bulkMove(
+        org,
+        { ids: ['own-1', 'foreign-1'], folderId: 'dest' } as any
+      );
 
       expect(fileService.getByIds).toHaveBeenCalledWith('org-1', ['own-1', 'foreign-1']);
       expect(fileService.bulkMove).toHaveBeenCalledWith('org-1', ['own-1'], 'dest');
+      expect(result).toEqual({ count: 0, failedIds: ['foreign-1'] });
     });
 
     it('passes an empty id set (0 rows) when none are owned', async () => {
       const { ctrl, fileService } = makeController();
       fileService.getByIds.mockResolvedValue([]);
 
-      await ctrl.bulkMove(org, { ids: ['foreign-1'], folderId: null } as any);
+      const result = await ctrl.bulkMove(
+        org,
+        { ids: ['foreign-1'], folderId: null } as any
+      );
 
       expect(fileService.bulkMove).toHaveBeenCalledWith('org-1', [], null);
+      expect(result).toEqual({ count: 0, failedIds: ['foreign-1'] });
+    });
+
+    it('merges dropped ids with the service-reported files that stayed behind', async () => {
+      const { ctrl, fileService } = makeController();
+      fileService.getByIds.mockResolvedValue([{ id: 'own-ok' }, { id: 'own-failed' }]);
+      fileService.bulkMove.mockResolvedValue({ count: 1, failedIds: ['own-failed'] });
+
+      const result = await ctrl.bulkMove(
+        org,
+        { ids: ['own-ok', 'own-failed', 'deleted'], folderId: 'dest' } as any
+      );
+
+      expect(result).toEqual({ count: 1, failedIds: ['own-failed', 'deleted'] });
     });
   });
 
@@ -187,7 +217,22 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, storageService, fileService } = makeController();
 
       await expect(
-        ctrl.saveMedia(org, { name: 'name', path: 'https://evil.com/uploads/x.png', originalName: 'x.png' } as any),
+        ctrl.saveMedia(org, { id: 'user-1' } as any, { name: 'name', path: 'https://evil.com/uploads/x.png', originalName: 'x.png' } as any),
+      ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+
+      expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
+    });
+
+    it("rejects another organization's object under the shared uploads host with 400", async () => {
+      const { ctrl, storageService, fileService } = makeController();
+
+      await expect(
+        ctrl.saveMedia(org, { id: 'user-1' } as any, {
+          name: 'name',
+          path: 'https://app.example.com/uploads/org-2/2026/01/15/private.png',
+          originalName: 'private.png',
+        } as any),
       ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
 
       expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
@@ -199,7 +244,7 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       adapter.readFile.mockRejectedValue(new Error('NoSuchKey'));
 
       await expect(
-        ctrl.saveMedia(org, { name: 'name', path: 'https://app.example.com/uploads/missing.png', originalName: 'missing.png' } as any),
+        ctrl.saveMedia(org, { id: 'user-1' } as any, { name: 'name', path: 'https://app.example.com/uploads/org-1/missing.png', originalName: 'missing.png' } as any),
       ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
 
       expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith(undefined, 'org-1');
@@ -212,18 +257,20 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
 
       const result = await ctrl.saveMedia(
         org,
-        { name: 'saved.png', path: 'https://app.example.com/uploads/owned.png', originalName: 'owned.png' } as any,
+        { id: 'user-1' } as any,
+        { name: 'saved.png', path: 'https://app.example.com/uploads/org-1/owned.png', originalName: 'owned.png' } as any,
       );
 
       expect(storageService.resolveAdapterForFolder).toHaveBeenCalledWith(undefined, 'org-1');
-      expect(adapter.readFile).toHaveBeenCalledWith('https://app.example.com/uploads/owned.png');
+      expect(adapter.readFile).toHaveBeenCalledWith('https://app.example.com/uploads/org-1/owned.png');
       expect(fileService.saveFile).toHaveBeenCalledWith(
         'org-1',
         'saved.png',
-        'https://app.example.com/uploads/owned.png',
+        'https://app.example.com/uploads/org-1/owned.png',
         'owned.png',
         undefined,
         5,
+        { storageConfigId: null },
       );
       expect(result).toEqual({ id: 'file-1' });
     });
@@ -234,10 +281,25 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, fileService } = makeController();
 
       await expect(
-        ctrl.bulkSaveFiles(org, {
+        ctrl.bulkSaveFiles(org, user, {
           items: [
-            { name: 'a.png', path: 'https://app.example.com/uploads/a.png' },
+            { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png' },
             { name: 'b.png', path: 'https://evil.com/uploads/b.png' },
+          ],
+        } as any),
+      ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
+
+      expect(fileService.bulkSave).not.toHaveBeenCalled();
+    });
+
+    it("rejects a batch containing another organization's upload path with 400", async () => {
+      const { ctrl, fileService } = makeController();
+
+      await expect(
+        ctrl.bulkSaveFiles(org, user, {
+          items: [
+            { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png' },
+            { name: 'b.png', path: 'https://app.example.com/uploads/org-2/b.png' },
           ],
         } as any),
       ).rejects.toMatchObject({ status: 400, message: 'Invalid storage path' });
@@ -252,10 +314,10 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
         .mockRejectedValueOnce(new Error('NoSuchKey'));
 
       await expect(
-        ctrl.bulkSaveFiles(org, {
+        ctrl.bulkSaveFiles(org, user, {
           items: [
-            { name: 'a.png', path: 'https://app.example.com/uploads/a.png' },
-            { name: 'b.png', path: 'https://app.example.com/uploads/b.png' },
+            { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png' },
+            { name: 'b.png', path: 'https://app.example.com/uploads/org-1/b.png' },
           ],
         } as any),
       ).rejects.toMatchObject({ status: 404, message: 'Storage object not found' });
@@ -267,17 +329,17 @@ describe('FilesController — tenant isolation & content-pack mint', () => {
       const { ctrl, adapter, fileService } = makeController();
       adapter.readFile.mockResolvedValue(Buffer.from('bytes'));
 
-      const result = await ctrl.bulkSaveFiles(org, {
+      const result = await ctrl.bulkSaveFiles(org, user, {
         items: [
-          { name: 'a.png', path: 'https://app.example.com/uploads/a.png' },
-          { name: 'b.png', path: 'https://app.example.com/uploads/b.png' },
+          { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png' },
+          { name: 'b.png', path: 'https://app.example.com/uploads/org-1/b.png' },
         ],
       } as any);
 
       expect(adapter.readFile).toHaveBeenCalledTimes(2);
       expect(fileService.bulkSave).toHaveBeenCalledWith('org-1', [
-        { name: 'a.png', path: 'https://app.example.com/uploads/a.png', fileSize: 5 },
-        { name: 'b.png', path: 'https://app.example.com/uploads/b.png', fileSize: 5 },
+        { name: 'a.png', path: 'https://app.example.com/uploads/org-1/a.png', fileSize: 5, storageConfigId: null },
+        { name: 'b.png', path: 'https://app.example.com/uploads/org-1/b.png', fileSize: 5, storageConfigId: null },
       ]);
       expect(result).toEqual([{ id: 'file-1' }, { id: 'file-2' }]);
     });

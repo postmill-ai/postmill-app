@@ -21,6 +21,9 @@ import { QrCodeControls } from './qr-code-controls';
 import { trySetPointerCapture } from '../pointer-capture';
 import { usePresetPreview } from '../use-preset-preview';
 import { replaceStaticImage } from '../image-replacement';
+import { useContentPackImport } from '../use-content-pack-import';
+import { isContentPackSource } from '../../content-pack-sources';
+import { isOutputFrozen } from '@postmill-ai/nestjs-libraries/media/designer-doc/output-freeze';
 import { InspectorSection, InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
 import { ImageFilterControls } from './image-filter-controls';
 import { ImageAiTools } from './image-ai-tools';
@@ -48,19 +51,63 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
   const updateElements = store((s: any) => s.updateElements);
   const updateElementsSilent = store((s: any) => s.updateElementsSilent);
   const { preview, cancel } = usePresetPreview(store);
+  const importContentPack = useContentPackImport();
 
   const [aiLoading, setAiLoading] = useState<string | false>(false);
   const replacePicker = useMediaPicker({
     title: t('replace_image', 'Replace image'),
     kinds: ['image'],
-    onSelect: (item) => {
-      void replaceStaticImage({ store, elementId: element.id, item }).then((replaced) => {
-        if (!replaced) {
-          toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
+    usageAction: 'replace',
+    onSelect: async (item) => {
+      const initial = store.getState();
+      if (!initial.doc.outputs[initial.currentOutput] ||
+          isOutputFrozen(initial.doc.outputs[initial.currentOutput])) {
+        toaster.show(
+          t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'),
+          'warning'
+        );
+        return false;
+      }
+      let resolved = item;
+      try {
+        resolved = await importContentPack(item);
+      } catch (error) {
+        toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
+        return false;
+      }
+      const notifyFailure = (message: string) => {
+        const importedFileId = item.source === 'stock' && isContentPackSource(item.stockSource)
+          ? resolved.fileId
+          : undefined;
+        if (importedFileId) {
+          toaster.show(
+            `${message} ${t('saved_to_files', 'Saved to Files')}`,
+            'warning',
+            `/files?highlight=${encodeURIComponent(importedFileId)}`,
+            t('open_files', 'Open Files'),
+            true
+          );
+        } else {
+          toaster.show(message, 'warning');
         }
-      }).catch(() => {
-        toaster.show(t('designer_image_replace_failed', 'That image replacement could not be applied'), 'warning');
-      });
+      };
+      try {
+        const replaced = await replaceStaticImage({ store, elementId: element.id, item: resolved });
+        if (!replaced) {
+          const currentOutput = store.getState().doc.outputs[store.getState().currentOutput];
+          notifyFailure(
+            isOutputFrozen(currentOutput)
+              ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
+              : t('designer_image_replace_failed', 'That image replacement could not be applied')
+          );
+        }
+        return replaced && resolved.fileId ? [resolved.fileId] : replaced;
+      } catch {
+        notifyFailure(
+          t('designer_image_replace_failed', 'That image replacement could not be applied')
+        );
+        return false;
+      }
     },
   });
 
@@ -69,7 +116,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
   const commitCropInset = () => {
     if (!cropChanged.current) return;
     cropChanged.current = false;
-    store.getState().pushHistory('Crop image');
+    store.getState().pushHistory('crop_image');
   };
 
   const set = (u: Partial<DesignerElement>) => updateElements(ids, u);
@@ -198,7 +245,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
 
       <InspectorTabGroup for="layout" active={tab}>
       <div>
-        <div className="text-[11px] text-textColor/50 mb-1">{t('designer_label_fit_mode', 'Fit mode')}</div>
+        <div className="text-[11px] text-newTableText mb-1">{t('designer_label_fit_mode', 'Fit mode')}</div>
         <SegmentedControl
           value={element.fitMode || 'fill'}
           options={[
@@ -236,7 +283,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
       />
 
       <div className="space-y-2">
-        <div className="text-[11px] text-textColor/50">{t('designer_label_border', 'Border')}</div>
+        <div className="text-[11px] text-newTableText">{t('designer_label_border', 'Border')}</div>
         <ColorSwatch
           label={t('color', 'Color')}
           value={element.stroke || '#000000'}
@@ -333,7 +380,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label htmlFor="image-photo-in-text" className="text-[11px] text-textColor/50">
+          <label htmlFor="image-photo-in-text" className="text-[11px] text-newTableText">
             {t('designer_label_photo_in_text', 'Photo in text')}
           </label>
           <input
@@ -388,7 +435,7 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
       </InspectorSection>
 
       <div className="flex flex-col gap-1.5">
-        <label htmlFor="image-alt-text" className="text-[11px] text-textColor/50">{t('designer_label_alt_text', 'Alt text')}</label>
+        <label htmlFor="image-alt-text" className="text-[11px] text-newTableText">{t('designer_label_alt_text', 'Alt text')}</label>
         <input
           id="image-alt-text"
           type="text"
@@ -418,13 +465,13 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
       {isSingle && (
         <div className="space-y-2 pt-1">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] text-textColor/50">{t('designer_label_crop', 'Crop')}</span>
+            <span className="text-[11px] text-newTableText">{t('designer_label_crop', 'Crop')}</span>
             {element.crop && (
               <button
                 className="text-[10px] text-btnPrimaryAccent"
                 onClick={() => {
                   updateElement(element.id, { crop: undefined });
-                  store.getState().pushHistory('Reset crop');
+                  store.getState().pushHistory('reset_crop');
                 }}
               >
                 {t('reset', 'Reset')}
@@ -438,6 +485,14 @@ export const ImageInspector: FC<ImageInspectorProps> = ({
           )}
           {natural && (
             <>
+              <button
+                type="button"
+                onClick={() => store.getState().setActiveTool('crop')}
+                disabled={element.locked || element.hidden}
+                className="w-full min-h-[30px] rounded-sm border border-studioBorder text-[11px] text-textColor hover:bg-boxHover disabled:opacity-40"
+              >
+                {t('designer_crop_on_canvas', 'Crop on canvas')}
+              </button>
               <Slider
                 label={t('designer_label_left', 'Left')}
                 suffix="%"

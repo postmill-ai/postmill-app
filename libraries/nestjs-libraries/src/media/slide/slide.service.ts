@@ -7,10 +7,18 @@ import { parseDataUrl } from '@postmill-ai/provider-kernel';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults.errors';
+import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import { aspectBucketForDimensions, SlideAspect, SlideFitMode } from './slide-aspect';
+import type { TimelineMediaContext } from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 import { encodeImageSequenceToMp4 } from './image-sequence-encoder';
+
+// Bound the remote image bytes buffered for each slide, matching the Reel.Farm
+// slide download cap so an endless/chunked image URL cannot exhaust heap.
+export const MAX_SLIDE_IMAGE_BYTES = 25 * 1024 * 1024;
+export const SLIDE_IMAGE_TOO_LARGE_MESSAGE = 'Slide image exceeds the size limit (max 25 MB)';
 
 function getFfmpegPath(): string {
   try {
@@ -44,6 +52,9 @@ export interface SlideGenerationOptions {
   // Defaults to 'cover' when a target canvas is supplied: social canvases
   // almost always want the frame filled, cropping the overflow.
   fitMode?: SlideFitMode;
+  // Designer timeline ownership (optional; absent for direct studio calls).
+  designId?: string;
+  designTarget?: TimelineMediaContext['designTarget'];
 }
 
 @Injectable()
@@ -89,6 +100,8 @@ export class SlideService {
       model: frameDefault.model,
       version: frameDefault.version,
       inputJson: JSON.stringify({ prompt, slideCount: slides.length }),
+      designId: options.designId,
+      designTarget: options.designTarget,
     });
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-slide-'));
@@ -103,7 +116,7 @@ export class SlideService {
         : undefined);
     try {
       // 3. Generate assets for each slide in parallel.
-      const slideAssets = await this._generateSlideAssets(orgId, slides, tmpDir, aspect);
+      const slideAssets = await this._generateSlideAssets(orgId, slides, tmpDir, aspect, userId);
 
       // 4. Assemble into a slideshow video.
       const videoPath = path.join(tmpDir, 'output.mp4');
@@ -115,17 +128,26 @@ export class SlideService {
       });
 
       const buffer = fs.readFileSync(videoPath);
-      const ok = await this._lifecycle.completeJobWithBuffer(
+      const completion = await this._lifecycle.completeJobWithBuffer(
         job,
         buffer,
         'video/mp4',
         { provider: frameDefault.providerId, model: frameDefault.model, prompt },
       );
-      if (!ok) throw new Error('Failed to store slide video');
+      if (completion === 'failed') throw new Error('Failed to store slide video');
 
       const finished = await this._lifecycle.getJob(job.id, orgId);
       return finished?.artifactUrl || job.id;
     } catch (err) {
+      if (err instanceof UnknownCompletionError) {
+        // Completion is ambiguous; the stored artifact is preserved for
+        // reconciliation. Never overwrite a possible success with failed.
+        this._logger.warn(
+          `Slide job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+        );
+        const finished = await this._lifecycle.getJob(job.id, orgId).catch(() => null);
+        return finished?.artifactUrl || job.id;
+      }
       await this._lifecycle.failJob(job, (err as Error).message);
       throw err;
     } finally {
@@ -169,6 +191,7 @@ export class SlideService {
     slides: Slide[],
     tmpDir: string,
     aspect?: SlideAspect,
+    userId?: string,
   ): Promise<Array<{ imagePath: string; audioPath: string; durationSeconds: number }>> {
     const assets: Array<{ imagePath: string; audioPath: string; durationSeconds: number }> = [];
 
@@ -177,11 +200,18 @@ export class SlideService {
       // Narration goes through the exact call POST /media/text-to-speech makes —
       // no defaults-catalog pre-gate (the availability check above already ran
       // through the same resolution), so the two endpoints can never disagree.
+      const imageOpts = {
+        ...(aspect ? { aspect } : {}),
+        ...(userId ? { userId } : {}),
+      };
       const [imageUrl, audioBuffer] = await Promise.all([
-        aspect
-          ? this._aiDefaults.textToImage(orgId, slide.imagePrompt, { aspect })
+        Object.keys(imageOpts).length
+          ? this._aiDefaults.textToImage(orgId, slide.imagePrompt, imageOpts)
           : this._aiDefaults.textToImage(orgId, slide.imagePrompt),
-        this._aiMediaService.textToSpeech(slide.script, { orgId }),
+        this._aiMediaService.textToSpeech(slide.script, {
+          orgId,
+          ...(userId ? { userId } : {}),
+        }),
       ]);
 
       const imagePath = path.join(tmpDir, `slide-${i}.jpg`);
@@ -212,8 +242,20 @@ export class SlideService {
     // backend (POSTMILL-APP-1D follow-up).
     const { safeFetch } = await import('../../dtos/webhooks/safe.fetch');
     const res = await safeFetch(url);
-    if (!res.ok) throw new Error(`Image download failed (${res.status}): ${url}`);
-    const buffer = Buffer.from(await res.arrayBuffer());
+    if (!res.ok) {
+      throw new Error(
+        `Image download failed (${res.status}) from ${redactUrlForTelemetry(url)}`,
+      );
+    }
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > MAX_SLIDE_IMAGE_BYTES) {
+      throw new Error(SLIDE_IMAGE_TOO_LARGE_MESSAGE);
+    }
+    const buffer = await readResponseCapped(
+      res,
+      MAX_SLIDE_IMAGE_BYTES,
+      SLIDE_IMAGE_TOO_LARGE_MESSAGE,
+    );
     fs.writeFileSync(destPath, buffer);
   }
 

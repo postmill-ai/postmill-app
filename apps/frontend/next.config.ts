@@ -75,11 +75,21 @@ const sentryEnabled =
 const profilingEnabled = !isDev || process.env.FRONTEND_PROFILING === '1';
 
 const nextConfig: NextConfig = {
+  // Next 16 blocks dev-only assets and HMR for origins other than localhost.
+  // Loopback is a documented E2E target in both IPv4 (`127.0.0.1`) and IPv6
+  // (`[::1]`, the bracketed WHATWG hostname) form, so allow those hosts. The
+  // option is only consulted by the dev server; production is unaffected.
+  allowedDevOrigins: ['127.0.0.1', '[::1]'],
   // Keep jsdom out of the server webpack bundle; it reads default-stylesheet.css
   // via fs at runtime and cannot be bundled by Next.js.
   serverExternalPackages: ['jsdom', 'isomorphic-dompurify', 'canvas'],
   experimental: {
     proxyTimeout: 90_000,
+    // The app has multiple root layouts (one per route group) and no single
+    // root layout, so an unmatched URL had no layout to compose a 404 from and
+    // Next fell back to its built-in shell — which renders a bare `<html>` with
+    // no `lang` (axe: html-has-lang). `global-not-found.tsx` owns the document.
+    globalNotFound: true,
     // Note: the dev-only `experimental.turbopackMemoryLimit` was removed with the
     // Next 16.3 upgrade — 16.3 manages the Turbopack dev cache itself (on-disk
     // cache eviction), and the key is rejected as unrecognized.
@@ -131,6 +141,12 @@ const nextConfig: NextConfig = {
     ];
   },
   reactStrictMode: false,
+  turbopack: {
+    resolveAlias: {
+      // @neynar/react references KaTeX's fonts without publishing them.
+      'fonts/KaTeX_*': 'katex/dist/fonts/KaTeX_*',
+    },
+  },
   transpilePackages: ['crypto-hash', 'konva', 'react-konva'],
   // Browser maps stay off unless Epure needs them for secondary symbolication.
   productionBrowserSourceMaps: !!process.env.NEXT_PUBLIC_EPURE_DSN,

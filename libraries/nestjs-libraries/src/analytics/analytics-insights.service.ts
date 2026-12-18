@@ -18,6 +18,7 @@ import {
 } from './analytics.types';
 import {
   bestTimeConfidence,
+  MIN_BEST_TIME_POSTS,
   buildFilledDayMap,
   computeContentInsights,
   ContentInsightPost,
@@ -31,6 +32,16 @@ dayjs.extend(timezone);
 // no-provider rule is absolute — NO env-key fallback, ever.
 const AI_NOT_CONFIGURED_MESSAGE =
   'AI is not configured for this organization. Go to Settings → AI to configure a provider.';
+
+const DAY_NAMES = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
 
 @Injectable()
 export class AnalyticsInsightsService {
@@ -71,7 +82,9 @@ export class AnalyticsInsightsService {
 
   async getRecommendations(
     org: Organization,
+    tz?: string,
   ) {
+    const timeZone = tz && this.isValidTz(tz) ? tz : 'UTC';
     const ninetyDaysAgo = dayjs().subtract(90, 'day').startOf('day').toDate();
     const integrations = await this.analyticsRepository.getBestTimeIntegrations(org.id);
     const integrationIds = integrations.map((i) => i.id);
@@ -104,6 +117,12 @@ export class AnalyticsInsightsService {
       action: string;
       link: string;
       priority: number;
+      bestTime?: {
+        day: number | null;
+        hour: number | null;
+        tz: string;
+        sampleSize: number;
+      };
     }[] = [];
 
     // Underperforming channels — channels with >20% decline in primary metric
@@ -142,18 +161,35 @@ export class AnalyticsInsightsService {
       });
     }
 
-    // Best-time opportunity
-    const bestTime = await this.getBestTimeData(org.id, integrationIds);
+    // Best-time opportunity. Name only a well-sampled slot; a thin-data
+    // recommendation still carries the structured sample so the UI can explain
+    // why there is no slot yet. `sampleSize` is the full heatmap total so every
+    // surface (recommendations, Home, Insights, composer) reports the same base.
+    const bestTime = await this.getBestTimeData(org.id, integrationIds, timeZone);
+    const slot = bestTime.bestSlots.find(
+      (candidate) => (candidate.postCount || 0) >= MIN_BEST_TIME_POSTS
+    );
     if (bestTime.bestSlots.length > 0) {
-      const slot = bestTime.bestSlots[0];
-      const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
       recommendations.push({
         type: 'best_time',
-        title: `Best time to post: ${dayNames[slot.day]} at ${slot.hour}:00`,
-        description: `Your content gets the highest engagement when posted at this time. Try scheduling more posts here.`,
-        action: 'Schedule a post',
-        link: `/posts`,
+        title: slot
+          ? `Best time to post: ${DAY_NAMES[slot.day]} at ${slot.hour}:00`
+          : 'Best time to post',
+        description: slot
+          ? 'Your content gets the highest engagement when posted at this time. Try scheduling more posts here.'
+          : 'Publish more posts to get a reliable best-time recommendation.',
+        action: slot ? 'Schedule a post' : 'View analytics',
+        link: slot ? `/posts` : `/analytics/v2?tab=insights`,
         priority: 2,
+        bestTime: {
+          day: slot?.day ?? null,
+          hour: slot?.hour ?? null,
+          tz: bestTime.tz || 'UTC',
+          sampleSize: bestTime.heatmap.reduce(
+            (total, candidate) => total + (candidate.postCount || 0),
+            0
+          ),
+        },
       });
     }
 
@@ -263,9 +299,13 @@ export class AnalyticsInsightsService {
       }
     }
 
-    const bestSlots = heatmap
+    const ranked = heatmap
       .filter((e) => e.postCount > 0)
-      .sort((a, b) => b.avgEngagement - a.avgEngagement)
+      .sort((a, b) => b.avgEngagement - a.avgEngagement);
+    const bestSlots = [
+      ...ranked.filter((e) => e.postCount >= MIN_BEST_TIME_POSTS),
+      ...ranked.filter((e) => e.postCount < MIN_BEST_TIME_POSTS),
+    ]
       .slice(0, 10)
       .map(({ day, hour, avgEngagement, postCount, confidence }) => ({
         day,
@@ -319,20 +359,40 @@ export class AnalyticsInsightsService {
     return Object.entries(dayMap).map(([date, value]) => ({ date, value }));
   }
 
-  // 7.4 — content-attribute intelligence. Fetches 90-day posts + their sweep
-  // engagement counters and runs the pure bucketing/comparison (min-sample
-  // guarded). Zero posts → empty findings.
+  // 7.4 — content-attribute intelligence. Fetches 90-day posts (or the
+  // caller-supplied window for narration) + their sweep engagement counters and
+  // runs the pure bucketing/comparison (min-sample guarded). Zero posts → empty
+  // findings.
   async getContentInsights(
     org: Organization,
+    opts: {
+      from?: string | Date;
+      to?: string | Date;
+      integrationIds?: string[];
+      campaignIds?: string[];
+    } = {},
   ): Promise<{
     findings: ContentInsightFinding[];
     totalPosts: number;
     orgMean: number;
   }> {
-    const ninetyDaysAgo = dayjs().subtract(90, 'day').startOf('day').toDate();
+    // 7.4 always looks back 90 days. Narration (7.5) passes the Overview's own
+    // window/filters so the explanation cannot cite content outside the scope
+    // the user is looking at.
+    const fromDate = opts.from
+      ? dayjs(opts.from).startOf('day').toDate()
+      : dayjs().subtract(90, 'day').startOf('day').toDate();
+    const toDate = opts.to ? dayjs(opts.to).endOf('day').toDate() : undefined;
     const rows = await this.analyticsRepository.getContentInsightPosts(
       org.id,
-      ninetyDaysAgo,
+      fromDate,
+      {
+        to: toDate,
+        integrationIds: opts.integrationIds?.length
+          ? opts.integrationIds
+          : undefined,
+        campaignIds: opts.campaignIds?.length ? opts.campaignIds : undefined,
+      },
     );
 
     const posts: ContentInsightPost[] = rows.map((p) => ({
@@ -356,6 +416,8 @@ export class AnalyticsInsightsService {
     org: Organization,
     from: string,
     to: string,
+    integrations: string[] = [],
+    opts: { campaignIds?: string[] } = {},
   ): Promise<{ narrative: string }> {
     const config = await this.aiModelProvider.resolveConfigForScope(
       'utility',
@@ -365,13 +427,50 @@ export class AnalyticsInsightsService {
       throw new ServiceUnavailableException(AI_NOT_CONFIGURED_MESSAGE);
     }
 
-    const [overview, content, anomalies] = await Promise.all([
-      this.overviewService.getOverview(org, from, to, [], false),
-      this.getContentInsights(org),
-      this.analyticsRepository.listAnomalies(org.id, { limit: 10 }),
+    const campaignIds = opts.campaignIds ?? [];
+
+    // Build every input from the same scope as the Overview: the date window,
+    // the selected integrations, and the selected campaigns. The overview is
+    // resolved first because its byChannel list is the authoritative set of
+    // valid, in-scope channels (unknown integration ids are dropped there).
+    const [overview, content] = await Promise.all([
+      this.overviewService.getOverview(org, from, to, integrations, false, {
+        campaignIds,
+      }),
+      this.getContentInsights(org, {
+        from,
+        to,
+        integrationIds: integrations,
+        campaignIds,
+      }),
     ]);
 
+    // Anomalies are channel-level rows with no campaign association. When a
+    // campaign filter is active they cannot be attributed to that campaign, so
+    // omit them rather than presenting unrelated activity as campaign data.
+    // For a channel-scoped view keep only rows for the in-scope channels and
+    // inside the selected date window.
+    const anomalyChannelIds =
+      integrations.length > 0
+        ? overview.byChannel.map((c) => c.integrationId)
+        : undefined;
+    const anomalies =
+      campaignIds.length > 0
+        ? []
+        : await this.analyticsRepository.listAnomalies(org.id, {
+            limit: 10,
+            integrationIds: anomalyChannelIds,
+            from: dayjs(from).startOf('day').toDate(),
+            to: dayjs(to).endOf('day').toDate(),
+          });
+
     const context = {
+      scope: {
+        from,
+        to,
+        integrations: integrations.length > 0 ? integrations : 'all',
+        campaigns: campaignIds.length > 0 ? campaignIds : 'all',
+      },
       range: { from, to },
       kpis: overview.kpis.map((k) => ({
         metric: k.metric,
@@ -382,6 +481,7 @@ export class AnalyticsInsightsService {
       byChannel: overview.byChannel.map((c) => ({
         name: c.name,
         identifier: c.identifier,
+        providerName: c.providerName,
         kpis: c.kpis.map((k) => ({ metric: k.metric, total: k.total })),
       })),
       contentFindings: content.findings.slice(0, 8).map((f) => ({
@@ -405,7 +505,9 @@ export class AnalyticsInsightsService {
       'narrative (3-5 short paragraphs) explaining what happened and why: the ' +
       'headline movements, the best/worst channels, notable content patterns, ' +
       'and any anomalies. Be specific with numbers. Do not invent data not in ' +
-      'the JSON. Do not use markdown headers.';
+      'the JSON. Do not use markdown headers. Only describe activity inside the ' +
+      'provided scope; never present organization-wide activity as if it ' +
+      'belonged to a selected channel or campaign.';
 
     const prompt = `Analytics summary JSON:\n${JSON.stringify(context)}`;
 

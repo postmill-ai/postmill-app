@@ -520,6 +520,30 @@ describe('resolveClipPlacement', () => {
       endMs: 5900,
     });
   });
+
+  it('treats a resident freeze tail as occupied timeline content', () => {
+    const frozen = [{ startMs: 0, endMs: 5000, freezeAtMs: 2000, clipId: 'a' }];
+    // Both render from 5000 through 7000: the proposal must move to the
+    // resident clip's effective end, not merely its base end.
+    expect(resolveClipPlacement(frozen, { startMs: 5000, endMs: 7000 }, 0)).toBeNull();
+    expect(resolveClipPlacement(frozen, { startMs: 5000, endMs: 7000 }, 5000, 10000)).toEqual({
+      startMs: 7000,
+      endMs: 9000,
+    });
+  });
+
+  it('counts the proposed freeze tail when testing obstacles and bounds', () => {
+    // The proposal's base interval ends at 5000 but its visible tail reaches
+    // 7000, inside the resident clip.
+    const resident = [{ startMs: 6000, endMs: 9000, clipId: 'b' }];
+    expect(
+      resolveClipPlacement(resident, { startMs: 0, endMs: 5000, freezeAtMs: 2000 }, 10000, 10000)
+    ).toBeNull();
+    // A free base window whose tail exceeds maxEndMs is rejected outright.
+    expect(
+      resolveClipPlacement([], { startMs: 5000, endMs: 10000, freezeAtMs: 2000 }, 0, 10000)
+    ).toBeNull();
+  });
 });
 
 describe('planTrackDrop', () => {
@@ -570,6 +594,33 @@ describe('planTrackDrop', () => {
     expect(planTrackDrop(snug, [member()], 'v1', 'v2', opts)).toEqual([
       { trackId: 'v1', clipId: 'c1', toTrackId: 'v2', startMs: 3900, endMs: 5900 },
     ]);
+  });
+
+  it('treats the resident freeze tail as occupied when dropping', () => {
+    const tracks = [
+      track('v1', 'video'),
+      track('v2', 'video', [clip({ id: 'x', startMs: 0, endMs: 5000, freezeAtMs: 2000 })]),
+    ];
+    const dropped = member({ startMs: 5000, endMs: 7000 });
+    // Flush against the base end would overlap x's held frame (through 7000).
+    expect(planTrackDrop(tracks, [dropped], 'v1', 'v2', opts)).toBeNull();
+    expect(
+      planTrackDrop(tracks, [dropped], 'v1', 'v2', { ...opts, snapThresholdMs: 5000 })
+    ).toEqual([
+      { trackId: 'v1', clipId: 'c1', toTrackId: 'v2', startMs: 7000, endMs: 9000 },
+    ]);
+  });
+
+  it('rejects a freeze tail past the output even with Alt overlap allowed', () => {
+    const tracks = [track('v1', 'video'), track('v2', 'video')];
+    const dropped = member({ startMs: 5000, endMs: 10000, freezeAtMs: 2000 });
+    expect(
+      planTrackDrop(tracks, [dropped], 'v1', 'v2', {
+        ...opts,
+        maxEndMs: 10000,
+        allowOverlap: true,
+      })
+    ).toBeNull();
   });
 
   it('Alt (allowOverlap) keeps the proposed window even over another clip', () => {

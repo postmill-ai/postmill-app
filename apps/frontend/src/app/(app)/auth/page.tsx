@@ -3,19 +3,24 @@ export const dynamic = 'force-dynamic';
 import { Register } from '@postmill-ai/frontend/components/auth/register';
 import { Metadata } from 'next';
 import Link from 'next/link';
+import { cookies } from 'next/headers';
 import { getT } from '@postmill-ai/react/translation/get.translation.service.backend';
 import { LoginWithOidc } from '@postmill-ai/frontend/components/auth/login.with.oidc';
 export const metadata: Metadata = {
   title: `Postmill Register`,
   description: '',
 };
-export default async function Auth(params: {searchParams: Promise<{provider: string}>}) {
+export default async function Auth(params: {searchParams: Promise<{provider?: string; error?: string}>}) {
   const t = await getT();
-  if (process.env.DISABLE_REGISTRATION === 'true') {
+  const { provider, error } = await params.searchParams;
+  if (
+    process.env.DISABLE_REGISTRATION === 'true' &&
+    !(await cookies()).has('org')
+  ) {
     const canRegister = (
       await (await internalFetch('/auth/can-register')).json()
     ).register;
-    if (!canRegister && !(await params?.searchParams)?.provider) {
+    if (!canRegister && !provider) {
       return (
         <>
           <LoginWithOidc />
@@ -30,5 +35,5 @@ export default async function Auth(params: {searchParams: Promise<{provider: str
       );
     }
   }
-  return <Register />;
+  return <Register initialError={error} />;
 }

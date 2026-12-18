@@ -63,6 +63,26 @@ describe('useProviderSurface.test', () => {
     expect(result).toEqual({ ok: false, error: 'Unknown provider' });
   });
 
+  it('shows the NestJS message for an unconfigured provider 404 on test connection', async () => {
+    const message = 'Provider "openai-compatible" not configured for this organization';
+    mockFetch.mockResolvedValue(
+      jsonResponse(404, { message, error: 'Not Found', statusCode: 404 }),
+    );
+    const result = await run().test('openai-compatible', {});
+    expect(result).toEqual({ ok: false, error: message });
+    expect(mockToasterShow).toHaveBeenCalledWith(message, 'warning');
+  });
+
+  it('shows the NestJS message instead of raw JSON on set-active failure', async () => {
+    const message = 'Provider "openai-compatible" not configured for this organization';
+    mockFetch.mockResolvedValue(
+      jsonResponse(404, { message, error: 'Not Found', statusCode: 404 }),
+    );
+    const ok = await run().setPrimary('openai-compatible');
+    expect(ok).toBe(false);
+    expect(mockToasterShow).toHaveBeenCalledWith(message, 'warning');
+  });
+
   it('threads the adapter message from a 200 { ok: false } body without rendering raw JSON', async () => {
     const message = 'ElevenLabs rejected the API key (HTTP 401): Invalid API key';
     mockFetch.mockResolvedValue(jsonResponse(200, { ok: false, message }));

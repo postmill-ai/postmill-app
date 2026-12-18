@@ -92,11 +92,10 @@ export class DubAdapter implements ShortLinkCapability {
           const data = (await response.json()) as any;
           results.push({ short: data.shortLink || link, original: data.url || '', clicks: String(data.clicks || data.timeseries?.length || '0') });
         } else {
-          // Keep one entry per input (base-class contract) — don't drop the link on a non-2xx.
-          results.push({ short: link, original: '', clicks: '0' });
+          // Omit an unreadable link: a failure is never reported as zero clicks.
         }
       } catch {
-        results.push({ short: link, original: '', clicks: '0' });
+        // Omit an unreadable link: a failure is never reported as zero clicks.
       }
     }
     return results;
