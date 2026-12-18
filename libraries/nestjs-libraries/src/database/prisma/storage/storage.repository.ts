@@ -247,10 +247,16 @@ export class StorageRepository {
           (value): value is string => typeof value === 'string' && !!value,
         ),
       );
+      const resolverAvailable =
+        typeof this._storage?.findById === 'function';
+      let unresolved = false;
       for (const providerId of providerIds) {
-        if (typeof this._storage?.findById !== 'function') continue;
+        if (!resolverAvailable) continue;
         const config = await this._storage.findById(orgId, providerId);
-        if (!config) continue;
+        if (!config) {
+          unresolved = true;
+          continue;
+        }
         metadataByProvider.set(providerId, {
           type: config.type,
           bucket: config.bucket,
@@ -259,27 +265,31 @@ export class StorageRepository {
           region: config.region,
         });
       }
-      const objectOptions = new Map<
-        string,
-        StoredStorageObjectIdentityOptions
-      >();
-      const makeOptions = (
-        providerId: string | null | undefined,
-      ): StoredStorageObjectIdentityOptions => ({
-        storageProviderId: providerId ?? null,
-        storageConfig:
-          providerId && metadataByProvider.has(providerId)
-            ? metadataByProvider.get(providerId) ?? null
-            : null,
-      });
-      objectOptions.set(path, makeOptions(storageProviderId));
-      for (const [secondary, ownerId] of secondaryOwners) {
-        objectOptions.set(secondary, makeOptions(ownerId));
+      if (unresolved) {
+        resolvedIdentityOptions = { unresolved: true };
+      } else {
+        const objectOptions = new Map<
+          string,
+          StoredStorageObjectIdentityOptions
+        >();
+        const makeOptions = (
+          providerId: string | null | undefined,
+        ): StoredStorageObjectIdentityOptions => ({
+          storageProviderId: providerId ?? null,
+          storageConfig:
+            providerId && metadataByProvider.has(providerId)
+              ? metadataByProvider.get(providerId) ?? null
+              : null,
+        });
+        objectOptions.set(path, makeOptions(storageProviderId));
+        for (const [secondary, ownerId] of secondaryOwners) {
+          objectOptions.set(secondary, makeOptions(ownerId));
+        }
+        resolvedIdentityOptions = {
+          ...makeOptions(storageProviderId),
+          objectOptions,
+        };
       }
-      resolvedIdentityOptions = {
-        ...makeOptions(storageProviderId),
-        objectOptions,
-      };
     }
     const poster = existing
       ? generatedPosterUrlFromMetadata(existing.metadata)

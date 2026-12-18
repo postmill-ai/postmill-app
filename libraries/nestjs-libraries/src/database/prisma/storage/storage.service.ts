@@ -1337,13 +1337,19 @@ export class StorageService {
         let identityOptions: StoredStorageIdentityOptions | undefined;
         if (secondaryPaths.length) {
           let secondaryOwners = new Map<string, string | null>();
-          try {
-            secondaryOwners = await this.resolveStorageConfigIdsForPaths(
-              orgId,
-              secondaryPaths
-            );
-          } catch {
-            secondaryOwners = new Map();
+          let unresolvedIdentity = false;
+          if (typeof this.resolveStorageConfigIdsForPaths === 'function') {
+            try {
+              secondaryOwners = await this.resolveStorageConfigIdsForPaths(
+                orgId,
+                secondaryPaths
+              );
+            } catch (err) {
+              unresolvedIdentity = true;
+              this._logger.warn(
+                `Storage migration: could not resolve secondary storage owners for media ${media.id}; persisting the unresolved guard: ${(err as Error).message}`
+              );
+            }
           }
           const ownerIds = [
             ...new Set(
@@ -1359,57 +1365,77 @@ export class StorageService {
             ),
           ];
           let identityMetadata = new Map<string, StorageConfigIdentityMetadata>();
-          if (ownerIds.length) {
+          if (
+            !unresolvedIdentity &&
+            ownerIds.length &&
+            typeof this.getStorageIdentityMetadataForConfigs === 'function'
+          ) {
             try {
               identityMetadata =
                 await this.getStorageIdentityMetadataForConfigs(
                   orgId,
                   ownerIds
                 );
-            } catch {
-              identityMetadata = new Map();
+            } catch (err) {
+              unresolvedIdentity = true;
+              this._logger.warn(
+                `Storage migration: could not resolve storage identity metadata for media ${media.id}; persisting the unresolved guard: ${(err as Error).message}`
+              );
+            }
+            if (
+              !unresolvedIdentity &&
+              ownerIds.some((id) => !identityMetadata.has(id))
+            ) {
+              unresolvedIdentity = true;
+              this._logger.warn(
+                `Storage migration: storage identity metadata is missing for media ${media.id}; persisting the unresolved guard`
+              );
             }
           }
-          const makeIdentityOptions = (
-            providerId: string | null | undefined
-          ): StoredStorageObjectIdentityOptions => {
-            const resolvedProviderId = providerId ?? null;
-            const config = resolvedProviderId
-              ? identityMetadata.get(resolvedProviderId) ?? null
-              : null;
-            return {
-              storageProviderId: resolvedProviderId,
-              storageConfig: config,
-              flatKey: resolvedProviderId
-                ? storageProviderTypeUsesFlatKey(
-                    config?.type,
-                    resolvedProviderId
-                  )
-                : false,
+          if (unresolvedIdentity) {
+            identityOptions = { unresolved: true };
+          } else {
+            const makeIdentityOptions = (
+              providerId: string | null | undefined
+            ): StoredStorageObjectIdentityOptions => {
+              const resolvedProviderId = providerId ?? null;
+              const config = resolvedProviderId
+                ? identityMetadata.get(resolvedProviderId) ?? null
+                : null;
+              return {
+                storageProviderId: resolvedProviderId,
+                storageConfig: config,
+                flatKey: resolvedProviderId
+                  ? storageProviderTypeUsesFlatKey(
+                      config?.type,
+                      resolvedProviderId
+                    )
+                  : false,
+              };
             };
-          };
-          const objectOptions = new Map<
-            string,
-            StoredStorageObjectIdentityOptions
-          >();
-          objectOptions.set(
-            newPath,
-            makeIdentityOptions(targetStorageProviderId)
-          );
-          for (const path of secondaryPaths) {
+            const objectOptions = new Map<
+              string,
+              StoredStorageObjectIdentityOptions
+            >();
             objectOptions.set(
-              path,
-              makeIdentityOptions(
-                secondaryOwners.has(path)
-                  ? secondaryOwners.get(path) ?? null
-                  : media.storageProviderId
-              )
+              newPath,
+              makeIdentityOptions(targetStorageProviderId)
             );
+            for (const path of secondaryPaths) {
+              objectOptions.set(
+                path,
+                makeIdentityOptions(
+                  secondaryOwners.has(path)
+                    ? secondaryOwners.get(path) ?? null
+                    : media.storageProviderId
+                )
+              );
+            }
+            identityOptions = {
+              ...makeIdentityOptions(targetStorageProviderId),
+              objectOptions,
+            };
           }
-          identityOptions = {
-            ...makeIdentityOptions(targetStorageProviderId),
-            objectOptions,
-          };
         }
         if (identityOptions) {
           await this._storageRepository.updateMediaLocation(

@@ -201,18 +201,27 @@ export class FileRepository {
   /**
    * Resolve storage config metadata for stored-object identity keys. Tests
    * and minimal repository constructions may omit the storage repository; the
-   * path/provider-scoped fallback still emits safe identities.
+   * path/provider-scoped fallback still emits safe identities. A failed or
+   * partial lookup is reported so callers persist the unresolved guard
+   * instead of a v4-complete identity missing its concrete bucket scope.
    */
   private async #storageConfigMetadataFor(
     org: string,
     providerIds: readonly (string | null | undefined)[],
-  ): Promise<Map<string, StorageConfigIdentityMetadata>> {
+  ): Promise<{
+    resolverAvailable: boolean;
+    failed: boolean;
+    metadata: Map<string, StorageConfigIdentityMetadata>;
+  }> {
     const ids = new Set(
       providerIds.filter((id): id is string => typeof id === 'string' && !!id),
     );
     const metadata = new Map<string, StorageConfigIdentityMetadata>();
-    if (!ids.size || typeof this._storageRepository?.findByOrg !== 'function') {
-      return metadata;
+    if (typeof this._storageRepository?.findByOrg !== 'function') {
+      return { resolverAvailable: false, failed: false, metadata };
+    }
+    if (!ids.size) {
+      return { resolverAvailable: true, failed: false, metadata };
     }
     try {
       const configs = await this._storageRepository.findByOrg(org);
@@ -226,25 +235,45 @@ export class FileRepository {
           region: config.region,
         });
       }
+      return { resolverAvailable: true, failed: false, metadata };
     } catch {
-      // Identity persistence falls back to the provider/path scope; cleanup
-      // still fails closed on rows that cannot be reconciled safely.
+      return { resolverAvailable: true, failed: true, metadata };
     }
-    return metadata;
+  }
+
+  private #identityMetadataMissing(
+    loaded: {
+      resolverAvailable: boolean;
+      failed: boolean;
+      metadata: Map<string, StorageConfigIdentityMetadata>;
+    },
+    providerIds: readonly (string | null | undefined)[],
+  ): boolean {
+    if (loaded.failed) return true;
+    if (!loaded.resolverAvailable) return false;
+    return providerIds.some(
+      (providerId) =>
+        typeof providerId === 'string' &&
+        !!providerId &&
+        !loaded.metadata.has(providerId),
+    );
   }
 
   private async #primaryIdentityOptions(
     org: string,
     storageProviderId: string | null | undefined,
   ): Promise<StoredStorageIdentityOptions> {
-    const metadata = await this.#storageConfigMetadataFor(org, [
+    const loaded = await this.#storageConfigMetadataFor(org, [
       storageProviderId,
     ]);
+    if (this.#identityMetadataMissing(loaded, [storageProviderId])) {
+      return { unresolved: true };
+    }
     return {
       storageProviderId: storageProviderId ?? null,
       storageConfig:
-        storageProviderId && metadata.has(storageProviderId)
-          ? metadata.get(storageProviderId) ?? null
+        storageProviderId && loaded.metadata.has(storageProviderId)
+          ? loaded.metadata.get(storageProviderId) ?? null
           : null,
     };
   }
@@ -254,10 +283,34 @@ export class FileRepository {
     primaryProviderId: string | null | undefined,
     secondaryPaths: readonly (string | null | undefined)[],
     secondaryProviderId: string | null | undefined,
-    metadata: Map<string, StorageConfigIdentityMetadata>,
+    loaded: {
+      resolverAvailable: boolean;
+      failed: boolean;
+      metadata: Map<string, StorageConfigIdentityMetadata>;
+    },
     existingKeys?: readonly string[] | null,
   ): StoredStorageIdentityOptions {
-    const objectOptions = new Map<string, StoredStorageObjectIdentityOptions>();
+    const entries: Array<{
+      path: string;
+      providerId: string | null | undefined;
+    }> = [{ path: primaryPath, providerId: primaryProviderId }];
+    for (const path of secondaryPaths) {
+      if (!path) continue;
+      const inferred = this.#inferProviderFromStoredKeys(existingKeys, path);
+      entries.push({
+        path,
+        providerId: inferred ?? secondaryProviderId,
+      });
+    }
+    if (
+      this.#identityMetadataMissing(
+        loaded,
+        entries.map((entry) => entry.providerId),
+      )
+    ) {
+      return { unresolved: true };
+    }
+    const metadata = loaded.metadata;
     const makeOptions = (
       providerId: string | null | undefined,
     ): StoredStorageObjectIdentityOptions => ({
@@ -267,14 +320,9 @@ export class FileRepository {
           ? metadata.get(providerId) ?? null
           : null,
     });
-    objectOptions.set(primaryPath, makeOptions(primaryProviderId));
-    for (const path of secondaryPaths) {
-      if (!path) continue;
-      const inferred = this.#inferProviderFromStoredKeys(existingKeys, path);
-      objectOptions.set(
-        path,
-        makeOptions(inferred ?? secondaryProviderId),
-      );
+    const objectOptions = new Map<string, StoredStorageObjectIdentityOptions>();
+    for (const entry of entries) {
+      objectOptions.set(entry.path, makeOptions(entry.providerId));
     }
     return {
       ...makeOptions(primaryProviderId),
@@ -707,7 +755,7 @@ export class FileRepository {
     const poster = generatedPosterUrlFromMetadata(metadata);
     let resolvedIdentityOptions = identityOptions;
     if (!resolvedIdentityOptions && existing) {
-      const metadataByProvider = await this.#storageConfigMetadataFor(org, [
+      const loadedIdentityMetadata = await this.#storageConfigMetadataFor(org, [
         existing.storageProviderId,
       ]);
       resolvedIdentityOptions = this.#identityOptionsForPaths(
@@ -715,7 +763,7 @@ export class FileRepository {
         existing.storageProviderId,
         [existing.thumbnail, poster],
         existing.storageProviderId,
-        metadataByProvider,
+        loadedIdentityMetadata,
         existing.storageIdentityKeys
       );
     }
@@ -1259,7 +1307,7 @@ export class FileRepository {
       : null;
     let resolvedIdentityOptions = identityOptions;
     if (!resolvedIdentityOptions && existing) {
-      const metadataByProvider = await this.#storageConfigMetadataFor(org, [
+      const loadedIdentityMetadata = await this.#storageConfigMetadataFor(org, [
         existing.storageProviderId,
       ]);
       resolvedIdentityOptions = this.#identityOptionsForPaths(
@@ -1267,7 +1315,7 @@ export class FileRepository {
         existing.storageProviderId,
         [nextThumbnail, poster],
         existing.storageProviderId,
-        metadataByProvider,
+        loadedIdentityMetadata,
         existing.storageIdentityKeys
       );
     }
@@ -1632,7 +1680,7 @@ export class FileRepository {
       // Cross-provider moves copy only the primary object. Any thumbnail or
       // generated poster that remains behind keeps its previous provider
       // ownership instead of inheriting the destination provider.
-      const metadataByProvider = await this.#storageConfigMetadataFor(org, [
+      const loadedIdentityMetadata = await this.#storageConfigMetadataFor(org, [
         storageProviderId,
         existing.storageProviderId,
       ]);
@@ -1641,7 +1689,7 @@ export class FileRepository {
         storageProviderId,
         [existing.thumbnail, poster],
         existing.storageProviderId,
-        metadataByProvider,
+        loadedIdentityMetadata,
         existing.storageIdentityKeys
       );
     }

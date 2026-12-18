@@ -532,10 +532,13 @@ export class FileService {
     return { owners, failedOrgs };
   }
 
-  private async #storageConfigMetadataFor(
+  private async #loadStorageConfigMetadataFor(
     orgId: string,
     storageProviderIds: readonly (string | null | undefined)[]
-  ): Promise<Map<string, StorageConfigIdentityMetadata>> {
+  ): Promise<{
+    resolverAvailable: boolean;
+    metadata: Map<string, StorageConfigIdentityMetadata>;
+  }> {
     const metadata = new Map<string, StorageConfigIdentityMetadata>();
     const ids = [
       ...new Set(
@@ -544,27 +547,69 @@ export class FileService {
         )
       ),
     ];
-    if (!ids.length) return metadata;
     const resolver = (this._storageService as unknown as {
       getStorageIdentityMetadataForConfigs?: (
         orgId: string,
         providerIds: readonly string[]
       ) => Promise<Map<string, StorageConfigIdentityMetadata>>;
     }).getStorageIdentityMetadataForConfigs;
-    if (typeof resolver !== 'function') return metadata;
-    try {
-      const resolved = await resolver.call(this._storageService, orgId, ids);
-      if (resolved instanceof Map) {
-        for (const [id, config] of resolved) {
-          if (id) metadata.set(id, config);
-        }
-      }
-    } catch (err) {
-      this._logger?.warn?.(
-        `Could not resolve storage config metadata for identity persistence in org ${orgId}: ${(err as Error)?.message}`
-      );
+    if (typeof resolver !== 'function') {
+      return { resolverAvailable: false, metadata };
     }
-    return metadata;
+    if (!ids.length) {
+      return { resolverAvailable: true, metadata };
+    }
+    // Do not swallow lookup failures: cleanup callers must fail closed and
+    // persistence callers must persist an unresolved (non-v4) identity rather
+    // than provider/path-only scopes that can miss same-bucket aliases.
+    const resolved = await resolver.call(this._storageService, orgId, ids);
+    if (resolved instanceof Map) {
+      for (const [id, config] of resolved) {
+        if (id) metadata.set(id, config);
+      }
+    }
+    return { resolverAvailable: true, metadata };
+  }
+
+  /**
+   * True when a resolved provider config is required to build the concrete
+   * bucket-scoped identity but its metadata is absent. Minimal test doubles
+   * without the metadata resolver retain the legacy provider/path fallback.
+   */
+  private #hasMissingStorageIdentityMetadata(
+    loaded: {
+      resolverAvailable: boolean;
+      metadata: Map<string, StorageConfigIdentityMetadata>;
+    },
+    providerIds: readonly (string | null | undefined)[]
+  ): boolean {
+    if (!loaded.resolverAvailable) return false;
+    return providerIds.some((providerId) => {
+      if (typeof providerId !== 'string' || !providerId) return false;
+      return !loaded.metadata.has(providerId);
+    });
+  }
+
+  /** Missing metadata for cleanup candidates that need concrete bucket scopes. */
+  private #missingFlatKeyCleanupMetadata(
+    loaded: {
+      resolverAvailable: boolean;
+      metadata: Map<string, StorageConfigIdentityMetadata>;
+    },
+    targets: Iterable<{
+      adapter: { type?: unknown } | null | undefined;
+      configId: string | null;
+    }>
+  ): string[] {
+    if (!loaded.resolverAvailable) return [];
+    const missing: string[] = [];
+    for (const target of targets) {
+      const configId = target.configId;
+      if (!configId) continue;
+      if (!adapterUsesFlatObjectKey(target.adapter, configId)) continue;
+      if (!loaded.metadata.has(configId)) missing.push(configId);
+    }
+    return [...new Set(missing)];
   }
 
   private async #buildStorageIdentityOptions(
@@ -574,10 +619,26 @@ export class FileService {
       storageProviderId: string | null | undefined;
     }>
   ): Promise<StoredStorageIdentityOptions> {
-    const metadata = await this.#storageConfigMetadataFor(
-      orgId,
-      entries.map((entry) => entry.storageProviderId)
-    );
+    const providerIds = entries.map((entry) => entry.storageProviderId);
+    let loaded: {
+      resolverAvailable: boolean;
+      metadata: Map<string, StorageConfigIdentityMetadata>;
+    };
+    try {
+      loaded = await this.#loadStorageConfigMetadataFor(orgId, providerIds);
+    } catch (err) {
+      this._logger?.warn?.(
+        `Could not resolve storage config metadata for identity persistence in org ${orgId}; persisting the unresolved guard for reconciliation: ${(err as Error)?.message}`
+      );
+      return { unresolved: true };
+    }
+    if (this.#hasMissingStorageIdentityMetadata(loaded, providerIds)) {
+      this._logger?.warn?.(
+        `Storage config metadata is missing for one or more objects in org ${orgId}; persisting the unresolved guard for reconciliation`
+      );
+      return { unresolved: true };
+    }
+    const metadata = loaded.metadata;
     const objectOptions = new Map<string, StoredStorageObjectIdentityOptions>();
     const makeOptions = (
       providerId: string | null | undefined
@@ -640,8 +701,9 @@ export class FileService {
         );
       } catch (err) {
         this._logger?.warn?.(
-          `Could not resolve storage owners for secondary objects in org ${orgId}; falling back to the row provider: ${(err as Error)?.message}`
+          `Could not resolve storage owners for secondary objects in org ${orgId}; persisting the unresolved guard for reconciliation: ${(err as Error)?.message}`
         );
+        return { unresolved: true };
       }
     }
     const entries: Array<{
@@ -758,10 +820,38 @@ export class FileService {
         503
       );
     }
-    const storageMetadata = await this.#storageConfigMetadataFor(
-      org,
-      [...targetByPath.values()].map((target) => target.configId)
+    let loadedStorageMetadata: {
+      resolverAvailable: boolean;
+      metadata: Map<string, StorageConfigIdentityMetadata>;
+    };
+    try {
+      loadedStorageMetadata = await this.#loadStorageConfigMetadataFor(
+        org,
+        [...targetByPath.values()].map((target) => target.configId)
+      );
+    } catch (err) {
+      this._logger?.error?.(
+        `Could not resolve storage config metadata for file ${id}: ${(err as Error).message}`
+      );
+      throw new HttpException(
+        'Could not delete the stored file. Please try again later.',
+        503
+      );
+    }
+    const missingMetadata = this.#missingFlatKeyCleanupMetadata(
+      loadedStorageMetadata,
+      targetByPath.values()
     );
+    if (missingMetadata.length) {
+      this._logger?.warn?.(
+        `Could not delete file ${id}: storage config metadata is missing for flat-key config(s) ${missingMetadata.join(', ')}; keeping the row for retry`
+      );
+      throw new HttpException(
+        'Could not delete the stored file. Please try again later.',
+        503
+      );
+    }
+    const storageMetadata = loadedStorageMetadata.metadata;
     for (const [storagePath, target] of targetByPath) {
       pathIdentities.set(storagePath, {
         flatKey: adapterUsesFlatObjectKey(target.adapter, target.configId),
@@ -870,7 +960,7 @@ export class FileService {
     >();
     const storageMetadataCache = new Map<
       string,
-      StorageConfigIdentityMetadata | null
+      { resolverAvailable: boolean; config: StorageConfigIdentityMetadata | null }
     >();
     const adapterFor = (file: {
       organizationId: string;
@@ -979,16 +1069,58 @@ export class FileService {
               )
           );
           if (missingConfigIds.length) {
-            const resolved = await this.#storageConfigMetadataFor(
+            const loadedMetadata = await this.#loadStorageConfigMetadataFor(
               file.organizationId,
               missingConfigIds
             );
             for (const configId of missingConfigIds) {
               storageMetadataCache.set(
                 `${file.organizationId}\0${configId}`,
-                resolved.get(configId) ?? null
+                {
+                  resolverAvailable: loadedMetadata.resolverAvailable,
+                  config: loadedMetadata.metadata.get(configId) ?? null,
+                }
               );
             }
+          }
+          const cachedMetadata = targetConfigIds.map((configId) => [
+            configId,
+            storageMetadataCache.get(
+              `${file.organizationId}\0${configId}`
+            ),
+          ] as const);
+          const missingMetadata = this.#missingFlatKeyCleanupMetadata(
+            {
+              resolverAvailable:
+                cachedMetadata.length > 0 &&
+                cachedMetadata.every(
+                  ([, cached]) => cached?.resolverAvailable === true
+                ),
+              metadata: new Map(
+                cachedMetadata
+                  .filter(
+                    (
+                      entry
+                    ): entry is readonly [
+                      string,
+                      {
+                        resolverAvailable: boolean;
+                        config: StorageConfigIdentityMetadata;
+                      },
+                    ] => !!entry[1]?.config
+                  )
+                  .map(([configId, cached]) => [
+                    configId,
+                    cached.config,
+                  ])
+              ),
+            },
+            targetByPath.values()
+          );
+          if (missingMetadata.length) {
+            throw new Error(
+              `storage config metadata unavailable for flat-key config(s) ${missingMetadata.join(', ')}`
+            );
           }
           for (const [storagePath, target] of targetByPath) {
             pathIdentities.set(storagePath, {
@@ -997,7 +1129,7 @@ export class FileService {
               storageConfig: target.configId
                 ? storageMetadataCache.get(
                     `${file.organizationId}\0${target.configId}`
-                  ) ?? null
+                  )?.config ?? null
                 : null,
             });
           }
@@ -1841,6 +1973,7 @@ export class FileService {
       ),
     ].filter((path) => path !== file.path && path !== newPath);
     let secondaryOwners = new Map<string, string | null>();
+    let secondaryOwnerLookupFailed = false;
     if (secondaryPaths.length) {
       try {
         secondaryOwners = await this.#resolveSecondaryStorageOwners(
@@ -1849,20 +1982,23 @@ export class FileService {
           secondaryPaths
         );
       } catch (err) {
+        secondaryOwnerLookupFailed = true;
         this._logger?.warn?.(
-          `Could not resolve storage owners for secondary objects of file ${file.id}: ${(err as Error).message}`
+          `Could not resolve storage owners for secondary objects of file ${file.id}; persisting the unresolved guard for reconciliation: ${(err as Error).message}`
         );
       }
     }
-    const identityOptions = await this.#buildStorageIdentityOptions(org, [
-      { path: newPath, storageProviderId: destination.configId },
-      ...secondaryPaths.map((path) => ({
-        path,
-        storageProviderId: secondaryOwners.has(path)
-          ? secondaryOwners.get(path) ?? null
-          : source.configId,
-      })),
-    ]);
+    const identityOptions: StoredStorageIdentityOptions = secondaryOwnerLookupFailed
+      ? { unresolved: true }
+      : await this.#buildStorageIdentityOptions(org, [
+          { path: newPath, storageProviderId: destination.configId },
+          ...secondaryPaths.map((path) => ({
+            path,
+            storageProviderId: secondaryOwners.has(path)
+              ? secondaryOwners.get(path) ?? null
+              : source.configId,
+          })),
+        ]);
 
     let moved: Awaited<ReturnType<FileRepository['moveFileWithPath']>>;
     try {
@@ -2344,15 +2480,31 @@ export class FileService {
           // adapter may match by basename, and a known provider config scopes
           // that identity to its concrete bucket. `unresolved` makes cleanup
           // fail closed when any stored row cannot be canonicalized.
-          const sourceConfigMetadata = source.configId
-            ? (await this.#storageConfigMetadataFor(orgId, [
-                source.configId,
-              ])).get(source.configId) ?? null
-            : null;
           const sourceUsesFlatKey = adapterUsesFlatObjectKey(
             source.adapter,
             source.configId
           );
+          const loadedSourceMetadata = await this.#loadStorageConfigMetadataFor(
+            orgId,
+            [source.configId]
+          );
+          const missingSourceMetadata = this.#missingFlatKeyCleanupMetadata(
+            loadedSourceMetadata,
+            [
+              {
+                adapter: source.adapter,
+                configId: source.configId ?? null,
+              },
+            ]
+          );
+          if (missingSourceMetadata.length) {
+            throw new Error(
+              `storage config metadata unavailable for flat-key config(s) ${missingSourceMetadata.join(', ')}`
+            );
+          }
+          const sourceConfigMetadata = source.configId
+            ? loadedSourceMetadata.metadata.get(source.configId) ?? null
+            : null;
           const sourceFlatKeyScopes = (candidate: string) =>
             sourceUsesFlatKey
               ? storageObjectCandidateFlatKeyScopes(
@@ -2595,10 +2747,26 @@ export class FileService {
         adapter,
         owner?.configId ?? null
       );
+      const loadedOwnerMetadata = await this.#loadStorageConfigMetadataFor(
+        orgId,
+        [owner?.configId]
+      );
+      const missingOwnerMetadata = this.#missingFlatKeyCleanupMetadata(
+        loadedOwnerMetadata,
+        [
+          {
+            adapter,
+            configId: owner?.configId ?? null,
+          },
+        ]
+      );
+      if (missingOwnerMetadata.length) {
+        throw new Error(
+          `storage config metadata unavailable for flat-key config(s) ${missingOwnerMetadata.join(', ')}`
+        );
+      }
       const ownerConfigMetadata = owner?.configId
-        ? (await this.#storageConfigMetadataFor(orgId, [
-            owner.configId,
-          ])).get(owner.configId) ?? null
+        ? loadedOwnerMetadata.metadata.get(owner.configId) ?? null
         : null;
       const identityKeys = [
         ...new Set([

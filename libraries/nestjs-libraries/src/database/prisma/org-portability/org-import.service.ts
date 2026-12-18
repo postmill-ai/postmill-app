@@ -67,6 +67,7 @@ import {
   generatedPosterUrlFromMetadata,
   storageProviderTypeUsesFlatKey,
   storedFileStorageIdentityKeys,
+  unresolvedStorageIdentityKey,
   type StorageConfigIdentityMetadata,
   type StoredStorageIdentityOptions,
   type StoredStorageObjectIdentityOptions,
@@ -1177,6 +1178,7 @@ export class OrgImportService {
           ...new Set([thumbnail, poster].filter((path): path is string => !!path)),
         ].filter((path) => path !== stage.path);
         let owners = new Map<string, string | null>();
+        let unresolvedIdentity = false;
         if (
           secondaryPaths.length &&
           typeof this._storage?.resolveStorageConfigIdsForPaths === 'function'
@@ -1186,8 +1188,11 @@ export class OrgImportService {
               maps.organizationId,
               secondaryPaths,
             );
-          } catch {
-            owners = new Map();
+          } catch (err) {
+            unresolvedIdentity = true;
+            this._logger.warn(
+              `Organization import could not resolve secondary storage owners; importing unresolved identity guard: ${(err as Error)?.message}`,
+            );
           }
         }
         const entryProvider = (path: string | null | undefined): string | null => {
@@ -1205,6 +1210,7 @@ export class OrgImportService {
         ];
         let metadataMap = new Map<string, StorageConfigIdentityMetadata>();
         if (
+          !unresolvedIdentity &&
           providerIds.length &&
           typeof this._storage?.getStorageIdentityMetadataForConfigs ===
             'function'
@@ -1215,46 +1221,59 @@ export class OrgImportService {
                 maps.organizationId,
                 providerIds,
               );
-          } catch {
-            metadataMap = new Map();
+          } catch (err) {
+            unresolvedIdentity = true;
+            this._logger.warn(
+              `Organization import could not resolve storage identity metadata; importing unresolved identity guard: ${(err as Error)?.message}`,
+            );
+          }
+          if (
+            !unresolvedIdentity &&
+            providerIds.some((id) => !metadataMap.has(id))
+          ) {
+            unresolvedIdentity = true;
           }
         }
-        const makeOptions = (
-          providerId: string | null,
-        ): StoredStorageObjectIdentityOptions => {
-          const config = providerId ? metadataMap.get(providerId) ?? null : null;
-          return {
-            storageProviderId: providerId,
-            storageConfig: config,
-            ...(providerId
-              ? {
-                  flatKey: storageProviderTypeUsesFlatKey(
-                    config?.type,
-                    providerId,
-                  ),
-                }
-              : {}),
+        if (unresolvedIdentity) {
+          row.storageIdentityKeys = [unresolvedStorageIdentityKey()];
+        } else {
+          const makeOptions = (
+            providerId: string | null,
+          ): StoredStorageObjectIdentityOptions => {
+            const config = providerId ? metadataMap.get(providerId) ?? null : null;
+            return {
+              storageProviderId: providerId,
+              storageConfig: config,
+              ...(providerId
+                ? {
+                    flatKey: storageProviderTypeUsesFlatKey(
+                      config?.type,
+                      providerId,
+                    ),
+                  }
+                : {}),
+            };
           };
-        };
-        const objectOptions = new Map<
-          string,
-          StoredStorageObjectIdentityOptions
-        >();
-        objectOptions.set(stage.path, makeOptions(primaryProviderId));
-        for (const path of secondaryPaths) {
-          objectOptions.set(path, makeOptions(entryProvider(path)));
+          const objectOptions = new Map<
+            string,
+            StoredStorageObjectIdentityOptions
+          >();
+          objectOptions.set(stage.path, makeOptions(primaryProviderId));
+          for (const path of secondaryPaths) {
+            objectOptions.set(path, makeOptions(entryProvider(path)));
+          }
+          const identityOptions: StoredStorageIdentityOptions = {
+            ...makeOptions(primaryProviderId),
+            objectOptions,
+          };
+          row.storageIdentityKeys = storedFileStorageIdentityKeys(
+            maps.organizationId,
+            stage.path,
+            thumbnail,
+            poster,
+            identityOptions,
+          );
         }
-        const identityOptions: StoredStorageIdentityOptions = {
-          ...makeOptions(primaryProviderId),
-          objectOptions,
-        };
-        row.storageIdentityKeys = storedFileStorageIdentityKeys(
-          maps.organizationId,
-          stage.path,
-          thumbnail,
-          poster,
-          identityOptions,
-        );
       }
       if (['Design', 'DesignVersion', 'DesignTemplate'].includes(model) && row.doc) {
         try {

@@ -438,6 +438,13 @@ export interface StoredStorageObjectIdentityOptions {
    * Defaults to the provider type rule (LOCAL and platform S3 are not flat).
    */
   flatKey?: boolean;
+  /**
+   * True when the owning config metadata or secondary owner could not be
+   * resolved. Persist only the global unresolved guard (without the v4 schema
+   * marker) so cleanup fails closed and boot reconciliation retries the row
+   * instead of accepting weaker provider/path-only scopes.
+   */
+  unresolved?: boolean;
 }
 
 export interface StoredStorageIdentityOptions extends StoredStorageObjectIdentityOptions {
@@ -672,13 +679,13 @@ export function storageObjectCandidateFlatKeyScopes(
     }
     return [...scopes];
   }
-  if (storageProviderId) {
+  if (storageProviderId && !storageConfig) {
     return [...scopes];
   }
   const canonicalPath =
     canonicalizeStorageObjectPath(rawPath) ??
     canonicalizeStoredStorageObjectPath(rawPath);
-  if (!canonicalPath) return [];
+  if (!canonicalPath) return [...scopes];
   for (const scope of legacyPathFlatKeyScopes(canonicalPath)) {
     scopes.add(scope);
   }
@@ -829,6 +836,8 @@ function objectIdentityOptionsFor(
         ? entry.storageConfig
         : options.storageConfig,
     flatKey: entry.flatKey !== undefined ? entry.flatKey : options.flatKey,
+    unresolved:
+      entry.unresolved !== undefined ? entry.unresolved : options.unresolved,
   };
 }
 
@@ -839,6 +848,9 @@ export function storedStorageIdentityKeys(
 ): string[] {
   if (!rawPath) {
     return [];
+  }
+  if (options.unresolved) {
+    return [unresolvedStorageIdentityKey()];
   }
   const canonicalPath = canonicalizeStoredStorageObjectPath(rawPath);
   if (!canonicalPath) {
@@ -873,13 +885,20 @@ export function storedFileStorageIdentityKeys(
   generatedPosterUrl?: string | null,
   options: StoredStorageIdentityOptions = {},
 ): string[] {
+  if (options.unresolved) {
+    return [unresolvedStorageIdentityKey()];
+  }
   const keys = new Set<string>([STORAGE_IDENTITY_KEYS_SCHEMA_KEY]);
   for (const candidate of [path, thumbnail, generatedPosterUrl]) {
     if (!candidate) continue;
+    const objectOptions = objectIdentityOptionsFor(options, candidate);
+    if (objectOptions.unresolved) {
+      return [unresolvedStorageIdentityKey()];
+    }
     for (const key of storedStorageIdentityKeys(
       orgId,
       candidate,
-      objectIdentityOptionsFor(options, candidate),
+      objectOptions,
     )) {
       keys.add(key);
     }

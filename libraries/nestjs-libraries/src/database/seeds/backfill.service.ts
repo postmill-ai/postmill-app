@@ -2178,6 +2178,7 @@ export class BackfillService {
       ),
     ].filter((path) => path !== row.path);
     let owners = new Map<string, string | null>();
+    let unresolvedIdentity = false;
     if (
       secondaryPaths.length &&
       typeof storage?.resolveStorageConfigIdsForPaths === 'function'
@@ -2187,8 +2188,11 @@ export class BackfillService {
           orgId,
           secondaryPaths,
         );
-      } catch {
-        owners = new Map();
+      } catch (err) {
+        unresolvedIdentity = true;
+        this._logger?.warn?.(
+          `Could not resolve secondary storage owners in org ${orgId} during identity reconciliation; keeping unresolved guard: ${(err as Error)?.message}`,
+        );
       }
     }
     const entryProvider = (path: string | null | undefined): string | null => {
@@ -2206,6 +2210,7 @@ export class BackfillService {
     ];
     let metadataMap = new Map<string, StorageConfigIdentityMetadata>();
     if (
+      !unresolvedIdentity &&
       providerIds.length &&
       typeof storage?.getStorageIdentityMetadataForConfigs === 'function'
     ) {
@@ -2214,9 +2219,21 @@ export class BackfillService {
           orgId,
           providerIds,
         );
-      } catch {
-        metadataMap = new Map();
+      } catch (err) {
+        unresolvedIdentity = true;
+        this._logger?.warn?.(
+          `Could not resolve storage identity metadata in org ${orgId} during identity reconciliation; keeping unresolved guard: ${(err as Error)?.message}`,
+        );
       }
+      if (
+        !unresolvedIdentity &&
+        providerIds.some((id) => !metadataMap.has(id))
+      ) {
+        unresolvedIdentity = true;
+      }
+    }
+    if (unresolvedIdentity) {
+      return { unresolved: true };
     }
     const makeOptions = (
       providerId: string | null,
