@@ -472,6 +472,45 @@ test('blocks DROP statements built by a split EXECUTE expression', () => {
   assert.equal(columns.length, 1, result.stderr);
 });
 
+test('blocks EXECUTE DROP payloads with PostgreSQL-valid non-ASCII dollar-quote tags', () => {
+  // Regression for the KAN-2650 review: readExecuteExpression used a narrower
+  // tag pattern than dollarTagAt, so a non-ASCII symbol/emoji/digit/combining
+  // dollar tag was not flattened and the DROP keyword inside it was missed.
+  const sql =
+    `DO $$ BEGIN EXECUTE $©$DROP TABLE "A"$©$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $😀$DROP TABLE "B"$😀$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $٣$DROP TABLE "C"$٣$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $e\u0301$DROP TABLE "D"$e\u0301$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $q$DROP TABLE "E"$q$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $$DROP TABLE "F"$$; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  assert.equal(tables.length, 6, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/);
+});
+
+test('handles non-ASCII dollar-quote tags inside nested EXECUTE call arguments', () => {
+  // The nested call parser (skipQuotedOrComment) must accept the same
+  // PostgreSQL dollar-tag forms as dollarTagAt; otherwise a `)` inside the
+  // argument closes the call early and the trailing DROP literal is misread.
+  const sql =
+    `DO $$ BEGIN EXECUTE 'SELECT ' || quote_ident($©$x)$©$) || '; DROP TABLE "Z"'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'SELECT ' || lower($😀$x)$😀$) || '; DROP TABLE "W"'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  assert.equal(tables.length, 2, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
 test('maps a split EXECUTE DROP to its original source line', () => {
   const sql = `DO $$
 BEGIN
