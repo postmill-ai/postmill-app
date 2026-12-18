@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   Optional,
@@ -10,6 +11,10 @@ import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurre
 import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/guardrail.service';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import {
+  acquireLockWithOwner,
+  releaseLock,
+} from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 import { isCuid } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { GetInboxDto } from '@postmill-ai/nestjs-libraries/dtos/social-comments/get-inbox.dto';
 import {
@@ -36,7 +41,13 @@ import {
   SocialCommentDTO,
   SocialCommentUpdate,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
-import { redactError, SocialCommentPartialError, splitReleaseIds } from '@postmill-ai/provider-kernel';
+import {
+  redactError,
+  SocialCommentAmbiguousError,
+  SocialCommentPartialError,
+  SocialRateLimitError,
+  splitReleaseIds,
+} from '@postmill-ai/provider-kernel';
 import { createHash } from 'crypto';
 import { Post, Integration, SocialComment } from '@prisma/client';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
@@ -66,6 +77,12 @@ export const COMMENT_REPLY_UNSUPPORTED_CODE = 'comment_reply_unsupported';
 // inviting a retry that could publish a duplicate.
 const UNCONFIRMED_REPLY_MESSAGE =
   'The channel did not confirm whether the reply was posted. Check the post before trying again to avoid posting a duplicate.';
+
+// A bot-wide update queue has one consumer cluster-wide: polling and storing
+// the cursor is wrapped in a short distributed lease so two replicas cannot
+// read and persist the same getUpdates batch. Long enough to cover five pages
+// plus the database writes for a full batch; crashes release it by expiry.
+const QUEUED_COMMENT_LEASE_TTL_SECONDS = 300;
 
 export interface InboxFilterOptions {
   status?: string;
@@ -183,72 +200,191 @@ export class SocialCommentsService {
   // (the agent HITL card, or any retry after an ambiguous timeout) sends the same
   // X-Idempotency-Key so a retry cannot double-dispatch an outward comment.
   //
-  // Contract: the key is claimed with SET NX right before dispatch. The claim is
-  // RELEASED only if something throws *before* the outward provider write
-  // succeeds, so a definite pre-dispatch failure (provider error, missing post,
-  // failed token refresh) stays retryable. Once the provider write succeeds the
+  // Contract: the key is claimed with SET NX right before dispatch, storing the
+  // request fingerprint alongside a `pending`/`completed` state. Reusing a key
+  // for a different route, post, parent comment, or message is a 409 conflict;
+  // only an exact fingerprint match may replay the stored receipt. The claim is
+  // RELEASED only when a failure is proven to have happened before the outward
+  // write (pre-dispatch validation/auth/rate-limit, or a definite provider 4xx
+  // rejection), so those remain retryable. Once the provider write succeeds the
   // key is kept even if subsequent local persistence throws — the outward reply
   // already exists, so a same-key retry must replay the stored receipt instead of
-  // publishing a duplicate. The receipt is written right after dispatch and
-  // upgrades the claim marker to the serialized result; if that write itself
-  // fails the `'1'` marker still blocks a second dispatch. Guardrail validation
-  // runs BEFORE the claim, so a blocked message never burns a slot. Best-effort
-  // throughout: a Redis outage fails OPEN (proceeds without dedup), matching the
-  // shared IdempotencyFactory. Absent key → always proceed (unchanged). (3.2)
+  // publishing a duplicate. When an adapter reports an ambiguous write
+  // (`SocialCommentAmbiguousError`) the claim is also kept and the original
+  // check-before-retrying guidance is stored so a retry gets the same response
+  // without dispatching a second public comment. The receipt is written right
+  // after dispatch and upgrades the claim record to the serialized result; if
+  // that write itself fails the pending record still blocks a second dispatch.
+  // Guardrail validation runs BEFORE the claim, so a blocked message never burns
+  // a slot. Best-effort throughout: a Redis outage fails OPEN (proceeds without
+  // dedup), matching the shared IdempotencyFactory. Absent key → always proceed
+  // (unchanged). (3.2)
+  private _idempotencyFingerprint(
+    route: 'add-comment' | 'reply-to-comment',
+    postId: string,
+    message: string,
+    commentId?: string,
+  ): string {
+    return createHash('sha256')
+      .update(
+        JSON.stringify({
+          route,
+          postId,
+          commentId: commentId ?? null,
+          message,
+        })
+      )
+      .digest('hex');
+  }
   private async _withIdempotency<T>(
     orgId: string,
     key: string | undefined,
+    fingerprint: string,
     dispatch: (
       onOutboundWritten: (
         result: T,
         meta?: { results?: T[]; partialError?: string }
-      ) => Promise<void>
+      ) => Promise<void>,
+      onOutboundDispatch: () => void
     ) => Promise<T>,
   ): Promise<T | { duplicate: true }> {
-    if (!(await this._claimIdempotencyKey(orgId, key))) {
-      // A retry after the outward write succeeded gets the original response
-      // instead of a bare `duplicate` so the client can resolve its card.
-      const receipt = await this._readIdempotencyReceipt<T>(orgId, key);
-      if (!receipt) {
+    if (!(await this._claimIdempotencyKey(orgId, key, fingerprint))) {
+      const record = await this._readIdempotencyRecord<T>(orgId, key);
+      if (!record) {
         return { duplicate: true };
       }
+      if (record.fingerprint !== fingerprint) {
+        throw new ConflictException(
+          'This idempotency key was already used for a different request'
+        );
+      }
+      // An ambiguous write keeps the claim and replays the original
+      // check-before-retrying guidance instead of issuing a second comment.
+      if (record.ambiguousError) {
+        throw new SocialCommentAmbiguousError(
+          record.ambiguousError.identifier,
+          record.ambiguousError.message,
+          record.ambiguousError.status
+        );
+      }
+      if (record.status !== 'completed' || record.result === undefined) {
+        // Same operation is still in flight; don't dispatch it a second time.
+        return { duplicate: true };
+      }
+      // A retry after the outward write succeeded gets the original response
+      // instead of a bare `duplicate` so the client can resolve its card.
       // A partial fan-out/failed persistence receipt must keep surfacing the
       // partial failure rather than pretending the retry completed cleanly.
-      if (receipt.partialError) {
-        throw new UnprocessableEntityException(receipt.partialError);
+      if (record.partialError) {
+        throw new UnprocessableEntityException(record.partialError);
       }
-      return receipt.result;
+      return record.result;
     }
     let outboundWritten = false;
+    let dispatchStarted = false;
+    const onOutboundDispatch = () => {
+      dispatchStarted = true;
+    };
     const onOutboundWritten = async (
       result: T,
       meta?: { results?: T[]; partialError?: string }
     ) => {
       outboundWritten = true;
-      await this._recordIdempotencyReceipt(orgId, key, result, meta);
+      await this._recordIdempotencyReceipt(
+        orgId,
+        key,
+        fingerprint,
+        result,
+        meta
+      );
     };
     try {
-      return await dispatch(onOutboundWritten);
+      return await dispatch(onOutboundWritten, onOutboundDispatch);
     } catch (e) {
-      // Only failures before the outward write are retryable. Keeping the claim
-      // after a provider success is what prevents a persistence failure from
-      // turning a normal retry into a duplicate public comment.
-      if (!outboundWritten) {
+      if (outboundWritten) {
+        throw e;
+      }
+      const ambiguous = this._asAmbiguousCommentError(e);
+      if (ambiguous) {
+        await this._recordIdempotencyAmbiguous(
+          orgId,
+          key,
+          fingerprint,
+          ambiguous
+        );
+        throw ambiguous;
+      }
+      // Release only for failures proven to be before the provider write.
+      // Anything else after dispatch started may already have created a public
+      // comment, so keep the claim to block a duplicate retry.
+      if (!dispatchStarted || this._isDefinitePreDispatchFailure(e)) {
         await this._releaseIdempotencyKey(orgId, key);
       }
       throw e;
     }
   }
 
+  // Adapters that report a lost/malformed response carry a distinct
+  // check-before-retrying message. Keep recognizing those messages on older
+  // BadBodyError/generic errors so an un-upgraded provider still cannot cause a
+  // duplicate write through a same-key retry.
+  private _asAmbiguousCommentError(
+    err: unknown
+  ): SocialCommentAmbiguousError | undefined {
+    if (err instanceof SocialCommentAmbiguousError) {
+      return err;
+    }
+    if (
+      err instanceof Error &&
+      /did not confirm whether|may have posted|response could not be confirmed|outcome could not be confirmed/i.test(
+        err.message
+      )
+    ) {
+      const candidate = err as Error & {
+        identifier?: unknown;
+        status?: unknown;
+      };
+      return new SocialCommentAmbiguousError(
+        typeof candidate.identifier === 'string' && candidate.identifier
+          ? candidate.identifier
+          : 'provider',
+        err.message,
+        typeof candidate.status === 'number' ? candidate.status : undefined
+      );
+    }
+    return undefined;
+  }
+
+  private _isDefinitePreDispatchFailure(err: unknown): boolean {
+    if (
+      err instanceof SocialRateLimitError ||
+      err instanceof RefreshToken ||
+      err instanceof NotEnoughScopes
+    ) {
+      return true;
+    }
+    if (err instanceof BadBody) {
+      const status = (err as { status?: unknown }).status;
+      // A definite 4xx provider rejection happened before any write; a 5xx
+      // (or unclassified BadBody) may have followed a mutation.
+      return typeof status === 'number' && status >= 400 && status < 500;
+    }
+    // BadRequestException/UnprocessableEntityException may be raised after the
+    // provider call (for example an empty platformCommentId); they are only
+    // retryable when dispatch had not started yet.
+    return false;
+  }
+
   private async _claimIdempotencyKey(
     orgId: string,
     key: string | undefined,
+    fingerprint: string,
   ): Promise<boolean> {
     if (!key) return true;
     try {
       const res = await ioRedis.set(
         `idem:${orgId}:${key}`,
-        '1',
+        JSON.stringify({ status: 'pending', fingerprint }),
         'EX',
         86400,
         'NX'
@@ -274,20 +410,23 @@ export class SocialCommentsService {
 
   // Persist the original provider response under the idempotency key so a
   // same-key retry after a post-dispatch persistence failure can be answered
-  // without re-publishing. The claim marker ('1') is replaced string-for-string,
-  // so the key never lapses between the claim and the receipt.
+  // without re-publishing. The claim record is replaced string-for-string with
+  // the same fingerprint, so the key never lapses between claim and receipt.
   private async _recordIdempotencyReceipt<T>(
     orgId: string,
     key: string | undefined,
+    fingerprint: string,
     result: T,
     meta?: { results?: T[]; partialError?: string },
   ) {
     if (!key) return;
     const receipt: {
+      status: 'completed';
+      fingerprint: string;
       result: T;
       results?: T[];
       partialError?: string;
-    } = { result };
+    } = { status: 'completed', fingerprint, result };
     if (meta?.results?.length) {
       receipt.results = meta.results;
     }
@@ -302,34 +441,109 @@ export class SocialCommentsService {
         86400
       );
     } catch {
-      // best-effort — the '1' claim still blocks a second dispatch, the retry
-      // just cannot replay the original response.
+      // best-effort — the pending record still blocks a second dispatch, the
+      // retry just cannot replay the original response.
     }
   }
 
-  private async _readIdempotencyReceipt<T>(
+  private async _recordIdempotencyAmbiguous(
     orgId: string,
     key: string | undefined,
-  ): Promise<{ result: T; results?: T[]; partialError?: string } | undefined> {
-    if (!key) return undefined;
+    fingerprint: string,
+    error: SocialCommentAmbiguousError
+  ) {
+    if (!key) return;
+    const record = {
+      status: 'completed' as const,
+      fingerprint,
+      ambiguousError: {
+        identifier: error.identifier,
+        message: error.message,
+        ...(error.status !== undefined ? { status: error.status } : {}),
+      },
+    };
     try {
-      const stored = await ioRedis.get(`idem:${orgId}:${key}`);
-      // The claim marker is '1'; only a JSON receipt is replayable.
-      if (!stored || !stored.startsWith('{')) return undefined;
-      const parsed = JSON.parse(stored) as {
+      await ioRedis.set(
+        `idem:${orgId}:${key}`,
+        JSON.stringify(record),
+        'EX',
+        86400
+      );
+    } catch {
+      // best-effort — the pending claim still blocks a second dispatch, the
+      // retry just cannot replay the original guidance.
+    }
+  }
+
+  private async _readIdempotencyRecord<T>(
+    orgId: string,
+    key: string | undefined,
+  ): Promise<
+    | {
+        status?: 'pending' | 'completed';
+        fingerprint?: string;
         result?: T;
         results?: T[];
         partialError?: string;
+        ambiguousError?: {
+          identifier: string;
+          message: string;
+          status?: number;
+        };
+      }
+    | undefined
+  > {
+    if (!key) return undefined;
+    try {
+      const stored = await ioRedis.get(`idem:${orgId}:${key}`);
+      // Legacy claim markers ('1') carry no operation fingerprint; keep the
+      // historical duplicate response rather than dispatching again.
+      if (!stored || !stored.startsWith('{')) return undefined;
+      const parsed = JSON.parse(stored) as {
+        status?: 'pending' | 'completed';
+        fingerprint?: string;
+        result?: T;
+        results?: T[];
+        partialError?: string;
+        ambiguousError?: {
+          identifier?: unknown;
+          message?: unknown;
+          status?: unknown;
+        };
       };
-      if (!parsed || typeof parsed !== 'object' || parsed.result === undefined) {
+      if (!parsed || typeof parsed !== 'object') {
         return undefined;
       }
+      const parsedAmbiguous = parsed.ambiguousError;
+      const ambiguousError =
+        parsedAmbiguous &&
+        typeof parsedAmbiguous === 'object' &&
+        typeof parsedAmbiguous.message === 'string' &&
+        parsedAmbiguous.message
+          ? {
+              identifier:
+                typeof parsedAmbiguous.identifier === 'string'
+                  ? parsedAmbiguous.identifier
+                  : 'provider',
+              message: parsedAmbiguous.message,
+              ...(typeof parsedAmbiguous.status === 'number'
+                ? { status: parsedAmbiguous.status }
+                : {}),
+            }
+          : undefined;
       return {
-        result: parsed.result,
+        ...(parsed.status === 'pending' || parsed.status === 'completed'
+          ? { status: parsed.status }
+          : {}),
+        ...(typeof parsed.fingerprint === 'string'
+          ? { fingerprint: parsed.fingerprint }
+          : {}),
+        ...(parsed.result !== undefined ? { result: parsed.result } : {}),
         ...(Array.isArray(parsed.results) ? { results: parsed.results } : {}),
         ...(typeof parsed.partialError === 'string' && parsed.partialError
           ? { partialError: parsed.partialError }
           : {}),
+        ...(ambiguousError ? { ambiguousError } : {}),
       };
     } catch {
       return undefined;
@@ -426,8 +640,25 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
-    return this._withIdempotency(orgId, idempotencyKey, (onOutboundWritten) =>
-      this.replyToPost(orgId, userId, postId, guarded, false, onOutboundWritten)
+    const fingerprint = this._idempotencyFingerprint(
+      'add-comment',
+      postId,
+      guarded
+    );
+    return this._withIdempotency(
+      orgId,
+      idempotencyKey,
+      fingerprint,
+      (onOutboundWritten, onOutboundDispatch) =>
+        this.replyToPost(
+          orgId,
+          userId,
+          postId,
+          guarded,
+          false,
+          onOutboundWritten,
+          onOutboundDispatch
+        )
     );
   }
 
@@ -442,16 +673,27 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
-    return this._withIdempotency(orgId, idempotencyKey, (onOutboundWritten) =>
-      this.replyToComment(
-        orgId,
-        userId,
-        postId,
-        commentId,
-        guarded,
-        false,
-        onOutboundWritten
-      )
+    const fingerprint = this._idempotencyFingerprint(
+      'reply-to-comment',
+      postId,
+      guarded,
+      commentId
+    );
+    return this._withIdempotency(
+      orgId,
+      idempotencyKey,
+      fingerprint,
+      (onOutboundWritten, onOutboundDispatch) =>
+        this.replyToComment(
+          orgId,
+          userId,
+          postId,
+          commentId,
+          guarded,
+          false,
+          onOutboundWritten,
+          onOutboundDispatch
+        )
     );
   }
 
@@ -572,7 +814,7 @@ export class SocialCommentsService {
     });
   }
 
-  async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO) => Promise<void>): Promise<SocialCommentDTO> {
+  async replyToComment(orgId: string, userId: string, postId: string, commentId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO) => Promise<void>, onOutboundDispatch?: () => void): Promise<SocialCommentDTO> {
     const comment = await this._socialCommentsRepository.getCommentById(commentId, orgId);
     if (!comment || comment.postId !== postId) {
       throw new BadRequestException('Comment not found');
@@ -604,6 +846,7 @@ export class SocialCommentsService {
     ).catch(() => undefined);
 
     try {
+      onOutboundDispatch?.();
       const result = await this._runWithChannelEgress(
         post.integration,
         () =>
@@ -667,7 +910,8 @@ export class SocialCommentsService {
           commentId,
           message,
           true,
-          onOutboundWritten
+          onOutboundWritten,
+          onOutboundDispatch
         );
       }
       throw err;
@@ -796,6 +1040,10 @@ export class SocialCommentsService {
           clientInformation
         )
       );
+
+      if (result.complete === false) {
+        throw this.legacyLinkedinLikeRefusal();
+      }
 
       for (const remote of result.comments ?? []) {
         const sameAuthor =
@@ -1262,11 +1510,13 @@ export class SocialCommentsService {
    */
   async getQueuedCommentCursor(
     providerIdentifier: string,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    fallbackIdentity?: string
   ): Promise<string | undefined> {
     const cursorKey = this._commentUpdateCursorKey(
       providerIdentifier,
-      clientInformation
+      clientInformation,
+      fallbackIdentity
     );
     try {
       return (await ioRedis.get(cursorKey)) ?? undefined;
@@ -1286,11 +1536,13 @@ export class SocialCommentsService {
     updates: SocialCommentUpdate[],
     nextCursor: string | undefined,
     clientInformation?: ClientInformation,
-    providerConfigId?: string | null
+    providerConfigId?: string | null,
+    fallbackIdentity?: string
   ): Promise<void> {
     const cursorKey = this._commentUpdateCursorKey(
       providerIdentifier,
-      clientInformation
+      clientInformation,
+      fallbackIdentity
     );
     await this._persistQueuedUpdates(
       providerIdentifier,
@@ -1299,6 +1551,56 @@ export class SocialCommentsService {
       cursorKey,
       { providerConfigId }
     );
+  }
+
+  /**
+   * Serialize a bot-wide queue operation (poll + persistence) across replicas
+   * with a Redis lease keyed by the hashed bot credential. Returns `null` when
+   * another replica holds the lease so the caller can skip this tick instead of
+   * reading the same unacknowledged updates.
+   */
+  async runQueuedCommentExclusive<T>(
+    providerIdentifier: string,
+    clientInformation: ClientInformation | undefined,
+    task: () => Promise<T>,
+    fallbackIdentity?: string
+  ): Promise<T | null> {
+    const lockKey = `${this._commentUpdateCursorKey(
+      providerIdentifier,
+      clientInformation,
+      fallbackIdentity
+    )}:lease`;
+    let owner: string | null = null;
+    try {
+      owner = await acquireLockWithOwner(
+        lockKey,
+        QUEUED_COMMENT_LEASE_TTL_SECONDS
+      );
+    } catch {
+      // Redis unavailable: proceed unlocked rather than dropping comment sync.
+      // The atomic comment insert still prevents duplicate webhooks.
+      this._logger.warn(
+        'Queued comment lease unavailable; proceeding without cross-replica serialization',
+        { providerIdentifier }
+      );
+      owner = '';
+    }
+    if (owner === null) {
+      return null;
+    }
+    try {
+      return await task();
+    } finally {
+      if (owner) {
+        try {
+          await releaseLock(lockKey, owner);
+        } catch {
+          this._logger.warn('Queued comment lease release failed', {
+            providerIdentifier,
+          });
+        }
+      }
+    }
   }
 
   private async _syncQueuedComments(
@@ -1314,51 +1616,60 @@ export class SocialCommentsService {
       post.integration.providerConfigId || post.integration.id
     );
 
-    let cursor: string | undefined;
-    try {
-      cursor = (await ioRedis.get(cursorKey)) ?? undefined;
-    } catch {
-      // A missing cursor only means Telegram replays its pending queue; the
-      // upserts below are idempotent.
-      cursor = undefined;
-    }
-
-    let result: Awaited<ReturnType<NonNullable<SocialProvider['fetchCommentUpdates']>>>;
-    try {
-      result = await provider.fetchCommentUpdates!(
-        post.integration.internalId,
-        token,
-        post.integration,
-        cursor,
-        clientInformation
-      );
-    } catch (err: unknown) {
-      const detail =
-        err instanceof RefreshToken || err instanceof BadBody
-          ? err.message
-          : undefined;
-      this._logger.warn('Comment update drain failed; stored comments were not reconciled', {
-        organizationId: orgId,
-        integrationId: post.integration.id,
-        providerIdentifier: post.integration.providerIdentifier,
-        postId: post.id,
-        errorName: err instanceof Error ? err.name : 'UnknownError',
-        ...(detail ? { detail } : {}),
-      });
-      return [];
-    }
-
-    return this._persistQueuedUpdates(
+    const newCommentIds = await this.runQueuedCommentExclusive(
       post.integration.providerIdentifier,
-      result.updates ?? [],
-      result.nextCursor,
-      cursorKey,
-      {
-        fallbackIntegrationId: post.integrationId ?? post.integration.id,
-        newCommentOrgId: orgId,
-        providerConfigId: post.integration.providerConfigId ?? null,
-      }
+      clientInformation,
+      async () => {
+        let cursor: string | undefined;
+        try {
+          cursor = (await ioRedis.get(cursorKey)) ?? undefined;
+        } catch {
+          // A missing cursor only means Telegram replays its pending queue; the
+          // upserts below are idempotent.
+          cursor = undefined;
+        }
+
+        let result: Awaited<ReturnType<NonNullable<SocialProvider['fetchCommentUpdates']>>>;
+        try {
+          result = await provider.fetchCommentUpdates!(
+            post.integration.internalId,
+            token,
+            post.integration,
+            cursor,
+            clientInformation
+          );
+        } catch (err: unknown) {
+          const detail =
+            err instanceof RefreshToken || err instanceof BadBody
+              ? err.message
+              : undefined;
+          this._logger.warn('Comment update drain failed; stored comments were not reconciled', {
+            organizationId: orgId,
+            integrationId: post.integration.id,
+            providerIdentifier: post.integration.providerIdentifier,
+            postId: post.id,
+            errorName: err instanceof Error ? err.name : 'UnknownError',
+            ...(detail ? { detail } : {}),
+          });
+          return [];
+        }
+
+        return this._persistQueuedUpdates(
+          post.integration.providerIdentifier,
+          result.updates ?? [],
+          result.nextCursor,
+          cursorKey,
+          {
+            fallbackIntegrationId: post.integrationId ?? post.integration.id,
+            newCommentOrgId: orgId,
+            providerConfigId: post.integration.providerConfigId ?? null,
+          }
+        );
+      },
+      post.integration.providerConfigId || post.integration.id
     );
+
+    return newCommentIds ?? [];
   }
 
   // The chat a comment's message lives in, read from its stored raw payload
@@ -1506,6 +1817,9 @@ export class SocialCommentsService {
       { postId: string; organizationId: string }
     >();
     const knownByPost = new Map<string, Set<string>>();
+    const canReportCreated =
+      typeof this._socialCommentsRepository.upsertCommentWithCreated ===
+      'function';
     for (const update of updates) {
       const comment = update.comment;
       let target = targets.get(
@@ -1537,21 +1851,7 @@ export class SocialCommentsService {
         continue;
       }
 
-      let knownCommentIds = knownByPost.get(target.id);
-      if (!knownCommentIds) {
-        knownCommentIds = new Set(
-          (
-            await this._socialCommentsRepository.getKnownCommentIds(
-              integrationId,
-              updates.map((update) => update.comment.platformCommentId),
-              target.organizationId
-            )
-          ).map((comment) => comment.platformCommentId)
-        );
-        knownByPost.set(target.id, knownCommentIds);
-      }
-
-      await this._socialCommentsRepository.upsertComment({
+      const commentData = {
         organizationId: target.organizationId,
         postId: target.id,
         integrationId,
@@ -1569,7 +1869,36 @@ export class SocialCommentsService {
           ? new Date(comment.createdAt)
           : undefined,
         raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
-      });
+      };
+
+      let created: boolean;
+      if (canReportCreated) {
+        const result =
+          await this._socialCommentsRepository.upsertCommentWithCreated(
+            commentData
+          );
+        created = result?.created === true;
+      } else {
+        // Fallback for lightweight test doubles that only implement the
+        // original upsertComment contract.
+        let knownCommentIds = knownByPost.get(target.id);
+        if (!knownCommentIds) {
+          knownCommentIds = new Set(
+            (
+              await this._socialCommentsRepository.getKnownCommentIds(
+                integrationId,
+                updates.map((update) => update.comment.platformCommentId),
+                target.organizationId
+              )
+            ).map((existing) => existing.platformCommentId)
+          );
+          knownByPost.set(target.id, knownCommentIds);
+        }
+        await this._socialCommentsRepository.upsertComment(commentData);
+        created = !knownCommentIds.has(comment.platformCommentId);
+        knownCommentIds.add(comment.platformCommentId);
+      }
+
       affectedPosts.set(target.id, {
         postId: target.id,
         organizationId: target.organizationId,
@@ -1591,10 +1920,13 @@ export class SocialCommentsService {
         }
       );
 
-      if (knownCommentIds.has(comment.platformCommentId)) {
+      // The atomic insert outcome is the single-consumer gate: only the replica
+      // whose insert created the row announces it, so a duplicate getUpdates
+      // delivery (or a lease that expired mid-batch) can never fire the
+      // external comment.new webhook twice.
+      if (!created) {
         continue;
       }
-      knownCommentIds.add(comment.platformCommentId);
       if (
         !options.newCommentOrgId ||
         target.organizationId === options.newCommentOrgId
@@ -1619,10 +1951,6 @@ export class SocialCommentsService {
       }
     }
 
-    // Persisted before acknowledging: storing the cursor is what confirms this
-    // batch to Telegram on the next read. A failure here only replays the batch.
-    await this._storeCommentUpdateCursor(cursorKey, nextCursor);
-
     for (const affected of affectedPosts.values()) {
       const count = await this._socialCommentsRepository.countComments(
         affected.postId,
@@ -1634,6 +1962,11 @@ export class SocialCommentsService {
         affected.organizationId
       );
     }
+
+    // Persisted last, before acknowledging: storing the cursor is what confirms
+    // this batch to Telegram on the next read. A count failure must reject
+    // before the cursor advances so the retry repairs the stale count.
+    await this._storeCommentUpdateCursor(cursorKey, nextCursor);
     return newCommentIds;
   }
 
@@ -2037,7 +2370,7 @@ Return valid JSON matching the requested schema.`,
     return { unreadCount: count };
   }
 
-  async replyToPost(orgId: string, userId: string, postId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO, meta?: { results?: SocialCommentDTO[]; partialError?: string }) => Promise<void>): Promise<SocialCommentDTO> {
+  async replyToPost(orgId: string, userId: string, postId: string, message: string, retried = false, onOutboundWritten?: (result: SocialCommentDTO, meta?: { results?: SocialCommentDTO[]; partialError?: string }) => Promise<void>, onOutboundDispatch?: () => void): Promise<SocialCommentDTO> {
     const post = await this._postsService.getPostById(postId, orgId);
     if (!post || !post.releaseId || post.releaseId === 'missing') {
       throw new BadRequestException('Post not found or missing release ID');
@@ -2072,6 +2405,7 @@ Return valid JSON matching the requested schema.`,
       let results: SocialCommentDTO[];
       let partialFailure: string | undefined;
       try {
+        onOutboundDispatch?.();
         const providerResult = await this._runWithChannelEgress(
           post.integration,
           () =>
@@ -2206,7 +2540,8 @@ Return valid JSON matching the requested schema.`,
           postId,
           message,
           true,
-          onOutboundWritten
+          onOutboundWritten,
+          onOutboundDispatch
         );
       }
       throw err;
