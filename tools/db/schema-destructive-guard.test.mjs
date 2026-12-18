@@ -343,6 +343,41 @@ test('blocks required-column clauses hidden behind unresolved EXECUTE expression
   assert.equal((result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? []).length, 2, result.stderr);
 });
 
+test('blocks expression-position plpgsql EXECUTE forms', () => {
+  // Regression for KAN-2627 review: FOR ... IN EXECUTE, RETURN QUERY EXECUTE
+  // and OPEN ... FOR EXECUTE run dynamic SQL in expression position, not only
+  // at the start of a plpgsql statement.
+  const sql =
+    `DO $$ DECLARE r record; BEGIN FOR r IN EXECUTE 'ALTER TABLE x ADD COLUMN c TEXT NOT NULL' LOOP NULL; END LOOP; END $$;\n` +
+    `CREATE FUNCTION f() RETURNS SETOF record AS $$ BEGIN RETURN QUERY EXECUTE 'ALTER TABLE y ALTER COLUMN c SET NOT NULL'; END $$ LANGUAGE plpgsql;\n` +
+    `DO $$ DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE 'ALTER TABLE z ADD COLUMN d TEXT NOT NULL'; END $$;\n` +
+    `DO $$ DECLARE r record; BEGIN FOR r IN EXECUTE 'ALTER TABLE t RENAME TO u' LOOP NULL; END LOOP; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 2, result.stderr);
+  assert.match(result.stderr, /ALTER COLUMN SET NOT NULL/);
+  assert.match(result.stderr, /\[RENAME TABLE\]/);
+});
+
+test('scans format() value arguments and variables for clauses and renames', () => {
+  // Regression for KAN-2627 review: format() %s interpolates an argument as
+  // raw SQL, so both literal arguments and variables assigned SQL text must be
+  // scanned for required-column and rename clauses.
+  const sql =
+    `DO $$ BEGIN EXECUTE format('%s', 'ALTER TABLE x ADD COLUMN c TEXT NOT NULL'); END $$;\n` +
+    `DO $$ DECLARE stmt text := 'ALTER TABLE y ADD COLUMN d TEXT NOT NULL'; BEGIN EXECUTE format('%s', stmt); END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('%s', 'ALTER TABLE z RENAME TO w'); END $$;\n` +
+    `DO $$ DECLARE stmt text := 'ALTER TABLE v RENAME TO u'; BEGIN EXECUTE format('%s', stmt); END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 2, result.stderr);
+  assert.equal((result.stderr.match(/\[RENAME TABLE\]/g) ?? []).length, 2, result.stderr);
+});
+
 test('a doubled quote inside a dollar body does not hide a later unsafe clause', () => {
   // The dollar-quoted body is literal code: its inner `''` must stay a SQL
   // escape, not be decoded before the body is scanned.

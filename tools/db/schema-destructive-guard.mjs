@@ -642,21 +642,31 @@ function splitArgumentSpans(sql, start, end) {
 // `quote_ident('x')`, `lower('X')`, `(SELECT 'x')`) is flattened to a single
 // identifier placeholder; `concat()` joins all of its arguments as command text,
 // a `format` format string stays visible so its `%I`/`%L`/`%s` placeholders
-// stand in for the identifiers and values it interpolates, and any other call
-// argument or scalar subquery is scanned as its own execution scope so string
-// literals inside it are not silently dropped. A trailing `INTO`/`USING` clause
-// is not part of the command string.
-// Returns { code, map, end, unresolved, extraBodies }, where map[i] is the
-// source offset of code[i], `unresolved` is true when the expression depends on
-// a variable or other run-time value, and extraBodies are nested execution
-// scopes discovered in skipped call arguments or scalar subqueries.
-function readExecuteExpression(sql, start, limit = sql.length, { argument = false } = {}) {
+// stand in for the identifiers and values it interpolates, a `%s` format
+// placeholder supplies raw SQL and marks the expression unresolved, and every
+// remaining argument (plus any other call argument or scalar subquery) is
+// scanned as its own execution scope so string literals inside it are not
+// silently dropped. A trailing `INTO`/`USING` clause or the `LOOP` that ends
+// `FOR ... IN EXECUTE` is not part of the command string.
+// Returns { code, map, end, unresolved, extraBodies, hasSqlPlaceholder }, where
+// map[i] is the source offset of code[i], `unresolved` is true when the
+// expression depends on a variable or other run-time value, extraBodies are
+// nested execution scopes discovered in skipped call arguments or scalar
+// subqueries, and hasSqlPlaceholder reports a `%s` substitution in a format
+// string.
+function readExecuteExpression(
+  sql,
+  start,
+  limit = sql.length,
+  { argument = false, formatString = false } = {}
+) {
   let i = start;
   let depth = 0;
   let code = '';
   const map = [];
   let pending = -1;
   let unresolved = false;
+  let hasSqlPlaceholder = false;
   const extraBodies = [];
 
   const flush = (at = i) => {
@@ -682,6 +692,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
     for (let k = 0; k < text.length; ) {
       const placeholder = /^%(?:\d+\$)?[ILs]/.exec(text.slice(k));
       if (placeholder) {
+        if (formatString && placeholder[0].endsWith('s')) hasSqlPlaceholder = true;
         code += 'x';
         map.push(sourceOf(k));
         k += placeholder[0].length;
@@ -783,7 +794,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
     if (depth === 0 && char === ';') break;
     if (depth === 0 && /[\p{L}_]/u.test(char) && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
-      if (word && ['INTO', 'USING'].includes(word[0].toUpperCase())) break;
+      if (word && ['INTO', 'USING', 'LOOP'].includes(word[0].toUpperCase())) break;
     }
     if (
       /[\p{L}_]/u.test(char) &&
@@ -799,19 +810,34 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
           const callEnd = Math.min(matchingParenEnd(sql, callOpen), limit);
           const functionName = word[0].toUpperCase();
           if (functionName === 'FORMAT') {
-            // The format string is SQL text with placeholders; only that
-            // argument is scanned, the remaining arguments are values.
+            // The format string is SQL text with placeholders, and `%s`
+            // interpolates a value as raw SQL; the remaining arguments supply
+            // values, but a string literal argument can still carry the
+            // executed SQL (or a %s value), so scan each as an execution scope.
             pending = -1;
             const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
             if (args.length > 0 && args[0].start < args[0].end) {
               const formatArg = readExecuteExpression(sql, args[0].start, args[0].end, {
                 argument: true,
+                formatString: true,
               });
               appendResult(formatArg);
-              if (formatArg.unresolved) unresolved = true;
+              if (formatArg.unresolved || formatArg.hasSqlPlaceholder) unresolved = true;
               extraBodies.push(...formatArg.extraBodies);
             } else {
               emitPlaceholder(i);
+            }
+            for (const arg of args.slice(1)) {
+              if (arg.start >= arg.end) continue;
+              const argResult = readExecuteExpression(sql, arg.start, arg.end, {
+                argument: true,
+              });
+              if (argResult.unresolved) unresolved = true;
+              if (argResult.hasSqlPlaceholder) unresolved = true;
+              extraBodies.push(...argResult.extraBodies);
+              if (argResult.code.trim()) {
+                extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+              }
             }
           } else if (functionName === 'CONCAT') {
             // concat() joins all of its arguments into the command string, so
@@ -891,7 +917,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
   }
 
   flush();
-  return { code, map, end: i, unresolved, extraBodies };
+  return { code, map, end: i, unresolved, extraBodies, hasSqlPlaceholder };
 }
 
 // Mask comments and quoted literals for executable-code scanning (renames and
@@ -906,6 +932,7 @@ function maskForRenameScan(sql, inCodeBody = false) {
   const dataBodies = [];
   let hasUnresolvedExecute = false;
   let atStatementStart = inCodeBody;
+  let previousWord = '';
   let i = 0;
 
   while (i < sql.length) {
@@ -914,20 +941,25 @@ function maskForRenameScan(sql, inCodeBody = false) {
 
     if (inCodeBody && char === ';') {
       atStatementStart = true;
+      previousWord = '';
       i++;
       continue;
     }
 
     // Inside a code body, words also track whether the next word can start a
-    // plpgsql statement. EXECUTE is dynamic SQL only at statement position; as
-    // an unquoted identifier in ADD/ALTER/TABLE/RENAME position it is ordinary
-    // SQL, and only a run-time/unknown EXECUTE expression needs the data-literal
-    // fallback below.
+    // plpgsql statement or an expression-position dynamic query. EXECUTE is
+    // dynamic SQL at statement position or after `FOR ... IN`, `OPEN ... FOR`
+    // or `RETURN QUERY`; as an unquoted identifier in ADD/ALTER/TABLE/RENAME
+    // position it is ordinary SQL, and only a run-time/unknown EXECUTE
+    // expression needs the data-literal fallback below.
     if (inCodeBody && /[\p{L}_]/u.test(char) && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
       if (word) {
         const keyword = word[0].toUpperCase();
-        if (atStatementStart && keyword === 'EXECUTE') {
+        const dynamicExecute =
+          keyword === 'EXECUTE' &&
+          (atStatementStart || ['IN', 'FOR', 'QUERY'].includes(previousWord));
+        if (dynamicExecute) {
           // A plpgsql EXECUTE runs its command string at migration time.
           // Handle the whole expression here so `format(...)`, concat() and
           // `||` concatenation are flattened before the literals are masked.
@@ -947,9 +979,11 @@ function maskForRenameScan(sql, inCodeBody = false) {
           }
           i = expression.end;
           atStatementStart = false;
+          previousWord = keyword;
           continue;
         }
         atStatementStart = ['BEGIN', 'THEN', 'ELSE', 'LOOP'].includes(keyword);
+        previousWord = keyword;
         i += word[0].length;
         continue;
       }
@@ -999,7 +1033,10 @@ function maskForRenameScan(sql, inCodeBody = false) {
           i++;
         }
       }
-      if (inCodeBody) atStatementStart = false;
+      if (inCodeBody) {
+        atStatementStart = false;
+        previousWord = '';
+      }
       continue;
     }
     const tag = dollarTagAt(sql, i);
@@ -1017,7 +1054,10 @@ function maskForRenameScan(sql, inCodeBody = false) {
         if (sql[j] !== '\n') chars[j] = ' ';
       }
       i = endExclusive;
-      if (inCodeBody) atStatementStart = false;
+      if (inCodeBody) {
+        atStatementStart = false;
+        previousWord = '';
+      }
       continue;
     }
     if (char === "'") {
@@ -1056,10 +1096,16 @@ function maskForRenameScan(sql, inCodeBody = false) {
         if (sql[k] !== '\n') chars[k] = ' ';
       }
       i = bodyEnd + 1;
-      if (inCodeBody) atStatementStart = false;
+      if (inCodeBody) {
+        atStatementStart = false;
+        previousWord = '';
+      }
       continue;
     }
-    if (inCodeBody && !/\s/.test(char)) atStatementStart = false;
+    if (inCodeBody && !/\s/.test(char)) {
+      atStatementStart = false;
+      previousWord = '';
+    }
     i++;
   }
 
