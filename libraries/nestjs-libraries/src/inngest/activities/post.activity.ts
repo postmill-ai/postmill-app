@@ -11,7 +11,10 @@ import {
   AuthTokenDetails,
   PostResponse,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
-import type { PostRelease } from '@postmill-ai/provider-kernel';
+import {
+  redactError,
+  type PostRelease,
+} from '@postmill-ai/provider-kernel';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
@@ -209,7 +212,7 @@ export class PostActivity {
         {
           integrationId: integration.id,
           providerId: integration.providerIdentifier,
-          error: (err as Error)?.message,
+          error: redactError((err as Error)?.message || String(err), 500),
         }
       );
       return empty;
@@ -830,9 +833,10 @@ export class PostActivity {
         });
       } catch (err) {
         this.logger.warn(
-          `Post published for org ${integration.organizationId}, but streak/start could not be sent: ${
-            err instanceof Error ? err.message : String(err)
-          }`
+          `Post published for org ${integration.organizationId}, but streak/start could not be sent: ${redactError(
+            err instanceof Error ? err.message : String(err),
+            500
+          )}`
         );
       }
     } else {
@@ -886,11 +890,14 @@ export class PostActivity {
     postId: string,
     errMessage?: string
   ) {
+    const safeErrMessage = errMessage
+      ? redactError(errMessage, 500)
+      : errMessage;
     await this._notificationService.notifyPostPublishOutcomeUnknown(
       orgId,
       integrationName,
       postId,
-      errMessage
+      safeErrMessage
     );
   }
 
@@ -901,12 +908,15 @@ export class PostActivity {
     subStep?: string,
     errMessage?: string
   ) {
+    const safeErrMessage = errMessage
+      ? redactError(errMessage, 500)
+      : errMessage;
     await this._notificationService.notifyPostPublishFailure(
       orgId,
       integrationName,
       postId,
       subStep,
-      errMessage
+      safeErrMessage
     );
 
     // Same error-swallowed posture as the other dispatch sites — a webhook
@@ -916,11 +926,14 @@ export class PostActivity {
         postId,
         integrationName,
         ...(subStep ? { subStep } : {}),
-        error: errMessage ?? null,
+        error: safeErrMessage ?? null,
       });
     } catch (err) {
       this.logger.warn(
-        `post.failed webhook dispatch failed: ${(err as Error)?.message}`
+        `post.failed webhook dispatch failed: ${redactError(
+          (err as Error)?.message || String(err),
+          500
+        )}`
       );
     }
   }

@@ -32,7 +32,10 @@ import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prism
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { isAllowedReturnUrl } from '@postmill-ai/nestjs-libraries/security/return-url.validator';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
-import { instagramOAuthErrorDetail } from '@postmill-ai/provider-kernel';
+import {
+  instagramOAuthErrorDetail,
+  redactError,
+} from '@postmill-ai/provider-kernel';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { Integration } from '@prisma/client';
 
@@ -246,7 +249,7 @@ export class NoAuthIntegrationsController {
             return res({ ...newAuth, refreshToken: body.refresh });
           } catch (err: any) {
             return res({
-              error: err.message,
+              error: redactError(err?.message || String(err), 500),
               accessToken: '',
               id: '',
               name: '',
@@ -261,7 +264,7 @@ export class NoAuthIntegrationsController {
       } catch (err) {
         if (err instanceof NotEnoughScopes) {
           return res({
-            error: err.message,
+            error: redactError(err.message, 500),
             expectedAuthorizationError: err.expected,
             accessToken: '',
             id: '',
@@ -285,7 +288,8 @@ export class NoAuthIntegrationsController {
           `social-connect authentication failed: provider=${integration} organization=${org.id} providerConfig=${
             providerConfigId || 'platform'
           } expected=${Boolean(providerMessage)} detail=${
-            providerMessage || (err as Error)?.message || String(err)
+            providerMessage ||
+            redactError((err as Error)?.message || String(err), 500)
           }`
         );
 
