@@ -69,8 +69,13 @@ const deferred = <T,>() => {
   return { promise, resolve };
 };
 
-const errorResponse = (status: number) =>
-  ({ ok: false, status, json: async () => ({ error: 'failed' }) }) as Response;
+const errorResponse = (status: number, body: unknown = { error: 'failed' }) =>
+  ({
+    ok: false,
+    status,
+    clone: () => ({ json: async () => body }) as Response,
+    json: async () => body,
+  }) as Response;
 
 beforeEach(() => {
   toastShow.mockClear();
@@ -82,6 +87,35 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe('AiVideo budget refusals', () => {
+  it.each(['org_budget_exceeded', 'provider_budget_exceeded'])(
+    'shows localized budget copy with an Open settings link for %s',
+    async (reason) => {
+      fetchMock.mockResolvedValue(
+        errorResponse(429, {
+          statusCode: 429,
+          error: 'BudgetExceeded',
+          message: reason,
+        })
+      );
+
+      await openVideoModal();
+      await submitPrompt();
+
+      await waitFor(() =>
+        expect(toastShow).toHaveBeenCalledWith(
+          'AI budget exceeded — contact your admin to increase limits.',
+          'warning',
+          '/settings/ai/llm-providers',
+          'Open settings'
+        )
+      );
+      expect(toastShow).not.toHaveBeenCalledWith('BudgetExceeded', 'warning');
+      expect(toastShow).not.toHaveBeenCalledWith(reason, 'warning');
+    }
+  );
+});
 
 describe('AiVideo lock ownership across modal replacements', () => {
   it('keeps a replacement operation locked when a deferred request at the same position settles', async () => {

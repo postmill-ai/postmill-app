@@ -96,6 +96,49 @@ describe('TemplateFillPanel image slots', () => {
     expect(hero(store)).toMatchObject({ src: '/uploads/licensed.png', fileId: 'licensed-1' });
   });
 
+  it('rejects a frozen format before minting a content-pack import', async () => {
+    const store = storeWithImageSlot();
+    store.getState().setOutputFrozen(0, true);
+    render(<TemplateFillPanel store={store} />);
+    const onSelect = openImageField();
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await onSelect({
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 1200, height: 800,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
+      });
+    });
+
+    expect(outcome).toBe(false);
+    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
+    expect(hero(store).src).toBe('');
+    expect(toasterMock.show).toHaveBeenCalledWith(
+      'This format is frozen. Unfreeze it to edit.',
+      'warning'
+    );
+  });
+
+  it('rejects a locked layer before minting a content-pack import', async () => {
+    const store = storeWithImageSlot();
+    store.getState().updateElement('hero', { locked: true });
+    render(<TemplateFillPanel store={store} />);
+    const onSelect = openImageField();
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await onSelect({
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 1200, height: 800,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
+      });
+    });
+
+    expect(outcome).toBe(false);
+    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
+    expect(hero(store).src).toBe('');
+    expect(toasterMock.show).toHaveBeenCalledWith('Layer is locked', 'warning');
+  });
+
   it('keeps a content-pack import failure out of the slot', async () => {
     const store = storeWithImageSlot();
     mediaImportMocks.importStock.mockRejectedValue(new Error('Licensed download unavailable'));
@@ -165,8 +208,11 @@ describe('TemplateFillPanel image slots', () => {
     expect(store.getState().historyIndex).toBe(indexBefore);
     expect(hero(store)).toMatchObject({ src: '', opacity: 0.4 });
     expect(toasterMock.show).toHaveBeenCalledWith(
-      'This format is frozen. Unfreeze it to edit.',
-      'warning'
+      'This format is frozen. Unfreeze it to edit. The licensed image was imported and saved to Files, but the slot could not be filled.',
+      'warning',
+      '/files?highlight=licensed-1',
+      'Open Files',
+      true
     );
   });
 
