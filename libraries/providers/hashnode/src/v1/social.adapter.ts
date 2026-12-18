@@ -13,7 +13,6 @@ import { HashnodeSettingsDto } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import {
-  BadBody,
   isRefreshTokenError,
   makeId,
   makeOauthState,
@@ -254,11 +253,9 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
         .map((entry: any) => (typeof entry?.message === 'string' ? entry.message : ''))
         .filter(Boolean)
         .join('; ');
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        JSON.stringify(json ?? {}),
-        '{}',
-        `Hashnode rejected the comment${detail ? `: ${detail}` : ''}. Check the post on Hashnode before trying again.`
+        `Hashnode did not confirm whether the comment was posted${detail ? ` (${detail})` : ''}. Check the post on Hashnode before trying again.`
       );
     }
 
@@ -331,9 +328,19 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
       if (
         isRefreshTokenError(err) ||
         err instanceof SocialRateLimitError ||
-        err instanceof SocialCommentAmbiguousError ||
-        (err instanceof Error && err.name === 'BadBodyError')
+        err instanceof SocialCommentAmbiguousError
       ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousMessage,
+            status
+          );
+        }
         throw err;
       }
       throw new SocialCommentAmbiguousError(
@@ -357,11 +364,9 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
         .map((entry: any) => (typeof entry?.message === 'string' ? entry.message : ''))
         .filter(Boolean)
         .join('; ');
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        JSON.stringify(json ?? {}),
-        '{}',
-        `Hashnode rejected the reply${detail ? `: ${detail}` : ''}. Check the comment on Hashnode before trying again.`
+        `Hashnode did not confirm whether the reply was posted${detail ? ` (${detail})` : ''}. Check the comment on Hashnode before trying again.`
       );
     }
 

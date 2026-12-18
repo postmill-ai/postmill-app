@@ -1048,6 +1048,174 @@ describe('YoutubeProvider.createComment', () => {
   });
 });
 
+describe('YoutubeProvider.replyToComment', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch: (async () => new Response()) as any,
+      RefreshTokenError: TestRefreshTokenError,
+      BadBodyError: TestBadBody,
+      timer: (async () => undefined) as any,
+      sharp: (() => ({
+        metadata: async () => ({ width: 100, height: 100 }),
+      })) as any,
+      readOrFetch: (async () => Buffer.from('x')) as any,
+      safeFetch: (async () => new Response('media-bytes')) as any,
+    } as any);
+  });
+
+  it('inserts a reply and returns the created comment id', async () => {
+    const mockCommentInsert = vi.fn().mockResolvedValue({
+      data: {
+        id: 'reply-1',
+        snippet: {
+          authorChannelId: { value: 'channel-1' },
+          authorDisplayName: 'Author',
+          authorChannelUrl: 'https://youtube.com/@author',
+          authorProfileImageUrl: 'https://img.example/a.png',
+          textOriginal: 'hello',
+          publishedAt: '2026-01-01T00:00:00.000Z',
+        },
+      },
+    });
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: vi.fn() },
+      comments: { insert: mockCommentInsert },
+    });
+    const provider = new YoutubeProvider();
+    const result = await provider.replyToComment(
+      'id',
+      'access-token',
+      'video-1',
+      'parent-1',
+      'hello',
+      {} as any
+    );
+
+    expect(mockCommentInsert).toHaveBeenCalledWith({
+      part: ['snippet'],
+      requestBody: {
+        snippet: { parentId: 'parent-1', textOriginal: 'hello' },
+      },
+    });
+    expect(result).toMatchObject({
+      platformCommentId: 'reply-1',
+      parentPlatformCommentId: 'parent-1',
+    });
+  });
+
+  it('throws typed ambiguity instead of returning an empty id when YouTube omits the reply id', async () => {
+    const mockCommentInsert = vi.fn().mockResolvedValue({
+      data: { snippet: { textOriginal: 'hello' } },
+    });
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: vi.fn() },
+      comments: { insert: mockCommentInsert },
+    });
+    const provider = new YoutubeProvider();
+    const logSpy = vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    const error = await provider
+      .replyToComment('id', 'access-token', 'video-1', 'parent-1', 'hello', {} as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check YouTube before retrying');
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('missing comment id')
+    );
+  });
+
+  it('treats a 5xx reply response as typed ambiguity', async () => {
+    const failure = Object.assign(new Error('Backend Error'), {
+      response: { status: 503 },
+    });
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: vi.fn() },
+      comments: { insert: vi.fn().mockRejectedValue(failure) },
+    });
+    const provider = new YoutubeProvider();
+    vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    const error = await provider
+      .replyToComment('id', 'access-token', 'video-1', 'parent-1', 'hello', {} as any)
+      .catch((err) => err);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check YouTube before retrying');
+  });
+
+  it('treats a lost reply response as typed ambiguity', async () => {
+    const failure = new Error(
+      'request to https://www.googleapis.com/youtube/v3/comments?access_token=secret-token failed'
+    );
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: vi.fn() },
+      comments: { insert: vi.fn().mockRejectedValue(failure) },
+    });
+    const provider = new YoutubeProvider();
+    const logSpy = vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    const error = await provider
+      .replyToComment('id', 'access-token', 'video-1', 'parent-1', 'hello', {} as any)
+      .catch((err) => err);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check YouTube before retrying');
+    const logged = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('access_token=[REDACTED]');
+    expect(logged).not.toContain('secret-token');
+  });
+
+  it('converts a definite pre-write 4xx reply rejection into a sanitized BadBody error', async () => {
+    const rejection = Object.assign(
+      new Error(
+        'YouTube rejected the request: https://www.googleapis.com/youtube/v3/comments?access_token=secret-token'
+      ),
+      { response: { status: 400, data: { error: { message: 'bad content' } } } }
+    );
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: vi.fn() },
+      comments: { insert: vi.fn().mockRejectedValue(rejection) },
+    });
+    const provider = new YoutubeProvider();
+    vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    const error = await provider
+      .replyToComment('id', 'access-token', 'video-1', 'parent-1', 'hello', {} as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBody);
+    expect(error).not.toBe(rejection);
+    expect(error.message).toBe(
+      'YouTube rejected the comment. Check the comment content and the channel permissions, then try again.'
+    );
+    expect(error.message).not.toContain('secret-token');
+  });
+
+  it('maps a 401/403 reply rejection to RefreshTokenError', async () => {
+    const rejection = Object.assign(new Error('Forbidden'), {
+      response: { status: 403 },
+    });
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: vi.fn() },
+      comments: { insert: vi.fn().mockRejectedValue(rejection) },
+    });
+    const provider = new YoutubeProvider();
+    vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    const error = await provider
+      .replyToComment('id', 'access-token', 'video-1', 'parent-1', 'hello', {} as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestRefreshTokenError);
+    expect(error.message).toBe(
+      'Token expired or invalid, please reconnect your YouTube account.'
+    );
+  });
+});
+
 describe('YoutubeProvider comment likes capability', () => {
   it('advertises likes as unsupported and exposes no likeComment stub', () => {
     const provider = new YoutubeProvider();

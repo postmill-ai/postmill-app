@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   Optional,
@@ -183,7 +184,10 @@ export class SocialCommentsService {
   // (the agent HITL card, or any retry after an ambiguous timeout) sends the same
   // X-Idempotency-Key so a retry cannot double-dispatch an outward comment.
   //
-  // Contract: the key is claimed with SET NX right before dispatch. The claim is
+  // Contract: the key is claimed with SET NX right before dispatch, storing the
+  // request fingerprint alongside a `pending`/`completed` state. Reusing a key
+  // for a different route, post, parent comment, or message is a 409 conflict;
+  // only an exact fingerprint match may replay the stored receipt. The claim is
   // RELEASED only when a failure is proven to have happened before the outward
   // write (pre-dispatch validation/auth/rate-limit, or a definite provider 4xx
   // rejection), so those remain retryable. Once the provider write succeeds the
@@ -193,15 +197,33 @@ export class SocialCommentsService {
   // (`SocialCommentAmbiguousError`) the claim is also kept and the original
   // check-before-retrying guidance is stored so a retry gets the same response
   // without dispatching a second public comment. The receipt is written right
-  // after dispatch and upgrades the claim marker to the serialized result; if
-  // that write itself fails the `'1'` marker still blocks a second dispatch.
+  // after dispatch and upgrades the claim record to the serialized result; if
+  // that write itself fails the pending record still blocks a second dispatch.
   // Guardrail validation runs BEFORE the claim, so a blocked message never burns
   // a slot. Best-effort throughout: a Redis outage fails OPEN (proceeds without
   // dedup), matching the shared IdempotencyFactory. Absent key → always proceed
   // (unchanged). (3.2)
+  private _idempotencyFingerprint(
+    route: 'add-comment' | 'reply-to-comment',
+    postId: string,
+    message: string,
+    commentId?: string,
+  ): string {
+    return createHash('sha256')
+      .update(
+        JSON.stringify({
+          route,
+          postId,
+          commentId: commentId ?? null,
+          message,
+        })
+      )
+      .digest('hex');
+  }
   private async _withIdempotency<T>(
     orgId: string,
     key: string | undefined,
+    fingerprint: string,
     dispatch: (
       onOutboundWritten: (
         result: T,
@@ -210,28 +232,37 @@ export class SocialCommentsService {
       onOutboundDispatch: () => void
     ) => Promise<T>,
   ): Promise<T | { duplicate: true }> {
-    if (!(await this._claimIdempotencyKey(orgId, key))) {
-      // A retry after the outward write succeeded gets the original response
-      // instead of a bare `duplicate` so the client can resolve its card.
-      const receipt = await this._readIdempotencyReceipt<T>(orgId, key);
-      if (!receipt) {
+    if (!(await this._claimIdempotencyKey(orgId, key, fingerprint))) {
+      const record = await this._readIdempotencyRecord<T>(orgId, key);
+      if (!record) {
         return { duplicate: true };
+      }
+      if (record.fingerprint !== fingerprint) {
+        throw new ConflictException(
+          'This idempotency key was already used for a different request'
+        );
       }
       // An ambiguous write keeps the claim and replays the original
       // check-before-retrying guidance instead of issuing a second comment.
-      if (receipt.ambiguousError) {
+      if (record.ambiguousError) {
         throw new SocialCommentAmbiguousError(
-          receipt.ambiguousError.identifier,
-          receipt.ambiguousError.message,
-          receipt.ambiguousError.status
+          record.ambiguousError.identifier,
+          record.ambiguousError.message,
+          record.ambiguousError.status
         );
       }
+      if (record.status !== 'completed' || record.result === undefined) {
+        // Same operation is still in flight; don't dispatch it a second time.
+        return { duplicate: true };
+      }
+      // A retry after the outward write succeeded gets the original response
+      // instead of a bare `duplicate` so the client can resolve its card.
       // A partial fan-out/failed persistence receipt must keep surfacing the
       // partial failure rather than pretending the retry completed cleanly.
-      if (receipt.partialError) {
-        throw new UnprocessableEntityException(receipt.partialError);
+      if (record.partialError) {
+        throw new UnprocessableEntityException(record.partialError);
       }
-      return receipt.result as T;
+      return record.result;
     }
     let outboundWritten = false;
     let dispatchStarted = false;
@@ -243,7 +274,13 @@ export class SocialCommentsService {
       meta?: { results?: T[]; partialError?: string }
     ) => {
       outboundWritten = true;
-      await this._recordIdempotencyReceipt(orgId, key, result, meta);
+      await this._recordIdempotencyReceipt(
+        orgId,
+        key,
+        fingerprint,
+        result,
+        meta
+      );
     };
     try {
       return await dispatch(onOutboundWritten, onOutboundDispatch);
@@ -253,7 +290,12 @@ export class SocialCommentsService {
       }
       const ambiguous = this._asAmbiguousCommentError(e);
       if (ambiguous) {
-        await this._recordIdempotencyAmbiguous(orgId, key, ambiguous);
+        await this._recordIdempotencyAmbiguous(
+          orgId,
+          key,
+          fingerprint,
+          ambiguous
+        );
         throw ambiguous;
       }
       // Release only for failures proven to be before the provider write.
@@ -309,23 +351,24 @@ export class SocialCommentsService {
       const status = (err as { status?: unknown }).status;
       // A definite 4xx provider rejection happened before any write; a 5xx
       // (or unclassified BadBody) may have followed a mutation.
-      return typeof status !== 'number' || (status >= 400 && status < 500);
+      return typeof status === 'number' && status >= 400 && status < 500;
     }
-    return (
-      err instanceof BadRequestException ||
-      err instanceof UnprocessableEntityException
-    );
+    // BadRequestException/UnprocessableEntityException may be raised after the
+    // provider call (for example an empty platformCommentId); they are only
+    // retryable when dispatch had not started yet.
+    return false;
   }
 
   private async _claimIdempotencyKey(
     orgId: string,
     key: string | undefined,
+    fingerprint: string,
   ): Promise<boolean> {
     if (!key) return true;
     try {
       const res = await ioRedis.set(
         `idem:${orgId}:${key}`,
-        '1',
+        JSON.stringify({ status: 'pending', fingerprint }),
         'EX',
         86400,
         'NX'
@@ -351,20 +394,23 @@ export class SocialCommentsService {
 
   // Persist the original provider response under the idempotency key so a
   // same-key retry after a post-dispatch persistence failure can be answered
-  // without re-publishing. The claim marker ('1') is replaced string-for-string,
-  // so the key never lapses between the claim and the receipt.
+  // without re-publishing. The claim record is replaced string-for-string with
+  // the same fingerprint, so the key never lapses between claim and receipt.
   private async _recordIdempotencyReceipt<T>(
     orgId: string,
     key: string | undefined,
+    fingerprint: string,
     result: T,
     meta?: { results?: T[]; partialError?: string },
   ) {
     if (!key) return;
     const receipt: {
+      status: 'completed';
+      fingerprint: string;
       result: T;
       results?: T[];
       partialError?: string;
-    } = { result };
+    } = { status: 'completed', fingerprint, result };
     if (meta?.results?.length) {
       receipt.results = meta.results;
     }
@@ -379,18 +425,21 @@ export class SocialCommentsService {
         86400
       );
     } catch {
-      // best-effort — the '1' claim still blocks a second dispatch, the retry
-      // just cannot replay the original response.
+      // best-effort — the pending record still blocks a second dispatch, the
+      // retry just cannot replay the original response.
     }
   }
 
   private async _recordIdempotencyAmbiguous(
     orgId: string,
     key: string | undefined,
+    fingerprint: string,
     error: SocialCommentAmbiguousError
   ) {
     if (!key) return;
-    const receipt = {
+    const record = {
+      status: 'completed' as const,
+      fingerprint,
       ambiguousError: {
         identifier: error.identifier,
         message: error.message,
@@ -400,31 +449,43 @@ export class SocialCommentsService {
     try {
       await ioRedis.set(
         `idem:${orgId}:${key}`,
-        JSON.stringify(receipt),
+        JSON.stringify(record),
         'EX',
         86400
       );
     } catch {
-      // best-effort — the '1' claim still blocks a second dispatch, the retry
-      // just cannot replay the original guidance.
+      // best-effort — the pending claim still blocks a second dispatch, the
+      // retry just cannot replay the original guidance.
     }
   }
 
-  private async _readIdempotencyReceipt<T>(
+  private async _readIdempotencyRecord<T>(
     orgId: string,
     key: string | undefined,
-  ): Promise<{
-    result?: T;
-    results?: T[];
-    partialError?: string;
-    ambiguousError?: { identifier: string; message: string; status?: number };
-  } | undefined> {
+  ): Promise<
+    | {
+        status?: 'pending' | 'completed';
+        fingerprint?: string;
+        result?: T;
+        results?: T[];
+        partialError?: string;
+        ambiguousError?: {
+          identifier: string;
+          message: string;
+          status?: number;
+        };
+      }
+    | undefined
+  > {
     if (!key) return undefined;
     try {
       const stored = await ioRedis.get(`idem:${orgId}:${key}`);
-      // The claim marker is '1'; only a JSON receipt is replayable.
+      // Legacy claim markers ('1') carry no operation fingerprint; keep the
+      // historical duplicate response rather than dispatching again.
       if (!stored || !stored.startsWith('{')) return undefined;
       const parsed = JSON.parse(stored) as {
+        status?: 'pending' | 'completed';
+        fingerprint?: string;
         result?: T;
         results?: T[];
         partialError?: string;
@@ -434,7 +495,9 @@ export class SocialCommentsService {
           status?: unknown;
         };
       };
-      if (!parsed || typeof parsed !== 'object') return undefined;
+      if (!parsed || typeof parsed !== 'object') {
+        return undefined;
+      }
       const parsedAmbiguous = parsed.ambiguousError;
       const ambiguousError =
         parsedAmbiguous &&
@@ -452,10 +515,13 @@ export class SocialCommentsService {
                 : {}),
             }
           : undefined;
-      if (parsed.result === undefined && !ambiguousError) {
-        return undefined;
-      }
       return {
+        ...(parsed.status === 'pending' || parsed.status === 'completed'
+          ? { status: parsed.status }
+          : {}),
+        ...(typeof parsed.fingerprint === 'string'
+          ? { fingerprint: parsed.fingerprint }
+          : {}),
         ...(parsed.result !== undefined ? { result: parsed.result } : {}),
         ...(Array.isArray(parsed.results) ? { results: parsed.results } : {}),
         ...(typeof parsed.partialError === 'string' && parsed.partialError
@@ -558,9 +624,15 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
+    const fingerprint = this._idempotencyFingerprint(
+      'add-comment',
+      postId,
+      guarded
+    );
     return this._withIdempotency(
       orgId,
       idempotencyKey,
+      fingerprint,
       (onOutboundWritten, onOutboundDispatch) =>
         this.replyToPost(
           orgId,
@@ -585,9 +657,16 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
+    const fingerprint = this._idempotencyFingerprint(
+      'reply-to-comment',
+      postId,
+      guarded,
+      commentId
+    );
     return this._withIdempotency(
       orgId,
       idempotencyKey,
+      fingerprint,
       (onOutboundWritten, onOutboundDispatch) =>
         this.replyToComment(
           orgId,
@@ -1767,10 +1846,6 @@ export class SocialCommentsService {
       }
     }
 
-    // Persisted before acknowledging: storing the cursor is what confirms this
-    // batch to Telegram on the next read. A failure here only replays the batch.
-    await this._storeCommentUpdateCursor(cursorKey, nextCursor);
-
     for (const affected of affectedPosts.values()) {
       const count = await this._socialCommentsRepository.countComments(
         affected.postId,
@@ -1782,6 +1857,11 @@ export class SocialCommentsService {
         affected.organizationId
       );
     }
+
+    // Persisted last, before acknowledging: storing the cursor is what confirms
+    // this batch to Telegram on the next read. A count failure must reject
+    // before the cursor advances so the retry repairs the stale count.
+    await this._storeCommentUpdateCursor(cursorKey, nextCursor);
     return newCommentIds;
   }
 
