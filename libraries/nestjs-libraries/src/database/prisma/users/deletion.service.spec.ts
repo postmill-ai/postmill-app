@@ -235,6 +235,7 @@ describe('DeletionService', () => {
                 return {
                   findMany: vi.fn().mockResolvedValue([]),
                   deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+                  updateMany: vi.fn().mockResolvedValue({ count: 0 }),
                 };
               },
             }
@@ -636,6 +637,7 @@ describe('DeletionService', () => {
           return {
             findMany: vi.fn().mockResolvedValue([]),
             deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+            updateMany: vi.fn().mockResolvedValue({ count: 0 }),
           };
         },
       }
