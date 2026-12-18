@@ -409,6 +409,7 @@ export class AiSettingsRepository {
       inputJson?: string | null;
       extraArtifactsJson?: string | null;
       extraBatchPending?: boolean;
+      postCompletionState?: string | null;
       creditType?: string | null;
       updatedAt?: Date;
     },
@@ -587,6 +588,7 @@ export class AiSettingsRepository {
       error?: string | null;
       inputJson?: string | null;
       folderId?: string | null;
+      extraArtifactsJson?: string | null;
     },
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
@@ -639,6 +641,41 @@ export class AiSettingsRepository {
     return res.count;
   }
 
+  // KAN-2530: completed/uncertain jobs whose post-completion side effects (ready notice and
+  // video-thumbnail setup) still owe delivery. `postCompletionState` is non-null only while
+  // work is outstanding, so this scan stays bounded even against a large completed history.
+  getPendingPostCompletionJobs(limit = 20) {
+    return this._aiMediaJob.model.aIMediaJob.findMany({
+      where: { postCompletionState: { not: null } },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+    });
+  }
+
+  // Compare-and-swap on the durable post-completion state so concurrent sweepers elect one
+  // notifier. The expected snapshot must match the persisted state exactly.
+  async claimPostCompletionState(
+    organizationId: string,
+    id: string,
+    expectedState: string,
+    nextState: string,
+  ): Promise<boolean> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, postCompletionState: expectedState },
+      data: { postCompletionState: nextState },
+    });
+    return res.count === 1;
+  }
+
+  // Clear the durable post-completion state only after its side effects have been delivered.
+  async clearPostCompletionState(organizationId: string, id: string): Promise<number> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, postCompletionState: { not: null } },
+      data: { postCompletionState: null },
+    });
+    return res.count;
+  }
+
   async getStaleLandingJobs(cutoff: Date, limit = 100) {
     return this._aiMediaJob.model.aIMediaJob.findMany({
       where: { status: 'landing', updatedAt: { lt: cutoff } },
@@ -658,6 +695,7 @@ export class AiSettingsRepository {
     patch?: {
       extraArtifactsJson?: string;
       extraBatchPending?: boolean;
+      postCompletionState?: string;
     },
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({

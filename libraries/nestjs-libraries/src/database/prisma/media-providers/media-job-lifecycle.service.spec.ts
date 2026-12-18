@@ -73,6 +73,7 @@ function makeJob(overrides: Partial<AIMediaJob> = {}): AIMediaJob {
     error: null,
     extraArtifactsJson: null,
     extraBatchPending: false,
+    postCompletionState: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -123,16 +124,47 @@ function makeService() {
       jobs.set(id, job);
       return 1;
     }),
-    // §3.1: atomic CAS on status. Mutates the shared job object synchronously (no await
-    // between read and write) so it faithfully models the DB's conditional updateMany —
-    // exactly one of two concurrent claimants sees the row still in `from`.
-    claimMediaJobStatus: vi.fn().mockImplementation(async (_orgId: string, id: string, from: string[], to: string) => {
+    // KAN-2530: durable post-completion side-effect reconciliation.
+    getPendingPostCompletionJobs: vi.fn().mockImplementation(async (limit = 20) =>
+      [...jobs.values()]
+        .filter((job) => !!job.postCompletionState)
+        .slice(0, limit),
+    ),
+    claimPostCompletionState: vi.fn().mockImplementation(
+      async (_orgId: string, id: string, expectedState: string, nextState: string) => {
+        const job = jobs.get(id);
+        if (!job || job.postCompletionState !== expectedState) return false;
+        job.postCompletionState = nextState;
+        jobs.set(id, job);
+        return true;
+      },
+    ),
+    clearPostCompletionState: vi.fn().mockImplementation(async (_orgId: string, id: string) => {
       const job = jobs.get(id);
-      if (!job || !from.includes(job.status)) return 0;
-      job.status = to as AIMediaJob['status'];
+      if (!job || job.postCompletionState == null) return 0;
+      job.postCompletionState = null;
       jobs.set(id, job);
       return 1;
     }),
+    // §3.1: atomic CAS on status. Mutates the shared job object synchronously (no await
+    // between read and write) so it faithfully models the DB's conditional updateMany —
+    // exactly one of two concurrent claimants sees the row still in `from`.
+    claimMediaJobStatus: vi.fn().mockImplementation(
+      async (
+        _orgId: string,
+        id: string,
+        from: string[],
+        to: string,
+        patch?: Partial<AIMediaJob>,
+      ) => {
+        const job = jobs.get(id);
+        if (!job || !from.includes(job.status)) return 0;
+        job.status = to as AIMediaJob['status'];
+        if (patch) Object.assign(job, patch);
+        jobs.set(id, job);
+        return 1;
+      },
+    ),
     // §3.1 crash-recovery: default no-op (no stranded rows) for the sweep pre-pass.
     getStaleLandingJobs: vi.fn().mockResolvedValue([]),
     // Atomic completion from a persisted artifact (stale-landing recovery AND the live
@@ -144,7 +176,11 @@ function makeService() {
         id: string,
         from: string[],
         artifactUrl: string,
-        patch?: { extraArtifactsJson?: string; extraBatchPending?: boolean },
+        patch?: {
+          extraArtifactsJson?: string;
+          extraBatchPending?: boolean;
+          postCompletionState?: string;
+        },
       ) => {
         const job = jobs.get(id);
         // Recovery specs often model only the row passed to the sweep; a missing
@@ -156,6 +192,9 @@ function makeService() {
         job.error = null;
         if (patch?.extraArtifactsJson) job.extraArtifactsJson = patch.extraArtifactsJson;
         if (patch?.extraBatchPending !== undefined) job.extraBatchPending = patch.extraBatchPending;
+        if (patch?.postCompletionState !== undefined) {
+          job.postCompletionState = patch.postCompletionState;
+        }
         jobs.set(id, job);
         return 1;
       },
@@ -1256,6 +1295,159 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         expect.objectContaining({ title: expect.stringContaining('ready') }),
       );
       expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
+    });
+
+    it('reconciles a completed job on a later sweep after all reads and the fallback write fail', async () => {
+      const {
+        service,
+        jobs,
+        aiSettings,
+        mediaRepository,
+        storedFiles,
+        notificationService,
+        videoThumbnailService,
+        pollJob,
+      } = makeService();
+      jobs.set('job-1', makeJob());
+      aiSettings.getPendingMediaJobs.mockResolvedValue([jobs.get('job-1')]);
+      pollJob.mockResolvedValue({
+        status: 'completed',
+        artifactUrl: 'https://provider.example.com/out.mp4',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(
+        async (...args: Parameters<typeof applyUpdate>) => {
+          await applyUpdate(...args);
+          throw new Error('connection dropped after commit');
+        },
+      );
+      // Both confirmation reads, the conditional finalize write, and the post-failure
+      // read fail in this pass; the completed row keeps its durable post-completion state.
+      aiSettings.getMediaJobById
+        .mockRejectedValueOnce(new Error('database read unavailable'))
+        .mockRejectedValueOnce(new Error('database read unavailable'))
+        .mockRejectedValueOnce(new Error('database read unavailable'));
+      aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(
+        new Error('database write unavailable'),
+      );
+
+      await service.processPendingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).not.toHaveBeenCalled();
+      expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
+
+      const result = await service.processPendingJobs();
+
+      expect(result.completed).toBe(1);
+      expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: expect.stringContaining('ready'),
+          targetUserIds: ['user-1'],
+        }),
+      );
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
+    });
+
+    it('replays a finalizing post-completion state once after a crash before clear', async () => {
+      const { service, jobs, aiSettings, notificationService, videoThumbnailService } = makeService();
+      jobs.set(
+        'job-1',
+        makeJob({
+          status: 'completed',
+          artifactUrl: '/uploads/org-1/artifact.mp4',
+          postCompletionState: JSON.stringify({
+            notify: true,
+            mediaId: 'media-1',
+            path: '/uploads/org-1/artifact.mp4',
+            mediaType: 'video',
+            finalizing: true,
+          }),
+        }),
+      );
+
+      expect(await service.reconcilePendingPostCompletions()).toBe(1);
+
+      expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
+      expect(aiSettings.claimPostCompletionState).not.toHaveBeenCalled();
+    });
+
+    it('persists an extra-artifact plan before an unresolved completion so stale recovery lands the batch', async () => {
+      const {
+        service,
+        jobs,
+        aiSettings,
+        mediaRepository,
+        notificationService,
+        pollJob,
+      } = makeService();
+      const job = makeJob({ provider: 'ideogram', operation: 'image' });
+      jobs.set('job-1', job);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([job]);
+      pollJob.mockResolvedValue({
+        status: 'completed',
+        artifactUrl: 'https://cdn.test/primary.png',
+        extraArtifactUrls: ['https://cdn.test/a.png'],
+        metadata: { mime: 'image/png' },
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      // The terminal write fails before commit, both confirmation reads fail, and the
+      // conditional finalize throws.
+      aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database write unavailable'));
+      aiSettings.getMediaJobById
+        .mockRejectedValueOnce(new Error('database read unavailable'))
+        .mockRejectedValueOnce(new Error('database read unavailable'));
+      aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(
+        new Error('database write unavailable'),
+      );
+
+      await service.processPendingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('landing');
+      expect(JSON.parse(jobs.get('job-1')!.extraArtifactsJson!)).toMatchObject({
+        urls: ['https://cdn.test/a.png'],
+        total: 1,
+      });
+      expect(notificationService.notify).not.toHaveBeenCalled();
+
+      // Database recovers: stale-landing sweep finalizes the primary with its plan and
+      // resumes the paid extra-artifact batch.
+      aiSettings.getStaleLandingJobs.mockResolvedValue([jobs.get('job-1')!]);
+      aiSettings.getPendingMediaJobs.mockResolvedValue([]);
+      mediaRepository.findGeneratedMediaByJobId.mockImplementation(
+        async (_org: string, _jobId: string, source: string) =>
+          source === 'ai-media'
+            ? {
+                id: 'media-1',
+                path: '/uploads/org-1/artifact.png',
+                type: 'image',
+                metadata: { source: 'ai-media' },
+              }
+            : null,
+      );
+
+      await service.reclaimStaleLandingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1-x0')).toBeTruthy();
+      expect(jobs.get('job-1-x0')!.status).toBe('completed');
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'AI image batch ready' }),
+      );
     });
 
     it('keeps a completed job completed when reading its File row fails afterwards', async () => {

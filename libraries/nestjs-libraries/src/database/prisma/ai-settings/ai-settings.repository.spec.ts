@@ -679,6 +679,61 @@ describe('AiSettingsRepository', () => {
     });
   });
 
+  describe('post-completion reconciliation state (KAN-2530)', () => {
+    it('selects jobs with outstanding post-completion work oldest-first', async () => {
+      mockMediaJob.findMany.mockResolvedValue([{ id: 'mj1' }]);
+
+      const rows = await repository.getPendingPostCompletionJobs(15);
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { postCompletionState: { not: null } },
+        orderBy: { updatedAt: 'asc' },
+        take: 15,
+      });
+      expect(rows).toEqual([{ id: 'mj1' }]);
+    });
+
+    it('compare-and-swaps the post-completion state only on the expected snapshot', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const claimed = await repository.claimPostCompletionState(
+        'org-1',
+        'mj1',
+        '{"notify":true}',
+        '{"notify":true,"finalizing":true}',
+      );
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'mj1',
+          organizationId: 'org-1',
+          postCompletionState: '{"notify":true}',
+        },
+        data: { postCompletionState: '{"notify":true,"finalizing":true}' },
+      });
+      expect(claimed).toBe(true);
+    });
+
+    it('returns false when another worker already claimed the state', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 0 });
+      expect(
+        await repository.claimPostCompletionState('org-1', 'mj1', 'old', 'next'),
+      ).toBe(false);
+    });
+
+    it('clears the post-completion state after delivery', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const count = await repository.clearPostCompletionState('org-1', 'mj1');
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', postCompletionState: { not: null } },
+        data: { postCompletionState: null },
+      });
+      expect(count).toBe(1);
+    });
+  });
+
   describe('getStaleLandingJobs (§3.1 crash-recovery)', () => {
     it('lists only `landing` rows older than the cutoff, oldest first', async () => {
       mockMediaJob.findMany.mockResolvedValue([{ id: 'mj1' }]);
@@ -718,6 +773,28 @@ describe('AiSettingsRepository', () => {
       expect(
         await repository.completeMediaJobFromArtifact('org-1', 'mj1', ['landing'], '/x.mp4'),
       ).toBe(0);
+    });
+
+    it('writes the durable post-completion state with the terminal transition', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.completeMediaJobFromArtifact(
+        'org-1',
+        'mj1',
+        ['landing'],
+        '/uploads/org-1/render.mp4',
+        { postCompletionState: '{"notify":true,"mediaId":"m1"}' },
+      );
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['landing'] } },
+        data: {
+          status: 'completed',
+          artifactUrl: '/uploads/org-1/render.mp4',
+          error: null,
+          postCompletionState: '{"notify":true,"mediaId":"m1"}',
+        },
+      });
     });
 
     it('writes an optional extra-artifact plan with the terminal transition', async () => {
