@@ -1489,12 +1489,15 @@ importers:
       '@reaatech/hybrid-rag-retrieval':
         specifier: ^0.1.0
         version: 0.1.0(typescript@5.9.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
+      '@reaatech/idempotency-middleware':
+        specifier: ^2.0.0
+        version: 2.0.0
       '@reaatech/idempotency-middleware-adapter-redis':
-        specifier: ^1.0.0
-        version: 1.0.0
+        specifier: ^2.0.0
+        version: 2.0.0
       '@reaatech/idempotency-middleware-express':
-        specifier: ^1.0.0
-        version: 1.0.0(express@5.2.1)
+        specifier: ^2.0.0
+        version: 2.0.0(express@5.2.1)
       '@reaatech/media-pipeline-mcp-anthropic':
         specifier: ^0.3.0
         version: 0.3.0
@@ -5860,6 +5863,9 @@ packages:
   '@ioredis/commands@1.10.0':
     resolution: {integrity: sha512-UmeW7z4LfctwoQ5wkhVzgq8tXkreED2xZGpX+Bg+zA+WJFZCT6c062AfCK/Dfk81xZnnwdhJCUMkitihRaoC2Q==}
 
+  '@ioredis/commands@2.4.0':
+    resolution: {integrity: sha512-fyu7ZM5RvtsYZ3pz4DFlPqSGB3aoVD9ir0vL6/TLtRo8EMuC7f0Z+qGBskDkUL/gJs5fzelxityZAfNNUCrVrQ==}
+
   '@isaacs/cliui@8.0.2':
     resolution: {integrity: sha512-O8jcjabXaleOG9DQ0+ARXWZBTfnP4WNAqzuiJK7ll44AmxGKv/J2M4TPjxjY3znBCfvBXFzucm1twdyFybFqEA==}
     engines: {node: '>=12'}
@@ -9986,19 +9992,19 @@ packages:
   '@reaatech/hybrid-rag@0.1.0':
     resolution: {integrity: sha512-0L+2VrKCbkdPEbxevJlLqRjtpc1Z9TzlUFsJItkNvrsrZI9DDdIJAoXijpDa6/eVFgIDI2Nt4Qy/a3bxkd+oWw==}
 
-  '@reaatech/idempotency-middleware-adapter-redis@1.0.0':
-    resolution: {integrity: sha512-7bgipRk+TlRCk0ghWbL86Ebkbh2GKnO+zBQfUwwfJWKU88ez3a1fHhLiyrshm0mEjWLlNUpdq3ALHbrVXt5sEQ==}
-    engines: {node: '>=18'}
+  '@reaatech/idempotency-middleware-adapter-redis@2.0.0':
+    resolution: {integrity: sha512-bV9HcSR95WKhZNPqBONHimXRGr/05pXa55GMjGhNwMmGq9G2ihkzeDB4gSB9pZZcfDM9ZwWr8zILHrytLanEFQ==}
+    engines: {node: '>=22.18.0'}
 
-  '@reaatech/idempotency-middleware-express@1.0.0':
-    resolution: {integrity: sha512-k2RltXnNH0DR4zCFwcWQLCHZKaU6gYJzMrQ4W9Bsu1rFj+bHpPlzHKlQstV64tJGgznYd7RAPoDXm03lEDZVSA==}
-    engines: {node: '>=18'}
+  '@reaatech/idempotency-middleware-express@2.0.0':
+    resolution: {integrity: sha512-7NqKtFUmcujyAAb7VHQiIQDuKwfd/vjqP4z4tHBEc0tqVBD/mHWNU0qQNMvUBZEH5hzpNXrExukuORWvypQ1zQ==}
+    engines: {node: '>=22.18.0'}
     peerDependencies:
       express: ^4.18.0 || ^5.0.0
 
-  '@reaatech/idempotency-middleware@1.0.0':
-    resolution: {integrity: sha512-Y1be8451XDvMxQKVcYPPaHtvL/ZGzJOume0G1qBwdDg0yapGQnlj8YRFAnwRupKgT+j98lxnQh/wem4BSyI6Ng==}
-    engines: {node: '>=18'}
+  '@reaatech/idempotency-middleware@2.0.0':
+    resolution: {integrity: sha512-grcgk1oOt1mXzinIrlBlGiDiu4VF9JoWStflRCLMMNNWU2B/TL/a/w4kxvYU3jJ9rOx3qMVbGTDbJExrC0Xo1A==}
+    engines: {node: '>=22.18.0'}
 
   '@reaatech/media-pipeline-mcp-anthropic@0.3.0':
     resolution: {integrity: sha512-YyvHxrmZjH1yCG2nAF0jiXBIAcbvkg3eUt/TZnlLnb+QdwX1xPslqedWjOsgX9K57m67AnyVbyrhzkLulYsibg==}
@@ -16535,6 +16541,10 @@ packages:
   ioredis@5.11.1:
     resolution: {integrity: sha512-ehuGcf94bQXhfagULNXrJdfnWO38v070jxSx/qE87Kjzmu2fU7ro5EFAb+OPituLqgfyuQaym5DlrNydW2sJ9A==}
     engines: {node: '>=12.22.0'}
+
+  ioredis@6.2.0:
+    resolution: {integrity: sha512-83CkI1bvtxX/Cw02kXUpLe4vrc5UX1N4q3iQawwXTiM2/+G0zSzkvUrTxn8fW4dCuWe5yDOd/HoYfmGLtk4Nfg==}
+    engines: {node: '>=20.0.0'}
 
   ip-address@10.7.4:
     resolution: {integrity: sha512-DWBMKyeM25D70nrIiTkgQth59/G+naKOTep6huF9j+GmeK3DMD60Zvxg5d5qQnz+38AHgou6ean2LECX+lrKDg==}
@@ -26039,6 +26049,8 @@ snapshots:
 
   '@ioredis/commands@1.10.0': {}
 
+  '@ioredis/commands@2.4.0': {}
+
   '@isaacs/cliui@8.0.2':
     dependencies:
       string-width: 5.1.2
@@ -29524,8 +29536,9 @@ snapshots:
       '@reaatech/hybrid-rag-observability': 0.1.0
       '@reaatech/hybrid-rag-qdrant': 0.1.0(typescript@5.9.3)
       '@reaatech/hybrid-rag-retrieval': 0.1.0(typescript@5.9.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
-      '@reaatech/idempotency-middleware-adapter-redis': 1.0.0
-      '@reaatech/idempotency-middleware-express': 1.0.0(express@5.2.1)
+      '@reaatech/idempotency-middleware': 2.0.0
+      '@reaatech/idempotency-middleware-adapter-redis': 2.0.0
+      '@reaatech/idempotency-middleware-express': 2.0.0(express@5.2.1)
       '@reaatech/media-pipeline-mcp-anthropic': 0.3.0
       '@reaatech/media-pipeline-mcp-core': 0.3.0
       '@reaatech/media-pipeline-mcp-cost': 0.3.0
@@ -29873,8 +29886,9 @@ snapshots:
       '@reaatech/hybrid-rag-observability': 0.1.0
       '@reaatech/hybrid-rag-qdrant': 0.1.0(typescript@5.9.3)
       '@reaatech/hybrid-rag-retrieval': 0.1.0(typescript@5.9.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
-      '@reaatech/idempotency-middleware-adapter-redis': 1.0.0
-      '@reaatech/idempotency-middleware-express': 1.0.0(express@5.2.1)
+      '@reaatech/idempotency-middleware': 2.0.0
+      '@reaatech/idempotency-middleware-adapter-redis': 2.0.0
+      '@reaatech/idempotency-middleware-express': 2.0.0(express@5.2.1)
       '@reaatech/media-pipeline-mcp-anthropic': 0.3.0
       '@reaatech/media-pipeline-mcp-core': 0.3.0
       '@reaatech/media-pipeline-mcp-cost': 0.3.0
@@ -34413,19 +34427,19 @@ snapshots:
     dependencies:
       zod: 3.25.76
 
-  '@reaatech/idempotency-middleware-adapter-redis@1.0.0':
+  '@reaatech/idempotency-middleware-adapter-redis@2.0.0':
     dependencies:
-      '@reaatech/idempotency-middleware': 1.0.0
-      ioredis: 5.11.1
+      '@reaatech/idempotency-middleware': 2.0.0
+      ioredis: 6.2.0
     transitivePeerDependencies:
       - supports-color
 
-  '@reaatech/idempotency-middleware-express@1.0.0(express@5.2.1)':
+  '@reaatech/idempotency-middleware-express@2.0.0(express@5.2.1)':
     dependencies:
-      '@reaatech/idempotency-middleware': 1.0.0
+      '@reaatech/idempotency-middleware': 2.0.0
       express: 5.2.1
 
-  '@reaatech/idempotency-middleware@1.0.0': {}
+  '@reaatech/idempotency-middleware@2.0.0': {}
 
   '@reaatech/media-pipeline-mcp-anthropic@0.3.0':
     dependencies:
@@ -42469,6 +42483,16 @@ snapshots:
       denque: 2.1.0
       redis-errors: 1.2.0
       redis-parser: 3.0.0
+      standard-as-callback: 2.1.0
+    transitivePeerDependencies:
+      - supports-color
+
+  ioredis@6.2.0:
+    dependencies:
+      '@ioredis/commands': 2.4.0
+      debug: 4.4.3(supports-color@5.5.0)
+      denque: 2.1.0
+      redis-errors: 1.2.0
       standard-as-callback: 2.1.0
     transitivePeerDependencies:
       - supports-color

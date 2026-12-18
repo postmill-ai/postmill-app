@@ -70,12 +70,12 @@ const publicController = [
 export class PublicApiModule implements NestModule {
   constructor(private _idempotencyFactory: IdempotencyFactory) {}
 
-  // J4 — Idempotency-Key on public mutations. Uses the replay middleware,
-  // which holds the claim until the handler finishes and caches the result even
-  // if the client has already disconnected. (The stock library middleware
-  // releases on `close`, which made an aborted request retryable.)
+  // J4 — Idempotency-Key on public mutations. Uses the factory's 2.0
+  // Express middleware, which holds the claim until the handler finishes and
+  // caches the result even if the client has already disconnected. A
+  // concurrent retry waits for the lock and replays the completed response.
   private _idempotency = (req: Request, res: Response, next: NextFunction) => {
-    const mw = this._idempotencyFactory.getReplayMiddleware();
+    const mw = this._idempotencyFactory.getMiddleware();
     if (!mw) return next();
 
     const rawKey = req.headers['idempotency-key'];

@@ -3,15 +3,16 @@ import { EventEmitter } from 'events';
 import { RequestMethod } from '@nestjs/common';
 import { MemoryAdapter } from '@reaatech/idempotency-middleware';
 import { idempotentExpress } from '@reaatech/idempotency-middleware-express';
-import { createIdempotencyReplayMiddleware } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.replay';
+import { createIdempotencyBodyGuard } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.body-guard';
 import { PublicApiModule } from './public.api.module';
 
 /**
  * J4 — Idempotency-Key on public mutations. We drive requests through the
- * module's middleware with a fake store that mirrors the real
- * @reaatech/idempotency-middleware-express contract (key = method+path+key,
- * replay-on-hit, capture-on-miss). The "create post" is modelled by the
- * downstream `next()` handler; we assert two identical calls run it once.
+ * module's middleware backed by the real 2.0 `idempotentExpress` and
+ * `MemoryAdapter` (key = method + path + key, replay-on-hit, capture-on-miss,
+ * disconnect-safe claims), plus the payload guard that rejects reusing a key
+ * for a different body. The "create post" is modelled by the downstream
+ * `next()` handler; we assert two identical calls run it once.
  */
 describe('PublicApiModule — idempotency middleware (J4)', () => {
   const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -22,11 +23,7 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
       store,
       set: vi.fn(
         async (key: string, value: string, ...args: Array<string | number>) => {
-          if (args[args.length - 1] === 'NX') {
-            if (store.has(key)) return null;
-            store.set(key, value);
-            return 'OK';
-          }
+          if (args[args.length - 1] === 'NX' && store.has(key)) return null;
           store.set(key, value);
           return 'OK';
         },
@@ -40,29 +37,33 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
   };
 
   const makeFakeFactory = () => {
-    // The stock library middleware is what shipped on release/v1.7.0 and is
-    // still used by the MCP surface. Keep it available so this spec can prove
-    // the module does not fall back to its close-releases-the-claim behavior.
     const adapter = new MemoryAdapter() as any;
     // MemoryAdapter starts disconnected; the factory would have called
     // connect() during onModuleInit.
     adapter.connected = true;
-    const legacy = idempotentExpress(adapter, {
-      ttl: 86_400,
-      lockTimeout: 50,
-      lockTtl: 1_000,
+    const stock = idempotentExpress(adapter, {
+      ttl: 86_400_000,
+      methods: ['POST', 'PUT', 'PATCH', 'DELETE'],
+      includeBodyInKey: false,
+      lockTimeout: 1_000,
+      lockTtl: 5_000,
       lockPollInterval: 10,
+      shouldCache: (_body, context) => {
+        const statusCode = context?.statusCode ?? 200;
+        return statusCode >= 200 && statusCode < 400;
+      },
       errorHandler: (_err, _req, res) => {
         res.status(409).json({ error: 'Idempotency conflict' });
       },
     });
-    const replay = createIdempotencyReplayMiddleware(makeFakeRedis(), {
+    const guard = createIdempotencyBodyGuard(makeFakeRedis(), {
       ttlSeconds: 86_400,
+      pendingTtlSeconds: 900,
     });
-    return {
-      getMiddleware: () => legacy,
-      getReplayMiddleware: () => replay,
-    } as any;
+    const middleware = (req: any, res: any, next: any) => {
+      guard(req, res, () => stock(req, res, next));
+    };
+    return { getMiddleware: () => middleware } as any;
   };
 
   const makeReqRes = (key: string, orgId: string, method = 'POST') => {
@@ -88,10 +89,16 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
     });
     res.json = vi.fn(function (this: any, body: any) {
       this.body = body;
+      this.emit('finish');
       return this;
     });
     res.send = vi.fn(function (this: any, body: any) {
       this.body = body;
+      this.emit('finish');
+      return this;
+    });
+    res.end = vi.fn(function (this: any) {
+      this.emit('finish');
       return this;
     });
     return { req, res };
@@ -119,6 +126,43 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
     expect(handler).toHaveBeenCalledTimes(1);
     // the repeat replays the first response
     expect(b.res.body).toEqual({ id: 'post-1' });
+  });
+
+  it('makes a slow request + concurrent retry replay the first response', async () => {
+    const testModule = new PublicApiModule(makeFakeFactory());
+    const mw = (testModule as any)._idempotency;
+    const handler = vi.fn();
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+
+    const a = makeReqRes('SLOW-1', 'org-1');
+    mw(a.req, a.res, () => {
+      handler();
+      markStarted();
+      void firstGate.then(() => a.res.json({ id: 'post-first' }));
+    });
+    await started;
+
+    const b = makeReqRes('SLOW-1', 'org-1');
+    mw(b.req, b.res, () => {
+      handler();
+      b.res.json({ id: 'post-second' });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    releaseFirst();
+    await flush();
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(b.res.statusCode).toBe(201);
+    expect(b.res.body).toEqual({ id: 'post-first' });
+    expect(b.res.status).not.toHaveBeenCalledWith(409);
   });
 
   it('keeps the claim when the client disconnects before the response', async () => {
@@ -154,24 +198,6 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
 
     expect(handler).toHaveBeenCalledTimes(1);
     expect(b.res.body).toEqual({ id: 'post-first' });
-  });
-
-  it('returns 409 while the first request is still running', async () => {
-    const testModule = new PublicApiModule(makeFakeFactory());
-    const mw = (testModule as any)._idempotency;
-    const handler = vi.fn();
-
-    const a = makeReqRes('IN-FLIGHT', 'org-1');
-    mw(a.req, a.res, () => handler());
-    await flush();
-
-    const b = makeReqRes('IN-FLIGHT', 'org-1');
-    mw(b.req, b.res, () => handler());
-    await flush();
-
-    expect(handler).toHaveBeenCalledTimes(1);
-    expect(b.res.status).toHaveBeenCalledWith(409);
-    expect(b.res.body).toEqual({ error: 'Idempotency conflict' });
   });
 
   it('isolates the same key across orgs (no cross-tenant replay)', async () => {
@@ -215,6 +241,7 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
 
     expect(handler).toHaveBeenCalledTimes(1);
     expect(b.res.status).toHaveBeenCalledWith(409);
+    expect(b.res.body).toEqual({ error: 'Idempotency conflict' });
   });
 
   it('passes through when no Idempotency-Key header is present', async () => {
@@ -232,18 +259,27 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  it('restores the real verb for DELETE on a cache miss', async () => {
+  it('restores the real verb for DELETE on a cache miss and replays a repeat', async () => {
     const testModule = new PublicApiModule(makeFakeFactory());
     const mw = (testModule as any)._idempotency;
+    const handler = vi.fn();
     let methodInHandler: string | undefined;
     const { req, res } = makeReqRes('DEL-1', 'org-1', 'DELETE');
     req.path = '/public/v1/posts/p1';
     mw(req, res, () => {
       methodInHandler = req.method;
+      handler();
       res.json({ ok: true });
     });
     await flush();
     expect(methodInHandler).toBe('DELETE');
+
+    const retired = makeReqRes('DEL-1', 'org-1', 'DELETE');
+    retired.req.path = '/public/v1/posts/p1';
+    mw(retired.req, retired.res, () => handler());
+    await flush();
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(retired.res.body).toEqual({ ok: true });
   });
 
   it('leaves POST /public/v1/posts to the service guard', () => {

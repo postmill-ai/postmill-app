@@ -195,7 +195,7 @@ Per-org AI gating happens at the budget layer: `BudgetService.checkBudget(scope,
 
 ### IdempotencyFactory
 
-Redis-backed deduplication middleware with a 24-hour TTL.
+Redis-backed deduplication middleware with a 24-hour replay TTL, a 15-minute in-flight claim lock (30-second concurrent-retry wait), payload-bound `409` conflicts, and successful-response-only caching.
 
 ### TelemetryService
 
