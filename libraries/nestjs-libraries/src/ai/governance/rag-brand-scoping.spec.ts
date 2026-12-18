@@ -21,6 +21,7 @@ const repository = {
   getOrgContentIndexEntries: vi.fn(),
   findContentHash: vi.fn(),
   allocateSourceVersion: vi.fn().mockResolvedValue(1n),
+  getCurrentSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
   ensurePgvectorTable: vi.fn(),
   textSearchTerms: vi.fn(),
@@ -56,6 +57,7 @@ describe('RAG organization and Brand Kit scoping', () => {
     repository.getOrgRagEnabled.mockResolvedValue(null);
     repository.getOrgContentIndexEntries.mockResolvedValue([]);
     repository.findContentHash.mockResolvedValue(null);
+    repository.getCurrentSourceVersion.mockResolvedValue(1n);
     repository.ensurePgvectorTable.mockRejectedValue(new Error('no vector'));
     repository.textSearchTerms.mockResolvedValue([]);
     repository.textSearchRecent.mockResolvedValue([]);

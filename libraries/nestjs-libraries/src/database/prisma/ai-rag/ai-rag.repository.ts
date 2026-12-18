@@ -114,6 +114,27 @@ export class AiRagRepository {
   }
 
   /**
+   * Reads the current submission version of a source without allocating a new
+   * one. Used by unchanged-content reconciliation, which only prunes external
+   * points from older generations and must not outrank a concurrent save.
+   * Returns 0 when the source has never allocated a version.
+   */
+  async getCurrentSourceVersion(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+  ): Promise<bigint> {
+    const row = await this._raw.aIRagSourceVersion.findUnique({
+      where: {
+        organizationId_sourceType_sourceId: { organizationId, sourceType, sourceId },
+      },
+      select: { version: true },
+    });
+    if (!row?.version) return BigInt(0);
+    return typeof row.version === 'bigint' ? row.version : BigInt(row.version);
+  }
+
+  /**
    * True when every given chunk row is still present for this org/source. A
    * replacement deletes the previous generation in the same transaction, so a
    * missing id means the job's local generation has been replaced or deleted.

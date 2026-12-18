@@ -194,7 +194,7 @@ class EmbeddingUnavailableError extends Error {
 }
 
 interface RagQueueJob {
-  kind?: 'index' | 'delete-source';
+  kind?: 'index' | 'delete-source' | 'prune-source';
   organizationId: string;
   sourceType: string;
   sourceId: string;
@@ -212,7 +212,7 @@ interface RagDeadLetterEntry {
   sourceType: string;
   sourceId: string;
   brandProfileId?: string;
-  kind: 'index' | 'delete-source';
+  kind: 'index' | 'delete-source' | 'prune-source';
   indexVersion?: string;
   attempts: number;
   lastError: string;
@@ -436,13 +436,25 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         if (!isPlainHash) {
           // A text-only row has no external points of its own. Reconcile any
           // older external generation left behind by the previous text-only
-          // replacement path before taking the unchanged-content skip.
-          await this._reconcileTextOnlyExternal(
-            params.organizationId,
-            params.sourceType,
-            sourceId,
-            indexVersion,
-          );
+          // replacement path before taking the unchanged-content skip. This is
+          // a request-path save/API call, so on failure queue a durable retry
+          // for the prune fence before surfacing the error to the caller.
+          try {
+            await this._reconcileTextOnlyExternal(
+              params.organizationId,
+              params.sourceType,
+              sourceId,
+              indexVersion,
+            );
+          } catch (err) {
+            await this._enqueueSourcePrune(
+              params.organizationId,
+              params.sourceType,
+              sourceId,
+              indexVersion,
+            );
+            throw err;
+          }
           this._logger.debug(`Content unchanged for ${params.sourceType}:${sourceId}, skipping re-index`);
           return;
         }
@@ -818,22 +830,24 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
   // Text-only rows have no external points of their own, so any points still in
   // the external store belong to an older generation left behind by the pre-fix
-  // text-only replacement path (or a legacy unversioned write). Allocate a fresh
-  // version as a pruning fence so every older point is removed while a concurrent
-  // newer vectorized generation above it is preserved. Returns true when an
-  // external store is active and cleanup ran; a locally configured or unreachable
-  // fallback store has nothing to reconcile here.
+  // text-only replacement path (or a legacy unversioned write). Prune below the
+  // current source version without allocating a new submission version, so a
+  // concurrent save that already owns a newer version is never invalidated and
+  // its points are preserved. Strict resolution makes a configured external
+  // store fail cleanup when unreachable instead of silently falling back to
+  // local; only search/indexing keep the non-strict fallback. Returns true when
+  // an external store is active and cleanup ran.
   private async _reconcileTextOnlyExternal(
     organizationId: string,
     sourceType: string,
     sourceId: string,
     fenceVersion?: bigint,
   ): Promise<boolean> {
-    const store = await this._resolveStore();
+    const store = await this._resolveStore(true);
     if (store.kind !== 'external') return false;
     const indexVersion =
       fenceVersion ??
-      (await this._aiRagRepository.allocateSourceVersion(
+      (await this._aiRagRepository.getCurrentSourceVersion(
         organizationId,
         sourceType,
         sourceId,
@@ -1827,10 +1841,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     // the processing copy back to the queue and the job simply runs twice.
     await this._workerRedis.zadd(this._DELAYED_KEY, Date.now() + delay, next);
     await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
-    // Removal jobs retry until the store accepts the delete and never
-    // dead-letter, so they have no attempt cap to report.
+    // Removal and reconciliation-prune jobs retry until the store accepts the
+    // delete and never dead-letter, so they have no attempt cap to report.
     const attemptLabel =
-      job.kind === 'delete-source'
+      job.kind === 'delete-source' || job.kind === 'prune-source'
         ? `attempt ${attempt}`
         : `attempt ${attempt}/${RAG_MAX_JOB_ATTEMPTS}`;
     this._logger.warn(
@@ -1884,11 +1898,12 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     err: Error,
   ): Promise<void> {
     const attempt = Number(job?.attempts ?? 0) + 1;
-    // A removal job must never be dropped: the local rows are already gone and
-    // the external store still holds the source's points (and their text
-    // payload), so dropping it keeps deleted content searchable. It costs no
-    // embeddings, so it retries at the capped backoff indefinitely.
-    if (job?.kind === 'delete-source') {
+    // A removal or reconciliation-prune job must never be dropped: the local
+    // rows are already gone or point at text-only content while the external
+    // store still holds orphaned points with their text payload, so dropping it
+    // keeps deleted or replaced content searchable. It costs no embeddings, so
+    // it retries at the capped backoff indefinitely.
+    if (job?.kind === 'delete-source' || job?.kind === 'prune-source') {
       await this._scheduleRetry(item, job, attempt, err);
       return;
     }
@@ -2052,6 +2067,20 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
             job.sourceType,
             job.sourceId,
             deleteVersion,
+          );
+        } else if (job.kind === 'prune-source') {
+          // Reconciliation prune retries only remove points older than the
+          // fixed fence version captured by the failed unchanged-save path, so
+          // newer generations written while retries are pending are preserved.
+          const pruneVersion =
+            job.indexVersion !== undefined && job.indexVersion !== null
+              ? BigInt(job.indexVersion)
+              : BigInt(0);
+          await this._pruneSourceVectorsBelow(
+            job.organizationId,
+            job.sourceType,
+            job.sourceId,
+            pruneVersion,
           );
         } else {
           // Jobs queued before this fix have no captured version. Treat them as
@@ -2505,6 +2534,44 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         sourceType,
         sourceId,
         atOrBelow !== undefined ? { atOrBelow } : undefined,
+      );
+    }
+  }
+
+  private async _pruneSourceVectorsBelow(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    below: bigint,
+  ): Promise<void> {
+    const store = await this._resolveStore(true);
+    if (store.kind === 'external') {
+      await store.adapter.removeSource(organizationId, sourceType, sourceId, {
+        below,
+      });
+    }
+  }
+
+  private async _enqueueSourcePrune(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    indexVersion: bigint,
+  ): Promise<void> {
+    const job = JSON.stringify({
+      kind: 'prune-source',
+      organizationId,
+      sourceType,
+      sourceId,
+      indexVersion: indexVersion.toString(),
+    });
+    try {
+      await ioRedis.lpush(this._QUEUE_KEY, job);
+    } catch (err) {
+      // Keep the reconciliation error as the caller's failure; the queue outage
+      // is surfaced in logs so the orphaned points are diagnosable.
+      this._logger.error(
+        `[RAG] failed to queue reconciliation prune for ${sourceType}:${sourceId}: ${(err as Error).message}`,
       );
     }
   }

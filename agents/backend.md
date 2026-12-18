@@ -313,8 +313,12 @@ Invariants:
   generation-safe version filter; if that prune fails, the committed content hash is cleared so the
   retry re-indexes and prunes again. An unchanged text-only source encountered through a save,
   backfill, or brand-memory reindex reconciles any already-orphaned external points by pruning
-  below a fresh version fence before taking the unchanged-content skip, without calling the
-  embedding provider or rewriting the chunks.
+  below its current submission version before taking the unchanged-content skip, without calling
+  the embedding provider or rewriting the chunks; backfill and brand-memory reconciliation read the
+  version without allocating one so a concurrent save's newer version and points are preserved.
+  Reconciliation resolves a configured external store strictly instead of falling back to local;
+  a cleanup failure propagates to the caller, and the save path queues a durable
+  `prune-source` retry for that fence version.
   An embedding-provider failure, or a vector batch shorter than the chunk list, fails the index
   before any rows or content hash are committed; the job is retried and a later backfill indexes the
   source once the provider is fixed. A source whose stored hash matches but whose store reports no
