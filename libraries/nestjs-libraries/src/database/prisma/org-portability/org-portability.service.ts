@@ -11,8 +11,10 @@ import {
   createReadStream,
   createWriteStream,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
+  type Dirent,
 } from 'fs';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
@@ -39,6 +41,8 @@ import {
 import {
   ORG_EXPORT_SCHEMA,
   ORG_PORTABILITY_BATCH_SIZE,
+  ORG_PORTABILITY_JOB_TTL_HOURS,
+  ORG_PORTABILITY_CLAIM_STALE_MS,
   ORG_PORTABILITY_MAX_DOMAIN_BYTES,
   ORG_PORTABILITY_EXPORT_EVENT,
   orgPortabilityMaxArchiveBytes,
@@ -49,6 +53,7 @@ import {
   type OrgPortabilityManifest,
   type OrgPortabilitySecretRef,
 } from './org-portability.types';
+import { recoverLegacySkoolCookieJson } from '@postmill-ai/nestjs-libraries/integrations/legacy-extension-credentials';
 
 const DOWNLOAD_TTL_SECONDS = 300;
 const downloadKey = (token: string) => `org-portability:download:${token}`;
@@ -83,6 +88,10 @@ const sanitizedError = (error: unknown): string =>
     .replace(/v2:\S+/gi, '[encrypted]')
     .replace(/\s+/g, ' ')
     .slice(0, 300);
+const archiveCleanupFailure = (error: unknown): string => {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return `Expired organization archive could not be removed${code ? ` (${code})` : ''}`;
+};
 
 @Injectable()
 export class OrgPortabilityService {
@@ -153,7 +162,11 @@ export class OrgPortabilityService {
 
   async listJobs(orgId: string, ownerId: string) {
     await this._assertOwner(orgId, ownerId);
-    return (await this._repository.listOwnedJobs(orgId, ownerId)).map((job) => this._publicJob(job));
+    // /org-portability/jobs backs the Organization export page. Import jobs share
+    // the same job table but have no export spool, so expose only exports here.
+    return (await this._repository.listOwnedJobs(orgId, ownerId))
+      .filter((job) => job.kind === 'export')
+      .map((job) => this._publicJob(job));
   }
 
   async getJob(orgId: string, ownerId: string, jobId: string) {
@@ -202,11 +215,147 @@ export class OrgPortabilityService {
   }
 
   async purgeExpired(): Promise<number> {
-    const jobs = await this._repository.expireJobs(new Date());
-    for (const job of jobs) {
-      if (job.spoolPath) rmSync(job.spoolPath, { force: true });
+    const now = new Date();
+    await this._repository.expireJobs(now);
+    // Read expired rows that still point at an archive rather than only the rows
+    // this sweep just transitioned. A previous sweep may have marked the row
+    // expired and then failed to unlink the file (transient filesystem error) or
+    // died between the status write and the unlink; without this backlog those
+    // archives would never be selected again.
+    const alreadyRemoved = new Set<string>();
+    let removed = 0;
+    const failures: string[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const jobs = await this._repository.expiredArchives(cursor);
+      for (const job of jobs) {
+        if (!job.spoolPath) continue;
+        const resolved = path.resolve(job.spoolPath);
+        try {
+          rmSync(resolved, { force: true });
+          alreadyRemoved.add(resolved);
+          const cleared = await this._repository.clearExpiredArchive(job.id, job.spoolPath);
+          if (cleared.count === 1) removed += 1;
+        } catch (error) {
+          const message = archiveCleanupFailure(error);
+          this._logger.warn(
+            `Organization archive ${job.id} could not be removed; will retry (${message})`,
+          );
+          try {
+            await this._repository.recordExpiredArchiveFailure(job.id, job.spoolPath, message);
+          } catch (recordError) {
+            this._logger.error(
+              `Could not record cleanup failure for organization archive ${job.id}: ${sanitizedError(recordError)}`,
+            );
+          }
+          failures.push(job.id);
+        }
+      }
+      if (jobs.length < ORG_PORTABILITY_BATCH_SIZE) break;
+      cursor = jobs[jobs.length - 1].id;
     }
-    return jobs.length;
+    // A job row can disappear without this sweep seeing it (for example an
+    // organization cascade from an older release, or a race with completion).
+    // Sweep the private spool independently so an unreferenced archive cannot
+    // outlive the documented 24-hour retention window.
+    await this._purgeOrphanedSpoolFiles(now, alreadyRemoved);
+    if (failures.length) {
+      throw new Error(
+        `Failed to purge ${failures.length} expired organization archive${failures.length === 1 ? '' : 's'}`,
+      );
+    }
+    return removed;
+  }
+
+  private async _purgeOrphanedSpoolFiles(
+    now: Date,
+    alreadyRemoved: Set<string>,
+  ): Promise<void> {
+    const spoolRoot = path.resolve(
+      process.env.ORG_PORTABILITY_SPOOL_DIR || path.join(tmpdir(), 'postmill-org-archives'),
+    );
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(spoolRoot, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+      throw error;
+    }
+    const referenced = new Set(
+      (await this._repository.spoolPaths())
+        .map((job) => job.spoolPath)
+        .filter((value): value is string => !!value)
+        .map((value) => path.resolve(value)),
+    );
+    const cutoff = now.getTime() - ORG_PORTABILITY_JOB_TTL_HOURS * 3_600_000;
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const filePath = path.resolve(spoolRoot, entry.name);
+      if (alreadyRemoved.has(filePath) || referenced.has(filePath)) continue;
+      try {
+        if (statSync(filePath).mtime.getTime() > cutoff) continue;
+        rmSync(filePath, { force: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          this._logger.warn(
+            `Failed to delete orphaned organization archive ${entry.name}: ${(error as Error)?.message}`,
+          );
+        }
+      }
+    }
+  }
+
+  async recoverInterruptedExports(): Promise<number> {
+    const now = Date.now();
+    const staleBefore = new Date(now - ORG_PORTABILITY_CLAIM_STALE_MS);
+    let failed = 0;
+    let dispatched = 0;
+    let undispatched = 0;
+    let cursor: string | undefined;
+    for (;;) {
+      const jobs = await this._repository.staleExportJobs(staleBefore, cursor);
+      if (!jobs.length) break;
+      // An export that keeps dying has already consumed its original 24-hour window. Failing it
+      // clears the in-flight archive key and gives the owner an actionable terminal error instead
+      // of re-dispatching the same job forever.
+      const exhausted = jobs.filter((job) => job.expiresAt.getTime() <= now);
+      for (const job of exhausted) {
+        await this._repository.failExportJob(
+          job.id,
+          'Organization export was interrupted and could not be completed. Start a new export.',
+        );
+        failed += 1;
+      }
+      const dispatchable = jobs.filter((job) => job.expiresAt.getTime() > now);
+      if (dispatchable.length) {
+        if (!isInngestEnabled()) {
+          undispatched += dispatchable.length;
+        } else {
+          // This runs inside a durable Inngest step: if the send succeeds but the step checkpoint
+          // is lost, the retried sweep reads the same stale rows. Deriving the event id from the
+          // job and its claim updatedAt makes the repeated send idempotent; a new claim bumps
+          // updatedAt, so a later recovery of that claim still gets a fresh id.
+          await inngest.send(dispatchable.map((job) => ({
+            name: ORG_PORTABILITY_EXPORT_EVENT,
+            data: { jobId: job.id },
+            id: `org-portability-export-recovery-${job.id}-${new Date(job.updatedAt).getTime()}`,
+          })));
+          dispatched += dispatchable.length;
+        }
+      }
+      if (jobs.length < ORG_PORTABILITY_BATCH_SIZE) break;
+      cursor = jobs[jobs.length - 1].id;
+    }
+    if (failed) {
+      this._logger.warn(`Failed ${failed} interrupted organization export(s) past their 24-hour window`);
+    }
+    if (undispatched) {
+      this._logger.warn(`Found ${undispatched} interrupted organization export(s) but Inngest is disabled`);
+    }
+    if (dispatched) {
+      this._logger.warn(`Re-dispatched ${dispatched} interrupted organization export(s)`);
+    }
+    return dispatched;
   }
 
   private _cleanValue(value: any): any {
@@ -248,9 +397,24 @@ export class OrgPortabilityService {
       }
       let value: string;
       try {
-        value = stored.startsWith('v2:') ? this._encryption.decrypt(stored) : stored;
+        if (stored.startsWith('v2:')) {
+          value = this._encryption.decrypt(stored);
+        } else if (model === 'Integration' && field === 'customInstanceDetails') {
+          // A pre-v1.7 Skool refresh stored this secret as a signed JWT. Export
+          // the recovered cookie JSON so an import writes a usable credential,
+          // not the unreadable token.
+          value = recoverLegacySkoolCookieJson(stored) ?? stored;
+        } else {
+          value = stored;
+        }
       } catch {
-        throw new Error(`Could not decrypt ${model}.${field} for organization export`);
+        // One unreadable secret must not fail the whole export. Skip the field
+        // (it is empty in the domain file) and leave a warning for operators.
+        this._logger.warn(
+          `Organization export skipped unreadable secret ${model}.${field} for row ${row.id}`
+        );
+        clean[field] = null;
+        continue;
       }
       secrets.push({ model, id: row.id, field, value });
       clean[field] = null;
@@ -396,7 +560,21 @@ export class OrgPortabilityService {
 
   async processExport(jobId: string): Promise<void> {
     const claimed = await this._repository.claimExportJob(jobId);
-    if (claimed.count !== 1) return;
+    if (claimed.count !== 1) {
+      const existing = await this._repository.getJob(jobId);
+      if (existing?.kind === 'export' && existing.status === 'processing') {
+        if (!existing.archiveKeyCiphertext) {
+          this._logger.warn(`Organization export ${jobId} cannot recover: archive key is missing`);
+          await this._repository.failExportJob(jobId, 'Organization export archive key is missing');
+          return;
+        }
+        // Returning here would checkpoint the Inngest step and silently complete an
+        // interrupted export with no archive. Fail the step so it retries; the hourly
+        // recovery sweep re-dispatches the job once its processing claim is stale.
+        throw new Error(`Organization export ${jobId} is still processing`);
+      }
+      return;
+    }
     const job = await this._repository.getJob(jobId);
     if (!job?.archiveKeyCiphertext) return;
     const spoolRoot = path.resolve(process.env.ORG_PORTABILITY_SPOOL_DIR || path.join(tmpdir(), 'postmill-org-archives'));
@@ -415,12 +593,19 @@ export class OrgPortabilityService {
       const secrets: OrgPortabilitySecretRef[] = [];
       const organization = await this._repository.organization(job.organizationId);
       if (!organization) throw new Error('Organization not found during export');
+      // The File domain and the asset inventory must describe the same snapshot. Reading the
+      // files once and using that list for both prevents an upload racing between the two reads
+      // from leaving a stored asset with no File row (and therefore no owner to meter or delete).
+      const fileRows = await this._repository.files(job.organizationId);
       await this._writeDomain(writer, counts, domainHashes, 'organization', asArray([this._cleanValue(organization)]));
       await this._writeDomain(writer, counts, domainHashes, 'members', asArray(await this._repository.members(job.organizationId)));
       await this._writeDomain(writer, counts, domainHashes, 'customRoles', asArray(await this._repository.customRoles(job.organizationId)));
 
       for (const model of orgPortabilityModelNames()) {
-        await this._writeDomain(writer, counts, domainHashes, model, this._modelRows(model, job.organizationId, secrets));
+        const rows = model === 'File'
+          ? asArray(fileRows.map((row) => this._cleanRow('File', row, secrets)))
+          : this._modelRows(model, job.organizationId, secrets);
+        await this._writeDomain(writer, counts, domainHashes, model, rows);
       }
       for (const relation of ORG_PORTABILITY_RELATION_DOMAINS) {
         const rows = relation === 'integrationWebhooks'
@@ -432,7 +617,7 @@ export class OrgPortabilityService {
       const assets: Record<string, OrgPortabilityAssetManifest> = {};
       const writtenAssets = new Set<string>();
       let uniqueAssetBytes = 0n;
-      for (const file of await this._repository.files(job.organizationId)) {
+      for (const file of fileRows) {
         const metadata = file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
           ? file.metadata as Record<string, unknown>
           : {};
@@ -442,7 +627,7 @@ export class OrgPortabilityService {
           declaredSize: BigInt(file.fileSize),
           mime: String(metadata.mime || metadata.mimeType || file.type || 'application/octet-stream'),
           kind: 'file',
-          adapter: await this._storageService.resolveAdapterForFolder(file.folderId, job.organizationId),
+          adapter: (await this._storageService.resolveAdapterForFile(file, job.organizationId)).adapter,
         });
       }
       const fontAdapter = await this._storageService.getLocalAdapterForOrg(job.organizationId, true);

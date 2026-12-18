@@ -19,6 +19,8 @@ export interface Campaign {
   endDate: string | null;
   archived: boolean;
   utmEnabled: boolean;
+  brandId?: string | null;
+  brand?: { id: string; name: string | null } | null;
   client?: string | null;
   project?: string | null;
   tags?: string[] | null;

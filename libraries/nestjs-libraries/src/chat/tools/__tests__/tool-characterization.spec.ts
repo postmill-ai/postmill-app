@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { HttpException } from '@nestjs/common';
 import { IntegrationListTool } from '../integration.list.tool';
 import { IntegrationValidationTool } from '../integration.validation.tool';
 import { IntegrationTriggerTool } from '../integration.trigger.tool';
@@ -9,6 +10,7 @@ import { GenerateImageTool } from '../generate.image.tool';
 import { UploadFromUrlTool } from '../upload.from.url.tool';
 import { DesignerDesignTool } from '../designer.design.tool';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
+import { DesignPreviewService } from '@postmill-ai/nestjs-libraries/media/design-render/design-preview.service';
 import { fromBuffer } from '@postmill-ai/nestjs-libraries/upload/file-type.compat';
 import { executeTool, makeOrganization, makeUser } from './tool-test.harness';
 
@@ -70,6 +72,7 @@ describe('agent tool characterization', () => {
 
   it('IntegrationValidationTool returns a validation schema', async () => {
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getAllowedSocialsIntegrations: vi.fn().mockReturnValue(['x', 'linkedin']),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue({
         identifier: 'x',
@@ -110,6 +113,7 @@ describe('agent tool characterization', () => {
       getIntegrationById: vi.fn().mockResolvedValue(integration),
     };
     const integrationManager = {
+      requireClientInformation: vi.fn().mockResolvedValue(undefined),
       getSocialIntegrationUnchecked: vi.fn().mockReturnValue(integrationProvider),
       getAllTools: vi.fn().mockReturnValue({
         x: [{ methodName: 'search', description: 'Search', dataSchema: [] }],
@@ -121,7 +125,10 @@ describe('agent tool characterization', () => {
     const tool = new IntegrationTriggerTool(
       integrationManager as any,
       integrationService as any,
-      refreshIntegrationService as any
+      refreshIntegrationService as any,
+      {
+        resolve: vi.fn().mockResolvedValue(undefined),
+      } as any
     );
 
     const result = await executeTool(tool, {
@@ -142,7 +149,7 @@ describe('agent tool characterization', () => {
   });
 
   it('IntegrationTriggerTool denies without an access context', async () => {
-    const tool = new IntegrationTriggerTool({} as any, {} as any, {} as any);
+    const tool = new IntegrationTriggerTool({} as any, {} as any, {} as any, {} as any);
 
     await expect(
       executeTool(tool, {
@@ -174,19 +181,15 @@ describe('agent tool characterization', () => {
         },
       ]),
       createPost: vi.fn().mockResolvedValue([{ postId: 'post-1', integration: 'x' }]),
+      enforcePostsBudget: vi.fn().mockResolvedValue(undefined),
     };
     const guardrailService = {
       checkOutput: vi.fn().mockImplementation((content: string) => Promise.resolve(content)),
     };
-    const subscriptionService = {
-      getSubscriptionByOrganizationId: vi.fn().mockResolvedValue(null),
-      getSubscription: vi.fn().mockResolvedValue(null),
-    };
     const tool = new IntegrationSchedulePostTool(
       postsService as any,
       integrationService as any,
-      guardrailService as any,
-      subscriptionService as any
+      guardrailService as any
     );
 
     const result = await executeTool(tool, {
@@ -234,7 +237,9 @@ describe('agent tool characterization', () => {
       access: { mode: 'user' },
     });
 
-    expect(aiDefaults.textToVideo).toHaveBeenCalledWith(org.id, 'a cat walking');
+    expect(aiDefaults.textToVideo).toHaveBeenCalledWith(org.id, 'a cat walking', {
+      userId: user.id,
+    });
     expect(result).toMatchObject({ id: 'video-1' });
   });
 
@@ -243,8 +248,10 @@ describe('agent tool characterization', () => {
       textToImage: vi.fn().mockResolvedValue('https://example.com/image.png'),
     };
     const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/uploads/image.png'),
+        removeFile: vi.fn().mockResolvedValue(undefined),
       }),
     };
     const fileService = {
@@ -253,10 +260,14 @@ describe('agent tool characterization', () => {
         path: '/uploads/image.png',
       }),
     };
+    const notificationService = {
+      notify: vi.fn().mockResolvedValue(undefined),
+    };
     const tool = new GenerateImageTool(
       aiDefaults as any,
       fileService as any,
-      storageService as any
+      storageService as any,
+      notificationService as any
     );
 
     const result = await executeTool(tool, {
@@ -266,14 +277,55 @@ describe('agent tool characterization', () => {
       access: { mode: 'user' },
     });
 
-    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a red apple');
+    expect(aiDefaults.textToImage).toHaveBeenCalledWith(org.id, 'a red apple', { userId: user.id });
     expect(result).toMatchObject({ id: 'file-1', path: '/uploads/image.png' });
+  });
+
+  it('GenerateImageTool rejects without writing when storage is over quota', async () => {
+    const aiDefaults = {
+      textToImage: vi.fn().mockResolvedValue('https://example.com/image.png'),
+    };
+    const writeBuffer = vi.fn().mockResolvedValue('/uploads/image.png');
+    const storageService = {
+      assertWithinQuota: vi
+        .fn()
+        .mockRejectedValueOnce(new HttpException('Hosted storage limit reached', 402)),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+    };
+    const fileService = {
+      saveFile: vi.fn().mockResolvedValue({
+        id: 'file-1',
+        path: '/uploads/image.png',
+      }),
+    };
+    const notificationService = {
+      notify: vi.fn().mockResolvedValue(undefined),
+    };
+    const tool = new GenerateImageTool(
+      aiDefaults as any,
+      fileService as any,
+      storageService as any,
+      notificationService as any
+    );
+
+    await expect(
+      executeTool(tool, {
+        inputData: { prompt: 'a red apple' },
+        organization: org,
+        user,
+        access: { mode: 'user' },
+      })
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
   });
 
   it('UploadFromUrlTool fetches a URL and returns a saved file', async () => {
     vi.mocked(fromBuffer).mockResolvedValue({ ext: 'png', mime: 'image/png' });
 
     const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         uploadFile: vi.fn().mockResolvedValue({
           originalname: 'upload.png',
@@ -337,6 +389,7 @@ describe('agent tool characterization', () => {
       renderPage: vi.fn().mockResolvedValue(Buffer.from('png')),
     };
     const storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({
         writeBuffer: vi.fn().mockResolvedValue('/uploads/preview.png'),
       }),
@@ -347,12 +400,17 @@ describe('agent tool characterization', () => {
         path: '/uploads/preview.png',
       }),
     };
+    const previewService = new DesignPreviewService(
+      designRenderService as any,
+      storageService as any,
+      fileService as any,
+      {} as any
+    );
     const tool = new DesignerDesignTool(
       designerDocService,
       designService as any,
       designRenderService as any,
-      storageService as any,
-      fileService as any
+      previewService
     );
 
     const result = await executeTool(tool, {
@@ -368,5 +426,54 @@ describe('agent tool characterization', () => {
       previewFileId: 'file-3',
       previewUrl: '/uploads/preview.png',
     });
+  });
+
+  it('DesignerDesignTool returns a quota error without writing when storage is over quota', async () => {
+    const designerDocService = new DesignerDocService();
+    const designService = {
+      instantiateTemplate: vi.fn(),
+      createDesign: vi.fn().mockResolvedValue({ id: 'design-1' }),
+      updateDesign: vi.fn(),
+    };
+    const designRenderService = {
+      renderPage: vi.fn().mockResolvedValue(Buffer.from('png')),
+    };
+    const writeBuffer = vi.fn().mockResolvedValue('/uploads/preview.png');
+    const storageService = {
+      assertWithinQuota: vi
+        .fn()
+        .mockRejectedValueOnce(new HttpException('Hosted storage limit reached', 402)),
+      getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer }),
+    };
+    const fileService = {
+      saveFile: vi.fn().mockResolvedValue({
+        id: 'file-3',
+        path: '/uploads/preview.png',
+      }),
+    };
+    const previewService = new DesignPreviewService(
+      designRenderService as any,
+      storageService as any,
+      fileService as any,
+      {} as any
+    );
+    const tool = new DesignerDesignTool(
+      designerDocService,
+      designService as any,
+      designRenderService as any,
+      previewService
+    );
+
+    const result = await executeTool(tool, {
+      inputData: { name: 'Too big' },
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(result).toMatchObject({ error: 'Hosted storage limit reached', code: 402 });
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(fileService.saveFile).not.toHaveBeenCalled();
+    expect(designService.createDesign).not.toHaveBeenCalled();
   });
 });

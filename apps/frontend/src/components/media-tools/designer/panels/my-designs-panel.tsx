@@ -14,7 +14,7 @@ import { PanelSkeletonGrid, PanelError } from './panel-states';
 import { DesignPreviewImage } from './design-preview-image';
 import { DesignerGalleryToolbar } from './gallery-toolbar';
 import { designerGalleryGridStyle, useDesignerGallerySize } from './gallery-preferences';
-import { GalleryCardActions, GalleryPreviewFallback } from './gallery-card';
+import { GalleryCardActions, GalleryCardTitle, GalleryPreviewFallback } from './gallery-card';
 
 export interface MyDesign {
   id: string;
@@ -79,7 +79,7 @@ export const MyDesignsPanel: FC<MyDesignsPanelProps> = ({ onOpen, onClose, initi
       if (!res.ok) throw new Error('Failed to load designs');
       return res.json();
     },
-    { keepPreviousData: true }
+    { keepPreviousData: true, revalidateOnMount: true, dedupingInterval: 0 }
   );
   const {
     data: batchData,
@@ -179,6 +179,7 @@ export const MyDesignsPanel: FC<MyDesignsPanelProps> = ({ onOpen, onClose, initi
       ),
       approveLabel: t('delete', 'Delete'),
       cancelLabel: t('cancel', 'Cancel'),
+      approveDanger: true,
     });
     if (!approved) return;
     const response = await fetch(`/media/designs/${design.id}`, { method: 'DELETE' });
@@ -203,7 +204,7 @@ export const MyDesignsPanel: FC<MyDesignsPanelProps> = ({ onOpen, onClose, initi
           onClick={() => setSelectedBatchId(null)}
           className="mb-3 text-[12px] text-btnPrimaryAccent hover:underline"
         >
-          {t('my_designs_panel_all_designs', '← All designs')}
+          {t('my_designs_panel_all_designs', 'All designs')}
         </button>
         {activeBatchLoading && !activeBatch ? (
           <PanelSkeletonGrid count={6} columnsClassName="grid-cols-3" aspectClassName="aspect-square" />
@@ -333,7 +334,7 @@ const DesignGrid: FC<{
           key={design.id}
           role="listitem"
           data-design-id={design.id}
-          className="group min-w-0 overflow-hidden rounded-[8px] border border-studioBorder bg-newBgColorInner transition-colors hover:border-designerAccent/60"
+          className="group min-w-0 overflow-hidden rounded-[8px] border border-studioBorder bg-newBgColorInner transition-colors hover:border-designerAccent focus-within:border-designerAccent"
         >
           <div className="relative aspect-[4/3] bg-studioBorder/10">
             <DesignPreviewImage
@@ -354,22 +355,16 @@ const DesignGrid: FC<{
             />
             <Button
               danger
+              size="compact-icon"
               aria-label={t('my_designs_panel_delete_design', 'Delete {{name}}', { name: design.name, interpolation: { escapeValue: false } })}
               onClick={() => onDelete(design)}
-              className="absolute end-[6px] top-[6px] z-10 h-[26px] w-[26px] px-0 text-[13px] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+              className="absolute end-[6px] top-[6px] z-10 w-[30px] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
             >
               ×
             </Button>
           </div>
           <div className="p-[8px]">
-            <div
-              className="truncate text-[11px] font-[500] text-textColor"
-              title={design.name}
-              data-tooltip-id="tooltip"
-              data-tooltip-content={design.name}
-            >
-              {design.name}
-            </div>
+            <GalleryCardTitle name={design.name} />
             <div className="mt-[2px] text-[10px] text-newTableText">
               <UtcToLocalDateRender date={design.updatedAt} format="MMM D, YYYY" />
             </div>

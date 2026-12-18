@@ -49,6 +49,20 @@ beforeEach(() => {
   mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
 });
 
+describe('FolderTree labels', () => {
+  it('exposes a 60-character folder name in full and wraps it to two lines', () => {
+    const name = 'a'.repeat(60);
+    renderTree({ folders: [{ ...folders[0], name }] });
+
+    const label = screen.getByText(name);
+    expect(label.getAttribute('title')).toBe(name);
+    expect(label.className).toContain('min-w-0');
+    expect(label.className).toContain('break-words');
+    expect(label.className).toContain('line-clamp-2');
+    expect(label.className).not.toContain('truncate');
+  });
+});
+
 describe('FolderTree creation', () => {
   it('opens the root-folder editor and creates a root folder', async () => {
     renderTree();

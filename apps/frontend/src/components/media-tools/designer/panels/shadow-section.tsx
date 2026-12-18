@@ -41,13 +41,14 @@ export const BackdropSection: FC<{
   return (
     <div className="flex flex-col gap-2 pt-1 border-t border-studioBorder">
       <div className="flex items-center justify-between">
-        <span className="text-[11px] text-textColor/50">
+        <span className="text-[11px] text-newTableText">
           {t('designer_label_backdrop', 'Backdrop blur')}
         </span>
         <button
           type="button"
           role="switch"
           aria-checked={on}
+          aria-label={t('designer_label_backdrop', 'Backdrop blur')}
           onClick={() =>
             set({
               backdropFilter: on ? undefined : { blur: 12, saturate: 1.4 },
@@ -129,13 +130,14 @@ export const ShadowSection: FC<{
   return (
     <div className="flex flex-col gap-2 pt-1 border-t border-studioBorder">
       <div className="flex items-center justify-between">
-        <span className="text-[11px] text-textColor/50">
+        <span className="text-[11px] text-newTableText">
           {t('designer_label_shadow', 'Shadow')}
         </span>
         <button
           type="button"
           role="switch"
           aria-checked={on}
+          aria-label={t('designer_label_shadow', 'Shadow')}
           onClick={() => write(on ? undefined : styleFromBoxShadow(DEFAULT_SHADOW))}
           className={`relative w-[40px] h-[22px] rounded-full transition-colors ${
             on ? 'bg-designerAccent' : 'bg-studioBorder'

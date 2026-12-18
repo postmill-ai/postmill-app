@@ -41,6 +41,7 @@ import {
   rebakeSmartFilters,
 } from './smart-filters';
 import { clipMediaSourceMatches } from './clip-media';
+import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 
 /**
  * The operations that act on PIXELS rather than on the document: the Select
@@ -68,6 +69,12 @@ export interface PixelTarget {
 
 const activeOutput = (store: Store): DesignerOutput | undefined =>
   store.getState().doc.outputs[store.getState().currentOutput] as DesignerOutput | undefined;
+
+const activeChildren = (store: Store): DesignerElement[] => {
+  const state = store.getState();
+  const output = activeOutput(store);
+  return output ? pageChildren(output, state.currentPage) : [];
+};
 
 /** Layer types whose pixels exist already — anything else must be rasterized. */
 const RASTERIZED_TYPES = new Set(['raster', 'image', 'icon']);
@@ -155,7 +162,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
   const selectedLayer = useCallback((): DesignerElement | undefined => {
     const st = store.getState();
     if (st.selectedIds.length !== 1) return undefined;
-    return (activeOutput(store)?.children || []).find((c) => c.id === st.selectedIds[0]);
+    return activeChildren(store).find((c) => c.id === st.selectedIds[0]);
   }, [store]);
 
   const canEditPixels = useCallback(() => {
@@ -215,6 +222,8 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           { type: el.type }
         ),
         approveLabel: t('designer_rasterize', 'Rasterize'),
+        cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!ok) return null;
       canvas = rasterizeLayer(el);
@@ -228,7 +237,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     if (!ctx) return null;
 
     // Re-read: rasterizing rewrote the element.
-    const fresh = (activeOutput(store)?.children || []).find((c) => c.id === el.id) || el;
+    const fresh = activeChildren(store).find((c) => c.id === el.id) || el;
     return { element: fresh, canvas, ctx };
   }, [selectedLayer, decision, rasterizeLayer, store, toaster, t]);
 
@@ -401,6 +410,9 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     const track = out?.tracks?.find((tr) => tr.id === sel.trackId);
     const clip = track?.clips.find((c) => c.id === sel.clipId);
     if (!clip || !track) return null;
+    // A filter stack is a clip write like any other — the shared store guard
+    // refuses it on a locked track (and a frozen output) before any bake runs.
+    if (!st.canWriteClip(sel.outputIndex, sel.trackId, sel.clipId)) return null;
     const moving =
       track.type === 'video' || clipIsVideo(clip);
     if (moving) return null;
@@ -415,7 +427,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
    */
   const rebake = useCallback(
     async (elementId: string) => {
-      const el = (activeOutput(store)?.children || []).find((c) => c.id === elementId);
+      const el = activeChildren(store).find((c) => c.id === elementId);
       if (!el) return;
       const run = beginRebakeRun(elementId);
       setBaking(elementId);
@@ -448,6 +460,10 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
   const rebakeClip = useCallback(
     async (sel: { outputIndex: number; trackId: string; clipId: string }) => {
       const st = store.getState();
+      // The signature watcher can reach here long after the menu did; refuse
+      // a locked/frozen target before spending a bake on pixels that cannot
+      // be written back.
+      if (!st.canWriteClip(sel.outputIndex, sel.trackId, sel.clipId)) return;
       const out = st.doc.outputs[sel.outputIndex] as { tracks?: VideoTrack[] } | undefined;
       const clip = out?.tracks
         ?.find((tr) => tr.id === sel.trackId)
@@ -477,14 +493,16 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
           toaster.show(t('designer_filter_failed', "Couldn't apply that filter"), 'warning');
           return;
         }
-        store
+        const landed = store
           .getState()
           .updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, {
             src: result.src,
             fileId: result.fileId,
             qr: clip.qr,
           });
-        store.getState().pushHistory();
+        // The stack patch and its bake share one history entry; a refused
+        // write (track locked while the bake ran) adds none.
+        if (landed) store.getState().pushHistory();
       } finally {
         if (isCurrentRun(sel.clipId, run)) setBaking(null);
       }
@@ -510,6 +528,21 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         // covering both the stack change and its bake.
         store.getState().updateClipSilent(sel.outputIndex, sel.trackId, sel.clipId, patch);
         await rebakeClip(sel);
+        return;
+      }
+
+      // A selected clip that refuses writes (locked track, frozen output) is
+      // read-only: stop here instead of falling through to the layer path,
+      // which would warn about selecting a layer and still change nothing.
+      const selectedClipRef = store.getState().selectedClip;
+      if (
+        selectedClipRef &&
+        !store.getState().canWriteClip(
+          selectedClipRef.outputIndex,
+          selectedClipRef.trackId,
+          selectedClipRef.clipId
+        )
+      ) {
         return;
       }
 
@@ -609,7 +642,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         return previous !== undefined && previous !== sig && hasOriginal;
       };
 
-      for (const el of (activeOutput(store)?.children || []) as DesignerElement[]) {
+      for (const el of activeChildren(store)) {
         if (note(el.id, stackSignature(el), !!el.originalSrc)) changedLayers.push(el.id);
       }
 
@@ -650,6 +683,8 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
         'The filters become part of the layer. They can no longer be retuned or removed.'
       ),
       approveLabel: t('designer_flatten', 'Flatten'),
+      cancelLabel: t('cancel', 'Cancel'),
+      approveDanger: true,
     });
     if (!ok) return;
     store.getState().updateElement(el.id, flattenSmartFilters());
@@ -663,13 +698,22 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
 
   const hasLastFilter = useCallback(() => !!lastFilter.current, []);
 
-  const lastFilterLabel = useCallback(() => {
+  const lastFilterDescriptor = useCallback(() => {
     const last = lastFilter.current;
-    const label = last ? filterById(last.id)?.label : undefined;
-    return label
-      ? t('designer_last_filter_named', '{{name}}', { name: label })
+    return last ? filterById(last.id) : undefined;
+  }, []);
+
+  const lastFilterKey = useCallback(() => {
+    const descriptor = lastFilterDescriptor();
+    return descriptor ? `designer_filter_${descriptor.id}` : 'designer_last_filter';
+  }, [lastFilterDescriptor]);
+
+  const lastFilterLabel = useCallback(() => {
+    const descriptor = lastFilterDescriptor();
+    return descriptor
+      ? t(`designer_filter_${descriptor.id}`, descriptor.label)
       : t('designer_last_filter', 'Last Filter');
-  }, [t]);
+  }, [lastFilterDescriptor, t]);
 
   return {
     onSelectAll,
@@ -680,6 +724,7 @@ export const usePixelOps = ({ store, fetchFn }: UsePixelOpsArgs) => {
     onFilter,
     onLastFilter,
     hasLastFilter,
+    lastFilterKey,
     lastFilterLabel,
     onFlattenFilters,
     hasSmartFilters,

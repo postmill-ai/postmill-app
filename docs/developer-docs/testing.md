@@ -2,7 +2,7 @@
 
 Postmill uses **Vitest** for all tests. The old root `jest.config.ts` has been deleted — do not add Jest-style configuration.
 
-> Verified against v1.6.0
+> Verified against v2.0.0
 
 ---
 
@@ -121,14 +121,22 @@ Coverage is measured across integrations, analytics, AI, RAG, governance, and ag
     'src/components/dashboard/**/*.spec.{ts,tsx}',
     'src/components/settings/ai/**/*.spec.{ts,tsx}',
     'src/components/media-tools/designer/*.spec.{ts,tsx}',
-    // … ~70 explicit entries in total
+    // … ~115 explicit entries in total
     'src/app/**/*.spec.{ts,tsx}',
   ],
   environment: 'jsdom',
   globals: true,
+  setupFiles: ['./vitest.setup.ts'],
+  server: { deps: { fallbackCJS: true, inline: [/@mui\//, /@copilotkit\/react-textarea/] } },
   plugins: [react()],
 }
 ```
+
+`vitest.setup.ts` stubs what jsdom lacks (`scrollTo`, `matchMedia`) and installs an in-memory
+`localStorage` / `sessionStorage` when the runtime's storage is missing or unusable (Node 22+
+exposes a non-functional global), so specs do not need per-file storage stubs. MUI (loaded by
+CopilotKit's textarea) is inlined because its ESM directory imports fail under Node's native
+loader. `jsdom` is a declared `apps/frontend` devDependency.
 
 The frontend `include` is an **explicit whitelist** of directories and individual spec files, not a
 catch-all glob. A spec in a directory that is not listed never runs — add its path to
@@ -156,7 +164,7 @@ pnpm test            # playwright.config.ts → e2e/tests/
 pnpm run test:audit  # playwright.audit.config.ts (axe a11y audit)
 ```
 
-The default config targets a live deployment, so it exercises the real app rather than booting one locally. A full run can exceed the default `API_LIMIT` throttle (600 requests/hour/IP).
+The default config targets a live deployment (`https://app.postmill.ai` unless `E2E_BASE` is set), so it exercises the real app rather than booting one locally. A full run can exceed the default `API_LIMIT` throttle (600 requests/hour/IP).
 
 ### Opt-in live Designer acceptance
 
@@ -202,7 +210,9 @@ AI adapter tests mock the underlying SDK package (e.g. `@ai-sdk/openai`, `@langc
 pnpm audit --audit-level=high
 ```
 
-The check fails if any high or critical advisory is found, with two documented exceptions in the workflow: a small allowlist of advisories that have **no patched release** and are unreachable in practice (listed by GHSA id in the step comment — drop an entry as soon as a fix ships), and the npm quick-audit endpoint outage (`ERR_PNPM_AUDIT_BAD_RESPONSE`), which is tolerated as a warning. Any non-allowlisted high/critical advisory still fails the job. The same workflow also greps for reintroduced channel/short-link/email/storage env reads and bare `fetch()` in short-link adapters.
+The check fails if any high or critical advisory is found, with two documented exceptions in the workflow: a small allowlist of advisories that have **no patched release** and are unreachable in practice (listed by GHSA id in the step comment — drop an entry as soon as a fix ships), and the npm quick-audit endpoint outage (`ERR_PNPM_AUDIT_BAD_RESPONSE`), which is tolerated as a warning. Any non-allowlisted high/critical advisory still fails the job.
+
+The same workflow runs `tools/security/check-provider-credentials.mjs` to block reintroduced channel-credential env reads in social provider code (the `libraries/nestjs-libraries` shims, the shared `social-families` base classes, and every social provider package's full `src/**/*.ts`, helper files included), any `process.env` read in short-link adapters, and bare `fetch()` in short-link adapters. Its tests run in the test workflow (`node --test tools/security/check-provider-credentials.test.mjs`).
 
 ### Lint
 

@@ -2,7 +2,14 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { RagService } from './rag.service';
 
 const redis = vi.hoisted(() => {
-  const value: any = { lpush: vi.fn().mockResolvedValue(1) };
+  const value: any = {
+    lpush: vi.fn().mockResolvedValue(1),
+    hvals: vi.fn().mockResolvedValue([]),
+    hexists: vi.fn().mockResolvedValue(0),
+    hget: vi.fn().mockResolvedValue(null),
+    hdel: vi.fn().mockResolvedValue(0),
+    eval: vi.fn().mockResolvedValue(0),
+  };
   value.duplicate = vi.fn(() => value);
   return value;
 });
@@ -13,6 +20,7 @@ const repository = {
   setOrgRagEnabled: vi.fn(),
   getOrgContentIndexEntries: vi.fn(),
   findContentHash: vi.fn(),
+  allocateSourceVersion: vi.fn().mockResolvedValue(1n),
   replaceSourceChunks: vi.fn(),
   ensurePgvectorTable: vi.fn(),
   textSearchTerms: vi.fn(),
@@ -25,6 +33,10 @@ const brands = { getBrandStrict: vi.fn(), getBrandOwnedStrict: vi.fn() };
 const settingsManager = { getSettings: vi.fn() };
 const modelProvider = {
   embeddingModel: vi.fn().mockResolvedValue(null),
+  resolveEmbeddingModel: vi.fn().mockResolvedValue({
+    providerId: 'openai',
+    modelId: 'text-embedding-3-small',
+  }),
   resolveConfigForScope: vi.fn().mockResolvedValue({ providerId: 'openai', modelId: 'embed' }),
 };
 
@@ -35,7 +47,6 @@ const createService = () => new RagService(
   settingsManager as any,
   {} as any,
   { recordSpend: vi.fn(), checkBudget: vi.fn() } as any,
-  { get: vi.fn().mockResolvedValue(null) } as any,
   brands as any,
 );
 
@@ -92,6 +103,19 @@ describe('RAG organization and Brand Kit scoping', () => {
     await service.search({ organizationId: 'org-1', query: 'brand fact', brandProfileId: 'brand-1', limit: 2 });
     expect(repository.textSearchTerms).toHaveBeenCalledWith('org-1', ['brand', 'fact'], 2, 'brand-1');
     await expect(service.getStatus('org-1', 'brand-1')).resolves.toMatchObject({ enabled: true, indexedItems: 1 });
+  });
+
+  it('counts learned items rather than their stored chunks', async () => {
+    repository.getOrgContentIndexEntries.mockResolvedValue([
+      { sourceType: 'text', sourceId: 'source-1', brandProfileId: 'brand-1', chunk: 'A', createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02') },
+      { sourceType: 'text', sourceId: 'source-1', brandProfileId: 'brand-1', chunk: 'B', createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02') },
+      { sourceType: 'post', sourceId: 'source-2', brandProfileId: 'brand-1', chunk: 'C', createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02') },
+    ]);
+    const service = createService();
+
+    await expect(service.getStatus('org-1', 'brand-1')).resolves.toMatchObject({ indexedItems: 2 });
+    await expect(service.getItems('org-1', { brandProfileId: 'brand-1' })).resolves.toMatchObject({ total: 2 });
+    expect(repository.getOrgContentIndexEntries).toHaveBeenCalledWith('org-1', 'brand-1', false);
   });
 
   it('keeps identical source ids independent across Brand Kits', async () => {

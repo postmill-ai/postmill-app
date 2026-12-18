@@ -1,8 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { ValidationPipe } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { UploadSimpleBodyDto } from './upload.simple.dto';
 import { UploadServerBodyDto } from './upload.server.dto';
+import { UploadDto } from './upload.dto';
 
 /**
  * Multipart bodies are strings-only, so a client with no folder selected can
@@ -48,6 +50,23 @@ describe.each([
   });
 });
 
+describe.each([
+  ['UploadSimpleBodyDto', UploadSimpleBodyDto],
+  ['UploadServerBodyDto', UploadServerBodyDto],
+])('%s source design metadata', (_name, Dto) => {
+  it('accepts a design name up to 200 characters', () => {
+    const dto = plainToInstance(Dto as never, { sourceDesignName: 'D'.repeat(200) });
+    expect(validateSync(dto as object)).toHaveLength(0);
+  });
+
+  it('rejects names over 200 characters or of another type', () => {
+    for (const sourceDesignName of ['D'.repeat(201), 42]) {
+      const dto = plainToInstance(Dto as never, { sourceDesignName });
+      expect(validateSync(dto as object)).not.toHaveLength(0);
+    }
+  });
+});
+
 describe('UploadSimpleBodyDto preventSave', () => {
   // Guards the sibling @Transform on the same DTO against collateral damage.
   it('coerces the multipart string "true"', () => {
@@ -58,5 +77,78 @@ describe('UploadSimpleBodyDto preventSave', () => {
   it('coerces any other multipart string to false', () => {
     const dto = plainToInstance(UploadSimpleBodyDto, { preventSave: 'no' });
     expect(dto.preventSave).toBe(false);
+  });
+});
+
+
+describe('UploadDto URL import validation', () => {
+  // Mirror the global ValidationPipe so this proves the legacy public
+  // /upload-from-url body reaches the controller for AVIF/BMP/TIFF URLs.
+  const pipe = new ValidationPipe({
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    transform: true,
+  });
+  const metadata = { type: 'body' as const, metatype: UploadDto };
+  // A literal public IP keeps the SSRF validator DNS-free in unit tests.
+  const urlFor = (filename: string) =>
+    `https://93.184.216.34/${filename}`;
+
+  it.each([
+    'image.jpg',
+    'image.png',
+    'image.gif',
+    'image.webp',
+    'image.avif',
+    'cover.BMP',
+    'scan.tif',
+    'scan.TIFF',
+    'clip.mp4',
+  ])('accepts %s through the ValidationPipe', async (filename) => {
+    const body = { url: urlFor(filename) };
+    await expect(pipe.transform(body, metadata)).resolves.toEqual(body);
+  });
+
+  it.each([
+    'malware.exe',
+    'image.svg',
+    'document.pdf',
+    'voice.mp3',
+    'clip.webm',
+    'clip.mov',
+  ])('still rejects %s through the ValidationPipe', async (filename) => {
+    await expect(
+      pipe.transform({ url: urlFor(filename) }, metadata),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe.each([
+  ['UploadSimpleBodyDto', UploadSimpleBodyDto],
+  ['UploadServerBodyDto', UploadServerBodyDto],
+])('%s Designer export provenance', (_name, Dto) => {
+  it('accepts a complete metadata triple', () => {
+    const dto = plainToInstance(Dto as never, {
+      designId: 'design-1',
+      outputId: 'output-1',
+      formatId: 'ig-portrait',
+    });
+    expect(validateSync(dto as object)).toHaveLength(0);
+  });
+
+  it.each([0, 1, 12])('accepts zero-based page %s from multipart data', (pageNumber) => {
+    const dto = plainToInstance(Dto as never, { pageNumber: String(pageNumber) });
+    expect(dto.pageNumber).toBe(pageNumber);
+    expect(validateSync(dto as object)).toHaveLength(0);
+  });
+
+  it.each(['-1', '1.5', 'not-a-page'])('rejects invalid page %s', (pageNumber) => {
+    const dto = plainToInstance(Dto as never, { pageNumber });
+    expect(validateSync(dto as object)).not.toHaveLength(0);
+  });
+
+  it.each(['designId', 'outputId', 'formatId'])('rejects a non-string %s', (field) => {
+    const dto = plainToInstance(Dto as never, { [field]: 42 });
+    expect(validateSync(dto as object)).not.toHaveLength(0);
   });
 });

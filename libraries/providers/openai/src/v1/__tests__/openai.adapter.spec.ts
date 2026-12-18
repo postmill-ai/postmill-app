@@ -74,6 +74,15 @@ describe('OpenAIAdapter', () => {
       expect(image?.kind).toBe('image');
     });
 
+    it('advertises Whisper as speech-only, never as a text/chat model', async () => {
+      const models = await adapter.listModels({ apiKey: 'sk-test' });
+      const whisper = models.find(m => m.id === 'whisper-1');
+      expect(whisper).toBeDefined();
+      expect(whisper?.capabilities.speech).toBe(true);
+      expect(whisper?.capabilities.text).toBe(false);
+      expect(whisper?.capabilities.tools).toBe(false);
+    });
+
     it('does not throw on bad credentials (returns static catalog)', async () => {
       const models = await adapter.listModels({});
       expect(Array.isArray(models)).toBe(true);
@@ -114,6 +123,38 @@ describe('OpenAIAdapter', () => {
       ).rejects.toThrow(/SSRF/);
     });
 
+    it('returns a failed-connection result for a DNS transport error (KAN-1237)', async () => {
+      const err = Object.assign(new Error('getaddrinfo ENOTFOUND api.openai.com'), {
+        code: 'ENOTFOUND',
+      });
+      const safeFetch = vi.fn().mockRejectedValue(err);
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({
+        apiKey: 'sk-test',
+        baseURL: 'https://api.openai.com/v1',
+      });
+      expect(result).toEqual({ ok: false, error: 'Could not reach the Base URL (ENOTFOUND)' });
+    });
+
+    it('returns a failed-connection result for a timeout (KAN-1237)', async () => {
+      const safeFetch = vi
+        .fn()
+        .mockRejectedValue(new Error('safeFetch request timed out after 30000ms'));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({ apiKey: 'sk-test' });
+      expect(result).toEqual({
+        ok: false,
+        error: 'safeFetch request timed out after 30000ms',
+      });
+    });
+
+    it('uses a generic safe message for an unclassified transport failure (KAN-1237)', async () => {
+      const safeFetch = vi.fn().mockRejectedValue(new Error('fetch failed'));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({ apiKey: 'sk-test' });
+      expect(result).toEqual({ ok: false, error: 'Could not reach the Base URL' });
+    });
+
     it('maps 401 to a generic invalid-key message', async () => {
       const safeFetch = vi.fn().mockResolvedValue(new Response('internal', { status: 401 }));
       adapter.setSafeFetch(safeFetch);
@@ -127,6 +168,14 @@ describe('OpenAIAdapter', () => {
       const model = adapter.createLanguageModel({ apiKey: 'sk-test' }, 'gpt-4.1');
       expect(model).toBeDefined();
       expect((model as any).modelId).toBe('gpt-4.1');
+    });
+
+    it('refuses to dispatch the transcription-only Whisper model to chat', () => {
+      expect(() => adapter.createLanguageModel({ apiKey: 'sk-test' }, 'whisper-1')).toThrow(
+        /not a text-generation model/,
+      );
+      // The provider (and therefore provider.chat) is never built for Whisper.
+      expect(createOpenAI).not.toHaveBeenCalled();
     });
 
     it.each([undefined, 'https://api.openai.com/v1', 'https://api.openai.com/v1/'])(
@@ -145,6 +194,12 @@ describe('OpenAIAdapter', () => {
     it('returns a langchain model', () => {
       const model = adapter.createLangchainModel({ apiKey: 'sk-test' }, 'gpt-4.1', { temperature: 0.7 });
       expect(model).toBeDefined();
+    });
+
+    it('refuses to dispatch Whisper through LangChain chat', () => {
+      expect(() => adapter.createLangchainModel({ apiKey: 'sk-test' }, 'whisper-1')).toThrow(
+        /not a text-generation model/,
+      );
     });
   });
 

@@ -28,7 +28,8 @@ export const FilePreviewModal: FC<{
   // Optional danger action (campaign Files tab) — untag the file from the
   // campaign. The caller handles confirmation. Not passed by /files.
   onRemoveFromCampaign?: (file: FileItem) => void;
-}> = ({ file, onDetails, onRefresh, onNewPostDraft, onRemoveFromCampaign }) => {
+  mediaOnly?: boolean;
+}> = ({ file, onDetails, onRefresh, onNewPostDraft, onRemoveFromCampaign, mediaOnly = false }) => {
   const modal = useModals();
   const mediaDirectory = useMediaDirectory();
   const t = useT();
@@ -49,7 +50,7 @@ export const FilePreviewModal: FC<{
 
       <FilePreview file={previewFile} />
 
-      {presentation.mediaKind === 'video' && (
+      {!mediaOnly && presentation.mediaKind === 'video' && (
         <VideoPosterControls
           file={previewFile}
           onUpdated={(thumbnail) => {
@@ -62,7 +63,7 @@ export const FilePreviewModal: FC<{
         />
       )}
 
-      <div className="flex items-center justify-between gap-[10px] flex-wrap">
+      {!mediaOnly && <div className="flex items-center justify-between gap-[10px] flex-wrap">
         <div className="text-[12px] text-newTextColor/65">
           {(presentation.isDesign
             ? t(designLabel.key, designLabel.fallback)
@@ -124,7 +125,7 @@ export const FilePreviewModal: FC<{
             </button>
           )}
         </div>
-      </div>
+      </div>}
     </div>
   );
 };

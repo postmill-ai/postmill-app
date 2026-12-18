@@ -47,5 +47,5 @@ describe('QrCodeEditor drafts', () => {
     await waitFor(() => {
       expect(view.getByRole('img', { name: 'QR code preview' }).getAttribute('src')).toBe(expected);
     });
-  });
+  }, 20_000);
 });

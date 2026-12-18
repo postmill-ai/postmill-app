@@ -20,6 +20,11 @@ vi.mock('google-auth-library', () => ({
   GoogleAuth: GoogleAuthMock,
 }));
 
+vi.mock('@langchain/google-vertexai', () => ({
+  ChatVertexAI: vi.fn(function() { return {}; }),
+}));
+
+import { ChatVertexAI } from '@langchain/google-vertexai';
 import { VertexAdapter } from '../ai.adapter';
 import { createVertex } from '@ai-sdk/google-vertex';
 
@@ -167,10 +172,34 @@ describe('VertexAdapter', () => {
   });
 
   describe('createLangchainModel', () => {
-    it('throws an error (not installed)', () => {
-      expect(() =>
-        adapter.createLangchainModel(validCreds, 'gemini-2.5-flash'),
-      ).toThrow('Google Vertex AI LangChain integration is not installed');
+    it('creates a Vertex model with service-account auth and generation options', () => {
+      const model = adapter.createLangchainModel(
+        validCreds,
+        'gemini-2.5-flash',
+        { temperature: 0.7, topP: 0.8, maxTokens: 123 },
+      );
+
+      expect(model).toBeDefined();
+      expect(ChatVertexAI).toHaveBeenCalledWith({
+        model: 'gemini-2.5-flash',
+        apiKey: '',
+        location: 'us-central1',
+        authOptions: {
+          projectId: 'my-gcp-project',
+          credentials: { type: 'service_account', project_id: 'test' },
+        },
+        temperature: 0.7,
+        topP: 0.8,
+        maxOutputTokens: 123,
+      });
+    });
+
+    it('rejects corrupt service-account JSON instead of using default credentials', () => {
+      expect(() => adapter.createLangchainModel(
+        { project: 'p', location: 'us-central1', googleCredentials: '{bad' },
+        'gemini-2.5-flash',
+      )).toThrow('Vertex AI service account JSON is not valid JSON');
+      expect(ChatVertexAI).not.toHaveBeenCalled();
     });
   });
 

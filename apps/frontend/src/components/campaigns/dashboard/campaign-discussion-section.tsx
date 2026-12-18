@@ -1,6 +1,6 @@
 'use client';
 
-import { FC, useCallback } from 'react';
+import { FC, useCallback, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -10,6 +10,7 @@ import {
 } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { DiscussionEditor } from '@postmill-ai/frontend/components/campaigns/dashboard/discussion-editor';
 import { NoteCard } from '@postmill-ai/frontend/components/campaigns/dashboard/note-card';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 interface CampaignDiscussionSectionProps {
   campaignId: string;
@@ -21,8 +22,11 @@ export const CampaignDiscussionSection: FC<CampaignDiscussionSectionProps> = ({
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
+  const permissions = usePermissions();
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
   const { data: notes, isLoading, error, mutate } = useCampaignNotes(campaignId);
   const { data: members } = useTeamMembers();
+  const [submitting, setSubmitting] = useState(false);
 
   // Local team-member filter feeding the @-mention popup (id/label/image shape).
   const loadList = useCallback(
@@ -42,17 +46,26 @@ export const CampaignDiscussionSection: FC<CampaignDiscussionSectionProps> = ({
 
   const createNote = useCallback(
     async (content: string) => {
-      // The server derives @-mentions from the note HTML (data-mention-id spans),
-      // so we only need to send the content.
-      const r = await fetch(`/campaigns/${campaignId}/notes`, {
-        method: 'POST',
-        body: JSON.stringify({ content }),
-      });
-      if (!r.ok) {
+      setSubmitting(true);
+      try {
+        // The server derives @-mentions from the note HTML (data-mention-id spans),
+        // so we only need to send the content.
+        const r = await fetch(`/campaigns/${campaignId}/notes`, {
+          method: 'POST',
+          body: JSON.stringify({ content }),
+        });
+        if (!r.ok) {
+          toaster.show(t('failed_to_post_note', 'Failed to post note'), 'warning');
+          return false;
+        }
+        mutate();
+        return true;
+      } catch {
         toaster.show(t('failed_to_post_note', 'Failed to post note'), 'warning');
-        return;
+        return false;
+      } finally {
+        setSubmitting(false);
       }
-      mutate();
     },
     [fetch, campaignId, mutate, toaster, t]
   );
@@ -70,11 +83,14 @@ export const CampaignDiscussionSection: FC<CampaignDiscussionSectionProps> = ({
         )}
       </div>
 
-      <DiscussionEditor
-        placeholder={t('write_a_note', 'Write a note… use @ to mention a teammate')}
-        onSubmit={createNote}
-        loadList={loadList}
-      />
+      {canUpdate && (
+        <DiscussionEditor
+          placeholder={t('write_a_note', 'Write a note… use @ to mention a teammate')}
+          onSubmit={createNote}
+          submitting={submitting}
+          loadList={loadList}
+        />
+      )}
 
       {error ? (
         <div className="text-[13px] text-amber-600">
@@ -100,6 +116,7 @@ export const CampaignDiscussionSection: FC<CampaignDiscussionSectionProps> = ({
               campaignId={campaignId}
               loadList={loadList}
               onMutate={mutate}
+              canUpdate={canUpdate}
             />
           ))}
         </div>

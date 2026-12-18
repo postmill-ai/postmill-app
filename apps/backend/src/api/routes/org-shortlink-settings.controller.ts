@@ -36,13 +36,13 @@ export class OrgShortLinkSettingsController {
   ) {}
 
   @Get('/providers')
-  @RequirePermission('shortlink-config', 'manage')
+  @RequirePermission('shortlink-config', 'read')
   async listProviders() {
     return this._orgShortLinkSettings.listProviderMetadata();
   }
 
   @Get('/config')
-  @RequirePermission('shortlink-config', 'manage')
+  @RequirePermission('shortlink-config', 'read')
   async getConfig(@GetOrgFromRequest() org: Organization) {
     const active = await this._orgShortLinkSettings.getActiveProvider(org.id);
     const allConfigs = await this._orgShortLinkSettings.getProviders(org.id);

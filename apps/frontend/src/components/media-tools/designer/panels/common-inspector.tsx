@@ -5,13 +5,16 @@ import { Slider, SegmentedControl, Stepper } from '../controls';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import type { DesignerBlendMode, DesignerElement } from '../designer.store';
 import { SELECTABLE_BLEND_MODES } from '@postmill-ai/nestjs-libraries/media/designer-doc/pixel-ops';
-import { BLEND_LABELS } from './layers-panel';
+import { BLEND_LABELS, blendLabelKey } from './layers-panel';
 import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   groupBounds,
   groupGeometryPatches,
+  isEffectivelyLocked,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/layer-tree';
 import { InspectorSection, InspectorTabGroup, type InspectorTabKey } from './inspector-tabs';
+import { alignBox, alignmentFrame, distribute } from '@postmill-ai/nestjs-libraries/media/designer-doc/align-distribute';
+import { applySelectionTargetGeometry, selectionGeometryTargets, type SelectionGeometryTarget } from '../group-selection';
 
 interface CommonInspectorProps {
   selected: DesignerElement[];
@@ -49,8 +52,6 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
   const isSingleGroup = selected.length === 1 && primary.type === 'group';
   const derivedBounds = isSingleGroup ? groupBounds(activeChildren, primary.id) : null;
   const geometryPrimary = derivedBounds ? { ...primary, ...derivedBounds } : primary;
-  const canvasW = output.width;
-  const canvasH = output.height;
 
   const [aspectLocked, setAspectLocked] = useState(false);
   const aspectRatio =
@@ -83,111 +84,64 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
   };
 
   const isMulti = selected.length > 1;
+  const geometryTargets = selectionGeometryTargets(activeChildren, ids);
+  const updateGeometryTarget = (target: SelectionGeometryTarget, updates: Partial<DesignerElement>) =>
+    applySelectionTargetGeometry(activeChildren, target, updates, updateElement);
 
   const alignH = (pos: 'left' | 'center' | 'right') => {
-    if (isSingleGroup && derivedBounds) {
-      const x = pos === 'left'
-        ? 0
-        : pos === 'right'
-          ? canvasW - derivedBounds.width
-          : Math.round((canvasW - derivedBounds.width) / 2);
-      setGeometry({ x });
-      pushHistory();
-      return;
-    }
-    if (isMulti) {
-      const minX = Math.min(...selected.map((s) => s.x));
-      const maxX = Math.max(...selected.map((s) => s.x + s.width));
-      selected.forEach((el) => {
-        let x: number;
-        if (pos === 'left') x = minX;
-        else if (pos === 'right') x = maxX - el.width;
-        else x = Math.round(minX + (maxX - minX) / 2 - el.width / 2);
-        updateElement(el.id, { x });
-      });
-    } else {
-      selected.forEach((el) => {
-        let x: number;
-        if (pos === 'left') x = 0;
-        else if (pos === 'right') x = canvasW - el.width;
-        else x = Math.round((canvasW - el.width) / 2);
-        updateElement(el.id, { x });
-      });
-    }
-    pushHistory();
+    const frame = alignmentFrame(geometryTargets, output);
+    let updated = false;
+    geometryTargets.forEach((target) => {
+      const update = alignBox(target, pos, frame);
+      if (update.x === undefined) return;
+      updated = updateGeometryTarget(target, { x: pos === 'center' ? Math.round(update.x) : update.x }) || updated;
+    });
+    if (updated) pushHistory('align_layers');
   };
 
   const alignV = (pos: 'top' | 'middle' | 'bottom') => {
-    if (isSingleGroup && derivedBounds) {
-      const y = pos === 'top'
-        ? 0
-        : pos === 'bottom'
-          ? canvasH - derivedBounds.height
-          : Math.round((canvasH - derivedBounds.height) / 2);
-      setGeometry({ y });
-      pushHistory();
-      return;
-    }
-    if (isMulti) {
-      const minY = Math.min(...selected.map((s) => s.y));
-      const maxY = Math.max(...selected.map((s) => s.y + s.height));
-      selected.forEach((el) => {
-        let y: number;
-        if (pos === 'top') y = minY;
-        else if (pos === 'bottom') y = maxY - el.height;
-        else y = Math.round(minY + (maxY - minY) / 2 - el.height / 2);
-        updateElement(el.id, { y });
-      });
-    } else {
-      selected.forEach((el) => {
-        let y: number;
-        if (pos === 'top') y = 0;
-        else if (pos === 'bottom') y = canvasH - el.height;
-        else y = Math.round((canvasH - el.height) / 2);
-        updateElement(el.id, { y });
-      });
-    }
-    pushHistory();
+    const frame = alignmentFrame(geometryTargets, output);
+    let updated = false;
+    geometryTargets.forEach((target) => {
+      const update = alignBox(target, pos, frame);
+      if (update.y === undefined) return;
+      updated = updateGeometryTarget(target, { y: pos === 'middle' ? Math.round(update.y) : update.y }) || updated;
+    });
+    if (updated) pushHistory('align_layers');
   };
 
   const distributeHorizontal = () => {
-    const sorted = [...selected].sort((a, b) => a.x - b.x);
-    const minX = sorted[0].x;
-    const maxX = sorted[sorted.length - 1].x + sorted[sorted.length - 1].width;
-    const totalWidth = sorted.reduce((sum, s) => sum + s.width, 0);
-    const gap = (maxX - minX - totalWidth) / (sorted.length - 1);
-    let x = minX;
-    for (const s of sorted) {
-      updateElement(s.id, { x });
-      x += s.width + gap;
+    const moves = distribute(geometryTargets, 'horizontal-gaps');
+    let updated = false;
+    for (const target of geometryTargets) {
+      const update = moves[target.id];
+      if (update) updated = updateGeometryTarget(target, update) || updated;
     }
-    pushHistory();
+    if (updated) pushHistory('distribute_layers');
   };
 
   const distributeVertical = () => {
-    const sorted = [...selected].sort((a, b) => a.y - b.y);
-    const minY = sorted[0].y;
-    const maxY = sorted[sorted.length - 1].y + sorted[sorted.length - 1].height;
-    const totalHeight = sorted.reduce((sum, s) => sum + s.height, 0);
-    const gap = (maxY - minY - totalHeight) / (sorted.length - 1);
-    let y = minY;
-    for (const s of sorted) {
-      updateElement(s.id, { y });
-      y += s.height + gap;
+    const moves = distribute(geometryTargets, 'vertical-gaps');
+    let updated = false;
+    for (const target of geometryTargets) {
+      const update = moves[target.id];
+      if (update) updated = updateGeometryTarget(target, update) || updated;
     }
-    pushHistory();
+    if (updated) pushHistory('distribute_layers');
   };
 
   const resetToOriginal = () => {
+    let updated = false;
     selected.forEach((el) => {
-      if (el.naturalWidth && el.naturalHeight) {
-        updateElement(el.id, {
-          width: el.naturalWidth,
-          height: el.naturalHeight,
-        });
-      }
+      if (!el.naturalWidth || !el.naturalHeight) return;
+      if (isEffectivelyLocked(activeChildren, el)) return;
+      if (el.width === el.naturalWidth && el.height === el.naturalHeight) return;
+      updated = updateElement(el.id, {
+        width: el.naturalWidth,
+        height: el.naturalHeight,
+      }) || updated;
     });
-    pushHistory();
+    if (updated) pushHistory('reset_layer_size');
   };
 
   const hasImageWithNatural = selected.some(
@@ -202,19 +156,19 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           label={t('designer_label_x', 'X')}
           value={Math.round(geometryPrimary.x)}
           onChange={(n) => setGeometry({ x: n })}
-          onCommit={() => pushHistory()}
+          onCommit={() => pushHistory('move_layer')}
         />
         <Stepper
           label={t('designer_label_y', 'Y')}
           value={Math.round(geometryPrimary.y)}
           onChange={(n) => setGeometry({ y: n })}
-          onCommit={() => pushHistory()}
+          onCommit={() => pushHistory('move_layer')}
         />
       </div>
 
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] text-textColor/50">{t('size', 'Size')}</span>
+          <span className="text-[11px] text-newTableText">{t('size', 'Size')}</span>
           <button
             onClick={() => setAspectLocked((v) => !v)}
             className={`text-[10px] px-2 py-0.5 rounded transition-colors ${
@@ -232,14 +186,14 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
             min={1}
             value={Math.round(geometryPrimary.width)}
             onChange={handleWidthChange}
-            onCommit={() => pushHistory()}
+            onCommit={() => pushHistory('resize_layer')}
           />
           <Stepper
             label={t('designer_label_h', 'H')}
             min={1}
             value={Math.round(geometryPrimary.height)}
             onChange={handleHeightChange}
-            onCommit={() => pushHistory()}
+            onCommit={() => pushHistory('resize_layer')}
           />
         </div>
       </div>
@@ -251,7 +205,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         max={360}
         value={Math.round(primary.rotation)}
         onChange={(n) => updateElementsSilent(ids, { rotation: n })}
-        onCommit={() => pushHistory()}
+        onCommit={() => pushHistory('rotate_layer')}
       />
 
       </InspectorTabGroup>
@@ -264,11 +218,11 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
         max={100}
         value={Math.round((primary.opacity ?? 1) * 100)}
         onChange={(n) => updateElementsSilent(ids, { opacity: n / 100 })}
-        onCommit={() => pushHistory()}
+        onCommit={() => pushHistory('change_opacity')}
       />
 
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-textColor/50">{t('layer_blend_mode', 'Blend mode')}</span>
+        <span className="text-[11px] text-newTableText">{t('layer_blend_mode', 'Blend mode')}</span>
         <select
           aria-label={t('layer_blend_mode', 'Blend mode')}
           value={primary.blendMode || 'normal'}
@@ -276,7 +230,9 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
           className="w-[160px] h-[26px] px-1.5 rounded-md bg-newBgColor border border-studioBorder text-[11px] text-textColor outline-hidden"
         >
           {SELECTABLE_BLEND_MODES.map((m) => (
-            <option key={m} value={m}>{BLEND_LABELS[m] || m}</option>
+            <option key={m} value={m}>
+              {t(blendLabelKey(m), BLEND_LABELS[m] || m)}
+            </option>
           ))}
         </select>
       </div>
@@ -284,11 +240,12 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
 
       <InspectorTabGroup for="layout" active={tab}>
       <div className="flex items-center justify-between">
-        <span className="text-[11px] text-textColor/50">{t('designer_label_lock', 'Lock')}</span>
+        <span className="text-[11px] text-newTableText">{t('designer_label_lock', 'Lock')}</span>
         <button
           type="button"
           role="switch"
           aria-checked={!!primary.locked}
+          aria-label={t('designer_label_lock', 'Lock')}
           onClick={() => set({ locked: !primary.locked })}
           className={`relative w-[40px] h-[22px] rounded-full transition-colors ${
             primary.locked ? 'bg-designerAccent' : 'bg-studioBorder'
@@ -303,7 +260,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       </div>
 
       <div>
-        <div className="text-[11px] text-textColor/50 mb-1">{t('designer_label_flip', 'Flip')}</div>
+        <div className="text-[11px] text-newTableText mb-1">{t('designer_label_flip', 'Flip')}</div>
         <SegmentedControl
           value={primary.flipX ? 'h' : primary.flipY ? 'v' : 'none'}
           options={[
@@ -386,7 +343,7 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
       </InspectorSection>
 
       <InspectorSection id="layer-order" title={t('designer_label_layer_order', 'Layer order')}>
-        <div className="flex gap-1">
+        <div className="grid grid-cols-2 gap-1">
           <button
             onClick={() => reorder(ids, 'back')}
             aria-label={t('designer_send_to_back', 'Send to back')}
@@ -399,14 +356,14 @@ export const CommonInspector: FC<CommonInspectorProps> = ({
             aria-label={t('designer_send_backward', 'Send backward')}
             className="flex-1 h-7 rounded-sm text-[11px] border border-studioBorder text-textColor hover:bg-studioBorder/30"
           >
-            {t('designer_layer_btn_bwd', '↓ Bwd')}
+            {t('designer_layer_btn_bwd', '↓ Backward')}
           </button>
           <button
             onClick={() => reorder(ids, 'forward')}
             aria-label={t('designer_bring_forward', 'Bring forward')}
             className="flex-1 h-7 rounded-sm text-[11px] border border-studioBorder text-textColor hover:bg-studioBorder/30"
           >
-            {t('designer_layer_btn_fwd', '↑ Fwd')}
+            {t('designer_layer_btn_fwd', '↑ Forward')}
           </button>
           <button
             onClick={() => reorder(ids, 'front')}

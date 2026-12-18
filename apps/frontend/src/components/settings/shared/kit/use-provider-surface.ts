@@ -77,6 +77,7 @@ export function useProviderSurface<Meta = any>(
         ),
         approveLabel: t('remove', 'Remove'),
         cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!approved) {
         return false;

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as crypto from 'crypto';
 import { HttpException } from '@nestjs/common';
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service', () => ({
@@ -17,6 +18,21 @@ import { EmailWebhooksController } from './email-webhooks.controller';
 import { EmailLogService } from '@postmill-ai/nestjs-libraries/database/prisma/emails/email-log.service';
 import { EmailAdapterRegistry } from '@postmill-ai/nestjs-libraries/emails/email-adapter.registry';
 import type { EmailAdapter } from '@postmill-ai/nestjs-libraries/emails/email-adapter.interface';
+import { MailgunAdapter } from '@postmill-ai/provider-mailgun';
+
+class FakeRedis {
+  readonly store = new Map<string, string>();
+
+  async set(key: string, value: string, ...args: Array<string | number>) {
+    if (args.includes('NX') && this.store.has(key)) return null;
+    this.store.set(key, value);
+    return 'OK';
+  }
+
+  async del(key: string) {
+    return this.store.delete(key) ? 1 : 0;
+  }
+}
 
 interface BuildAdapterOptions {
   name?: string;
@@ -167,5 +183,52 @@ describe('EmailWebhooksController', () => {
 
     expect(emailLog.applyWebhookEvent).not.toHaveBeenCalled();
     expect(result).toEqual({ ok: true });
+  });
+
+  it('releases the replay claim so a retry is accepted when applyWebhookEvent throws', async () => {
+    const signingKey = 'whsec-controller-replay-test';
+    const previousSecret = process.env.EMAIL_WEBHOOK_SECRET;
+    process.env.EMAIL_WEBHOOK_SECRET = signingKey;
+
+    try {
+      const redis = new FakeRedis();
+      const adapter = new MailgunAdapter({ redis: redis as any });
+      (registry.getActiveAdapter as any).mockReturnValue(adapter);
+
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const token = 'retry-token-0001';
+      const signature = crypto
+        .createHmac('sha256', signingKey)
+        .update(timestamp + token)
+        .digest('hex');
+      const body = Buffer.from(
+        JSON.stringify({
+          signature: { timestamp, token, signature },
+          'event-data': {
+            event: 'delivered',
+            timestamp: Number(timestamp),
+            recipient: 'user@example.com',
+            message: { headers: { 'message-id': '<msg_retry@mg.example.com>' } },
+          },
+        }),
+      );
+      const req = mockRequest(body);
+
+      (emailLog.applyWebhookEvent as any).mockRejectedValueOnce(
+        new Error('database unavailable'),
+      );
+
+      await expect(controller.handle(req)).rejects.toThrow('database unavailable');
+      expect(redis.store.size).toBe(0);
+
+      await expect(controller.handle(req)).resolves.toEqual({ ok: true });
+      expect(emailLog.applyWebhookEvent).toHaveBeenCalledTimes(2);
+    } finally {
+      if (previousSecret === undefined) {
+        delete process.env.EMAIL_WEBHOOK_SECRET;
+      } else {
+        process.env.EMAIL_WEBHOOK_SECRET = previousSecret;
+      }
+    }
   });
 });

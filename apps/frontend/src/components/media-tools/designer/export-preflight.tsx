@@ -8,7 +8,9 @@ const FALLBACKS: Record<DesignerPreflightFinding['rule'], string> = {
   'low-contrast': 'Low contrast ({{ratio}}:1) on {{target}}',
   'safe-zone': 'Text overlaps {{zone}} on {{target}}',
   'missing-media': 'Media source is missing on {{target}}',
-  'text-overflow': 'Text overflows its box on {{target}}',
+  'text-overflow': 'Text overflows its box or canvas on {{target}}',
+  'text-overlap': 'Text overlaps other text on {{target}}',
+  'missing-elements': '{{count}} linked element(s) missing on {{target}}',
 };
 
 const UNASSESSED_FALLBACKS: Record<string, string> = {

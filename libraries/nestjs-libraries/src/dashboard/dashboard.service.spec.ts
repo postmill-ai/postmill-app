@@ -17,6 +17,7 @@ const user = { id: 'user-1' } as any;
 function buildService(overrides: {
   redis?: Partial<RedisService>;
   posts?: Partial<PostsService>;
+  organization?: Partial<OrganizationService>;
 } = {}) {
   const postsService = {
     getTotalCount: vi.fn().mockResolvedValue(12),
@@ -49,6 +50,7 @@ function buildService(overrides: {
 
   const organizationService = {
     getTeam: vi.fn().mockResolvedValue({ users: [{}, {}, {}] }),
+    ...overrides.organization,
   } as unknown as OrganizationService;
 
   const orgAiSettingsService = {
@@ -111,6 +113,10 @@ function buildService(overrides: {
     countByOrg: vi.fn().mockResolvedValue(6),
   } as any;
 
+  const integrationManager = {
+    getSocialProviderName: vi.fn().mockReturnValue('X'),
+  } as any;
+
   const service = new DashboardService(
     postsService,
     integrationService,
@@ -129,6 +135,7 @@ function buildService(overrides: {
     webhooksService,
     brandsRepository,
     watchlistRepository,
+    integrationManager,
   );
 
   return {
@@ -177,6 +184,26 @@ describe('DashboardService', () => {
     expect(result.storageProviderActive).toBe(false);
     expect(result.teamMembers).toBe(3);
     expect(result.upcomingPosts).toHaveLength(1);
+    expect(result.upcomingPosts[0].providerName).toBe('X');
+  });
+
+  it('counts only enabled memberships in the summary', async () => {
+    const { service } = buildService({
+      organization: {
+        getTeam: vi.fn().mockResolvedValue({
+          users: [
+            { disabled: false },
+            { disabled: true },
+            { disabled: false },
+            { disabled: true },
+          ],
+        }),
+      },
+    });
+
+    const result = await service.getSummary(org, user);
+
+    expect(result.teamMembers).toBe(2);
   });
 
   it('returns cached summary without invoking domain services', async () => {
@@ -331,6 +358,28 @@ describe('DashboardService.getAttention', () => {
     expect(integrationService.getHealthSummary).not.toHaveBeenCalled();
   });
 
+  it('does not return cached items after their permission is revoked', async () => {
+    const cache = new Map<string, string>();
+    const { service, socialCommentsService } = buildService({
+      redis: {
+        get: vi.fn().mockImplementation((key) => Promise.resolve(cache.get(key) ?? null)),
+        set: vi.fn().mockImplementation((key, value) => {
+          cache.set(key, value);
+          return Promise.resolve('OK');
+        }),
+      },
+    });
+    socialCommentsService.getInboxUnreadCount = vi.fn().mockResolvedValue({ unreadCount: 3 });
+
+    const elevated = await service.getAttention('org-1', 'user-1', ['unread-comments']);
+    expect(elevated.items.map((item) => item.kind)).toEqual(['unread-comments']);
+
+    const restricted = await service.getAttention('org-1', 'user-1', []);
+
+    expect(restricted.items).toEqual([]);
+    expect(cache.size).toBe(2);
+  });
+
   it('caches and single-flights attention', async () => {
     const { service, postsService, redisService } = buildService({
       posts: {
@@ -346,10 +395,38 @@ describe('DashboardService.getAttention', () => {
     ]);
 
     expect(redisService.set).toHaveBeenCalledWith(
-      `dashboard:attention:org-1:user-1`,
+      expect.stringMatching(/^dashboard:attention:org-1:user-1:[a-f0-9]{64}:UTC$/),
       expect.any(String),
       60,
     );
+  });
+
+  it('scopes the attention cache by timezone', async () => {
+    const { service, redisService } = buildService();
+
+    await service.getAttention(
+      'org-1',
+      'user-1',
+      [],
+      undefined,
+      'Pacific/Auckland',
+    );
+    await service.getAttention(
+      'org-1',
+      'user-1',
+      [],
+      undefined,
+      'America/Los_Angeles',
+    );
+
+    expect(redisService.set.mock.calls.map((call) => call[0])).toEqual([
+      expect.stringMatching(
+        /^dashboard:attention:org-1:user-1:[a-f0-9]{64}:Pacific\/Auckland$/,
+      ),
+      expect.stringMatching(
+        /^dashboard:attention:org-1:user-1:[a-f0-9]{64}:America\/Los_Angeles$/,
+      ),
+    ]);
   });
 });
 
@@ -457,6 +534,52 @@ describe('DashboardService.buildUsage', () => {
     expect(result.usage.competitors).toBe(6);
     expect(result.usage.webhooks).toBe(7);
     expect(result.usage.brandKits).toBe(4);
+  });
+
+  it('counts all bytes when the current plan has no BYO-storage entitlement', async () => {
+    const { service, fileRepository } = buildService();
+    await service.buildUsage(
+      org,
+      { subscriptionTier: 'STARTER', createdAt: new Date('2024-01-01') },
+      {
+        posts_per_month: 1000,
+        channel: 12,
+        team_members: 5,
+        storage_gb: 1,
+        video_exports: 60,
+        competitors: 5,
+        webhooks: 5,
+        brand_kits: 2,
+      },
+      false
+    );
+
+    expect(fileRepository.getStorageBytes).toHaveBeenLastCalledWith('org-1', {
+      byoEntitled: false,
+    });
+  });
+
+  it('counts only hosted bytes when the current plan carries BYO storage (TEAM)', async () => {
+    const { service, fileRepository } = buildService();
+    await service.buildUsage(
+      org,
+      { subscriptionTier: 'TEAM', createdAt: new Date('2024-01-01') },
+      {
+        posts_per_month: 1000,
+        channel: 12,
+        team_members: 5,
+        storage_gb: 20,
+        video_exports: 60,
+        competitors: 5,
+        webhooks: 5,
+        brand_kits: 2,
+      },
+      false
+    );
+
+    expect(fileRepository.getStorageBytes).toHaveBeenLastCalledWith('org-1', {
+      byoEntitled: true,
+    });
   });
 });
 
@@ -770,6 +893,55 @@ describe('DashboardService.getMediaJobs', () => {
       provider: 'runway',
       cursor: 'job-9',
     });
+  });
+
+  it('passes the design filter and exposes parsed job ownership', async () => {
+    const { service, aiSettingsService } = buildService();
+    aiSettingsService.getMediaJobsWithCounts = vi.fn().mockResolvedValue({
+      jobs: [
+        jobRow({
+          status: 'pending',
+          artifactUrl: null,
+          designId: 'design-1',
+          designTarget: JSON.stringify({
+            kind: 'segment',
+            outputIndex: 0,
+            trackId: 'track-1',
+            clipId: 'clip-1',
+          }),
+        }),
+      ],
+      counts,
+    });
+
+    const result = await service.getMediaJobs('org-1', { designId: 'design-1' });
+
+    expect(aiSettingsService.getMediaJobsWithCounts).toHaveBeenCalledWith('org-1', 20, {
+      status: undefined,
+      provider: undefined,
+      cursor: undefined,
+      designId: 'design-1',
+    });
+    expect(result.jobs[0].designId).toBe('design-1');
+    expect(result.jobs[0].designTarget).toEqual({
+      kind: 'segment',
+      outputIndex: 0,
+      trackId: 'track-1',
+      clipId: 'clip-1',
+    });
+  });
+
+  it('returns null ownership for unowned jobs and ignores a corrupt target', async () => {
+    const { service, aiSettingsService } = buildService();
+    aiSettingsService.getMediaJobsWithCounts = vi.fn().mockResolvedValue({
+      jobs: [jobRow({ designId: null, designTarget: 'not-json' })],
+      counts,
+    });
+
+    const result = await service.getMediaJobs('org-1', {});
+
+    expect(result.jobs[0].designId).toBeNull();
+    expect(result.jobs[0].designTarget).toBeNull();
   });
 
   it('only offers a cursor when the page came back full', async () => {

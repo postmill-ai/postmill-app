@@ -207,6 +207,19 @@ const PersistedSection = ({ category, orgId }: {
 };
 
 describe('InspectorSection', () => {
+  it('supports a default-closed section without unmounting its body', () => {
+    render(
+      <InspectorSection id="more-spacing" title="More spacing" defaultOpen={false}>
+        <input aria-label="Paragraph space" defaultValue="4" />
+      </InspectorSection>,
+    );
+    const input = screen.getByLabelText('Paragraph space', { hidden: true });
+    expect(input.closest('[hidden]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More spacing' }));
+    expect(input.closest('[hidden]')).toBeNull();
+    expect((input as HTMLInputElement).value).toBe('4');
+  });
+
   it('collapses without unmounting the body and reopens with its draft intact', () => {
     render(
       <InspectorSection id="filters" title="Filters">

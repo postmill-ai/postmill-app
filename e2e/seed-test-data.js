@@ -1,5 +1,5 @@
 /* eslint-disable */
-// One-shot UI-testing seed: a SUPERADMIN user, an org, 2 channels (X + LinkedIn page),
+// One-shot UI-testing seed: a SUPERADMIN user, an org, 6 social channels,
 // ~2 weeks of posts, channel + post analytics snapshots, campaign folders, and a comment inbox.
 // Idempotent: re-running wipes the previous seed for test@test.com and recreates it.
 // Run inside the app container:  node e2e/seed-test-data.js
@@ -152,6 +152,7 @@ async function main() {
       name: ORG_NAME,
       allowTrial: true,
       isTrailing: true,
+      setupCompletedAt: new Date(),
       users: {
         create: {
           roleRef: ownerRole ? { connect: { id: ownerRole.id } } : undefined,

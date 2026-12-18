@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OrgPortabilityRepository } from './org-portability.repository';
 import { OrgImportRepository } from './org-import.repository';
+import { ORG_PORTABILITY_BATCH_SIZE } from './org-portability.types';
 
 describe('OrgPortabilityRepository export claims', () => {
   it('atomically claims pending jobs and processing jobs stale for one hour', async () => {
@@ -23,6 +24,44 @@ describe('OrgPortabilityRepository export claims', () => {
     const staleBefore = input.where.OR[1].updatedAt.lt as Date;
     expect(staleBefore.getTime()).toBeLessThanOrEqual(Date.now() - 3_600_000);
     expect(staleBefore.getTime()).toBeGreaterThan(Date.now() - 3_601_000);
+  });
+
+  it('finds interrupted processing exports whose claim is stale and still has a key', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { findMany },
+    } as any);
+    const staleBefore = new Date('2026-12-12T10:00:00.000Z');
+
+    await repository.staleExportJobs(staleBefore);
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        kind: 'export',
+        status: 'processing',
+        archiveKeyCiphertext: { not: null },
+        updatedAt: { lt: staleBefore },
+      },
+      select: { id: true, updatedAt: true, expiresAt: true },
+      orderBy: { id: 'asc' },
+      take: ORG_PORTABILITY_BATCH_SIZE,
+    });
+  });
+
+  it('pages stale exports with a cursor', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { findMany },
+    } as any);
+    const staleBefore = new Date('2026-12-12T10:00:00.000Z');
+
+    await repository.staleExportJobs(staleBefore, 'job-250');
+
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      take: ORG_PORTABILITY_BATCH_SIZE,
+      skip: 1,
+      cursor: { id: 'job-250' },
+    }));
   });
 });
 
@@ -88,6 +127,88 @@ describe('OrgPortabilityRepository expiry', () => {
 
     await expect(repository.expireJobs(now)).resolves.toEqual([]);
     expect(updateMany.mock.calls[0][0].where).toMatchObject({ id: 'ready', expiresAt: { lt: now } });
+  });
+
+  it('lists expired jobs that still reference an archive in bounded pages', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { findMany },
+    } as any);
+
+    await repository.expiredArchives();
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: { status: 'expired', spoolPath: { not: null } },
+      orderBy: { id: 'asc' },
+      take: ORG_PORTABILITY_BATCH_SIZE,
+    });
+
+    await repository.expiredArchives('job-250');
+
+    expect(findMany).toHaveBeenLastCalledWith({
+      where: { status: 'expired', spoolPath: { not: null } },
+      orderBy: { id: 'asc' },
+      take: ORG_PORTABILITY_BATCH_SIZE,
+      skip: 1,
+      cursor: { id: 'job-250' },
+    });
+  });
+
+  it('expires large backlogs in cursor-paged batches', async () => {
+    const firstPage = Array.from({ length: ORG_PORTABILITY_BATCH_SIZE }, (_, index) => ({
+      id: `job-${String(index).padStart(4, '0')}`,
+      status: 'completed',
+      expiresAt: hoursAgo(1),
+      updatedAt: hoursAgo(1),
+    }));
+    const last = { id: 'job-last', status: 'completed', expiresAt: hoursAgo(1), updatedAt: hoursAgo(1) };
+    const findMany = vi.fn(async ({ cursor }: any) => (
+      cursor ? [last] : firstPage
+    ));
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { findMany, updateMany },
+    } as any);
+
+    const expired = await repository.expireJobs(now);
+
+    expect(expired).toHaveLength(ORG_PORTABILITY_BATCH_SIZE + 1);
+    expect(findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      take: ORG_PORTABILITY_BATCH_SIZE,
+    }));
+    expect(findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      take: ORG_PORTABILITY_BATCH_SIZE,
+      skip: 1,
+      cursor: { id: firstPage[firstPage.length - 1].id },
+    }));
+  });
+
+  it('clears the archive pointer only after its file was removed', async () => {
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { updateMany },
+    } as any);
+
+    await repository.clearExpiredArchive('job-1', '/spool/job-1.zip');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'job-1', status: 'expired', spoolPath: '/spool/job-1.zip' },
+      data: { spoolPath: null, error: null },
+    });
+  });
+
+  it('records a durable cleanup failure against the expired row that still owns the archive', async () => {
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { updateMany },
+    } as any);
+
+    await repository.recordExpiredArchiveFailure('job-1', '/spool/job-1.zip', 'EACCES: permission denied');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'job-1', status: 'expired', spoolPath: '/spool/job-1.zip' },
+      data: { error: 'EACCES: permission denied' },
+    });
   });
 
   it('restarts the 24-hour download window when an export completes', async () => {
@@ -165,6 +286,44 @@ describe('OrgImportRepository completion', () => {
   });
 });
 
+describe('OrgPortabilityRepository import role resolution', () => {
+  const makeRepository = (memberships: number) => {
+    const count = vi.fn(async () => memberships);
+    return {
+      repository: new OrgPortabilityRepository({ userOrganization: { count } } as any),
+      count,
+    };
+  };
+
+  it('accepts an organization owner or admin membership', async () => {
+    const { repository, count } = makeRepository(1);
+    await expect(repository.isOwnerOrAdmin('org-1', 'owner-or-admin-1')).resolves.toBe(true);
+    expect(count).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        userId: 'owner-or-admin-1',
+        disabled: false,
+        roleRef: { key: { in: ['owner', 'admin'] }, isSystem: true },
+      },
+    });
+  });
+
+  it('rejects a non-owner, non-admin member', async () => {
+    const { repository } = makeRepository(0);
+    await expect(repository.isOwnerOrAdmin('org-1', 'member-1')).resolves.toBe(false);
+  });
+
+  it('rejects a platform super admin without an owner/admin membership', async () => {
+    const { repository } = makeRepository(0);
+    await expect(repository.isOwnerOrAdmin('org-1', 'super-admin-1')).resolves.toBe(false);
+  });
+
+  it('keeps export ownership actual-owner-only', async () => {
+    const { repository } = makeRepository(0);
+    await expect(repository.isOwner('org-1', 'admin-1')).resolves.toBe(false);
+  });
+});
+
 describe('OrgPortabilityRepository template-store artifacts', () => {
   it('excludes submission renders from organization export File rows and assets', async () => {
     const findMany = vi.fn(async () => []);
@@ -183,5 +342,62 @@ describe('OrgPortabilityRepository template-store artifacts', () => {
       },
       orderBy: { id: 'asc' },
     });
+  });
+
+  it('exports the same File rows as the asset inventory', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({ file: { findMany } } as any);
+    await repository.modelBatch('file', 'org-1');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        organizationId: 'org-1',
+        deletedAt: null,
+        AND: [{
+          OR: [
+            { metadata: { path: ['internal'], equals: expect.anything() } },
+            { NOT: { metadata: { path: ['internal'], equals: 'design-submission' } } },
+          ],
+        }],
+      },
+    }));
+  });
+
+  it('exports notification delivery rows through the notification relation', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      notificationDelivery: { findMany },
+    } as any);
+
+    await repository.relatedBatch('notificationDelivery', 'org-1');
+
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { notification: { organizationId: 'org-1' } },
+      orderBy: { id: 'asc' },
+    }));
+  });
+
+  it('omits usage events whose File is excluded from the archive', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      fileUsageEvent: { findMany },
+    } as any);
+    await repository.modelBatch('fileUsageEvent', 'org-1');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        organizationId: 'org-1',
+        file: {
+          is: {
+            organizationId: 'org-1',
+            deletedAt: null,
+            AND: [{
+              OR: [
+                { metadata: { path: ['internal'], equals: expect.anything() } },
+                { NOT: { metadata: { path: ['internal'], equals: 'design-submission' } } },
+              ],
+            }],
+          },
+        },
+      },
+    }));
   });
 });

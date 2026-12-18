@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach } from 'vitest';
 import { SWRConfig } from 'swr';
 import { commsConfigFixture as configData } from './comms.test-fixture';
 import {
@@ -54,10 +55,66 @@ const wrapper = ({ children }: { children: React.ReactNode }) => (
   </SWRConfig>
 );
 
+interface StoredCommsSignal {
+  provider?: string;
+  error?: string;
+  ts?: number;
+}
+
+/**
+ * Capture the completion signal in the same turn production calls
+ * `window.close()`. A real script-opened popup is destroyed by close(), so a
+ * write deferred past it never reaches the opener; asserting the captured
+ * snapshot (rather than re-reading storage in a retrying `waitFor`) keeps that
+ * regression detectable.
+ */
+const captureSignalAtClose = () => {
+  let stored: string | null = null;
+  const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => {
+    stored = window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY);
+  });
+  const signal = (): StoredCommsSignal => JSON.parse(stored || '{}');
+  return { closeSpy, signal };
+};
+
+const localStorageDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+const sessionStorageDescriptor = Object.getOwnPropertyDescriptor(window, 'sessionStorage');
+const createMemoryStorage = () => {
+  const values = new Map<string, string>();
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+    clear: () => values.clear(),
+  };
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: createMemoryStorage(),
+  });
+  Object.defineProperty(window, 'sessionStorage', {
+    configurable: true,
+    value: createMemoryStorage(),
+  });
+  window.history.replaceState({}, '', '/');
   mockFetchFn.mockImplementation(defaultFetchImpl);
   mockHasPermission.mockReturnValue(true);
+});
+
+afterEach(() => {
+  if (localStorageDescriptor) {
+    Object.defineProperty(window, 'localStorage', localStorageDescriptor);
+  }
+  if (sessionStorageDescriptor) {
+    Object.defineProperty(window, 'sessionStorage', sessionStorageDescriptor);
+  }
 });
 
 describe('CommsTab', () => {
@@ -143,19 +200,20 @@ describe('CommsTab', () => {
   it('signals, then toasts/refetches/scrubs on a full-page ?connected landing (close no-ops)', async () => {
     // jsdom windows never close, so window.close() no-ops and the 400ms
     // fallback runs — exactly what a real full-page landing does.
-    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const { closeSpy, signal: signalAtClose } = captureSignalAtClose();
     window.history.replaceState({}, '', '/settings/comms?connected=slack');
     try {
       const { CommsTab } = await import('./comms.tab');
       render(<CommsTab />, { wrapper });
 
-      // The handshake signal is written immediately, before any fallback.
-      await waitFor(() => expect(closeSpy).toHaveBeenCalled());
-      const signal = JSON.parse(
-        window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
-      );
-      expect(signal.provider).toBe('slack');
-      expect(signal.ts).toBeGreaterThan(0);
+      // The handshake signal is written before the close attempt; the snapshot
+      // taken by the close spy proves the ordering.
+      await waitFor(() => {
+        expect(closeSpy).toHaveBeenCalled();
+        const signal = signalAtClose();
+        expect(signal.provider).toBe('slack');
+        expect(signal.ts).toBeGreaterThan(0);
+      });
 
       await waitFor(() =>
         expect(mockToasterShow).toHaveBeenCalledWith('Provider connected', 'success'),
@@ -170,7 +228,7 @@ describe('CommsTab', () => {
 
   it('posts postmill:comms-connected to the opener when it survives', async () => {
     const postMessage = vi.fn();
-    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const { closeSpy, signal: signalAtClose } = captureSignalAtClose();
     Object.defineProperty(window, 'opener', { value: { postMessage }, writable: true });
     window.history.replaceState({}, '', '/settings/comms?connected=slack');
     try {
@@ -182,12 +240,14 @@ describe('CommsTab', () => {
         { type: 'postmill:comms-connected', provider: 'slack' },
         window.location.origin,
       );
-      // The localStorage signal is written too — it is the COOP-proof path.
-      const signal = JSON.parse(
-        window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
-      );
-      expect(signal.provider).toBe('slack');
-      expect(closeSpy).toHaveBeenCalled();
+      // The localStorage signal is written too — it is the COOP-proof path —
+      // and the close-spy snapshot proves it landed before the close attempt.
+      await waitFor(() => {
+        expect(closeSpy).toHaveBeenCalled();
+        const signal = signalAtClose();
+        expect(signal.provider).toBe('slack');
+        expect(signal.ts).toBeGreaterThan(0);
+      });
     } finally {
       Object.defineProperty(window, 'opener', { value: null, writable: true });
       window.localStorage.removeItem(COMMS_CONNECTED_STORAGE_KEY);
@@ -226,19 +286,19 @@ describe('CommsTab', () => {
     // Verified in Chrome: Slack's consent pages sever window.opener via COOP
     // AND reset window.name — but window.close() still works. No popup
     // detection: signal unconditionally, attempt close unconditionally.
-    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const { closeSpy, signal: signalAtClose } = captureSignalAtClose();
     Object.defineProperty(window, 'opener', { value: null, writable: true });
     window.history.replaceState({}, '', '/settings/comms?connected=matrix');
     try {
       const { CommsTab } = await import('./comms.tab');
       render(<CommsTab />, { wrapper });
 
-      await waitFor(() => expect(closeSpy).toHaveBeenCalled());
-      const signal = JSON.parse(
-        window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
-      );
-      expect(signal.provider).toBe('matrix');
-      expect(signal.ts).toBeGreaterThan(0);
+      await waitFor(() => {
+        expect(closeSpy).toHaveBeenCalled();
+        const signal = signalAtClose();
+        expect(signal.provider).toBe('matrix');
+        expect(signal.ts).toBeGreaterThan(0);
+      });
     } finally {
       window.localStorage.removeItem(COMMS_CONNECTED_STORAGE_KEY);
       window.history.replaceState({}, '', '/');
@@ -247,17 +307,16 @@ describe('CommsTab', () => {
   });
 
   it('signals callback errors and toasts them on a full-page landing', async () => {
-    const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const { closeSpy, signal: signalAtClose } = captureSignalAtClose();
     window.history.replaceState({}, '', '/settings/comms?error=access_denied');
     try {
       const { CommsTab } = await import('./comms.tab');
       render(<CommsTab />, { wrapper });
 
-      await waitFor(() => expect(closeSpy).toHaveBeenCalled());
-      const signal = JSON.parse(
-        window.localStorage.getItem(COMMS_CONNECTED_STORAGE_KEY) || '{}',
-      );
-      expect(signal.error).toBe('access_denied');
+      await waitFor(() => {
+        expect(closeSpy).toHaveBeenCalled();
+        expect(signalAtClose().error).toBe('access_denied');
+      });
 
       await waitFor(() =>
         expect(mockToasterShow).toHaveBeenCalledWith('access_denied', 'warning'),

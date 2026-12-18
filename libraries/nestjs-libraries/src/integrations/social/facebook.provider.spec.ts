@@ -75,6 +75,7 @@ describe('Facebook - comment capabilities', () => {
       expect(result.comments[0].content).toBe('Great post!');
       expect(result.comments[0].likeCount).toBe(5);
       expect(result.comments[0].likedByMe).toBe(true);
+      expect(result.nextCursor).toBe('next-cursor');
     });
 
     it('includes cursor in URL when provided', async () => {
@@ -98,6 +99,29 @@ describe('Facebook - comment capabilities', () => {
         provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
       ).rejects.toThrow('API error');
     });
+
+    it('throws on a 2xx error envelope instead of reporting an empty comment set', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({
+        error: { message: '(#190) Invalid OAuth access token.', type: 'OAuthException', code: 190 },
+      }));
+      await expect(
+        provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
+      ).rejects.toThrow('Invalid OAuth access token.');
+    });
+
+    it('throws on a 2xx body without a data array instead of reporting an empty set', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({ paging: { cursors: {} } }));
+      await expect(
+        provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
+      ).rejects.toThrow(/malformed response/i);
+    });
+
+    it('throws when data is present but is not an array', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({ data: { id: 'not-an-array' } }));
+      await expect(
+        provider.fetchComments('page-1', 'tok', 'post-1', undefined, mockIntegration),
+      ).rejects.toThrow(/malformed response/i);
+    });
   });
 
   describe('replyToComment', () => {
@@ -117,17 +141,28 @@ describe('Facebook - comment capabilities', () => {
       expect(result.content).toBe('Thanks!');
     });
 
-    it('sends POST to correct endpoint with message', async () => {
+    it('creates the reply through the comments edge with the message', async () => {
       const fetchMock = vi.fn().mockResolvedValue(resp({ id: 'reply-456' }));
       globalThis.fetch = fetchMock;
       await provider.replyToComment('page-1', 'tok', 'post-1', 'parent-1', 'Nice!', mockIntegration);
       expect(fetchMock).toHaveBeenCalledWith(
-        'https://graph.facebook.com/v20.0/parent-1/replies?access_token=tok',
+        'https://graph.facebook.com/v20.0/parent-1/comments?access_token=tok',
         expect.objectContaining({
           method: 'POST',
           body: expect.stringContaining('Nice!'),
         })
       );
+    });
+
+    it('creates a top-level reply through the post comments edge', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(resp({ id: 'post-reply-789' }));
+      globalThis.fetch = fetchMock;
+      const result = await provider.replyToComment('page-1', 'tok', 'post-1', 'post-1', 'Nice!', mockIntegration);
+      expect(fetchMock).toHaveBeenCalledWith(
+        'https://graph.facebook.com/v20.0/post-1/comments?access_token=tok',
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(result.platformCommentId).toBe('post-reply-789');
     });
   });
 

@@ -1,11 +1,14 @@
 import {
   AnalyticsData,
+  AnalyticsWindowOptions,
   AuthTokenDetails,
   ChannelSetupDescriptor,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialCommentDTO,
+  SocialPublishedPost,
   SocialProvider,
   ThreadsSettingsDto,
 } from '@postmill-ai/provider-kernel';
@@ -13,14 +16,33 @@ import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { Logger } from '@nestjs/common';
 import dayjs from 'dayjs';
-import { SocialAbstract } from '@postmill-ai/provider-kernel';
+import { BadBody, SocialAbstract } from '@postmill-ai/provider-kernel';
 import { capitalize, chunk } from 'lodash';
 import { Plug } from '@postmill-ai/helpers/decorators/plug.decorator';
 import { Integration } from '@prisma/client';
 import { stripHtmlValidation } from '@postmill-ai/helpers/utils/strip.html.validation';
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  isMetaGraphTokenError,
+  isRefreshTokenError,
+  redactError,
+  runSocialDelete,
+} from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
+
+// Hard stop for the published-post import: a cursor that never runs out must not
+// keep paging forever.
+const THREADS_IMPORT_MAX_PAGES = 100;
+
+/**
+ * Maximum days-back window a single analytics() call fetches. likes/replies/
+ * reposts/quotes are total_value metrics that require one Graph request per
+ * day, so callers fetch older history through offset windows / durable
+ * backfill batches instead of one 90–400 day sequential burst.
+ */
+export const THREADS_ANALYTICS_MAX_WINDOW_DAYS = 30;
+
 export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   identifier = 'threads';
   name = 'Threads';
@@ -28,11 +50,13 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   scopes = [
     'threads_basic',
     'threads_content_publish',
+    'threads_delete',
     'threads_manage_replies',
     'threads_manage_insights',
     // 'threads_profile_discovery',
   ];
   override maxConcurrentJob = 2; // Threads has moderate rate limits
+  analyticsMaxWindowDays = THREADS_ANALYTICS_MAX_WINDOW_DAYS;
   refreshCron = true;
 
   private readonly logger = new Logger(ThreadsProvider.name);
@@ -148,7 +172,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         value: string;
       }
     | undefined {
-    if (body.includes('Error validating access token')) {
+    if (isMetaGraphTokenError(body)) {
       return { type: 'refresh-token', value: 'Threads access token expired' };
     }
 
@@ -273,7 +297,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     while (attempts < this.maxContainerStatusAttempts && Date.now() < deadline) {
       const { status, id, error_message } = await (
         await this.fetch(
-          `https://graph.threads.net/v1.0/${mediaContainerId}?fields=status,error_message&access_token=${accessToken}`
+          `https://graph.threads.net/v1.0/${mediaContainerId}?fields=status,error_message&access_token=${accessToken}`,
+          {},
+          this.identifier
         )
       ).json();
 
@@ -416,20 +442,24 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     }
 
     const { id: contentId, ...all } = await (
-      await this.fetch(`https://graph.threads.net/v1.0/${userId}/threads`, {
-        method: 'POST',
-        body: form,
-      })
+      await this.fetch(
+        `https://graph.threads.net/v1.0/${userId}/threads`,
+        {
+          method: 'POST',
+          body: form,
+        },
+        this.identifier
+      )
     ).json();
 
     return contentId;
   }
 
-  private async publishThread(
+  private async publishContainer(
     userId: string,
     accessToken: string,
     creationId: string
-  ): Promise<{ threadId: string; permalink: string }> {
+  ): Promise<string> {
     await this.checkLoaded(creationId, accessToken);
 
     const { id: threadId } = await (
@@ -437,17 +467,44 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         `https://graph.threads.net/v1.0/${userId}/threads_publish?creation_id=${creationId}&access_token=${accessToken}`,
         {
           method: 'POST',
-        }
+        },
+        this.identifier
       )
     ).json();
 
-    const { permalink } = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
-      )
-    ).json();
+    return threadId;
+  }
 
-    return { threadId, permalink };
+  private async publishThread(
+    userId: string,
+    accessToken: string,
+    creationId: string
+  ): Promise<{ threadId: string; permalink: string }> {
+    const threadId = await this.publishContainer(
+      userId,
+      accessToken,
+      creationId
+    );
+
+    // The thread is already public. Never let a failed permalink read escape —
+    // Inngest would re-run threads_publish and duplicate it. Fall back to the
+    // id we already have (with no URL) instead.
+    let permalink = '';
+    try {
+      ({ permalink } = await (
+        await this.fetch(
+          `https://graph.threads.net/v1.0/${threadId}?fields=id,permalink&access_token=${accessToken}`
+        )
+      ).json());
+    } catch {
+      // Do not log the raw error: a transport timeout includes the request URL,
+      // and the URL carries the access token.
+      this.logger.warn(
+        `Threads published ${threadId} but its permalink could not be read`
+      );
+    }
+
+    return { threadId, permalink: permalink || '' };
   }
 
   private async createThreadContent(
@@ -487,6 +544,22 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         replyToId
       );
     }
+  }
+
+  async deletePost(
+    _userId: string,
+    accessToken: string,
+    postDetails: DeletePostDetails
+  ) {
+    return runSocialDelete(() =>
+      this.fetch(
+        `https://graph.threads.net/v1.0/${encodeURIComponent(
+          postDetails.releaseId
+        )}?access_token=${encodeURIComponent(accessToken)}`,
+        { method: 'DELETE' },
+        this.identifier
+      )
+    );
   }
 
   async post(
@@ -574,35 +647,87 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   async analytics(
     id: string,
     accessToken: string,
-    date: number
+    date: number,
+    _clientInformation?: ClientInformation,
+    options?: AnalyticsWindowOptions
   ): Promise<AnalyticsData[]> {
-    const until = dayjs().endOf('day').unix();
-    const since = dayjs().subtract(date, 'day').unix();
+    // Bound every call to a small window of day requests. Callers that need
+    // older history pass options.offsetDays (durable backfill batches),
+    // instead of one 90–400 day sequential Graph burst.
+    const requestedDays = Number.isFinite(date)
+      ? Math.max(0, Math.floor(date))
+      : 0;
+    const days = Math.min(requestedDays, THREADS_ANALYTICS_MAX_WINDOW_DAYS);
+    const offsetDays = Number.isFinite(options?.offsetDays)
+      ? Math.max(0, Math.floor(options!.offsetDays!))
+      : 0;
+    const end = dayjs().startOf('day').subtract(offsetDays, 'day');
+    const start = end.subtract(days, 'day');
 
-    const { data, ...all } = await (
-      await this.fetch(
-        `https://graph.threads.net/v1.0/${id}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${accessToken}&period=day&since=${since}&until=${until}`
-      )
-    ).json();
+    // views is a daily series, but likes/replies/reposts/quotes are total_value
+    // metrics: a multi-day request returns ONE aggregate for the whole range.
+    // Ask for a one-day window per day instead, so each stored point is the
+    // activity for that day rather than the range total re-stamped on today.
+    const byLabel = new Map<string, AnalyticsData>();
+    let cursor = start;
 
-    return (
-      data?.map((d: any) => ({
-        label: capitalize(d.name),
-        data: d.total_value
-          ? [{ total: d.total_value.value, date: dayjs().format('YYYY-MM-DD') }]
-          : d.values.map((v: any) => ({
-              total: v.value,
-              date: dayjs(v.end_time).format('YYYY-MM-DD'),
-            })),
-      })) || []
-    );
+    while (cursor.isBefore(end) || cursor.isSame(end, 'day')) {
+      try {
+        const { data } = await (
+          await this.fetch(
+            `https://graph.threads.net/v1.0/${id}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${accessToken}&period=day&since=${cursor
+              .startOf('day')
+              .unix()}&until=${cursor.endOf('day').unix()}`,
+            {},
+            `threads analytics daily (${id}) ${cursor.format('YYYY-MM-DD')}`
+          )
+        ).json();
+
+        const day = cursor.format('YYYY-MM-DD');
+        for (const d of data || []) {
+          const label = capitalize(d.name);
+          const entry = byLabel.get(label) || { label, data: [] };
+
+          if (d.total_value) {
+            entry.data.push({
+              total: String(d.total_value.value),
+              date: day,
+            });
+          } else {
+            for (const value of d.values || []) {
+              entry.data.push({
+                total: String(value.value),
+                date: dayjs(value.end_time).format('YYYY-MM-DD'),
+              });
+            }
+          }
+
+          byLabel.set(label, entry);
+        }
+      } catch (err) {
+        // Auth failures must bubble up so the caller refreshes/reconnects the
+        // channel. Non-auth failures keep every day already fetched instead of
+        // discarding the whole window.
+        if (isRefreshTokenError(err)) throw err;
+        this.logger.warn('Threads analytics daily request failed', {
+          integrationId: id,
+          day: cursor.format('YYYY-MM-DD'),
+          error: redactError((err as Error)?.message ?? '', 240),
+        });
+        break;
+      }
+
+      cursor = cursor.add(1, 'day');
+    }
+
+    return Array.from(byLabel.values());
   }
 
   @Plug({
     identifier: 'threads-autoPlugPost',
     title: 'Auto plug post',
     description:
-      'When a post reached a certain number of likes, add another post to it so you followers get a notification about your promotion',
+      'When a post reaches a certain number of likes, add another post to it so your followers get a notification about your promotion',
     runEveryMilliseconds: 21600000,
     totalRuns: 3,
     fields: [
@@ -610,7 +735,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         name: 'likesAmount',
         type: 'number',
         placeholder: 'Amount of likes',
-        description: 'The amount of likes to trigger the repost',
+        description: 'The amount of likes to trigger the plug',
         validation: /^\d+$/,
       },
       {
@@ -665,6 +790,110 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     }
 
     return false;
+  }
+
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number
+  ): Promise<SocialPublishedPost[]> {
+    const fields = 'id,text,media_type,media_url,permalink,timestamp,thumbnail_url,reply_to';
+    const childrenField = 'children{id,media_type,media_url,thumbnail_url}';
+    const url = (includeChildren: boolean, cursor?: string) => {
+      const query = `fields=${fields}${includeChildren ? `,${childrenField}` : ''}&limit=${Math.min(limit, 100)}&access_token=${encodeURIComponent(accessToken)}`;
+      return `https://graph.threads.net/v1.0/${encodeURIComponent(id)}/threads?${query}${cursor ? `&after=${encodeURIComponent(cursor)}` : ''}`;
+    };
+
+    const posts: any[] = [];
+    const seenCursors = new Set<string>();
+    const sinceDate = dayjs(since);
+    let cursor: string | undefined;
+    let reachedDateBoundary = false;
+    let pages = 0;
+
+    while (
+      posts.length < limit &&
+      !reachedDateBoundary &&
+      pages < THREADS_IMPORT_MAX_PAGES
+    ) {
+      pages += 1;
+      let response: any;
+      try {
+        response = await (await this.fetch(url(true, cursor))).json();
+      } catch (error) {
+        // Keep the account import alive if the API rejects nested field
+        // expansion: retry without `children` so carousels import without
+        // media instead of the whole channel importing nothing. Only a Graph
+        // invalid-parameter error (code 100) is a field rejection; other 400s
+        // (throttling, permissions, malformed tokens) must still surface.
+        const { status, json } = error as { status?: number; json?: string };
+        let code: unknown;
+        try {
+          code = JSON.parse(json || '{}')?.error?.code;
+        } catch {
+          code = undefined;
+        }
+        if (status !== 400 || code !== 100) throw error;
+        this.logger.warn(
+          `Threads published-post query rejected the children field; retrying without carousel children: ${(error as Error).message}`
+        );
+        response = await (await this.fetch(url(false, cursor))).json();
+      }
+
+      for (const post of response?.data || []) {
+        const publishedAt = dayjs(post.timestamp);
+        if (publishedAt.isValid() && publishedAt.isBefore(sinceDate)) {
+          reachedDateBoundary = true;
+          break;
+        }
+        if (
+          !post.id ||
+          !post.permalink ||
+          post.reply_to ||
+          !publishedAt.isValid()
+        ) {
+          continue;
+        }
+        posts.push(post);
+        if (posts.length >= limit) break;
+      }
+
+      const nextCursor: string | undefined =
+        response?.paging?.cursors?.after;
+      if (!nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    return posts.slice(0, limit).map((post: any) => {
+      let mediaItems = [post];
+      if (post.media_type === 'CAROUSEL_ALBUM') {
+        const children = post.children?.data;
+        if (!Array.isArray(children) || children.length === 0) {
+          this.logger.warn(
+            `Threads carousel ${post.id} has no children data; importing post without media`
+          );
+        }
+        mediaItems = Array.isArray(children) ? children : [];
+      }
+
+      const media = mediaItems
+        .filter((item: any) => ['IMAGE', 'VIDEO'].includes(item.media_type) && item.media_url)
+        .map((item: any) => ({
+          type: item.media_type === 'VIDEO' ? ('video' as const) : ('image' as const),
+          path: item.media_url,
+          thumbnail: item.media_type === 'VIDEO' ? item.thumbnail_url || undefined : undefined,
+        }));
+
+      return {
+        id: post.id,
+        url: post.permalink,
+        text: post.text || '',
+        publishedAt: dayjs(post.timestamp).toISOString(),
+        media,
+      };
+    });
   }
 
   async postAnalytics(
@@ -742,19 +971,43 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         url += `&after=${cursor}`;
       }
 
-      const { data, paging } = await (
+      const { data, paging, error } = await (
         await this.fetch(url)
       ).json() as any;
 
-      const comments: SocialCommentDTO[] = (data || []).map((reply: any) => ({
+      // See agents/providers/social.md §7: an empty list is authoritative for
+      // comment reconciliation, so a 2xx error envelope or a body without a
+      // `data` array must throw instead of looking like "no comments".
+      if (error) {
+        const detail = typeof error?.message === 'string' && error.message.trim();
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify({ data, paging, error }),
+          '{}',
+          detail || 'Threads comment fetch failed'
+        );
+      }
+
+      if (!Array.isArray(data)) {
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify({ data, paging }),
+          '{}',
+          'Threads comment fetch returned a malformed response'
+        );
+      }
+
+      const comments: SocialCommentDTO[] = data.map((reply: any) => ({
         platformCommentId: reply.id,
         author: {
-          id: reply.id,
+          // Threads replies expose only the handle, never an author id; sync
+          // falls back to matching the channel profile for Threads.
+          id: '',
           name: reply.username || '',
           username: reply.username,
         },
         content: reply.text || '',
-        createdAt: reply.timestamp || new Date().toISOString(),
+        createdAt: reply.timestamp || '',
         likeCount: reply.like_count,
         replyCount: reply.replies?.data?.length,
         raw: reply,
@@ -771,42 +1024,49 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   async replyToComment(
     id: string,
     accessToken: string,
-    postId: string,
+    _postId: string,
     parentCommentId: string,
     message: string,
-    _integration: Integration
+    integration: Integration
   ) {
     try {
-      const { id: replyId } = await (
-        await this.fetch(
-          `https://graph.threads.net/v1.0/${postId}/replies?access_token=${accessToken}`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              text: message,
-              reply_to_id: parentCommentId,
-            }),
-          }
-        )
-      ).json() as any;
+      // Threads replies are published like any other post: create a text media
+      // container that replies to the selected post/comment, then publish that
+      // container. `/{postId}/replies` is the read endpoint and cannot publish.
+      const containerId = await this.createTextContent(
+        id,
+        accessToken,
+        message,
+        parentCommentId
+      );
+
+      // Publish only; the reply does not need the permalink that
+      // `publishThread` fetches for regular posts. Failing there would report
+      // an already-published reply as failed and a retry would duplicate it.
+      const threadId = await this.publishContainer(
+        id,
+        accessToken,
+        containerId
+      );
 
       return {
-        platformCommentId: replyId,
+        platformCommentId: threadId,
         parentPlatformCommentId: parentCommentId,
         author: {
-          id,
-          name: '',
-          username: '',
+          id: integration?.internalId || id,
+          name: integration?.name || '',
+          username: integration?.profile || '',
+          picture: integration?.picture || undefined,
         },
         content: message,
         createdAt: new Date().toISOString(),
       };
     } catch (err) {
       this.logger.error(
-        `Threads replyToComment error: ${(err as Error)?.message || 'unknown'}`
+        `Threads replyToComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
       );
       throw err;
     }
