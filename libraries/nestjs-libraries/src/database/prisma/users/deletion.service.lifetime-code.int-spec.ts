@@ -82,21 +82,30 @@ async function applyLegacyReceiptMigration(prisma: PrismaClient) {
   }
 }
 
-async function applyLegacyReceiptTrigger(prisma: PrismaClient) {
-  const fn = LEGACY_RECEIPT_MIGRATION_SQL.match(
-    /CREATE OR REPLACE FUNCTION[\s\S]*?\$\$;/,
-  )?.[0];
-  const trigger = LEGACY_RECEIPT_MIGRATION_SQL.match(
-    /CREATE TRIGGER[\s\S]*?;/,
-  )?.[0];
-  if (!fn || !trigger) {
-    throw new Error('legacy receipt migration must define its trigger');
-  }
-  await prisma.$executeRawUnsafe(
-    'DROP TRIGGER IF EXISTS "UsedCodes_keep_receipt_before_delete" ON "UsedCodes"',
+const LEGACY_RECEIPT_TRIGGERS = [
+  'UsedCodes_keep_receipt_before_delete',
+  'UsedCodes_mirror_to_tombstone_after_insert',
+];
+
+async function applyLegacyReceiptTriggers(prisma: PrismaClient) {
+  const statements = splitSqlScript(LEGACY_RECEIPT_MIGRATION_SQL).filter(
+    (statement) =>
+      statement.startsWith('CREATE OR REPLACE FUNCTION') ||
+      statement.startsWith('CREATE TRIGGER'),
   );
-  await prisma.$executeRawUnsafe(fn);
-  await prisma.$executeRawUnsafe(trigger);
+  if (statements.length !== LEGACY_RECEIPT_TRIGGERS.length * 2) {
+    throw new Error(
+      'legacy receipt migration must define both functions and triggers',
+    );
+  }
+  for (const name of LEGACY_RECEIPT_TRIGGERS) {
+    await prisma.$executeRawUnsafe(
+      `DROP TRIGGER IF EXISTS "${name}" ON "UsedCodes"`,
+    );
+  }
+  for (const statement of statements) {
+    await prisma.$executeRawUnsafe(statement);
+  }
 }
 
 function makeServices(prisma: PrismaClient) {
@@ -368,7 +377,7 @@ describe('Lifetime code tombstones (integration)', () => {
     let firstOrgId: string | undefined;
     let secondOrgId: string | undefined;
     try {
-      await applyLegacyReceiptTrigger(prisma);
+      await applyLegacyReceiptTriggers(prisma);
       const first = await prisma.organization.create({
         data: { name: 'mixed-delete-first' },
       });
@@ -416,7 +425,7 @@ describe('Lifetime code tombstones (integration)', () => {
     }
   });
 
-  it('retains a legacy v1.7.0-written receipt when v2.0.0 deletes its organization', async () => {
+  it('keeps a legacy v1.7.0-written receipt spent through detach and documented cleanup', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const { payments, deletion } = makeServices(prisma);
     const code = `legacy-write-${makeId(12)}`;
@@ -424,6 +433,7 @@ describe('Lifetime code tombstones (integration)', () => {
     let firstOrgId: string | undefined;
     let secondOrgId: string | undefined;
     try {
+      await applyLegacyReceiptTriggers(prisma);
       const first = await prisma.organization.create({
         data: { name: 'legacy-write-first' },
       });
@@ -433,17 +443,42 @@ describe('Lifetime code tombstones (integration)', () => {
       firstOrgId = first.id;
       secondOrgId = second.id;
 
-      // v1.7.0 writes only UsedCodes (no RedeemedLifetimeCode tombstone).
+      // v1.7.0 writes only UsedCodes (no RedeemedLifetimeCode tombstone). The
+      // migration's AFTER INSERT trigger mirrors the receipt into the permanent
+      // tombstone ledger.
       await prisma.usedCodes.create({ data: { code, orgId: first.id } });
+      expect(
+        await prisma.redeemedLifetimeCode.findUnique({ where: { code } }),
+      ).not.toBeNull();
 
       await deletion.deleteOrganization(first.id);
 
       expect(
         await prisma.usedCodes.findFirst({ where: { code } }),
       ).toMatchObject({ code, orgId: null });
+
+      // Documented cleanup after all v1.7.0 replicas are drained: backfill
+      // tombstones from receipts, then delete the detached rows.
+      await prisma.$executeRawUnsafe(
+        'INSERT INTO "RedeemedLifetimeCode" ("code", "createdAt") SELECT "code", "createdAt" FROM "UsedCodes" ON CONFLICT ("code") DO NOTHING',
+      );
+      const cleanup = await prisma.usedCodes.deleteMany({
+        where: { code, orgId: null },
+      });
+      expect(cleanup.count).toBe(1);
+      expect(await prisma.usedCodes.findFirst({ where: { code } })).toBeNull();
+      expect(
+        await prisma.redeemedLifetimeCode.findUnique({ where: { code } }),
+      ).not.toBeNull();
+
       await expect(
         payments.lifetimeDeal(second.id, encrypted),
       ).resolves.toEqual({ success: false });
+      expect(
+        await prisma.subscription.count({
+          where: { organizationId: second.id },
+        }),
+      ).toBe(0);
     } finally {
       await prisma.subscription.deleteMany({
         where: {
@@ -465,7 +500,7 @@ describe('Lifetime code tombstones (integration)', () => {
 });
 
 describe('UsedCodes legacy receipt migration (integration)', () => {
-  it('detaches receipts on org deletion and blocks attached direct deletes', async () => {
+  it('backfills tombstones, mirrors inserts, detaches receipts, and keeps codes spent after cleanup', async () => {
     const { url, drop } = await createTestDatabase('-legacy-receipt');
     const prisma = getTestPrisma(url);
     try {
@@ -481,14 +516,43 @@ describe('UsedCodes legacy receipt migration (integration)', () => {
         'ALTER TABLE "UsedCodes" ADD CONSTRAINT "UsedCodes_orgId_fkey" FOREIGN KEY ("orgId") REFERENCES "Organization"("id") ON DELETE CASCADE ON UPDATE CASCADE',
       );
 
-      await applyLegacyReceiptMigration(prisma);
-
       const org = await prisma.organization.create({
         data: { name: 'legacy-receipt-migration' },
       });
+      const redeemedAt = new Date('2026-01-01T00:00:00.000Z');
+      // A v1.7.0 replica wrote UsedCodes only before this migration ran.
       await prisma.usedCodes.create({
-        data: { code: 'migrated-receipt', orgId: org.id },
+        data: {
+          code: 'migrated-receipt',
+          orgId: org.id,
+          createdAt: redeemedAt,
+        },
       });
+      expect(
+        await prisma.redeemedLifetimeCode.findUnique({
+          where: { code: 'migrated-receipt' },
+        }),
+      ).toBeNull();
+
+      await applyLegacyReceiptMigration(prisma);
+
+      // The migration backfills existing legacy-written receipts.
+      const backfilled = await prisma.redeemedLifetimeCode.findUnique({
+        where: { code: 'migrated-receipt' },
+      });
+      expect(backfilled).toMatchObject({ code: 'migrated-receipt' });
+      expect(backfilled!.createdAt).toEqual(redeemedAt);
+
+      // Inserts after the migration (including v1.7.0-style UsedCodes-only
+      // writes) are mirrored into the tombstone table.
+      await prisma.usedCodes.create({
+        data: { code: 'triggered-receipt', orgId: org.id },
+      });
+      expect(
+        await prisma.redeemedLifetimeCode.findUnique({
+          where: { code: 'triggered-receipt' },
+        }),
+      ).not.toBeNull();
 
       const directDelete = await prisma.usedCodes.deleteMany({
         where: { orgId: org.id },
@@ -496,17 +560,30 @@ describe('UsedCodes legacy receipt migration (integration)', () => {
       expect(directDelete.count).toBe(0);
 
       await prisma.organization.delete({ where: { id: org.id } });
-      expect(
-        await prisma.usedCodes.findFirst({
-          where: { code: 'migrated-receipt' },
-        }),
-      ).toMatchObject({ code: 'migrated-receipt', orgId: null });
+      for (const code of ['migrated-receipt', 'triggered-receipt']) {
+        expect(
+          await prisma.usedCodes.findFirst({ where: { code } }),
+        ).toMatchObject({ code, orgId: null });
+      }
 
-      // Detached rows can be cleaned up after old replicas are drained.
-      const cleanup = await prisma.usedCodes.deleteMany({
-        where: { code: 'migrated-receipt' },
+      // Even if a detached legacy receipt somehow lacks a tombstone, the
+      // documented cleanup backfills it before deleting the detached row.
+      await prisma.redeemedLifetimeCode.delete({
+        where: { code: 'triggered-receipt' },
       });
-      expect(cleanup.count).toBe(1);
+      await prisma.$executeRawUnsafe(
+        'INSERT INTO "RedeemedLifetimeCode" ("code", "createdAt") SELECT "code", "createdAt" FROM "UsedCodes" ON CONFLICT ("code") DO NOTHING',
+      );
+      const cleanup = await prisma.usedCodes.deleteMany({
+        where: { orgId: null },
+      });
+      expect(cleanup.count).toBe(2);
+      expect(await prisma.usedCodes.findFirst()).toBeNull();
+      for (const code of ['migrated-receipt', 'triggered-receipt']) {
+        expect(
+          await prisma.redeemedLifetimeCode.findUnique({ where: { code } }),
+        ).not.toBeNull();
+      }
     } finally {
       await prisma.$disconnect();
       await drop();

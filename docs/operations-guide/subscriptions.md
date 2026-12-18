@@ -388,7 +388,8 @@ records the decrypted plaintext in `UsedCodes` so the same code cannot be reused
 `RedeemedLifetimeCode` as a permanent tombstone. The tombstone has no organization link, so deleting
 the redeeming org (or its owner user) cannot free the code for a second redemption. `UsedCodes` is
 kept as a detached legacy-visible receipt (`orgId` becomes `NULL`) so v1.7.0 replicas still reject
-the code during a rolling upgrade. Redemption is
+the code during a rolling upgrade, and an insert trigger mirrors legacy-written receipts into
+`RedeemedLifetimeCode` before detached rows can be cleaned up. Redemption is
 tenant self-service for members with `billing:manage` (the `/billing/lifetime` page); only minting
 is operator-only.
 
