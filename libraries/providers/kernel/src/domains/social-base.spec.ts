@@ -170,6 +170,76 @@ describe('SocialAbstract.fetch', () => {
     }
   );
 
+  class MappedRetryProvider extends TestProvider {
+    override handleErrors(body: string) {
+      if (body.includes('Service Unavailable')) {
+        return { type: 'retry' as const, value: 'Service Unavailable' };
+      }
+      return undefined;
+    }
+  }
+
+  it.each(['POST', 'post', 'PATCH'])(
+    'does not retry a non-idempotent %s when a provider maps HTTP 500 to retry',
+    async (method) => {
+      const undiciFetch = vi.fn(
+        async () =>
+          new Response('{"message":"Service Unavailable"}', { status: 500 })
+      );
+      setPorts(undiciFetch);
+
+      const error = await new MappedRetryProvider()
+        .fetch('https://api.linkedin.com/rest/posts', {
+          method,
+          body: '{}',
+        })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['GET', 'PUT', 'DELETE'])(
+    'still retries an idempotent %s when a provider maps HTTP 500 to retry',
+    async (method) => {
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response('{"message":"Service Unavailable"}', { status: 500 })
+        )
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      setPorts(undiciFetch);
+
+      const result = await new MappedRetryProvider().fetch(
+        'https://api.example.com/x',
+        { method }
+      );
+
+      expect(result.status).toBe(200);
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('still retries a non-idempotent POST when a provider maps a non-500 response to retry', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"message":"Service Unavailable"}', { status: 503 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new MappedRetryProvider().fetch(
+      'https://api.linkedin.com/rest/posts',
+      { method: 'POST', body: '{}' }
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['GET', 'PUT', 'DELETE'])(
     'still retries an idempotent %s after an HTTP 500',
     async (method) => {
