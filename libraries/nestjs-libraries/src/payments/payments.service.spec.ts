@@ -115,9 +115,18 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
   const trackService = { track: vi.fn() };
   const ledger = new Map<string, Date | null>();
   const appliedLedger = new Set<string>();
+  const effects = new Map<string, string | null>();
+  const effectKey = (id: string, key: string) => `${id}\u0000${key}`;
   const paymentEventRepository = {
     ledger,
     appliedLedger,
+    effects,
+    hasEffect: vi.fn().mockImplementation(async (id: string, key: string) => effects.has(effectKey(id, key))),
+    getEffectResult: vi.fn().mockImplementation(async (id: string, key: string) => effects.get(effectKey(id, key)) ?? null),
+    recordEffect: vi.fn().mockImplementation(async (id: string, key: string, result?: string | null) => {
+      const composite = effectKey(id, key);
+      if (!effects.has(composite)) effects.set(composite, result ?? null);
+    }),
     exists: vi.fn().mockImplementation(async (id: string) => ledger.has(id)),
     record: vi.fn().mockImplementation(async (id: string) => {
       ledger.set(id, null);
@@ -153,7 +162,12 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     }),
     completeProcessing: vi.fn().mockImplementation(async (id: string, leaseUntil: Date) => {
       const current = ledger.get(id);
-      if (current && current.getTime() === leaseUntil.getTime()) ledger.set(id, null);
+      if (current && current.getTime() === leaseUntil.getTime()) {
+        ledger.set(id, null);
+        for (const key of [...effects.keys()]) {
+          if (key.startsWith(`${id}\u0000`)) effects.delete(key);
+        }
+      }
     }),
     release: vi.fn().mockImplementation(async (id: string, leaseUntil?: Date) => {
       if (!leaseUntil) {
@@ -196,7 +210,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     audit as any,
     config as any,
   );
-  return { service, org, capability, subscriptionService, organizationService, userService, trackService, paymentEventRepository, notificationService, audit, config, ledger, appliedLedger };
+  return { service, org, capability, subscriptionService, organizationService, userService, trackService, paymentEventRepository, notificationService, audit, config, ledger, appliedLedger, effects };
 }
 
 const state = (overrides: Record<string, any> = {}) => ({
@@ -340,6 +354,110 @@ describe('handleWebhook pipeline', () => {
     expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
     expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
     expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    // A post-expiry redelivery skips the already-applied event via its durable
+    // effect marker, retries only completion, and never repeats side effects.
+    const { ledger, appliedLedger } = paymentEventRepository;
+    ledger.set('evt_mark_fail', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+    expect(appliedLedger.has('evt_mark_fail')).toBe(true);
+    expect(ledger.get('evt_mark_fail')).toBeNull();
+  });
+
+  it('a post-expiry redelivery after markApplied rejection does not replay tracking or cancellation notifications (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, trackService, notificationService, paymentEventRepository, ledger } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', cancelAt: null });
+    const cancelAt = new Date('2031-01-01T00:00:00Z');
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_mark_fail_effects',
+      eventType: 'customer.subscription.updated',
+      events: [
+        activated({ type: 'subscription.updated', requiresCardCheck: false }, { cancelAt }),
+        {
+          type: 'payment.succeeded',
+          customerRef: 'cus_1',
+          amountCents: 2900,
+          currency: 'usd',
+          isAddon: false,
+          providerSubscriptionRef: 'sub_1',
+          subscriptionStatus: 'active',
+          userIdHint: 'user-1',
+          trackingRef: 'track-1',
+        },
+      ],
+    });
+    paymentEventRepository.markApplied.mockRejectedValueOnce(new Error('ledger write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+
+    // Simulate the 10-minute lease expiring before Stripe's redelivery.
+    ledger.set('evt_mark_fail_effects', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+    expect(ledger.get('evt_mark_fail_effects')).toBeNull();
+  });
+
+  it('keeps completed external effects idempotent when a crash precedes the per-event applied marker', async () => {
+    const { service, capability, subscriptionService, trackService, notificationService, paymentEventRepository, ledger } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', cancelAt: null });
+    const cancelAt = new Date('2031-01-01T00:00:00Z');
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_crash_before_marker',
+      eventType: 'customer.subscription.updated',
+      events: [
+        activated({ type: 'subscription.updated', requiresCardCheck: false }, { cancelAt }),
+        {
+          type: 'payment.succeeded',
+          customerRef: 'cus_1',
+          amountCents: 2900,
+          currency: 'usd',
+          isAddon: false,
+          providerSubscriptionRef: 'sub_1',
+          subscriptionStatus: 'active',
+          userIdHint: 'user-1',
+          trackingRef: 'track-1',
+        },
+      ],
+    });
+    // Event 0's marker records; event 1's marker write fails after its side
+    // effects committed, imitating a crash before the marker is persisted.
+    paymentEventRepository.recordEffect.mockImplementation(async (id: string, key: string, result?: string | null) => {
+      if (key === '1:apply') {
+        throw new Error('ledger write failed');
+      }
+      const { effects } = paymentEventRepository as any;
+      const composite = `${id}\u0000${key}`;
+      if (!effects.has(composite)) effects.set(composite, result ?? null);
+    });
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+
+    // Restore the normal effect writer and expire the lease: event 0 is skipped
+    // by its applied marker, event 1 re-runs but its tracking effect is guarded.
+    paymentEventRepository.recordEffect.mockImplementation(async (id: string, key: string, result?: string | null) => {
+      const { effects } = paymentEventRepository as any;
+      const composite = `${id}\u0000${key}`;
+      if (!effects.has(composite)) effects.set(composite, result ?? null);
+    });
+    ledger.set('evt_crash_before_marker', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
   });
 
   it('acknowledges an already-completed event without applying it', async () => {

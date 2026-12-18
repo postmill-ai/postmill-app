@@ -102,6 +102,17 @@ interface ReminderSubscription {
 type UpcomingPaymentEvent = Extract<NormalizedPaymentEvent, { type: 'subscription.renewal_upcoming' }>;
 
 /**
+ * Identity of one normalized event inside a webhook receipt. When present,
+ * applyEvent routes its repeatable side effects through the durable
+ * `PaymentEventEffect` ledger keyed by event id + position, so a redelivery
+ * after a crash or a failed `markApplied` cannot repeat them.
+ */
+interface PaymentEventApplyContext {
+  eventId: string;
+  eventIndex: number;
+}
+
+/**
  * Provider-agnostic billing orchestration — what `StripeService` used to be,
  * minus every vendor call. Resolves the provider an org is bound to, drives
  * the adapter through `PaymentsCapability`, and owns every database transition:
@@ -1133,7 +1144,10 @@ export class PaymentsService {
    * failed apply releases the claim so the vendor's redelivery retries the
    * transition. Once apply commits, the durable `appliedAt` marker is recorded
    * before completion; a completion failure never releases the claim and a
-   * redelivery retries only completion instead of replaying side effects.
+   * redelivery retries only completion instead of replaying side effects. Each
+   * repeatable side effect also records an event-scoped marker in
+   * `PaymentEventEffect`, so a crash or marker-write failure between apply and
+   * completion cannot repeat tracking, notifications or vendor transitions.
    */
   async handleWebhook(
     providerId: string,
@@ -1213,26 +1227,63 @@ export class PaymentsService {
       }
     }
     let result: unknown = ack;
-    try {
-      for (const event of receipt.events) {
-        result = await this.applyEvent(providerId, event, capability);
-      }
-    } catch (e) {
-      // Release only our own claim so the vendor's redelivery can retry. A
-      // release failure must not mask the original processing error; the row
-      // stays leased and becomes retryable once the lease expires.
-      await this._paymentEventRepository.release(receipt.eventId, leaseUntil).catch((releaseError) => {
+    for (let eventIndex = 0; eventIndex < receipt.events.length; eventIndex++) {
+      const context: PaymentEventApplyContext = { eventId: receipt.eventId, eventIndex };
+      let alreadyApplied: boolean;
+      try {
+        alreadyApplied = await this._effectAlreadyApplied(context, 'apply');
+      } catch (e) {
+        // A ledger read failure leaves the apply state unknown: keep the claim
+        // so the vendor retries after this lease instead of releasing for a
+        // possible full re-apply.
         this._logger.error(
-          `Failed to release payment event claim ${receipt.eventId}: ${
-            (releaseError as Error)?.message ?? releaseError
+          `Failed to read applied payment event ${receipt.eventId}: ${
+            (e as Error)?.message ?? e
           }`
         );
-      });
-      // Sanitized: the vendor only needs a retryable status, never our stack.
-      throw new HttpException(
-        { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },
-        500
-      );
+        throw new HttpException(
+          { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },
+          500
+        );
+      }
+      if (alreadyApplied) {
+        continue;
+      }
+      try {
+        result = await this.applyEvent(providerId, receipt.events[eventIndex], capability, context);
+      } catch (e) {
+        // Release only our own claim so the vendor's redelivery can retry. A
+        // release failure must not mask the original processing error; the row
+        // stays leased and becomes retryable once the lease expires.
+        await this._paymentEventRepository.release(receipt.eventId, leaseUntil).catch((releaseError) => {
+          this._logger.error(
+            `Failed to release payment event claim ${receipt.eventId}: ${
+              (releaseError as Error)?.message ?? releaseError
+            }`
+          );
+        });
+        // Sanitized: the vendor only needs a retryable status, never our stack.
+        throw new HttpException(
+          { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },
+          500
+        );
+      }
+      try {
+        await this._markEffectApplied(context, 'apply');
+      } catch (e) {
+        // The apply committed; never release for a full re-apply. Keep the
+        // claim so a post-expiry redelivery skips completed effects through
+        // the durable effect ledger and only finishes completion.
+        this._logger.error(
+          `Failed to record applied payment event ${receipt.eventId}: ${
+            (e as Error)?.message ?? e
+          }`
+        );
+        throw new HttpException(
+          { statusCode: 500, message: (e as Error)?.message ?? 'Webhook processing failed' },
+          500
+        );
+      }
     }
     // Apply committed. Persist the durable marker BEFORE completion so a
     // completion failure or crash cannot release the claim and replay the
@@ -1270,6 +1321,34 @@ export class PaymentsService {
       );
     }
     return receipt.ackBody ?? result ?? ack;
+  }
+
+  private _effectKey(context: PaymentEventApplyContext, key: string): string {
+    return `${context.eventIndex}:${key}`;
+  }
+
+  private async _effectAlreadyApplied(
+    context: PaymentEventApplyContext | undefined,
+    key: string
+  ): Promise<boolean> {
+    if (!context) return false;
+    return this._paymentEventRepository.hasEffect(
+      context.eventId,
+      this._effectKey(context, key)
+    );
+  }
+
+  private async _markEffectApplied(
+    context: PaymentEventApplyContext | undefined,
+    key: string,
+    result?: string | null
+  ): Promise<void> {
+    if (!context) return;
+    await this._paymentEventRepository.recordEffect(
+      context.eventId,
+      this._effectKey(context, key),
+      result
+    );
   }
 
   /**
@@ -1338,7 +1417,12 @@ export class PaymentsService {
   }
 
   /** The single sink for vendor state. Returns the historical `{ ok }` shapes. */
-  async applyEvent(providerId: string, event: NormalizedPaymentEvent, capability?: PaymentsCapability) {
+  async applyEvent(
+    providerId: string,
+    event: NormalizedPaymentEvent,
+    capability?: PaymentsCapability,
+    context?: PaymentEventApplyContext
+  ) {
     const cap = capability ?? this._config.resolve(providerId);
     const { org, rebound } = await this._resolveEventOrg(providerId, event);
 
@@ -1400,10 +1484,32 @@ export class PaymentsService {
           // `false` is a definitive card rejection (the adapter has already
           // cancelled the vendor subscription). A thrown error is transient: let
           // it propagate so the webhook stays unrecorded and the vendor retries.
-          const valid = await cap.verifyPaymentMethod({
-            customerRef: event.customerRef,
-            providerSubscriptionRef: state.providerSubscriptionRef,
-          });
+          let valid: boolean;
+          if (context) {
+            const effectKey = this._effectKey(context, 'vendor.verifyPaymentMethod');
+            const cached = await this._paymentEventRepository.getEffectResult(
+              context.eventId,
+              effectKey
+            );
+            if (cached !== null) {
+              valid = cached === 'true';
+            } else {
+              valid = await cap.verifyPaymentMethod({
+                customerRef: event.customerRef,
+                providerSubscriptionRef: state.providerSubscriptionRef,
+              });
+              await this._paymentEventRepository.recordEffect(
+                context.eventId,
+                effectKey,
+                String(valid)
+              );
+            }
+          } else {
+            valid = await cap.verifyPaymentMethod({
+              customerRef: event.customerRef,
+              providerSubscriptionRef: state.providerSubscriptionRef,
+            });
+          }
           if (!valid) {
             return { ok: false };
           }
@@ -1558,7 +1664,7 @@ export class PaymentsService {
           );
         }
         if (state.cancelAt && !previousCancelAt) {
-          await this._notifyCancellation(org.id, appliedTier, state.cancelAt);
+          await this._notifyCancellation(org.id, appliedTier, state.cancelAt, context);
         }
         return result;
       }
@@ -1580,7 +1686,8 @@ export class PaymentsService {
           providerId,
           cap,
           event.customerRef,
-          event.providerSubscriptionRef
+          event.providerSubscriptionRef,
+          context
         );
         // A trial that ends unpaid is over, even though the subscription is not
         // cancelled: clear the org's trial marker so the finish-trial gate
@@ -1598,6 +1705,8 @@ export class PaymentsService {
             providerId,
             event.customerRef,
             "We couldn't process your latest add-on payment, so that add-on is off until the payment goes through. Please update your billing details.",
+            context,
+            'notify.payment_failed.addon',
           );
           return { ok: true };
         }
@@ -1615,7 +1724,13 @@ export class PaymentsService {
           );
           return { ok: false };
         }
-        return this._enterGracePeriod(providerId, cap, event.customerRef, event.providerSubscriptionRef);
+        return this._enterGracePeriod(
+          providerId,
+          cap,
+          event.customerRef,
+          event.providerSubscriptionRef,
+          context
+        );
       }
       case 'subscription.canceled': {
         const dbSub = org
@@ -1640,7 +1755,10 @@ export class PaymentsService {
         // The adapter skips terminal add-ons, so a redelivery or retry after a
         // partial failure is a no-op. Cancel before dropping the local row: a
         // vendor failure leaves the event unrecorded and retryable.
-        await cap.cancelAddons?.(event.customerRef);
+        if (!(await this._effectAlreadyApplied(context, 'vendor.cancelAddons'))) {
+          await cap.cancelAddons?.(event.customerRef);
+          await this._markEffectApplied(context, 'vendor.cancelAddons');
+        }
         await this._subscriptionService.deleteSubscription(event.customerRef, providerId);
         if (org) {
           await this._auditSubscriptionChanged(org.id, 'deleted');
@@ -1678,10 +1796,16 @@ export class PaymentsService {
         // list price to a prorated or discounted payment.
         if (event.userIdHint && typeof event.amountCents === 'number') {
           const user = await this._userService.getUserById(event.userIdHint);
-          if (user && user.ip && user.agent) {
+          if (
+            user &&
+            user.ip &&
+            user.agent &&
+            !(await this._effectAlreadyApplied(context, 'track.purchase'))
+          ) {
             this._trackService.track(event.trackingRef || '', user.ip, user.agent, TrackEnum.Purchase, {
               value: event.amountCents / 100,
             });
+            await this._markEffectApplied(context, 'track.purchase');
           }
         }
         // Apply a scheduled downgrade or approved PayPal revision now that the
@@ -1694,8 +1818,12 @@ export class PaymentsService {
         const pendingTier = dbSub?.pendingTier ?? null;
         const pendingPeriod = (dbSub?.pendingPeriod as PaymentsPeriod | null) ?? null;
         if (recovered && org && (pendingTier || pendingPeriod)) {
-          if (pendingTier) {
+          if (
+            pendingTier &&
+            !(await this._effectAlreadyApplied(context, 'vendor.commitPendingTier'))
+          ) {
             await cap.commitPendingTier?.(event.customerRef, pendingTier, event.providerSubscriptionRef);
+            await this._markEffectApplied(context, 'vendor.commitPendingTier');
           }
           const targetTier = (pendingTier ?? dbSub!.subscriptionTier) as BillingTier;
           if (pendingPeriod) {
@@ -2072,9 +2200,11 @@ export class PaymentsService {
   private async _notifyCancellation(
     organizationId: string,
     plan: 'STARTER' | 'PRO' | 'TEAM' | 'AGENCY',
-    cancelAt: Date
+    cancelAt: Date,
+    context?: PaymentEventApplyContext
   ) {
     if (!this._config.billingEnabled()) return;
+    if (await this._effectAlreadyApplied(context, 'notify.cancellation')) return;
     try {
       await this._notificationService.notifySubscriptionCancellation(
         organizationId,
@@ -2086,6 +2216,7 @@ export class PaymentsService {
         `Failed to send cancellation notification: ${(error as Error)?.message || String(error)}`
       );
     }
+    await this._markEffectApplied(context, 'notify.cancellation');
   }
 
   /**
@@ -2115,7 +2246,8 @@ export class PaymentsService {
     providerId: string,
     cap: PaymentsCapability,
     customerRef: string,
-    providerSubscriptionRef?: string
+    providerSubscriptionRef?: string,
+    context?: PaymentEventApplyContext
   ) {
     if (!customerRef) {
       return { ok: true };
@@ -2163,13 +2295,24 @@ export class PaymentsService {
       providerId,
       customerRef,
       `We couldn't process your latest payment. Please update your billing details before ${until.toDateString()} to keep your channels active.`,
+      context,
+      'notify.payment_failed',
     );
     return { ok: true, grace: true };
   }
 
-  private async _notifyPaymentFailed(providerId: string, customerRef: string, message: string) {
+  private async _notifyPaymentFailed(
+    providerId: string,
+    customerRef: string,
+    message: string,
+    context?: PaymentEventApplyContext,
+    effectKey = 'notify.payment_failed'
+  ) {
     const org = await this._organizationService.getOrgByCustomerId(customerRef, providerId);
     if (!org?.id) {
+      return;
+    }
+    if (await this._effectAlreadyApplied(context, effectKey)) {
       return;
     }
     try {
@@ -2187,6 +2330,7 @@ export class PaymentsService {
         }`
       );
     }
+    await this._markEffectApplied(context, effectKey);
   }
 
   // Operator plan grants are privileged billing changes: record who granted

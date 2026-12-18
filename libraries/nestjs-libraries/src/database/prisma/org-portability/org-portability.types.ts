@@ -32,6 +32,7 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
   'Credits',
   'Subscription',
   'PaymentEvent',
+  'PaymentEventEffect',
   'OAuthApp',
   'OAuthAuthorization',
   'FederationGrant',

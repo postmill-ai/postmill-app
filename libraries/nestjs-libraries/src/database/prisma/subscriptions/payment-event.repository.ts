@@ -25,6 +25,14 @@ export class PaymentEventRepository {
     private readonly _subscription: PrismaRepository<'subscription'>
   ) {}
 
+  private get _effectModel() {
+    return (
+      this._paymentEvent.model as unknown as {
+        paymentEventEffect: PrismaRepository<'paymentEventEffect'>['model']['paymentEventEffect'];
+      }
+    ).paymentEventEffect;
+  }
+
   async exists(id: string): Promise<boolean> {
     const found = await this._paymentEvent.model.paymentEvent.findUnique({
       where: { id },
@@ -143,12 +151,54 @@ export class PaymentEventRepository {
     }
   }
 
+  /**
+   * Whether a webhook side effect was already durably recorded for this event.
+   * Callers pair this with `recordEffect` after the effect succeeds so a crash
+   * or a failed `markApplied` cannot repeat tracking, notifications or vendor
+   * transitions on redelivery.
+   */
+  async hasEffect(id: string, effectKey: string): Promise<boolean> {
+    const found = await this._effectModel.findUnique({
+      where: { paymentEventId_effectKey: { paymentEventId: id, effectKey } },
+      select: { effectKey: true },
+    });
+    return !!found;
+  }
+
+  /** Return the stored outcome for an effect, or `null` when it has not run. */
+  async getEffectResult(id: string, effectKey: string): Promise<string | null> {
+    const found = await this._effectModel.findUnique({
+      where: { paymentEventId_effectKey: { paymentEventId: id, effectKey } },
+      select: { result: true },
+    });
+    return found?.result ?? null;
+  }
+
+  /**
+   * Durably record a completed side effect for an event. Idempotent: a second
+   * record for the same key is ignored so concurrent/repeated attempts cannot
+   * fail the webhook on a duplicate marker.
+   */
+  async recordEffect(id: string, effectKey: string, result?: string | null): Promise<void> {
+    await this._effectModel.createMany({
+      data: [{ paymentEventId: id, effectKey, result: result ?? null }],
+      skipDuplicates: true,
+    });
+  }
+
   /** Mark a claimed webhook event done so redeliveries are acknowledged. */
   async completeProcessing(id: string, leaseUntil: Date): Promise<void> {
-    await this._paymentEvent.model.paymentEvent.updateMany({
+    const completed = await this._paymentEvent.model.paymentEvent.updateMany({
       where: { id, leaseUntil },
       data: { leaseUntil: null },
     });
+    if (completed.count === 1) {
+      // Best-effort cleanup: leftover markers are harmless once the ledger row
+      // is terminal, but keeping them would grow the table without bound.
+      await this._effectModel
+        .deleteMany({ where: { paymentEventId: id } })
+        .catch(() => undefined);
+    }
   }
 
   /**

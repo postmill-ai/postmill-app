@@ -410,6 +410,21 @@ model PaymentEvent {
   @@map("StripeEvent")
 }
 
+// Durable per-event side-effect ledger for payment webhooks. Each external
+// effect (purchase tracking, notifications, vendor transitions) records a key
+// here after it succeeds, so a crash or ledger failure before `PaymentEvent.appliedAt`
+// is persisted cannot repeat it on redelivery. Rows are removed when the event
+// completes; there is deliberately no FK because a failed apply releases the
+// PaymentEvent row while retaining completed-effect markers for the retry.
+model PaymentEventEffect {
+  paymentEventId String
+  effectKey      String
+  result         String?
+  createdAt      DateTime @default(now())
+
+  @@id([paymentEventId, effectKey])
+}
+
 model Integration {
   id                    String                 @id @default(cuid())
   internalId            String
