@@ -860,6 +860,82 @@ describe('YoutubeProvider.createComment', () => {
     expect(result.platformCommentId).toBe('thread-1');
     expect(result).not.toHaveProperty('parentPlatformCommentId');
   });
+
+  it('throws instead of returning an empty id when YouTube omits the created thread id', async () => {
+    const mockThreadInsert = vi.fn().mockResolvedValue({
+      data: { snippet: { topLevelComment: { snippet: { textOriginal: 'hello' } } } },
+    });
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: mockThreadInsert },
+      comments: { insert: vi.fn() },
+    });
+    const provider = new YoutubeProvider();
+    const logSpy = vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      provider.createComment('id', 'access-token', 'video-1', 'hello', {} as any)
+    ).rejects.toThrow(/Check YouTube before retrying/);
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('missing comment id')
+    );
+  });
+
+  it('propagates a definite pre-write 4xx rejection unchanged', async () => {
+    const rejection = Object.assign(new Error('YouTube rejected the request'), {
+      response: { status: 403 },
+    });
+    const mockThreadInsert = vi.fn().mockRejectedValue(rejection);
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: mockThreadInsert },
+      comments: { insert: vi.fn() },
+    });
+    const provider = new YoutubeProvider();
+    const logSpy = vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      provider.createComment('id', 'access-token', 'video-1', 'hello', {} as any)
+    ).rejects.toBe(rejection);
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('YouTube createComment error')
+    );
+  });
+
+  it('treats a 5xx response after the insert as ambiguous and tells the user to check YouTube', async () => {
+    const failure = Object.assign(new Error('Backend Error'), {
+      response: { status: 503 },
+    });
+    const mockThreadInsert = vi.fn().mockRejectedValue(failure);
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: mockThreadInsert },
+      comments: { insert: vi.fn() },
+    });
+    const provider = new YoutubeProvider();
+    vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      provider.createComment('id', 'access-token', 'video-1', 'hello', {} as any)
+    ).rejects.toThrow(/Check YouTube before retrying/);
+  });
+
+  it('treats a network failure without a response as ambiguous and redacts logged credentials', async () => {
+    const failure = new Error(
+      'request to https://www.googleapis.com/youtube/v3/commentThreads?access_token=secret-token failed'
+    );
+    const mockThreadInsert = vi.fn().mockRejectedValue(failure);
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: mockThreadInsert },
+      comments: { insert: vi.fn() },
+    });
+    const provider = new YoutubeProvider();
+    const logSpy = vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      provider.createComment('id', 'access-token', 'video-1', 'hello', {} as any)
+    ).rejects.toThrow(/Check YouTube before retrying/);
+    const logged = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('access_token=[REDACTED]');
+    expect(logged).not.toContain('secret-token');
+  });
 });
 
 describe('YoutubeProvider comment likes capability', () => {
