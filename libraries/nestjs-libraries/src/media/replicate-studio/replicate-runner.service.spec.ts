@@ -641,44 +641,50 @@ describe('ReplicateRunnerService', () => {
       });
     });
 
-    it('KAN-2579: tracks an accepted nonterminal STT prediction and settles its spend', async () => {
-      mockSafeFetch.mockResolvedValue(
-        jsonResponse({ id: 'pred-stt-processing', status: 'processing' }),
-      );
+    it.each([
+      ['starting', 'pred-stt-starting'],
+      ['processing', 'pred-stt-processing'],
+    ])(
+      'KAN-2579 proof-of-exploit: tracks an accepted %s STT prediction and settles its spend',
+      async (status, predictionId) => {
+        mockSafeFetch.mockResolvedValue(
+          jsonResponse({ id: predictionId, status }),
+        );
 
-      const result = await runner.runSync('org1', 'user-1', {
-        modelId: 'openai/whisper',
-        input: { audio: 'https://example.com/a.mp3' },
-        operation: 'stt',
-      });
-
-      expect(result).toEqual({
-        status: 'pending',
-        kind: 'text',
-        jobId: 'job-1',
-      });
-      expect(mockAiSettings.createMediaJob).toHaveBeenCalledWith(
-        expect.objectContaining({
-          organizationId: 'org1',
-          provider: 'replicate',
+        const result = await runner.runSync('org1', 'user-1', {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
           operation: 'stt',
-          model: 'openai/whisper',
-          artifactUrl: 'pending://pred-stt-processing',
+        });
+
+        expect(result).toEqual({
           status: 'pending',
-        }),
-      );
-      expect(mockBudget.recordSpend).toHaveBeenCalledWith(
-        expect.objectContaining({
-          id: 'media-charge-job-1',
+          kind: 'text',
+          jobId: 'job-1',
+        });
+        expect(mockAiSettings.createMediaJob).toHaveBeenCalledWith(
+          expect.objectContaining({
+            organizationId: 'org1',
+            provider: 'replicate',
+            operation: 'stt',
+            model: 'openai/whisper',
+            artifactUrl: `pending://${predictionId}`,
+            status: 'pending',
+          }),
+        );
+        expect(mockBudget.recordSpend).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: 'media-charge-job-1',
+            costUsd: 0.01,
+            reservationId: 'res-1',
+          }),
+        );
+        expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
           costUsd: 0.01,
-          reservationId: 'res-1',
-        }),
-      );
-      expect(mockAiSettings.updateMediaJob).toHaveBeenCalledWith('org1', 'job-1', {
-        costUsd: 0.01,
-      });
-      expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
-    });
+        });
+        expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+      },
+    );
 
     it('KAN-2579: keeps the reservation lease when a pending STT run cannot record spend', async () => {
       mockSafeFetch.mockResolvedValue(
