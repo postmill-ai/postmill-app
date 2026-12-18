@@ -263,6 +263,40 @@ describe('StorageRepository', () => {
   });
 
   describe('updateMediaLocation', () => {
+    it('resolves provider config metadata through findById when identityOptions are omitted', async () => {
+      mockModel.file.findFirst.mockResolvedValueOnce({
+        path: 'old/path.png',
+        thumbnail: null,
+        metadata: null,
+        storageProviderId: 'provider-1',
+        storageIdentityKeys: [],
+      });
+      mockModel.storageProviderConfig.findUnique.mockResolvedValueOnce({
+        id: 'provider-1',
+        type: StorageProviderType.S3,
+        bucket: 'bucket-a',
+        endpoint: 'https://s3.example.com',
+        publicUrl: null,
+        region: 'us-east-1',
+      });
+      mockModel.file.update.mockResolvedValue({ id: 'm1' });
+      const repo = makeRepo();
+
+      await repo.updateMediaLocation(
+        'org-1',
+        'm1',
+        'new-path',
+        'folder-1',
+        'provider-1'
+      );
+
+      expect(mockModel.storageProviderConfig.findUnique).toHaveBeenCalledWith({
+        where: { id: 'provider-1', organizationId: 'org-1' },
+      });
+      const data = mockModel.file.update.mock.calls[0][0].data;
+      expect(data.storageIdentityKeys).toBeDefined();
+    });
+
     it('stamps the destination provider on the migrated file', async () => {
       mockModel.file.update.mockResolvedValue({ id: 'm1' });
       const repo = makeRepo();

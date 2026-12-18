@@ -539,7 +539,7 @@ export class FileService {
     return { owners, failedOrgs };
   }
 
-  private async #loadStorageConfigMetadataFor(
+  async #loadStorageConfigMetadataFor(
     orgId: string,
     storageProviderIds: readonly (string | null | undefined)[]
   ): Promise<{
@@ -583,7 +583,7 @@ export class FileService {
    * bucket-scoped identity but its metadata is absent. Minimal test doubles
    * without the metadata resolver retain the legacy provider/path fallback.
    */
-  private #hasMissingStorageIdentityMetadata(
+  #hasMissingStorageIdentityMetadata(
     loaded: {
       resolverAvailable: boolean;
       metadata: Map<string, StorageConfigIdentityMetadata>;
@@ -598,7 +598,7 @@ export class FileService {
   }
 
   /** Missing metadata for cleanup candidates that need concrete bucket scopes. */
-  private #missingFlatKeyCleanupMetadata(
+  #missingFlatKeyCleanupMetadata(
     loaded: {
       resolverAvailable: boolean;
       metadata: Map<string, StorageConfigIdentityMetadata>;
@@ -619,7 +619,7 @@ export class FileService {
     return [...new Set(missing)];
   }
 
-  private async #buildStorageIdentityOptions(
+  async #buildStorageIdentityOptions(
     orgId: string,
     entries: ReadonlyArray<{
       path: string | null | undefined;
@@ -676,7 +676,7 @@ export class FileService {
     };
   }
 
-  private async #buildFileStorageIdentityOptions(
+  async #buildFileStorageIdentityOptions(
     orgId: string,
     input: {
       path: string | null | undefined;
