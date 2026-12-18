@@ -23,14 +23,20 @@ import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/de
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import {
-  canonicalizeStorageObjectPath,
+  canonicalizeStoragePrefix,
   canonicalStoragePath,
   generatedPosterUrlFromMetadata,
+  storageObjectCandidateFlatKeyScopes,
   storageObjectIdentityKeys,
   storagePathForLog,
   storagePathVariants,
+  storageProviderTypeUsesFlatKey,
   unresolvedStorageIdentityKey,
+  type StorageConfigIdentityMetadata,
+  type StoredStorageIdentityOptions,
+  type StoredStorageObjectIdentityOptions,
 } from './storage-object-path';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import { Readable } from 'stream';
 
 export {
@@ -38,6 +44,13 @@ export {
   storagePathForLog,
   storagePathVariants,
 } from './storage-object-path';
+
+export interface CopyCleanupOutcome {
+  /** True when the copied destination object is no longer in storage. */
+  removed: boolean;
+  /** Copied path left untracked in storage when removal failed. */
+  path?: string;
+}
 
 export interface ImportFromPathResult {
   buffer: Buffer;
@@ -55,53 +68,71 @@ export interface ImportFromPathResult {
   folderId?: string | null;
   /** User-facing notice explaining a fallback destination. */
   notice?: string;
-  /** Best-effort removal of a copied object when the File row cannot be saved. */
-  cleanup?: () => Promise<void>;
+  /**
+   * Best-effort removal of a copied object when the File row cannot be saved.
+   * Resolves true when the copy was removed, false when removal failed and the
+   * copied object remains in storage. Never throws.
+   */
+  cleanup?: () => Promise<boolean>;
   /** Best-effort removal of an unreferenced source export after the File row
    * is committed. Never removes a path still referenced by a File row. */
   removeSource?: () => Promise<void>;
 }
 
 /**
- * Flat-bucket key extraction used by org-mounted S3/R2/MediaLocker adapters:
- * the last pathname segment (query/fragment stripped, but NOT percent-decoded).
- * Kept as the fallback when an adapter does not expose its own key resolver.
+ * True when the resolved adapter reduces any URL/path to its last path segment
+ * before reading or removing it. Org-mounted S3-family, R2, and MediaLocker
+ * adapters extract the basename (flat key), while LOCAL and the platform S3
+ * base adapter keep the tenant/path-relative key. Unknown adapters (for
+ * example lightweight test doubles) are treated as flat-key conservatively so
+ * a tracked object is never unlinked, but their identity is still scoped to the
+ * path origin or directory so equal basenames in other namespaces do not match.
  */
-function flatStorageObjectKey(value: string): string | undefined {
-  if (!value) {
-    return undefined;
+function adapterUsesFlatObjectKey(
+  adapter: { type?: unknown } | null | undefined,
+  configId: string | null | undefined,
+): boolean {
+  const type = typeof adapter?.type === 'string' ? adapter.type : undefined;
+  if (!type) {
+    return true;
   }
-  let pathname: string;
-  try {
-    pathname = new URL(value).pathname;
-  } catch {
-    pathname = value.split(/[?#]/, 1)[0];
+  if (type === 'LOCAL') {
+    return false;
   }
-  const key = pathname.includes('/') ? pathname.split('/').pop() : pathname;
-  return key || undefined;
+  // The platform S3 base adapter has no provider config id and maps
+  // tenant-prefixed paths; an org-mounted S3 config has a config id.
+  if (type === 'S3' && (configId === null || configId === undefined)) {
+    return false;
+  }
+  return true;
 }
 
-type StorageObjectKeyResolver = {
-  resolveStorageObjectKey?: (pathOrKey: string) => string | undefined;
-};
-
 /**
- * The adapter-resolved object identity for a storage path. Comparing this
- * identity catches aliases that map to the same object key despite different
- * URL spellings (for example org-mounted S3 flat keys where `/dir1/a.png` and
- * `/dir2/a.png` both resolve to key `a.png`).
+ * Add each variant's relative path under every owned canonical prefix so raw
+ * row lookups see all equivalent public-base spellings of the same object.
+ * Matching runs on the canonical spelling of both the variant and the prefix,
+ * so uppercase hosts, padded URLs, and pchar path characters (for example `@`
+ * or `&`) still expand correctly.
  */
-function adapterStorageObjectKey(adapter: unknown, value: string): string | undefined {
-  const resolver = (adapter as StorageObjectKeyResolver | null | undefined)
-    ?.resolveStorageObjectKey;
-  if (typeof resolver === 'function') {
-    try {
-      return resolver.call(adapter, value) || undefined;
-    } catch {
-      return undefined;
+function expandStorageAliasVariants(
+  variants: Set<string>,
+  canonicalPrefixes: readonly string[],
+): void {
+  for (const variant of [...variants]) {
+    const canonicalVariant = canonicalStoragePath(variant);
+    const candidates = new Set([variant]);
+    if (canonicalVariant) candidates.add(canonicalVariant);
+    for (const candidate of candidates) {
+      for (const prefix of canonicalPrefixes) {
+        if (!candidate.startsWith(prefix)) continue;
+        const relativePath = candidate.slice(prefix.length);
+        if (!relativePath) continue;
+        for (const targetPrefix of canonicalPrefixes) {
+          variants.add(`${targetPrefix}${relativePath}`);
+        }
+      }
     }
   }
-  return flatStorageObjectKey(value);
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -508,6 +539,201 @@ export class FileService {
     return { owners, failedOrgs };
   }
 
+  private async #loadStorageConfigMetadataFor(
+    orgId: string,
+    storageProviderIds: readonly (string | null | undefined)[]
+  ): Promise<{
+    resolverAvailable: boolean;
+    metadata: Map<string, StorageConfigIdentityMetadata>;
+  }> {
+    const metadata = new Map<string, StorageConfigIdentityMetadata>();
+    const ids = [
+      ...new Set(
+        storageProviderIds.filter(
+          (id): id is string => typeof id === 'string' && !!id
+        )
+      ),
+    ];
+    const resolver = (this._storageService as unknown as {
+      getStorageIdentityMetadataForConfigs?: (
+        orgId: string,
+        providerIds: readonly string[]
+      ) => Promise<Map<string, StorageConfigIdentityMetadata>>;
+    }).getStorageIdentityMetadataForConfigs;
+    if (typeof resolver !== 'function') {
+      return { resolverAvailable: false, metadata };
+    }
+    if (!ids.length) {
+      return { resolverAvailable: true, metadata };
+    }
+    // Do not swallow lookup failures: cleanup callers must fail closed and
+    // persistence callers must persist an unresolved (non-v4) identity rather
+    // than provider/path-only scopes that can miss same-bucket aliases.
+    const resolved = await resolver.call(this._storageService, orgId, ids);
+    if (resolved instanceof Map) {
+      for (const [id, config] of resolved) {
+        if (id) metadata.set(id, config);
+      }
+    }
+    return { resolverAvailable: true, metadata };
+  }
+
+  /**
+   * True when a resolved provider config is required to build the concrete
+   * bucket-scoped identity but its metadata is absent. Minimal test doubles
+   * without the metadata resolver retain the legacy provider/path fallback.
+   */
+  private #hasMissingStorageIdentityMetadata(
+    loaded: {
+      resolverAvailable: boolean;
+      metadata: Map<string, StorageConfigIdentityMetadata>;
+    },
+    providerIds: readonly (string | null | undefined)[]
+  ): boolean {
+    if (!loaded.resolverAvailable) return false;
+    return providerIds.some((providerId) => {
+      if (typeof providerId !== 'string' || !providerId) return false;
+      return !loaded.metadata.has(providerId);
+    });
+  }
+
+  /** Missing metadata for cleanup candidates that need concrete bucket scopes. */
+  private #missingFlatKeyCleanupMetadata(
+    loaded: {
+      resolverAvailable: boolean;
+      metadata: Map<string, StorageConfigIdentityMetadata>;
+    },
+    targets: Iterable<{
+      adapter: { type?: unknown } | null | undefined;
+      configId: string | null;
+    }>
+  ): string[] {
+    if (!loaded.resolverAvailable) return [];
+    const missing: string[] = [];
+    for (const target of targets) {
+      const configId = target.configId;
+      if (!configId) continue;
+      if (!adapterUsesFlatObjectKey(target.adapter, configId)) continue;
+      if (!loaded.metadata.has(configId)) missing.push(configId);
+    }
+    return [...new Set(missing)];
+  }
+
+  private async #buildStorageIdentityOptions(
+    orgId: string,
+    entries: ReadonlyArray<{
+      path: string | null | undefined;
+      storageProviderId: string | null | undefined;
+    }>
+  ): Promise<StoredStorageIdentityOptions> {
+    const providerIds = entries.map((entry) => entry.storageProviderId);
+    let loaded: {
+      resolverAvailable: boolean;
+      metadata: Map<string, StorageConfigIdentityMetadata>;
+    };
+    try {
+      loaded = await this.#loadStorageConfigMetadataFor(orgId, providerIds);
+    } catch (err) {
+      this._logger?.warn?.(
+        `Could not resolve storage config metadata for identity persistence in org ${orgId}; persisting the unresolved guard for reconciliation: ${(err as Error)?.message}`
+      );
+      return { unresolved: true };
+    }
+    if (this.#hasMissingStorageIdentityMetadata(loaded, providerIds)) {
+      this._logger?.warn?.(
+        `Storage config metadata is missing for one or more objects in org ${orgId}; persisting the unresolved guard for reconciliation`
+      );
+      return { unresolved: true };
+    }
+    const metadata = loaded.metadata;
+    const objectOptions = new Map<string, StoredStorageObjectIdentityOptions>();
+    const makeOptions = (
+      providerId: string | null | undefined
+    ): StoredStorageObjectIdentityOptions => {
+      const resolvedProviderId = providerId ?? null;
+      const config = resolvedProviderId
+        ? metadata.get(resolvedProviderId) ?? null
+        : null;
+      return {
+        storageProviderId: resolvedProviderId,
+        storageConfig: config,
+        flatKey: resolvedProviderId
+          ? storageProviderTypeUsesFlatKey(
+              config?.type,
+              resolvedProviderId
+            )
+          : false,
+      };
+    };
+    for (const entry of entries) {
+      if (!entry.path) continue;
+      objectOptions.set(entry.path, makeOptions(entry.storageProviderId));
+    }
+    const primary = entries.find((entry) => !!entry.path);
+    return {
+      ...makeOptions(primary?.storageProviderId),
+      objectOptions,
+    };
+  }
+
+  private async #buildFileStorageIdentityOptions(
+    orgId: string,
+    input: {
+      path: string | null | undefined;
+      thumbnail?: string | null;
+      metadata?: unknown;
+      storageProviderId?: string | null;
+      generatedPosterUrl?: string | null;
+    }
+  ): Promise<StoredStorageIdentityOptions> {
+    const primaryPath = input.path ?? '';
+    const generatedPosterUrl =
+      input.generatedPosterUrl !== undefined
+        ? input.generatedPosterUrl
+        : generatedPosterUrlFromMetadata(input.metadata);
+    const secondaryPaths = [
+      ...new Set(
+        [input.thumbnail, generatedPosterUrl].filter(
+          (path): path is string => typeof path === 'string' && !!path
+        )
+      ),
+    ].filter((path) => path !== primaryPath);
+    let owners = new Map<string, string | null>();
+    if (primaryPath && secondaryPaths.length) {
+      try {
+        owners = await this.#resolveSecondaryStorageOwners(
+          orgId,
+          primaryPath,
+          secondaryPaths
+        );
+      } catch (err) {
+        this._logger?.warn?.(
+          `Could not resolve storage owners for secondary objects in org ${orgId}; persisting the unresolved guard for reconciliation: ${(err as Error)?.message}`
+        );
+        return { unresolved: true };
+      }
+    }
+    const entries: Array<{
+      path: string;
+      storageProviderId: string | null;
+    }> = [];
+    if (primaryPath) {
+      entries.push({
+        path: primaryPath,
+        storageProviderId: input.storageProviderId ?? null,
+      });
+    }
+    for (const path of secondaryPaths) {
+      entries.push({
+        path,
+        storageProviderId: owners.has(path)
+          ? owners.get(path) ?? null
+          : input.storageProviderId ?? null,
+      });
+    }
+    return this.#buildStorageIdentityOptions(orgId, entries);
+  }
+
   /**
    * Permanently delete a file: remove the underlying storage objects owned by
    * the row (primary path, separately stored thumbnail, and generated poster),
@@ -554,22 +780,6 @@ export class FileService {
       );
     }
 
-    const referenceScan = await this._fileRepository.findReferencedStoragePaths(
-      org,
-      id,
-      [...storagePaths]
-    );
-    if (referenceScan.guard) {
-      this._logger?.warn?.(
-        `Could not delete file ${id}: storage reference guard (${referenceScan.guard.reason}) from file ${referenceScan.guard.fileId} is unresolved; keeping the row for retry`
-      );
-      throw new HttpException(
-        'Could not delete the stored file. Please try again later.',
-        503
-      );
-    }
-    const referencedPaths = referenceScan.referencedPaths;
-
     const adaptersByConfig = new Map<
       string,
       Promise<{ adapter: IStorageAdapter; configId: string | null }>
@@ -588,6 +798,93 @@ export class FileService {
       return pending;
     };
 
+    const pathIdentities = new Map<
+      string,
+      {
+        flatKey: boolean;
+        storageProviderId: string | null;
+        storageConfig?: StorageConfigIdentityMetadata | null;
+      }
+    >();
+    const targetByPath = new Map<
+      string,
+      { adapter: IStorageAdapter; configId: string | null }
+    >();
+    try {
+      for (const storagePath of storagePaths) {
+        let ownerConfigId = primary.configId;
+        if (storagePath !== file.path && ownerConfigIds.has(storagePath)) {
+          ownerConfigId = ownerConfigIds.get(storagePath) ?? null;
+        }
+        targetByPath.set(storagePath, await adapterForConfig(ownerConfigId));
+      }
+    } catch (err) {
+      this._logger?.error?.(
+        `Could not resolve storage adapters for file ${id}: ${(err as Error).message}`
+      );
+      throw new HttpException(
+        'Could not delete the stored file. Please try again later.',
+        503
+      );
+    }
+    let loadedStorageMetadata: {
+      resolverAvailable: boolean;
+      metadata: Map<string, StorageConfigIdentityMetadata>;
+    };
+    try {
+      loadedStorageMetadata = await this.#loadStorageConfigMetadataFor(
+        org,
+        [...targetByPath.values()].map((target) => target.configId)
+      );
+    } catch (err) {
+      this._logger?.error?.(
+        `Could not resolve storage config metadata for file ${id}: ${(err as Error).message}`
+      );
+      throw new HttpException(
+        'Could not delete the stored file. Please try again later.',
+        503
+      );
+    }
+    const missingMetadata = this.#missingFlatKeyCleanupMetadata(
+      loadedStorageMetadata,
+      targetByPath.values()
+    );
+    if (missingMetadata.length) {
+      this._logger?.warn?.(
+        `Could not delete file ${id}: storage config metadata is missing for flat-key config(s) ${missingMetadata.join(', ')}; keeping the row for retry`
+      );
+      throw new HttpException(
+        'Could not delete the stored file. Please try again later.',
+        503
+      );
+    }
+    const storageMetadata = loadedStorageMetadata.metadata;
+    for (const [storagePath, target] of targetByPath) {
+      pathIdentities.set(storagePath, {
+        flatKey: adapterUsesFlatObjectKey(target.adapter, target.configId),
+        storageProviderId: target.configId,
+        storageConfig: target.configId
+          ? storageMetadata.get(target.configId) ?? null
+          : null,
+      });
+    }
+    const referenceScan = await this._fileRepository.findReferencedStoragePaths(
+      org,
+      id,
+      [...storagePaths],
+      { pathIdentities }
+    );
+    if (referenceScan.guard) {
+      this._logger?.warn?.(
+        `Could not delete file ${id}: storage reference guard (${referenceScan.guard.reason}) from file ${referenceScan.guard.fileId} is unresolved; keeping the row for retry`
+      );
+      throw new HttpException(
+        'Could not delete the stored file. Please try again later.',
+        503
+      );
+    }
+    const referencedPaths = referenceScan.referencedPaths;
+
     // Defence in depth: never let a stored row point a shared adapter at
     // another org's object, even if the row was created before save-media
     // validated paths. Resolve each object's own adapter first: a
@@ -596,11 +893,7 @@ export class FileService {
     const removals: Array<{ path: string; adapter: IStorageAdapter }> = [];
     for (const storagePath of storagePaths) {
       if (referencedPaths.has(storagePath)) continue;
-      let target = primary;
-      if (storagePath !== file.path && ownerConfigIds.has(storagePath)) {
-        const ownerConfigId = ownerConfigIds.get(storagePath) ?? null;
-        target = await adapterForConfig(ownerConfigId);
-      }
+      const target = targetByPath.get(storagePath) ?? primary;
       const sharedBase = target.configId === null || target.adapter.type === 'LOCAL';
       if (
         sharedBase &&
@@ -672,6 +965,10 @@ export class FileService {
       string,
       Promise<{ adapter: IStorageAdapter; configId: string | null }>
     >();
+    const storageMetadataCache = new Map<
+      string,
+      { resolverAvailable: boolean; config: StorageConfigIdentityMetadata | null }
+    >();
     const adapterFor = (file: {
       organizationId: string;
       folderId: string | null;
@@ -735,10 +1032,119 @@ export class FileService {
             throw new Error('storage owner resolution unavailable');
           }
 
+          const primary = await adapterFor(file);
+          const pathIdentities = new Map<
+            string,
+            {
+              flatKey: boolean;
+              storageProviderId: string | null;
+              storageConfig?: StorageConfigIdentityMetadata | null;
+            }
+          >();
+          const targetByPath = new Map<
+            string,
+            { adapter: IStorageAdapter; configId: string | null }
+          >();
+          for (const storagePath of storagePaths) {
+            let ownerConfigId = primary.configId;
+            if (storagePath !== file.path) {
+              const ownerKey = `${file.organizationId}\0${storagePath}`;
+              if (ownerLookup.owners.has(ownerKey)) {
+                ownerConfigId = ownerLookup.owners.get(ownerKey) ?? null;
+              }
+            }
+            const target =
+              ownerConfigId !== primary.configId
+                ? await adapterForProvider(
+                    file.organizationId,
+                    ownerConfigId
+                  )
+                : primary;
+            targetByPath.set(storagePath, target);
+          }
+          const targetConfigIds = [
+            ...new Set(
+              [...targetByPath.values()]
+                .map((target) => target.configId)
+                .filter((configId): configId is string => !!configId)
+            ),
+          ];
+          const missingConfigIds = targetConfigIds.filter(
+            (configId) =>
+              !storageMetadataCache.has(
+                `${file.organizationId}\0${configId}`
+              )
+          );
+          if (missingConfigIds.length) {
+            const loadedMetadata = await this.#loadStorageConfigMetadataFor(
+              file.organizationId,
+              missingConfigIds
+            );
+            for (const configId of missingConfigIds) {
+              storageMetadataCache.set(
+                `${file.organizationId}\0${configId}`,
+                {
+                  resolverAvailable: loadedMetadata.resolverAvailable,
+                  config: loadedMetadata.metadata.get(configId) ?? null,
+                }
+              );
+            }
+          }
+          const cachedMetadata = targetConfigIds.map((configId) => [
+            configId,
+            storageMetadataCache.get(
+              `${file.organizationId}\0${configId}`
+            ),
+          ] as const);
+          const missingMetadata = this.#missingFlatKeyCleanupMetadata(
+            {
+              resolverAvailable:
+                cachedMetadata.length > 0 &&
+                cachedMetadata.every(
+                  ([, cached]) => cached?.resolverAvailable === true
+                ),
+              metadata: new Map(
+                cachedMetadata
+                  .filter(
+                    (
+                      entry
+                    ): entry is readonly [
+                      string,
+                      {
+                        resolverAvailable: boolean;
+                        config: StorageConfigIdentityMetadata;
+                      },
+                    ] => !!entry[1]?.config
+                  )
+                  .map(([configId, cached]) => [
+                    configId,
+                    cached.config,
+                  ])
+              ),
+            },
+            targetByPath.values()
+          );
+          if (missingMetadata.length) {
+            throw new Error(
+              `storage config metadata unavailable for flat-key config(s) ${missingMetadata.join(', ')}`
+            );
+          }
+          for (const [storagePath, target] of targetByPath) {
+            pathIdentities.set(storagePath, {
+              flatKey: adapterUsesFlatObjectKey(target.adapter, target.configId),
+              storageProviderId: target.configId,
+              storageConfig: target.configId
+                ? storageMetadataCache.get(
+                    `${file.organizationId}\0${target.configId}`
+                  )?.config ?? null
+                : null,
+            });
+          }
           const referenceScan = await this._fileRepository.findReferencedStoragePaths(
             file.organizationId,
             file.id,
-            [...storagePaths]
+            [...storagePaths],
+            { pathIdentities }
           );
           if (referenceScan.guard) {
             this._logger.warn(
@@ -747,8 +1153,6 @@ export class FileService {
             continue;
           }
           const referencedPaths = referenceScan.referencedPaths;
-
-          const primary = await adapterFor(file);
           // Match deleteFile's defence in depth: a shared base adapter can reach
           // every organization's objects, so a legacy/tampered row whose path
           // falls outside this org's namespace must not unlink someone else's
@@ -757,19 +1161,7 @@ export class FileService {
           const removals: Array<{ path: string; adapter: IStorageAdapter }> = [];
           for (const storagePath of storagePaths) {
             if (referencedPaths.has(storagePath)) continue;
-            let target = primary;
-            if (storagePath !== file.path) {
-              const ownerKey = `${file.organizationId}\0${storagePath}`;
-              if (ownerLookup.owners.has(ownerKey)) {
-                const ownerConfigId = ownerLookup.owners.get(ownerKey) ?? null;
-                if (ownerConfigId !== primary.configId) {
-                  target = await adapterForProvider(
-                    file.organizationId,
-                    ownerConfigId
-                  );
-                }
-              }
-            }
+            const target = targetByPath.get(storagePath) ?? primary;
             const sharedBase =
               target.configId === null || target.adapter.type === 'LOCAL';
             if (
@@ -852,9 +1244,11 @@ export class FileService {
 
   /**
    * Remove every artifact a failed/crashed design export may have persisted.
-   * `deleteFile` removes the zip object + row; the copied thumbnail is a second
-   * paid object on the same row, so remove it too when it is not the same path.
-   * Best-effort on storage: the row still goes away if an object is already gone.
+   * `deleteFile` owns the whole guarded lifecycle for each row: it scans for
+   * references shared with other File rows, durably claims the row, and removes
+   * the primary object, separately stored thumbnail, and generated poster
+   * through their owning adapters. Best-effort per row: a cleanup failure is
+   * logged and the job row stays the source of truth.
    */
   async discardDesignExportArtifacts(
     org: string,
@@ -864,19 +1258,6 @@ export class FileService {
     const files = await this._fileRepository.findDesignExportFilesByJob(org, jobId, fileId);
     let removed = 0;
     for (const file of files) {
-      if (file.thumbnail && file.thumbnail !== file.path) {
-        try {
-          const { adapter } = await this._storageService.resolveAdapterForFile(
-            file,
-            org
-          );
-          await adapter.removeFile(file.thumbnail);
-        } catch (err) {
-          this._logger.warn(
-            `Could not remove thumbnail for discarded design export file ${file.id}: ${(err as Error).message}`
-          );
-        }
-      }
       try {
         await this.deleteFile(org, file.id);
         removed++;
@@ -977,10 +1358,39 @@ export class FileService {
             continue;
           }
 
-          const result = await this._fileRepository.updateFileMetadata(org, file.id, {
-            ...existing,
-            ...metadata,
-          });
+          const nextMetadata = { ...existing, ...metadata };
+          const updateIdentityOptions = file.path
+            ? await this.#buildFileStorageIdentityOptions(org, {
+                path: file.path,
+                thumbnail: (file as { thumbnail?: string | null }).thumbnail,
+                metadata: file.metadata,
+                storageProviderId: file.storageProviderId,
+                generatedPosterUrl:
+                  generatedPosterUrlFromMetadata(nextMetadata),
+              })
+            : undefined;
+          const hasProviderScopedObject =
+            updateIdentityOptions?.objectOptions instanceof Map &&
+            [...updateIdentityOptions.objectOptions.values()].some(
+              (options) =>
+                typeof options.storageProviderId === 'string' &&
+                !!options.storageProviderId
+            );
+          const shouldRefreshStorageIdentity =
+            updateIdentityOptions?.unresolved === true ||
+            hasProviderScopedObject;
+          const result = shouldRefreshStorageIdentity
+            ? await this._fileRepository.updateFileMetadata(
+                org,
+                file.id,
+                nextMetadata,
+                updateIdentityOptions
+              )
+            : await this._fileRepository.updateFileMetadata(
+                org,
+                file.id,
+                nextMetadata
+              );
           if (result.count === 1) {
             stats.updated++;
             if (stats.updated >= maxUpdates) break;
@@ -1036,6 +1446,9 @@ export class FileService {
         ownedFolderId,
         org
       );
+    const identityOptions = await this.#buildStorageIdentityOptions(org, [
+      { path: filePath, storageProviderId },
+    ]);
     return this._storageService.withHostedStorageQuota(
       org,
       fileSize ?? 0,
@@ -1049,7 +1462,8 @@ export class FileService {
           fileSize,
           metadata,
           storageProviderId,
-          tx
+          tx,
+          identityOptions
         ),
       storageConfigId
     );
@@ -1104,8 +1518,22 @@ export class FileService {
     return this._fileRepository.findBySaveAttemptKey(org, saveAttemptKey);
   }
 
-  saveMediaInformation(org: string, data: SaveMediaInformationDto) {
-    return this._fileRepository.saveMediaInformation(org, data);
+  async saveMediaInformation(org: string, data: SaveMediaInformationDto) {
+    const existing = await this._fileRepository.getFileById(org, data.id);
+    const identityOptions = existing?.path
+      ? await this.#buildFileStorageIdentityOptions(org, {
+          path: existing.path,
+          thumbnail:
+            data.thumbnail === undefined ? existing.thumbnail : data.thumbnail,
+          metadata: existing.metadata,
+          storageProviderId: existing.storageProviderId,
+        })
+      : undefined;
+    return this._fileRepository.saveMediaInformation(
+      org,
+      data,
+      identityOptions
+    );
   }
 
   async saveRenderedVideoPoster(
@@ -1124,11 +1552,25 @@ export class FileService {
       file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
         ? file.metadata as Record<string, unknown>
         : {};
-    await this._fileRepository.updateFileMetadata(org, data.id, {
-      ...metadata,
-      generatedPosterUrl: data.generatedPosterUrl,
-    });
-    return this._fileRepository.saveMediaInformation(org, {
+    const updateIdentityOptions = file.path
+      ? await this.#buildFileStorageIdentityOptions(org, {
+          path: file.path,
+          thumbnail: file.thumbnail,
+          metadata: file.metadata,
+          storageProviderId: file.storageProviderId,
+          generatedPosterUrl: data.generatedPosterUrl,
+        })
+      : undefined;
+    await this._fileRepository.updateFileMetadata(
+      org,
+      data.id,
+      {
+        ...metadata,
+        generatedPosterUrl: data.generatedPosterUrl,
+      },
+      updateIdentityOptions
+    );
+    return this.saveMediaInformation(org, {
       id: data.id,
       thumbnail: data.thumbnail,
       thumbnailTimestamp: data.thumbnailTimestamp,
@@ -1174,6 +1616,11 @@ export class FileService {
       media.folderId,
       storageProviderId
     );
+    const identityOptions = await this.#buildFileStorageIdentityOptions(org, {
+      path: media.path,
+      metadata: media.metadata,
+      storageProviderId,
+    });
     return this._storageService.withHostedStorageQuota(
       org,
       data.fileSize ?? 0,
@@ -1181,7 +1628,8 @@ export class FileService {
         this._fileRepository.saveGeneratedMedia(
           org,
           { ...media, folderId, storageProviderId },
-          tx
+          tx,
+          identityOptions
         ),
       storageConfigId
     );
@@ -1189,6 +1637,26 @@ export class FileService {
 
   findGeneratedMediaByJobId(org: string, mediaJobId: string, source: string) {
     return this._fileRepository.findGeneratedMediaByJobId(org, mediaJobId, source);
+  }
+
+  findGeneratedMediaPendingReadyNotice(limit = 100) {
+    return this._fileRepository.findGeneratedMediaPendingReadyNotice(limit);
+  }
+
+  claimGeneratedMediaReadyNoticePending(org: string, fileId: string) {
+    return this._fileRepository.claimGeneratedMediaReadyNoticePending(org, fileId);
+  }
+
+  releaseGeneratedMediaReadyNotice(org: string, fileId: string, token: string) {
+    return this._fileRepository.releaseGeneratedMediaReadyNotice(org, fileId, token);
+  }
+
+  finalizeGeneratedMediaReadyNotice(org: string, fileId: string, token: string) {
+    return this._fileRepository.finalizeGeneratedMediaReadyNotice(org, fileId, token);
+  }
+
+  clearGeneratedMediaReadyNoticePending(org: string, fileId: string) {
+    return this._fileRepository.clearGeneratedMediaReadyNoticePending(org, fileId);
   }
 
   /**
@@ -1489,7 +1957,9 @@ export class FileService {
       path: string;
       name?: string | null;
       originalName?: string | null;
+      thumbnail?: string | null;
       metadata?: unknown;
+      storageProviderId?: string | null;
     },
     folderId: string | null,
     source: { adapter: IStorageAdapter; configId: string | null },
@@ -1531,6 +2001,42 @@ export class FileService {
       );
     }
 
+    const generatedPosterUrl = generatedPosterUrlFromMetadata(file.metadata);
+    const secondaryPaths = [
+      ...new Set(
+        [file.thumbnail, generatedPosterUrl].filter(
+          (path): path is string => typeof path === 'string' && !!path
+        )
+      ),
+    ].filter((path) => path !== file.path && path !== newPath);
+    let secondaryOwners = new Map<string, string | null>();
+    let secondaryOwnerLookupFailed = false;
+    if (secondaryPaths.length) {
+      try {
+        secondaryOwners = await this.#resolveSecondaryStorageOwners(
+          org,
+          file.path,
+          secondaryPaths
+        );
+      } catch (err) {
+        secondaryOwnerLookupFailed = true;
+        this._logger?.warn?.(
+          `Could not resolve storage owners for secondary objects of file ${file.id}; persisting the unresolved guard for reconciliation: ${(err as Error).message}`
+        );
+      }
+    }
+    const identityOptions: StoredStorageIdentityOptions = secondaryOwnerLookupFailed
+      ? { unresolved: true }
+      : await this.#buildStorageIdentityOptions(org, [
+          { path: newPath, storageProviderId: destination.configId },
+          ...secondaryPaths.map((path) => ({
+            path,
+            storageProviderId: secondaryOwners.has(path)
+              ? secondaryOwners.get(path) ?? null
+              : source.configId,
+          })),
+        ]);
+
     let moved: Awaited<ReturnType<FileRepository['moveFileWithPath']>>;
     try {
       moved = await this._fileRepository.moveFileWithPath(
@@ -1538,7 +2044,8 @@ export class FileService {
         file.id,
         folderId,
         newPath,
-        destination.configId
+        destination.configId,
+        identityOptions
       );
     } catch (err) {
       // The destination copy is not tracked by any row until this update
@@ -1719,13 +2226,21 @@ export class FileService {
       storageConfigId?: string | null;
       /** User-facing notice explaining a fallback destination. */
       notice?: string;
-      /** Remove a cross-provider copy if this item's row cannot be saved. */
-      cleanup?: () => Promise<void>;
+      /** Remove a cross-provider copy if this item's row cannot be saved.
+       * Accepts ImportFromPathResult.cleanup's boolean outcome; false means
+       * the copied object could not be removed and remains in storage. */
+      cleanup?: () => Promise<boolean | void>;
       /** Remove the source export after this item's row is committed. */
       removeSource?: () => Promise<void>;
     }>
   ): Promise<{
     saved: Array<any>;
+    failed: Array<{
+      index: number;
+      error: unknown;
+      /** Outcome of removing the failed item's copied destination object. */
+      cleanup?: CopyCleanupOutcome;
+    }>;
     error?: unknown;
   }> {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
@@ -1734,8 +2249,8 @@ export class FileService {
     // remove the objects that never got a row: no save is still in flight when
     // the outcome surfaces.
     const saved: Array<any> = [];
-    const errors: unknown[] = [];
-    for (const item of items) {
+    const failed: Array<{ index: number; error: unknown }> = [];
+    for (const [index, item] of items.entries()) {
       try {
         const row = await this.saveFile(
           org,
@@ -1749,11 +2264,31 @@ export class FileService {
         saved.push(item.notice ? { ...row, notice: item.notice } : row);
         await item.removeSource?.();
       } catch (err) {
-        await item.cleanup?.();
-        errors.push(err);
+        let cleanupOutcome: CopyCleanupOutcome | undefined;
+        if (item.cleanup) {
+          try {
+            const removed = await item.cleanup();
+            cleanupOutcome =
+              removed === false
+                ? { removed: false, path: item.path }
+                : { removed: true };
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `Failed to remove copied storage object ${storagePathForLog(item.path)} for org=${org} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+            );
+            cleanupOutcome = { removed: false, path: item.path };
+          }
+        }
+        failed.push({
+          index,
+          error: err,
+          ...(cleanupOutcome ? { cleanup: cleanupOutcome } : {}),
+        });
       }
     }
-    return errors.length > 0 ? { saved, error: errors[0] } : { saved };
+    return failed.length > 0
+      ? { saved, failed, error: failed[0].error }
+      : { saved, failed: [] };
   }
 
   async bulkSave(
@@ -1950,10 +2485,12 @@ export class FileService {
       cleanup: async () => {
         try {
           await destination.adapter.removeFile(copiedPath);
+          return true;
         } catch (err) {
           this._logger.warn(
             `save-media could not remove copied object ${storagePathForLog(copiedPath)} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
+          return false;
         }
       },
       removeSource: async () => {
@@ -1986,6 +2523,9 @@ export class FileService {
             prefixes = Array.isArray(resolved) ? resolved : [];
           }
 
+          const canonicalPrefixes = prefixes
+            .map((prefix) => canonicalizeStoragePrefix(prefix))
+            .filter((prefix): prefix is string => !!prefix);
           // Include every spelling the request might have used and every
           // public alias prefix the org owns, so rows persisted under an alias
           // are matched by raw equality as well as by object identity.
@@ -1994,37 +2534,58 @@ export class FileService {
             ...storagePathVariants(filePath),
           ]);
           trackingVariants.add(canonicalPath);
-          for (const variant of [...trackingVariants]) {
-            for (const prefix of prefixes) {
-              if (!variant.startsWith(prefix)) continue;
-              const relativePath = variant.slice(prefix.length);
-              for (const targetPrefix of prefixes) {
-                trackingVariants.add(`${targetPrefix}${relativePath}`);
-              }
-            }
-          }
+          expandStorageAliasVariants(trackingVariants, canonicalPrefixes);
           const rawPaths = [...trackingVariants];
 
           // Persisted rows store normalized storage-object identity keys for
           // path, thumbnail, and generated poster references. Derive the same
-          // identity shapes from the source path; `unresolved` makes cleanup
+          // scoped identity shapes from the source path; only a flat-key
+          // adapter may match by basename, and a known provider config scopes
+          // that identity to its concrete bucket. `unresolved` makes cleanup
           // fail closed when any stored row cannot be canonicalized.
-          const canonicalPrefixes = prefixes
-            .map((prefix) =>
-              canonicalizeStorageObjectPath(prefix, {
-                allowTrailingSlash: true,
-              })
-            )
-            .filter((prefix): prefix is string => !!prefix);
+          const sourceUsesFlatKey = adapterUsesFlatObjectKey(
+            source.adapter,
+            source.configId
+          );
+          const loadedSourceMetadata = await this.#loadStorageConfigMetadataFor(
+            orgId,
+            [source.configId]
+          );
+          const missingSourceMetadata = this.#missingFlatKeyCleanupMetadata(
+            loadedSourceMetadata,
+            [
+              {
+                adapter: source.adapter,
+                configId: source.configId ?? null,
+              },
+            ]
+          );
+          if (missingSourceMetadata.length) {
+            throw new Error(
+              `storage config metadata unavailable for flat-key config(s) ${missingSourceMetadata.join(', ')}`
+            );
+          }
+          const sourceConfigMetadata = source.configId
+            ? loadedSourceMetadata.metadata.get(source.configId) ?? null
+            : null;
+          const sourceFlatKeyScopes = (candidate: string) =>
+            sourceUsesFlatKey
+              ? storageObjectCandidateFlatKeyScopes(
+                  candidate,
+                  source.configId,
+                  sourceConfigMetadata
+                )
+              : undefined;
           const identityKeys = new Set<string>([
             ...storageObjectIdentityKeys(
               canonicalPath,
               canonicalPrefixes,
               orgId,
               {
-                flatKey: true,
+                flatKey: sourceUsesFlatKey,
                 resolveDotSegments: true,
-                includeAllSuffixes: true,
+                flatKeyScopes: sourceFlatKeyScopes(canonicalPath),
+                storageProviderId: source.configId,
               }
             ),
             ...storageObjectIdentityKeys(
@@ -2032,9 +2593,10 @@ export class FileService {
               canonicalPrefixes,
               orgId,
               {
-                flatKey: true,
+                flatKey: sourceUsesFlatKey,
                 resolveDotSegments: true,
-                includeAllSuffixes: true,
+                flatKeyScopes: sourceFlatKeyScopes(filePath),
+                storageProviderId: source.configId,
               }
             ),
             unresolvedStorageIdentityKey(),
@@ -2062,10 +2624,6 @@ export class FileService {
               // indexed lookup: compare legacy alias rows by object identity.
               const rows =
                 await repository.findStorageReferencesByPrefixes(prefixes);
-              const targetKey = adapterStorageObjectKey(
-                source.adapter,
-                canonicalPath
-              );
               referenced = rows.some((row) => {
                 const metadata =
                   row.metadata &&
@@ -2096,18 +2654,14 @@ export class FileService {
                     canonicalPrefixes,
                     orgId,
                     {
-                      flatKey: true,
+                      flatKey: sourceUsesFlatKey,
                       resolveDotSegments: true,
-                      includeAllSuffixes: true,
+                      flatKeyScopes: sourceFlatKeyScopes(reference),
+                      storageProviderId: source.configId,
                     }
                   );
-                  if ([...storedKeys].some((key) => identityKeys.has(key))) {
-                    return true;
-                  }
-                  return (
-                    !!targetKey &&
-                    adapterStorageObjectKey(source.adapter, reference) ===
-                      targetKey
+                  return [...storedKeys].some((key) =>
+                    identityKeys.has(key)
                   );
                 });
               });
@@ -2202,11 +2756,17 @@ export class FileService {
       safePath = canonicalPath;
       const prefixes =
         await this._storageService.getOrgStoragePublicPrefixes(orgId);
+      const canonicalPrefixes = prefixes
+        .map((prefix) => canonicalizeStoragePrefix(prefix))
+        .filter((prefix): prefix is string => !!prefix);
       // Ownership and tenant confinement are judged on the adapter-resolved
       // canonical spelling (WHATWG URL parsing trims C0/whitespace, collapses
       // backslash/dot segments, and decodes/strips query+fragment), so an alias
       // can neither claim a foreign object nor dodge the tenant namespace.
-      const owned = prefixes.some((prefix) => canonicalPath.startsWith(prefix));
+      const owned = isStoragePathWithinPrefixes(
+        canonicalPath,
+        canonicalPrefixes
+      );
       if (!owned || !this._isInPlatformTenantNamespace(orgId, canonicalPath)) {
         return false;
       }
@@ -2214,7 +2774,10 @@ export class FileService {
       // Resolve the storage provider that owns the path before the reference
       // guard: a cross-provider export must be removed through the bucket that
       // actually holds it, not the destination folder's adapter (#2205).
-      let owner: { adapter: IStorageAdapter } | null | undefined;
+      let owner:
+        | { adapter: IStorageAdapter; configId?: string | null }
+        | null
+        | undefined;
       if (
         typeof this._storageService.resolveAdapterForPathWithConfigId ===
         'function'
@@ -2237,34 +2800,54 @@ export class FileService {
       const variants = storagePathVariants(filePath);
       const trackingVariants = new Set(variants);
       trackingVariants.add(canonicalPath);
-      for (const variant of [...trackingVariants]) {
-        for (const prefix of prefixes) {
-          if (!variant.startsWith(prefix)) {
-            continue;
-          }
-          const relativePath = variant.slice(prefix.length);
-          for (const targetPrefix of prefixes) {
-            trackingVariants.add(`${targetPrefix}${relativePath}`);
-          }
-        }
+      expandStorageAliasVariants(trackingVariants, canonicalPrefixes);
+      // Persisted keys are scoped to the object's path/org or concrete flat-key
+      // bucket (storedFileStorageIdentityKeys), so derive the same candidate
+      // keys only when the resolved adapter actually uses flat keys. The
+      // unresolved marker makes cleanup fail closed whenever any stored row
+      // could not be canonicalized.
+      const discardUsesFlatKey = adapterUsesFlatObjectKey(
+        adapter,
+        owner?.configId ?? null
+      );
+      const loadedOwnerMetadata = await this.#loadStorageConfigMetadataFor(
+        orgId,
+        [owner?.configId]
+      );
+      const missingOwnerMetadata = this.#missingFlatKeyCleanupMetadata(
+        loadedOwnerMetadata,
+        [
+          {
+            adapter,
+            configId: owner?.configId ?? null,
+          },
+        ]
+      );
+      if (missingOwnerMetadata.length) {
+        throw new Error(
+          `storage config metadata unavailable for flat-key config(s) ${missingOwnerMetadata.join(', ')}`
+        );
       }
-
-      const canonicalPrefixes = prefixes
-        .map((prefix) =>
-          canonicalizeStorageObjectPath(prefix, { allowTrailingSlash: true })
-        )
-        .filter((prefix): prefix is string => !!prefix);
-      // Persisted keys are stored with flat-key and all-suffix identities
-      // (storedFileStorageIdentityKeys), so derive the same candidate keys from
-      // the canonical request path. The unresolved marker makes cleanup fail
-      // closed whenever any stored row could not be canonicalized.
+      const ownerConfigMetadata = owner?.configId
+        ? loadedOwnerMetadata.metadata.get(owner.configId) ?? null
+        : null;
       const identityKeys = [
         ...new Set([
           ...storageObjectIdentityKeys(
             canonicalPath,
             canonicalPrefixes,
             orgId,
-            { flatKey: true }
+            {
+              flatKey: discardUsesFlatKey,
+              flatKeyScopes: discardUsesFlatKey
+                ? storageObjectCandidateFlatKeyScopes(
+                    canonicalPath,
+                    owner?.configId ?? null,
+                    ownerConfigMetadata
+                  )
+                : undefined,
+              storageProviderId: owner?.configId ?? null,
+            }
           ),
           unresolvedStorageIdentityKey(),
         ]),

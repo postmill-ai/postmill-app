@@ -508,6 +508,8 @@ export const CommentInbox: FC = () => {
                 key={integration.id}
                 integrationId={integration.id}
                 identifier={integration.identifier}
+                providerConfigId={integration.providerConfigId}
+                customFields={integration.customFields}
               />
             ))}
           </div>

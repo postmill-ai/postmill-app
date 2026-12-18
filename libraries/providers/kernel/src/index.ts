@@ -1,3 +1,4 @@
+export * from './redact';
 export * from './identity';
 export * from './manifest';
 export * from './verification';

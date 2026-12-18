@@ -18,7 +18,8 @@ class TestBadBodyError extends Error {
     public identifier: string,
     public json: string,
     public body: any,
-    message: string
+    message: string,
+    public status?: number
   ) {
     super(message);
   }
@@ -146,6 +147,64 @@ describe('SocialAbstract.fetch', () => {
     expect(error.message.toLowerCase()).toContain('rate limit');
     // The initial attempt plus three in-transport retries.
     expect(undiciFetch).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['POST', 'post', 'PATCH'])(
+    'does not retry a non-idempotent %s after an ambiguous HTTP 500',
+    async (method) => {
+      const undiciFetch = vi.fn(
+        async () => new Response('{"errors":[{"message":"server error"}]}', { status: 500 })
+      );
+      setPorts(undiciFetch);
+
+      const error = await new TestProvider()
+        .fetch('https://gql.hashnode.com', {
+          method,
+          body: '{"query":"mutation AddComment"}',
+        })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['GET', 'PUT', 'DELETE'])(
+    'still retries an idempotent %s after an HTTP 500',
+    async (method) => {
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{}', { status: 500 }))
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      setPorts(undiciFetch);
+
+      const result = await new TestProvider().fetch(
+        'https://api.example.com/x',
+        { method }
+      );
+
+      expect(result.status).toBe(200);
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('still retries a POST after an explicit HTTP 429 rate limit', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"error":"rate limit exceeded"}', { status: 429 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new TestProvider().fetch(
+      'https://api.example.com/x',
+      { method: 'POST', body: '{}' }
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
   });
 
   it('preserves non-2xx responses for SDK transports', async () => {
@@ -432,6 +491,37 @@ describe('SocialAbstract.fetch', () => {
     expect(undiciFetch.mock.calls[1][1].headers).toEqual({
       authorization: 'secret',
     });
+  });
+
+  it('redacts access_token from the timeout message when no identifier is supplied', async () => {
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    setPorts(vi.fn(async () => { throw timeout; }));
+
+    const err = await new TestProvider()
+      .fetch('https://graph.threads.net/v1.0/123/threads?media_type=IMAGE&access_token=SECRET123', {
+        method: 'POST',
+      })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('Outbound request to');
+    expect(err.message).toContain('timed out after');
+    expect(err.message).not.toContain('SECRET123');
+    expect(err.message).toContain('access_token=[REDACTED]');
+  });
+
+  it('uses the supplied identifier instead of the URL in timeout messages', async () => {
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    setPorts(vi.fn(async () => { throw timeout; }));
+
+    const err = await new TestProvider()
+      .fetch('https://graph.threads.net/v1.0/123/threads?access_token=SECRET123', {}, 'threads')
+      .catch((e) => e);
+
+    expect(err.message).toBe(
+      'Outbound request to threads timed out after 30000ms'
+    );
+    expect(err.message).not.toContain('SECRET123');
   });
 });
 

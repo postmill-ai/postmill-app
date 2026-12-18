@@ -169,14 +169,17 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
     onSelect: async (item) => {
       if (item.type !== 'image') return false;
       const initial = store.getState();
-      if (!initial.doc.outputs[initial.currentOutput] ||
-          isOutputFrozen(initial.doc.outputs[initial.currentOutput])) {
+      const targetOutput = initial.doc.outputs[initial.currentOutput];
+      if (!targetOutput || isOutputFrozen(targetOutput)) {
         toaster.show(
           t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.'),
           'warning'
         );
         return false;
       }
+      // Pin the format the user picked from: the import is async, and switching
+      // formats must not move the imported background onto the newly active one.
+      const targetOutputId = targetOutput.id;
       let resolved = item;
       try {
         resolved = await importContentPack(item);
@@ -184,7 +187,11 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
         toaster.show((error as Error).message || t('import_failed', 'Import failed'), 'warning');
         return false;
       }
-      const accepted = store.getState().setOutputBackground({
+      const state = store.getState();
+      const targetIndex = state.doc.outputs.findIndex(
+        (output: DesignerOutput | VideoOutput) => output.id === targetOutputId
+      );
+      const accepted = targetIndex >= 0 && state.setOutputBackgroundAt(targetIndex, {
         type: 'image',
         src: resolved.url,
         fileId: resolved.fileId,

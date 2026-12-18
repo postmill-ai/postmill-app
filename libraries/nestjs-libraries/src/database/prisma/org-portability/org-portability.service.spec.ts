@@ -17,6 +17,8 @@ import { createHash } from 'crypto';
 import { strFromU8, unzipSync } from 'fflate';
 import {
   ORG_PORTABILITY_BATCH_SIZE,
+  ORG_PORTABILITY_CLAIM_HEARTBEAT_MS,
+  ORG_PORTABILITY_CLAIM_STALE_MS,
   ORG_PORTABILITY_JOB_TTL_HOURS,
   ORG_PORTABILITY_MAX_ARCHIVE_BYTES,
   orgPortabilityMaxArchiveBytes,
@@ -68,6 +70,7 @@ const makeService = () => {
     status: 'processing',
     progress: { keyWrap: wrapOrgArchiveKey(archiveKey, passphrase) },
     archiveKeyCiphertext: archiveKey.toString('base64'),
+    claimToken: 'previous-claim',
     archiveSha256: null,
     spoolPath: null,
     expiresAt: new Date(Date.now() + 60_000),
@@ -90,13 +93,14 @@ const makeService = () => {
     getOwnedJob: vi.fn(async () => job),
     listOwnedJobs: vi.fn(async () => [job]),
     claimExportJob: vi.fn(async () => ({ count: 1 })),
+    renewExportClaim: vi.fn(async () => ({ count: 1 })),
     getJob: vi.fn(async () => job),
-    completeExportJob: vi.fn(async (_id: string, update: any) => {
-      Object.assign(job, update, { status: 'completed', archiveKeyCiphertext: null });
+    completeExportJob: vi.fn(async (_id: string, update: any, _claimToken: string) => {
+      Object.assign(job, update, { status: 'completed', archiveKeyCiphertext: null, claimToken: null });
       return { count: 1 };
     }),
-    failExportJob: vi.fn(async (_id: string, error: string) => {
-      Object.assign(job, { status: 'failed', error, archiveKeyCiphertext: null });
+    failExportJob: vi.fn(async (_id: string, error: string, _claimToken: string | null) => {
+      Object.assign(job, { status: 'failed', error, archiveKeyCiphertext: null, claimToken: null });
       return { count: 1 };
     }),
     expireJobs: vi.fn(async () => []),
@@ -205,6 +209,55 @@ describe('OrgPortabilityService export', () => {
     expect((await service.consumeDownload(token)).id).toBe(job.id);
     await expect(service.consumeDownload(token)).rejects.toThrow('expired or already used');
     expect(adapter.readFileStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('heartbeats a live export claim across the stale threshold and keeps its paths claim-scoped', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const { service, repository, job } = makeService();
+      const fileRows = [1, 2].map((number) => ({
+        id: `file-${number}`,
+        organizationId: 'org-1',
+        type: 'image',
+        path: `https://cdn.example.test/shared.png?signature=secret-${number}`,
+        fileSize: 11,
+        folderId: null,
+        metadata: { mime: 'image/png' },
+      }));
+      let releaseFiles!: () => void;
+      const filesGate = new Promise<void>((resolve) => {
+        releaseFiles = resolve;
+      });
+      repository.files.mockImplementation(async () => {
+        await filesGate;
+        return fileRows;
+      });
+
+      const pending = service.processExport(job.id);
+      while (!repository.files.mock.calls.length) await vi.advanceTimersByTimeAsync(1);
+      const claimToken = repository.claimExportJob.mock.calls[0][1] as string;
+
+      await vi.advanceTimersByTimeAsync(ORG_PORTABILITY_CLAIM_STALE_MS);
+      expect(repository.renewExportClaim.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(repository.renewExportClaim).toHaveBeenCalledWith(job.id, claimToken);
+      expect(repository.completeExportJob).not.toHaveBeenCalled();
+
+      releaseFiles();
+      await pending;
+      expect(repository.completeExportJob).toHaveBeenCalledWith(
+        job.id,
+        expect.objectContaining({
+          spoolPath: path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.${claimToken}.zip`),
+        }),
+        claimToken,
+      );
+      const renewals = repository.renewExportClaim.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(ORG_PORTABILITY_CLAIM_HEARTBEAT_MS * 2);
+      expect(repository.renewExportClaim).toHaveBeenCalledTimes(renewals);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('writes notification delivery rows into their relation domain', async () => {
@@ -381,13 +434,21 @@ describe('OrgPortabilityService export', () => {
     expect(statSync(job.spoolPath).mode & 0o777).toBe(0o600);
   });
 
-  it('discards its archive and records nothing when the claim was lost before completion', async () => {
+  it('discards its claim-scoped archive and records nothing when the claim was lost before completion', async () => {
     const { service, repository, job, audit } = makeService();
     repository.completeExportJob.mockResolvedValueOnce({ count: 0 });
 
     await service.processExport(job.id);
 
-    expect(existsSync(path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.zip`))).toBe(false);
+    const claimToken = repository.claimExportJob.mock.calls[0][1] as string;
+    expect(repository.completeExportJob).toHaveBeenCalledWith(
+      job.id,
+      expect.objectContaining({
+        spoolPath: path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.${claimToken}.zip`),
+      }),
+      claimToken,
+    );
+    expect(existsSync(path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.${claimToken}.zip`))).toBe(false);
     expect(repository.failExportJob).not.toHaveBeenCalled();
     expect(audit.record).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'org.export.completed' }));
   });
@@ -410,7 +471,11 @@ describe('OrgPortabilityService export', () => {
 
     await service.processExport(job.id);
 
-    expect(repository.failExportJob).toHaveBeenCalledWith(job.id, 'Organization export archive key is missing');
+    expect(repository.failExportJob).toHaveBeenCalledWith(
+      job.id,
+      'Organization export archive key is missing',
+      'previous-claim',
+    );
     expect(repository.completeExportJob).not.toHaveBeenCalled();
   });
 
@@ -524,9 +589,14 @@ describe('OrgPortabilityService export', () => {
     adapter.readFileStream.mockRejectedValue(new Error('Cannot read https://cdn.example.test/asset?signature=secret'));
     await service.processExport(job.id);
 
-    expect(repository.failExportJob).toHaveBeenCalledWith(job.id, expect.not.stringContaining('signature=secret'));
+    const claimToken = repository.claimExportJob.mock.calls[0][1] as string;
+    expect(repository.failExportJob).toHaveBeenCalledWith(
+      job.id,
+      expect.not.stringContaining('signature=secret'),
+      claimToken,
+    );
     expect(repository.completeExportJob).not.toHaveBeenCalled();
-    expect(existsSync(path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.zip`))).toBe(false);
+    expect(existsSync(path.join(process.env.ORG_PORTABILITY_SPOOL_DIR!, `${job.id}.${claimToken}.zip`))).toBe(false);
   });
 
   it('marks missing source objects and completes the remaining archive', async () => {
@@ -653,6 +723,7 @@ describe('OrgPortabilityService interrupted export recovery', () => {
     expect(repository.failExportJob).toHaveBeenCalledWith(
       'job-exhausted',
       'Organization export was interrupted and could not be completed. Start a new export.',
+      'previous-claim',
     );
     expect(inngestMock.send).toHaveBeenCalledWith([{
       name: 'org/portability.export',

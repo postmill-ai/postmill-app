@@ -5,7 +5,7 @@ import * as path from 'path';
 import { spawn } from 'child_process';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults.errors';
@@ -125,6 +125,15 @@ export class CaptionService {
       const finished = await this._lifecycle.getJob(job.id, orgId);
       return finished?.artifactUrl || job.id;
     } catch (err) {
+      if (err instanceof UnknownCompletionError) {
+        // Completion is ambiguous; the stored artifact is preserved for
+        // reconciliation. Never overwrite a possible success with failed.
+        this._logger.warn(
+          `Caption job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+        );
+        const finished = await this._lifecycle.getJob(job.id, orgId).catch(() => null);
+        return finished?.artifactUrl || job.id;
+      }
       await this._lifecycle.failJob(job, (err as Error).message);
       throw err;
     } finally {

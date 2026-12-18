@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SlideService } from './slide.service';
+import { UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 
 const mockSafeFetch = vi.fn();
 
@@ -203,6 +204,18 @@ describe('SlideService', () => {
     expect(completedMime).toBe('video/mp4');
 
     expect(result).toBe('/uploads/slide-output.mp4');
+  });
+
+  it('does not fail a slide job whose completion state is unknown', async () => {
+    const { service, mocks } = makeService();
+    mocks.lifecycle.completeJobWithBuffer.mockRejectedValueOnce(
+      new UnknownCompletionError(new Error('database read unavailable')),
+    );
+
+    const result = await service.generateSlide({ orgId: 'org-1', prompt: 'A friendly greeting' });
+
+    expect(result).toBe('/uploads/slide-output.mp4');
+    expect(mocks.lifecycle.failJob).not.toHaveBeenCalled();
   });
 
   it('decodes a data: URI image artifact locally instead of fetching it', async () => {

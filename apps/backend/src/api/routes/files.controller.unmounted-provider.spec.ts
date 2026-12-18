@@ -54,18 +54,25 @@ function makeStorageService() {
   );
 }
 
-function makeController(storageService: StorageService) {
+function makeController(
+  storageService: StorageService,
+  overrides?: {
+    folder?: { id: string; organizationId: string } | null;
+    stockMediaService?: Record<string, unknown>;
+    resolution?: Record<string, unknown>;
+  },
+) {
   const model = {
     file: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
-    fileFolder: { findFirst: vi.fn() },
+    fileFolder: { findFirst: vi.fn().mockResolvedValue(overrides?.folder ?? null) },
   };
   const fileRepo = new FileRepository({ model } as any, { model } as any);
   const fileService = new FileService(fileRepo, storageService);
   return new FilesController(
     fileService,
     storageService,
-    {} as any,
-    {} as any,
+    (overrides?.stockMediaService ?? {}) as any,
+    (overrides?.resolution ?? {}) as any,
     {} as any,
     {} as any,
   );
@@ -103,27 +110,20 @@ describe('FilesController — writes into an unmounted provider folder', () => {
   });
 
   it('rejects a content-pack import into an unmounted folder without minting a provider download', async () => {
-    const storageService = makeStorageService();
-    const model = {
-      file: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
-      fileFolder: {
-        findFirst: vi.fn().mockResolvedValue({ id: 'root-1', organizationId: 'org-1' }),
-      },
-    };
-    const fileRepo = new FileRepository({ model } as any, { model } as any);
-    const fileService = new FileService(fileRepo, storageService);
     const importContentPackAsset = vi.fn().mockResolvedValue({
       url: 'https://cdn.r2.example.com/licensed.jpg',
       capability: 'photos',
     });
-    const controller = new FilesController(
-      fileService,
-      storageService,
-      { importContentPackAsset, triggerDownload: vi.fn() } as any,
-      { listManifests: vi.fn().mockReturnValue([{ providerId: 'magnific' }]) } as any,
-      {} as any,
-      {} as any,
-    );
+    const controller = makeController(makeStorageService(), {
+      folder: { id: 'root-1', organizationId: 'org-1' },
+      stockMediaService: {
+        importContentPackAsset,
+        triggerDownload: vi.fn(),
+      },
+      resolution: {
+        listManifests: vi.fn().mockReturnValue([{ providerId: 'magnific' }]),
+      },
+    });
 
     await expect(
       controller.importFromUrl(org, {

@@ -57,6 +57,7 @@ import {
 } from '@postmill-ai/helpers/utils/posts.list.minify';
 import sharp from 'sharp';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import { Readable } from 'stream';
 import { OpenaiService } from '@postmill-ai/nestjs-libraries/openai/openai.service';
 dayjs.extend(utc);
@@ -778,7 +779,7 @@ export class PostsService {
     try {
       const prefixes =
         (await this._storageService?.getOrgStoragePublicPrefixes?.(orgId)) || [];
-      return prefixes.some((prefix) => url.startsWith(prefix));
+      return isStoragePathWithinPrefixes(url, prefixes);
     } catch {
       return false;
     }
@@ -1255,17 +1256,32 @@ export class PostsService {
       orgId,
       integrationId
     );
+    if (!groups.length) {
+      return;
+    }
+
+    const groupCreationMethods =
+      await this._postRepository.getGroupCreationMethods(
+        orgId,
+        groups.map(({ group }) => group)
+      );
+    const importedGroups = new Set(
+      groupCreationMethods
+        .filter((row) => row.creationMethod === CreationMethod.IMPORT)
+        .map((row) => row.group)
+    );
     const failures: Array<{ group: string; error: unknown }> = [];
 
     for (const { group } of groups) {
-      const posts = await this._postRepository.getPostsByGroup(orgId, group);
-      if (posts.some((post) => post.creationMethod === CreationMethod.IMPORT)) {
+      if (importedGroups.has(group)) {
         // Imported groups are intentionally preserved on channel deletion.
         continue;
       }
 
       try {
-        const result = await this.deletePost(orgId, group);
+        // Already validated as non-imported by the batched guard read above, so
+        // skip deletePost's repeated per-group getPostsByGroup guard.
+        const result = await this._deletePostGroup(orgId, group);
         if (result.error) {
           failures.push({
             group,

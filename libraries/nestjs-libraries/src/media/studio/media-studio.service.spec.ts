@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { HttpException } from '@nestjs/common';
 import { MediaStudioService, StudioGenerateParams } from './media-studio.service';
+import { UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 
 function makeService() {
@@ -52,7 +53,7 @@ function makeService() {
     resolveAdapterForFolder: vi.fn(),
     resolveAdapterForFile: vi.fn(),
     getLocalAdapterForOrg: vi.fn(),
-    assertStorageHeadroom: vi.fn().mockResolvedValue(undefined),
+    assertHostedStorageHeadroom: vi.fn().mockResolvedValue(undefined),
   };
 
   const fileService = {
@@ -324,6 +325,24 @@ describe('MediaStudioService', () => {
 
       // completeJob already marked the job failed before rethrowing.
       expect(lifecycle.failJob).not.toHaveBeenCalled();
+    });
+
+    it('does not fail a studio job whose completion state is unknown', async () => {
+      const { service, adapter, lifecycle } = makeService();
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      lifecycle.completeJob.mockRejectedValueOnce(
+        new UnknownCompletionError(new Error('database read unavailable')),
+      );
+
+      await expect(
+        service.generate('org-1', 'user-1', 'test-provider', {
+          operation: 'image',
+          input: { prompt: 'a cat' },
+        }),
+      ).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(lifecycle.failJob).not.toHaveBeenCalled();
+      expect(lifecycle.landExtraArtifacts).not.toHaveBeenCalled();
     });
 
     it('rejects when the provider is not configured', async () => {
@@ -999,12 +1018,23 @@ describe('MediaStudioService', () => {
   });
 
   describe('generate storage admission', () => {
-    it('refuses before the billable provider call when the org has no hosted storage headroom', async () => {
-      const { service, storage, adapter, lifecycle } = makeService();
+    it('refuses a platform/no-binding generation before the billable provider call when the hosted meter is full', async () => {
+      const { service, orgSettings, storage, adapter, lifecycle } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'test-key' },
+        storageProviderId: null,
+        storageRootFolderId: null,
+        version: 'v1',
+      });
       const refusal = new Error(
         'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
       );
-      storage.assertStorageHeadroom.mockRejectedValueOnce(refusal);
+      // Full hosted meter: destination-aware preflight refuses a platform write.
+      storage.assertHostedStorageHeadroom.mockImplementation(
+        async (_orgId: string, configId?: string | null) => {
+          if (!configId) throw refusal;
+        },
+      );
       adapter.generateImage.mockResolvedValue({
         image: 'https://provider.test/out.png',
       });
@@ -1018,9 +1048,63 @@ describe('MediaStudioService', () => {
 
       // The admission check runs before the job ledger row and the provider
       // call: a full org is refused without spending a paid generation.
-      expect(storage.assertStorageHeadroom).toHaveBeenCalledWith('org-1');
+      expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', null);
       expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
       expect(adapter.generateImage).not.toHaveBeenCalled();
+    });
+
+    it('admits a generation bound to an entitled BYO destination when the hosted meter is full', async () => {
+      const { service, orgSettings, storage, adapter, lifecycle } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'test-key' },
+        storageProviderId: 's3-1',
+        storageRootFolderId: null,
+        version: 'v1',
+      });
+      // Full hosted meter: only an entitled BYO destination is waived.
+      storage.assertHostedStorageHeadroom.mockImplementation(
+        async (_orgId: string, configId?: string | null) => {
+          if (!configId) {
+            throw new Error(
+              'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+            );
+          }
+        },
+      );
+      adapter.generateImage.mockResolvedValue({
+        image: 'https://provider.test/out.png',
+      });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'test-provider', {
+          operation: 'image',
+          input: { prompt: 'a cat' },
+        }),
+      ).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', 's3-1');
+      expect(lifecycle.createPendingJob).toHaveBeenCalled();
+      expect(adapter.generateImage).toHaveBeenCalled();
+    });
+
+    it('treats the synthetic virtual-local binding as a platform destination', async () => {
+      const { service, orgSettings, storage, adapter } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'test-key' },
+        storageProviderId: '__virtual_local__',
+        storageRootFolderId: null,
+        version: 'v1',
+      });
+      adapter.generateImage.mockResolvedValue({
+        image: 'https://provider.test/out.png',
+      });
+
+      await service.generate('org-1', 'user-1', 'test-provider', {
+        operation: 'image',
+        input: { prompt: 'a cat' },
+      });
+
+      expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', null);
     });
   });
 
