@@ -788,15 +788,33 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
       if (word) {
         // A function call supplies a run-time value. Keep the whole call as one
         // identifier placeholder so its arguments do not split the relation head
-        // (`quote_ident('x')`, `lower('X')`, `pg_catalog.format(...)`).
-        const callOpen = skipWhitespaceAndComments(sql, i + word[0].length);
+        // (`quote_ident('x')`, `lower('X')`, `pg_catalog.format(...)`). Read a
+        // schema-qualified name as one call so its qualifier is not mistaken for
+        // a separate run-time operand.
+        let functionName = word[0];
+        let nameEnd = i + functionName.length;
+        for (;;) {
+          const dot = skipWhitespaceAndComments(sql, nameEnd);
+          if (dot >= limit || sql[dot] !== '.') break;
+          const segmentStart = skipWhitespaceAndComments(sql, dot + 1);
+          if (segmentStart >= limit) break;
+          const segment = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(
+            sql.slice(segmentStart, segmentStart + 128)
+          );
+          if (!segment) break;
+          functionName = segment[0];
+          nameEnd = segmentStart + segment[0].length;
+        }
+        const callOpen = skipWhitespaceAndComments(sql, nameEnd);
         if (callOpen < limit && sql[callOpen] === '(') {
           const callEnd = Math.min(matchingParenEnd(sql, callOpen), limit);
-          if (word[0].toUpperCase() === 'FORMAT') {
+          if (functionName.toUpperCase() === 'FORMAT') {
             // The format string is SQL text with placeholders; only that
-            // argument is scanned, the remaining arguments are values.
-            pending = -1;
-            pendingQuoted = false;
+            // argument is scanned, the remaining arguments are values. Flush
+            // any pending operand (quoted identifier or variable) first so it
+            // stays separated from the format string; concatenation syntax
+            // still emits nothing.
+            flush();
             const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
             if (args.length > 0 && args[0].start < args[0].end) {
               appendResult(
@@ -1038,6 +1056,11 @@ function alterTableActionStart(sql, index) {
     if (!isIdentifierToken(name.token)) return null;
     next = tokenAt(sql, name.end);
   }
+  // A flattened EXECUTE expression replaces a run-time operand with an `x`
+  // placeholder. When that operand sits between the relation name and the
+  // action (`'ALTER TABLE x' || t || ' RENAME TO y'`), the placeholder is an
+  // extra token here; skip it so a following RENAME is still recognized.
+  while (next.token === 'X') next = tokenAt(sql, next.end);
   return next.start;
 }
 

@@ -891,6 +891,28 @@ test('keeps punctuation-only quoted identifiers separate in EXECUTE expressions'
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('flushes a pending EXECUTE operand before a directly adjacent format call', () => {
+  // A quoted identifier or variable directly before format(...) (with no
+  // whitespace) must still flush its placeholder so it stays separate from the
+  // format string (KAN-2657 review).
+  const clean =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"$\"||format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENA') || (\"$\")||format('ME TO %I', 'y'); END $$;";
+  const cleanResult = runGuard(clean);
+  assert.equal(cleanResult.status, 0, cleanResult.stderr);
+  assert.match(cleanResult.stdout, /no destructive statements found/);
+
+  const splitRename =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"$\" || format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x' || t||format('RENAME TO %I', y); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA'||pg_catalog.format('ME TO %I', 'y'); END $$;";
+  const renameResult = runGuard(splitRename);
+  assert.equal(renameResult.status, 1, renameResult.stderr);
+  assert.match(renameResult.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(renameResult.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.doesNotMatch(renameResult.stderr, /\[RENAME TABLE\] \(line 1\)/);
+});
+
 test('flags renames whose table name comes from a function call or subquery', () => {
   // A function call or scalar subquery supplies the relation name at run time.
   // Its arguments are values, so the call must flatten to one identifier token
