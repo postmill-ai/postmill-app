@@ -1050,7 +1050,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (base?.cancel_at_period_end || base?.cancel_at) {
       throw new Error('Add-ons cannot be changed while the subscription is scheduled to cancel');
     }
-    const existing = (await this._getAddonSubscriptions(customerRef)).find(
+    // Use the non-terminal lookup: a past_due/unpaid/incomplete add-on still
+    // exists and must be updated or canceled, never duplicated by a create.
+    const existing = (await this._getAddonSubscriptionsForCancellation(customerRef)).find(
       (s) => s.metadata?.addon === addon.type,
     );
     if (existing) {
@@ -1073,15 +1075,17 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   }
 
   async cancelAddon(customerRef: string, type: string): Promise<void> {
-    const matches = (await this._getAddonSubscriptions(customerRef)).filter(
+    const matches = (await this._getAddonSubscriptionsForCancellation(customerRef)).filter(
       (s) => s.metadata?.addon === type,
     );
     await Promise.all(
       matches.map((s) =>
-        this.stripe.subscriptions.update(s.id, {
-          cancel_at_period_end: true,
-          metadata: { service: SERVICE_TAG, addon: type },
-        }),
+        s.status === 'incomplete'
+          ? this.stripe.subscriptions.cancel(s.id)
+          : this.stripe.subscriptions.update(s.id, {
+              cancel_at_period_end: true,
+              metadata: { service: SERVICE_TAG, addon: type },
+            }),
       ),
     );
   }
