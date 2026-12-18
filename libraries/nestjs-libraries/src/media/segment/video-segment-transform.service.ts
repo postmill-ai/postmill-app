@@ -16,9 +16,10 @@ import type { TimelineDesignTarget } from '@postmill-ai/nestjs-libraries/media/t
 // a "regenerate this bit" request cannot turn into a full-length render.
 export const MAX_SEGMENT_SPAN_MS = 30_000;
 
-// Defensive cap when downloading the source video (matches the lifecycle
-// artifact cap — sources are user-media of the same order).
-const MAX_SOURCE_BYTES = 512 * 1024 * 1024;
+// Defensive cap when reading the source video from storage or downloading it
+// (matches the lifecycle artifact cap — sources are user-media of the same order).
+export const MAX_SOURCE_BYTES = 512 * 1024 * 1024;
+const SOURCE_TOO_LARGE_MESSAGE = 'Source video exceeds the size limit';
 
 function getFfmpegPath(): string {
   try {
@@ -178,12 +179,19 @@ export class VideoSegmentTransformService {
 
   // Storage-first read (the URL usually points at our own tenant storage) with a
   // safeFetch fallback for genuinely external URLs — same shape as
-  // CaptionService._readVideo, plus a streamed byte cap on the fetch path.
+  // CaptionService._readVideo, with the same byte ceiling on both paths.
   private async _readVideo(orgId: string, videoUrl: string): Promise<{ buffer: Buffer; mimeType: string }> {
     const file = await this._fileService.getFileByPath(orgId, videoUrl).catch(() => null);
     if (file) {
+      if (file.fileSize && file.fileSize > MAX_SOURCE_BYTES) {
+        throw new Error(SOURCE_TOO_LARGE_MESSAGE);
+      }
       const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
+      // Backstop for stale/zero metadata: the real bytes still cannot exceed the ceiling.
+      if (buffer.length > MAX_SOURCE_BYTES) {
+        throw new Error(SOURCE_TOO_LARGE_MESSAGE);
+      }
       return { buffer, mimeType: this._mimeForPath(file.path) };
     }
 
@@ -194,8 +202,8 @@ export class VideoSegmentTransformService {
       );
     }
     const contentLength = Number(res.headers.get('content-length') || 0);
-    if (contentLength > MAX_SOURCE_BYTES) throw new Error('Source video exceeds the size limit');
-    const buffer = await readResponseCapped(res, MAX_SOURCE_BYTES, 'Source video exceeds the size limit');
+    if (contentLength > MAX_SOURCE_BYTES) throw new Error(SOURCE_TOO_LARGE_MESSAGE);
+    const buffer = await readResponseCapped(res, MAX_SOURCE_BYTES, SOURCE_TOO_LARGE_MESSAGE);
     const mimeType = res.headers.get('content-type')?.split(';')[0] || 'video/mp4';
     return { buffer, mimeType };
   }

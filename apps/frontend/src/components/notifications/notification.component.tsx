@@ -14,7 +14,7 @@ import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/day
 import ReactLoading from '@postmill-ai/frontend/components/layout/loading';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
-import { decodeEntities } from '@postmill-ai/frontend/components/shared/decode-entities';
+import { renderNotificationContent } from '@postmill-ai/frontend/components/notifications/notification-content';
 
 dayjs.extend(relativeTime);
 dayjs.extend(localizedFormat);
@@ -65,7 +65,7 @@ export const NotificationRow: FC<{
             </div>
           )}
           <div className="text-[13px] text-textColor/90 wrap-break-word">
-            {decodeEntities(notification.content)}
+            {renderNotificationContent(notification.content)}
           </div>
           {notification.link && (
             <a

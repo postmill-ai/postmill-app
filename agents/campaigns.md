@@ -150,6 +150,9 @@ Two unrelated "utm" codepaths — do not conflate:
   `report/campaign-report-view.tsx`, `selector/campaign-selector.tsx`,
   `hooks/campaign.hooks.ts` (one SWR hook per endpoint, via `useFetch`),
   `campaign-types.ts`, `metric-labels.ts`.
+- Copy modal (`index/copy-campaign.modal.tsx`): one idempotency key per copy operation. An
+  unconfirmed copy freezes the submitted options and offers only an identical same-key retry;
+  changing options requires explicitly starting a new copy, which rotates the key.
 - Client calendar sharing: `components/launches/calendar/calendar-share-dialog.tsx` and
   `calendar-share-button.tsx` for management; `public-calendar.tsx` plus `app/share/calendar/[token]/page.tsx`
   for the separate read-only public surface. `calendar-sharing.ts` owns the typed SWR resources. Never

@@ -3137,10 +3137,9 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque offset cursor returned by a previous page (public API). Start of the next slice.
+          description: Opaque keyset cursor returned by a previous page (public API). Numeric offsets from older clients are still accepted.
           schema:
-            minimum: 0
-            type: number
+            type: string
         - name: display
           required: false
           in: query
@@ -3787,6 +3786,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GeneratedImageFileDto"
       tags:
         - Media
   /media/remove-background:
@@ -4559,6 +4562,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkMoveMediaResponseDto"
       tags:
         - Files
   /files/search:
@@ -10359,10 +10366,9 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque offset cursor returned by a previous page (public API). Start of the next slice.
+          description: Opaque keyset cursor returned by a previous page (public API). Numeric offsets from older clients are still accepted.
           schema:
-            minimum: 0
-            type: number
+            type: string
         - name: display
           required: false
           in: query
@@ -10370,7 +10376,7 @@ paths:
             type: string
       responses:
         "200":
-          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is the offset for the next page; it is null when the last page is reached.
+          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is an opaque keyset cursor for the next page; it is null when the last page is reached.
       security:
         - bearer: []
         - api-key: []
@@ -13309,6 +13315,19 @@ components:
       required:
         - identifier
         - functionName
+    GeneratedImageFileDto:
+      type: object
+      properties:
+        id:
+          type: string
+        path:
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - path
+        - name
     RemoveBackgroundDto:
       type: object
       properties:
@@ -13769,6 +13788,20 @@ components:
           type: string
       required:
         - ids
+    BulkMoveMediaResponseDto:
+      type: object
+      properties:
+        count:
+          type: number
+          description: Number of files moved into the destination folder.
+        failedIds:
+          description: Ids of selected files that could not be moved.
+          type: array
+          items:
+            type: string
+      required:
+        - count
+        - failedIds
     BulkSaveMediaItemDto:
       type: object
       properties:
