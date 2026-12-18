@@ -13,9 +13,17 @@ import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { google, youtube_v3 } from 'googleapis';
 import { OAuth2Client } from 'google-auth-library/build/src/auth/oauth2client';
 import { Readable } from 'node:stream';
-import { safeFetch, YoutubeSettingsDto, runSocialDelete } from '@postmill-ai/provider-kernel';
+import {
+  isRefreshTokenError,
+  redactError,
+  safeFetch,
+  SocialRateLimitError,
+  YoutubeSettingsDto,
+  runSocialDelete,
+} from '@postmill-ai/provider-kernel';
 import {
   BadBody,
+  RefreshToken,
   SocialAbstract,
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
@@ -38,6 +46,58 @@ type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
 // Hard stop for selector pagination: a provider that keeps issuing fresh
 // cursors must not hold the request open forever.
 const MAX_SELECTOR_PAGES = 100;
+
+// A commentThreads.insert call that may have reached YouTube but whose result
+// was lost cannot safely be retried automatically (or by an immediate manual
+// retry): a second insert would publish a duplicate public comment thread.
+const YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE =
+  'YouTube may have posted the comment, but the response could not be confirmed. Check YouTube before retrying to avoid posting a duplicate.';
+
+// Google API client errors carry the upstream HTTP status on response.status
+// (or occasionally as a numeric status/code). A 4xx response means YouTube
+// rejected the write, so nothing was created; anything else (a timeout or
+// connection error without a response, or a 5xx after the request was sent)
+// leaves the write outcome ambiguous.
+function youtubeErrorStatus(err: unknown): number | undefined {
+  const candidate =
+    (err as any)?.response?.status ?? (err as any)?.status ?? (err as any)?.code;
+  if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+    return candidate;
+  }
+  if (typeof candidate === 'string' && /^\d{3}$/.test(candidate)) {
+    return Number(candidate);
+  }
+  return undefined;
+}
+
+// A definite 4xx rejection means YouTube refused the insert before writing,
+// so it is safe to surface a typed pre-write outcome instead of the raw SDK
+// error (which carries upstream request/response metadata and would otherwise
+// fall through the global filter as an unhandled 500/Sentry event).
+function youtubeErrorBody(err: unknown): string {
+  const data = (err as any)?.response?.data;
+  let serialized = '';
+  if (typeof data === 'string') {
+    serialized = data;
+  } else if (data !== undefined) {
+    try {
+      serialized = JSON.stringify(data);
+    } catch {
+      serialized = '';
+    }
+  }
+  return `${serialized}\n${(err as Error)?.message || ''}`;
+}
+
+function youtubeCommentRejectedMessage(status: number): string {
+  if (status === 404) {
+    return 'The YouTube video or channel could not be found.';
+  }
+  if (status === 429) {
+    return 'YouTube is rate-limiting comment requests. Wait a moment, then try again.';
+  }
+  return 'YouTube rejected the comment. Check the comment content and the channel permissions, then try again.';
+}
 
 // Credential isolation (KAN-1082): google-auth-library's OAuth2Client keeps the
 // active credentials on the client INSTANCE, and googleapis reads them from that
@@ -974,14 +1034,26 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration,
     clientInformation?: ClientInformation
   ) {
+    let youtubeClient: ReturnType<typeof youtubeFor>;
     try {
-      const youtubeClient = youtubeFor(
+      youtubeClient = youtubeFor(
         this.channelClient(accessToken, clientInformation)
       );
+    } catch (err) {
+      this.logger.error(
+        `YouTube createComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
+      );
+      throw err;
+    }
 
-      // A root comment is created as a new thread; comments.insert only accepts
-      // a real parent comment ID and is reserved for replies.
-      const response = await youtubeClient.commentThreads.insert({
+    // A root comment is created as a new thread; comments.insert only accepts
+    // a real parent comment ID and is reserved for replies.
+    let response: { data?: youtube_v3.Schema$CommentThread } | undefined;
+    try {
+      response = await youtubeClient.commentThreads.insert({
         part: ['snippet'],
         requestBody: {
           snippet: {
@@ -994,35 +1066,93 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           },
         },
       });
-
-      const snippet = response.data.snippet?.topLevelComment?.snippet;
-
-      return {
-        platformCommentId: response.data.id || '',
-        author: {
-          id: snippet?.authorChannelId?.value || '',
-          name: snippet?.authorDisplayName || '',
-          username: snippet?.authorChannelUrl || '',
-          picture: snippet?.authorProfileImageUrl || '',
-        },
-        content: snippet?.textOriginal || message,
-        createdAt: snippet?.publishedAt || new Date().toISOString(),
-      };
     } catch (err) {
+      const status = youtubeErrorStatus(err);
       this.logger.error(
-        `YouTube createComment error: ${(err as Error)?.message || 'unknown'}`
+        `YouTube createComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
       );
-      return {
-        platformCommentId: '',
-        author: {
-          id: '',
-          name: '',
-          username: '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      // Preserve typed channel outcomes. A 4xx response is a definite
+      // pre-write rejection, so translate it into a typed provider error:
+      // auth/revoked-credential outcomes become RefreshTokenError and other
+      // rejections become a sanitized BadBodyError. Without a response
+      // (timeout/connection failure) or with a 5xx, the thread may already
+      // exist on YouTube, so the outcome is ambiguous and non-retriable.
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError ||
+        (err instanceof Error &&
+          (err.name === 'BadBodyError' || err.name === 'RefreshTokenError'))
+      ) {
+        throw err;
+      }
+      if (status !== undefined && status >= 400 && status < 500) {
+        const handled = this.handleErrors(youtubeErrorBody(err));
+        if (
+          status === 401 ||
+          status === 403 ||
+          handled?.type === 'refresh-token'
+        ) {
+          throw new RefreshToken(
+            this.identifier,
+            '{}',
+            '{}',
+            handled?.type === 'refresh-token'
+              ? handled.value
+              : 'Token expired or invalid, please reconnect your YouTube account.'
+          );
+        }
+        throw new BadBody(
+          this.identifier,
+          '{}',
+          '{}',
+          handled?.type === 'bad-body'
+            ? handled.value
+            : youtubeCommentRejectedMessage(status),
+          status
+        );
+      }
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
+      );
     }
+
+    const rawCommentId = response?.data?.id;
+    const platformCommentId =
+      typeof rawCommentId === 'string' ? rawCommentId.trim() : '';
+    if (!platformCommentId) {
+      this.logger.error(
+        `YouTube createComment response missing comment id: ${redactError(
+          JSON.stringify(response?.data ?? {}),
+          240
+        )}`
+      );
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
+      );
+    }
+
+    const snippet = response?.data?.snippet?.topLevelComment?.snippet;
+
+    return {
+      platformCommentId,
+      author: {
+        id: snippet?.authorChannelId?.value || '',
+        name: snippet?.authorDisplayName || '',
+        username: snippet?.authorChannelUrl || '',
+        picture: snippet?.authorProfileImageUrl || '',
+      },
+      content: snippet?.textOriginal || message,
+      createdAt: snippet?.publishedAt || new Date().toISOString(),
+    };
   }
 
   async replyToComment(
