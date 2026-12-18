@@ -9,7 +9,12 @@ import {
 } from '../social-provider';
 import { SocialCommentDTO, SocialPublishedPost } from '../social';
 import { makeId, makeOauthState } from '../social-make-id';
-import { BadBody, SocialAbstract } from '../social-base';
+import {
+  BadBody,
+  isRefreshTokenError,
+  SocialAbstract,
+  SocialRateLimitError,
+} from '../social-base';
 import { normalizeExternalInstanceUrl } from '../social-external-url';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -465,48 +470,66 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
     integration: Integration,
     clientInformation?: ClientInformation
   ) {
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    const ambiguousMessage =
+      'Mastodon did not confirm whether the reply was posted. Check the post on Mastodon before trying again to avoid posting a duplicate.';
+
+    const form = new FormData();
+    form.append('status', message);
+    form.append('in_reply_to_id', parentCommentId);
+
+    let response: Response;
     try {
-      const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
-
-      const form = new FormData();
-      form.append('status', message);
-      form.append('in_reply_to_id', parentCommentId);
-
-      const response = await (
-        await this.fetch(`${instanceUrl}/api/v1/statuses`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${accessToken}` },
-          body: form,
-        })
-      ).json() as any;
-
-      return {
-        platformCommentId: response.id,
-        parentPlatformCommentId: response.in_reply_to_id || undefined,
-        author: {
-          id: response.account?.id || '',
-          name: response.account?.display_name || response.account?.acct || '',
-          username: response.account?.acct || response.account?.username,
-          picture: response.account?.avatar,
-          profileUrl: response.account?.url,
-        },
-        content: htmlToText(response.content) || message,
-        createdAt: response.created_at,
-      };
+      response = await this.fetch(`${instanceUrl}/api/v1/statuses`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        body: form,
+      });
     } catch (err) {
       this.logger.error(`Mastodon replyToComment error: ${(err as Error)?.message || String(err)}`);
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: '',
-          name: '',
-          username: '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage, status);
+        }
+        // A definite rejection (4xx) or a pre-dispatch failure did not create
+        // the status, so keep the provider's own failure intact.
+        throw err;
+      }
+      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
     }
+
+    let payload: any;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+    }
+
+    const replyId = typeof payload?.id === 'string' ? payload.id.trim() : '';
+    if (!replyId) {
+      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+    }
+
+    return {
+      platformCommentId: replyId,
+      parentPlatformCommentId: payload.in_reply_to_id || undefined,
+      author: {
+        id: payload.account?.id || '',
+        name: payload.account?.display_name || payload.account?.acct || '',
+        username: payload.account?.acct || payload.account?.username,
+        picture: payload.account?.avatar,
+        profileUrl: payload.account?.url,
+      },
+      content: htmlToText(payload.content) || message,
+      createdAt: payload.created_at,
+    };
   }
 
   async likeComment(

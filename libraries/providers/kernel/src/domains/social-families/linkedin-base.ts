@@ -19,7 +19,9 @@ import {
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import {
   BadBody,
+  isRefreshTokenError,
   SocialAbstract,
+  SocialRateLimitError,
   ValidityMedia,
 } from '../social-base';
 import type { Integration } from '@prisma/client';
@@ -1290,18 +1292,22 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     message: string,
     integration: Integration
   ) {
-    try {
-      // A reply to the post itself arrives with the post's own release id as
-      // the "parent" (SocialCommentsService.replyToPost); treat that as a
-      // top-level comment. Nested replies post to the parent comment's URN,
-      // with `object` set to the post URN and `parentComment` set to the
-      // parent comment's URN, as LinkedIn documents.
-      const isTopLevel = !parentCommentId || parentCommentId === postId;
-      const parentCommentUrn = isTopLevel
-        ? undefined
-        : await this.resolveCommentUrn(accessToken, postId, parentCommentId);
+    // A reply to the post itself arrives with the post's own release id as
+    // the "parent" (SocialCommentsService.replyToPost); treat that as a
+    // top-level comment. Nested replies post to the parent comment's URN,
+    // with `object` set to the post URN and `parentComment` set to the
+    // parent comment's URN, as LinkedIn documents.
+    const isTopLevel = !parentCommentId || parentCommentId === postId;
+    const parentCommentUrn = isTopLevel
+      ? undefined
+      : await this.resolveCommentUrn(accessToken, postId, parentCommentId);
 
-      const response = await this.fetch(
+    const ambiguousMessage =
+      'LinkedIn did not confirm whether the reply was posted. Check the post on LinkedIn before trying again to avoid posting a duplicate.';
+
+    let response: Response;
+    try {
+      response = await this.fetch(
         `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
           parentCommentUrn ?? postId
         )}/comments`,
@@ -1323,36 +1329,55 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           }),
         }
       );
-
-      const headerId = response.headers.get('x-restli-id');
-      const commentId = headerId || (await response.json() as any).id || '';
-
-      return {
-        platformCommentId: commentId,
-        parentPlatformCommentId: this.bareCommentId(parentCommentId),
-        author: {
-          id: integration.internalId,
-          name: integration.name,
-          username: integration.profile,
-          picture: integration.picture,
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
     } catch (err) {
       this.logger.error(`LinkedIn replyToComment error: ${(err as Error)?.message || String(err)}`);
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: this.bareCommentId(parentCommentId),
-        author: {
-          id: integration?.internalId || '',
-          name: integration?.name || '',
-          username: integration?.profile || '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage, status);
+        }
+        // A definite rejection (4xx) or a pre-dispatch failure did not create
+        // the comment, so keep the provider's own failure intact.
+        throw err;
+      }
+      // A lost response or connection failure may have happened after LinkedIn
+      // accepted the POST. Surface a check-before-retrying outcome instead of
+      // pretending the reply failed outright.
+      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
     }
+
+    let commentId = (response.headers.get('x-restli-id') || '').trim();
+    if (!commentId) {
+      let json: any;
+      try {
+        json = await response.json();
+      } catch {
+        throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+      }
+      commentId = typeof json?.id === 'string' ? json.id.trim() : '';
+      if (!commentId) {
+        throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+      }
+    }
+
+    return {
+      platformCommentId: commentId,
+      parentPlatformCommentId: this.bareCommentId(parentCommentId),
+      author: {
+        id: integration.internalId,
+        name: integration.name,
+        username: integration.profile,
+        picture: integration.picture,
+      },
+      content: message,
+      createdAt: new Date().toISOString(),
+    };
   }
 
   async likeComment(

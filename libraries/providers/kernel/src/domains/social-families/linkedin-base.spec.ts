@@ -30,7 +30,8 @@ class TestBadBodyError extends Error {
     public identifier: string,
     public json: string,
     public body: unknown,
-    message = ''
+    message = '',
+    public status?: number
   ) {
     super(message);
     this.name = 'BadBodyError';
@@ -365,7 +366,9 @@ describe('LinkedinProvider comment URNs', () => {
     const fetchMock = vi
       .spyOn(provider, 'fetch')
       .mockResolvedValueOnce(commentResponse())
-      .mockResolvedValueOnce(new Response('{}', { status: 201 }));
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'reply-1' }), { status: 201 })
+      );
 
     await provider.replyToComment(
       'user-1',
@@ -400,7 +403,9 @@ describe('LinkedinProvider comment URNs', () => {
       const provider = new LinkedinProvider();
       const fetchMock = vi
         .spyOn(provider, 'fetch')
-        .mockResolvedValueOnce(new Response('{}', { status: 201 }));
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ id: 'comment-1' }), { status: 201 }),
+        );
 
       await provider.replyToComment(
         'user-1',
@@ -647,9 +652,20 @@ describe('LinkedinProvider comment API version', () => {
 
   it('sends a supported LinkedIn-Version when replying to a comment', async () => {
     const provider = new LinkedinProvider();
-    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ id: '999' }), { status: 201 }),
-    );
+    const fetchMock = vi
+      .spyOn(provider, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: '456',
+            commentUrn: 'urn:li:comment:(urn:li:activity:999,456)',
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: '999' }), { status: 201 })
+      );
 
     await provider.replyToComment(
       'user-1',
@@ -854,6 +870,142 @@ describe('LinkedinProvider comment creation IDs', () => {
     );
 
     expect(result.platformCommentId).toBe(headerId || 'comment-body-id');
+  });
+});
+
+describe('LinkedinProvider.replyToComment outcomes', () => {
+  const integration = {
+    internalId: 'person',
+    name: 'Person',
+    profile: 'person',
+    picture: '',
+  } as any;
+
+  beforeEach(() => {
+    setSocialFetchPorts({ BadBodyError: TestBadBodyError } as any);
+  });
+
+  afterEach(() => {
+    setSocialFetchPorts({} as any);
+  });
+
+  it('rejects with check-before-retrying guidance when the reply response is lost', async () => {
+    const provider = new LinkedinProvider();
+    vi.spyOn(provider, 'fetch').mockRejectedValue(new Error('socket hang up'));
+
+    await expect(
+      provider.replyToComment(
+        'person',
+        'token',
+        'urn:li:share:parent',
+        undefined,
+        'Reply',
+        integration
+      )
+    ).rejects.toMatchObject({
+      name: 'BadBodyError',
+      message: expect.stringContaining(
+        'Check the post on LinkedIn before trying again'
+      ),
+    });
+  });
+
+  it('rejects with check-before-retrying guidance when LinkedIn omits the reply id', async () => {
+    const provider = new LinkedinProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({}), { status: 201 })
+    );
+
+    await expect(
+      provider.replyToComment(
+        'person',
+        'token',
+        'urn:li:share:parent',
+        undefined,
+        'Reply',
+        integration
+      )
+    ).rejects.toMatchObject({
+      name: 'BadBodyError',
+      message: expect.stringContaining(
+        'Check the post on LinkedIn before trying again'
+      ),
+    });
+  });
+
+  it('rejects with check-before-retrying guidance when the reply body is malformed', async () => {
+    const provider = new LinkedinProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response('<html>not json</html>', { status: 201 })
+    );
+
+    await expect(
+      provider.replyToComment(
+        'person',
+        'token',
+        'urn:li:share:parent',
+        undefined,
+        'Reply',
+        integration
+      )
+    ).rejects.toMatchObject({
+      name: 'BadBodyError',
+      message: expect.stringContaining(
+        'Check the post on LinkedIn before trying again'
+      ),
+    });
+  });
+
+  it('propagates a definite 4xx rejection unchanged', async () => {
+    const provider = new LinkedinProvider();
+    const rejection = new TestBadBodyError(
+      'linkedin',
+      '{}',
+      '{}',
+      'LinkedIn rejected the request',
+      422
+    );
+    vi.spyOn(provider, 'fetch').mockRejectedValue(rejection);
+
+    await expect(
+      provider.replyToComment(
+        'person',
+        'token',
+        'urn:li:share:parent',
+        undefined,
+        'Reply',
+        integration
+      )
+    ).rejects.toBe(rejection);
+  });
+
+  it('treats a 5xx response after the write as ambiguous', async () => {
+    const provider = new LinkedinProvider();
+    const rejection = new TestBadBodyError(
+      'linkedin',
+      '{}',
+      '{}',
+      'Unknown Error',
+      503
+    );
+    vi.spyOn(provider, 'fetch').mockRejectedValue(rejection);
+
+    await expect(
+      provider.replyToComment(
+        'person',
+        'token',
+        'urn:li:share:parent',
+        undefined,
+        'Reply',
+        integration
+      )
+    ).rejects.toMatchObject({
+      name: 'BadBodyError',
+      status: 503,
+      message: expect.stringContaining(
+        'Check the post on LinkedIn before trying again'
+      ),
+    });
   });
 });
 
