@@ -1,14 +1,22 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 
-const { mockRedisSet, mockRedisDel, mockRedisGet } = vi.hoisted(() => ({
-  mockRedisSet: vi.fn(),
-  mockRedisDel: vi.fn(),
-  mockRedisGet: vi.fn(),
-}));
+const { mockRedisSet, mockRedisDel, mockRedisGet, mockAcquireLock, mockReleaseLock } =
+  vi.hoisted(() => ({
+    mockRedisSet: vi.fn(),
+    mockRedisDel: vi.fn(),
+    mockRedisGet: vi.fn(),
+    mockAcquireLock: vi.fn(),
+    mockReleaseLock: vi.fn(),
+  }));
 
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
   ioRedis: { set: mockRedisSet, del: mockRedisDel, get: mockRedisGet },
+}));
+
+vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
+  acquireLockWithOwner: mockAcquireLock,
+  releaseLock: mockReleaseLock,
 }));
 
 import { SocialCommentsService } from './social.comments.service';
@@ -42,6 +50,8 @@ describe('SocialCommentsService — controller-moved logic', () => {
     mockRedisSet.mockResolvedValue('OK');
     mockRedisGet.mockResolvedValue(null);
     mockRedisDel.mockResolvedValue(1);
+    mockAcquireLock.mockResolvedValue('lease-owner');
+    mockReleaseLock.mockResolvedValue(undefined);
 
     guardrails = {
       checkOutput: vi.fn().mockImplementation((m: string) => Promise.resolve(m)),
@@ -1816,6 +1826,13 @@ describe('SocialCommentsService — controller-moved logic', () => {
           { platformCommentId: 'platform-old' },
         ]),
       };
+      const insertedCommentIds = new Set<string>();
+      syncRepository.upsertCommentWithCreated = vi.fn(async (data: any) => {
+        const created = !insertedCommentIds.has(data.platformCommentId);
+        insertedCommentIds.add(data.platformCommentId);
+        await syncRepository.upsertComment(data);
+        return { comment: {}, created };
+      });
       syncPostsService = { updateCommentCount: vi.fn().mockResolvedValue(undefined) };
       integrationService = {
         refreshNeeded: vi.fn().mockResolvedValue(undefined),
@@ -3409,6 +3426,125 @@ describe('SocialCommentsService — controller-moved logic', () => {
           expect.stringContaining('comments:update-cursor:telegram:')
         );
         expect(mockRedisGet.mock.calls[0][0]).not.toContain('bot-token');
+      });
+
+      it('serializes two replica drains of one update so one comment.new webhook fires', async () => {
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
+          {
+            id: 'post-1',
+            releaseId: '42',
+            integrationId: 'integration-1',
+            organizationId: 'org-1',
+            integration: { token: '-1001' },
+          },
+        ]);
+        const heldLocks = new Map<string, string>();
+        let lockSeq = 0;
+        mockAcquireLock.mockImplementation(async (key: string) => {
+          if (heldLocks.has(key)) return null;
+          const token = `owner-${++lockSeq}`;
+          heldLocks.set(key, token);
+          return token;
+        });
+        mockReleaseLock.mockImplementation(async (key: string, token: string) => {
+          if (heldLocks.get(key) === token) heldLocks.delete(key);
+        });
+
+        let releaseFirstFetch!: () => void;
+        let markFetchStarted!: () => void;
+        const fetchStarted = new Promise<void>((resolve) => {
+          markFetchStarted = resolve;
+        });
+        let fetchCalls = 0;
+        const fetchCommentUpdates = vi.fn(async () => {
+          fetchCalls++;
+          if (fetchCalls === 1) {
+            markFetchStarted();
+            await new Promise<void>((resolve) => {
+              releaseFirstFetch = resolve;
+            });
+          }
+          return {
+            updates: [makeUpdate('-1001', '42', 'comment-race', 'hello')],
+            nextCursor: '43',
+          };
+        });
+        const webhooks = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+        const replicaA = makeQueuedService(fetchCommentUpdates, webhooks);
+        const replicaB = makeQueuedService(fetchCommentUpdates, webhooks);
+
+        const drainA = replicaA.syncComments('org-1', telegramPost);
+        await fetchStarted;
+        // Replica B arrives while A holds the per-bot lease: it skips the tick
+        // instead of polling and persisting the same unacknowledged update.
+        await expect(
+          replicaB.syncComments('org-1', telegramPost)
+        ).resolves.toEqual([]);
+        expect(fetchCommentUpdates).toHaveBeenCalledTimes(1);
+
+        releaseFirstFetch();
+        await drainA;
+
+        expect(webhooks.dispatchEvent).toHaveBeenCalledTimes(1);
+        expect(webhooks.dispatchEvent).toHaveBeenCalledWith(
+          'org-1',
+          'comment.new',
+          expect.objectContaining({ commentId: 'comment-race' })
+        );
+        expect(mockReleaseLock).toHaveBeenCalledWith(
+          expect.stringContaining(':lease'),
+          expect.any(String)
+        );
+      });
+
+      it('gates comment.new on the atomic insert outcome when two replicas persist the same update', async () => {
+        syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
+          {
+            id: 'post-1',
+            releaseId: '42',
+            integrationId: 'integration-1',
+            organizationId: 'org-1',
+            integration: { token: '-1001' },
+          },
+        ]);
+        let firstAtomicWrite = true;
+        syncRepository.upsertCommentWithCreated.mockImplementation(
+          async () => {
+            await Promise.resolve();
+            const created = firstAtomicWrite;
+            firstAtomicWrite = false;
+            return { comment: {}, created };
+          }
+        );
+        const webhooks = { dispatchEvent: vi.fn().mockResolvedValue(undefined) };
+        const replicaA = makeQueuedService(vi.fn(), webhooks);
+        const replicaB = makeQueuedService(vi.fn(), webhooks);
+        const update = makeUpdate('-1001', '42', 'comment-duplicate', 'hello');
+
+        await Promise.all([
+          replicaA.persistQueuedCommentReplies(
+            'telegram',
+            [update],
+            '43',
+            { client_id: 'bot-token' },
+            null
+          ),
+          replicaB.persistQueuedCommentReplies(
+            'telegram',
+            [update],
+            '43',
+            { client_id: 'bot-token' },
+            null
+          ),
+        ]);
+
+        expect(syncRepository.upsertCommentWithCreated).toHaveBeenCalledTimes(2);
+        expect(webhooks.dispatchEvent).toHaveBeenCalledTimes(1);
+        expect(webhooks.dispatchEvent).toHaveBeenCalledWith(
+          'org-1',
+          'comment.new',
+          expect.objectContaining({ commentId: 'comment-duplicate' })
+        );
       });
     });
   });
