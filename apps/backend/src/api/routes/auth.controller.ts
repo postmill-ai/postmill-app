@@ -26,6 +26,7 @@ import { ForgotPasswordDto } from '@postmill-ai/nestjs-libraries/dtos/auth/forgo
 import { ResendActivationDto } from '@postmill-ai/nestjs-libraries/dtos/auth/resend-activation.dto';
 import { RefreshTokenDto } from '@postmill-ai/nestjs-libraries/dtos/auth/refresh-token.dto';
 import { OAuthLinkQueryDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth-link-query.dto';
+import { OAuthExchangeDto } from '@postmill-ai/nestjs-libraries/dtos/auth/oauth-exchange.dto';
 import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
@@ -491,11 +492,7 @@ export class AuthController {
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async oauthExists(
     @Req() req: Request,
-    @Body('code') code: string,
-    @Body('redirect_uri') redirect_uri: string,
-    // OAuth state echoed by the provider callback (X binds its PKCE verifier
-    // to the per-attempt nonce inside it).
-    @Body('state') state: string | string[] | undefined,
+    @Body() body: OAuthExchangeDto,
     @Param('provider') provider: string,
     @Res({ passthrough: false }) response: Response,
     @RealIP() ip: string,
@@ -503,9 +500,9 @@ export class AuthController {
   ) {
     return this.handleOAuthExists(
       req,
-      code,
-      redirect_uri,
-      state,
+      body?.code,
+      body?.redirect_uri,
+      body?.state,
       provider,
       response,
       ip,
