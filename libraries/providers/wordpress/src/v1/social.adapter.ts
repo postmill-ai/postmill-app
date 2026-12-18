@@ -8,6 +8,11 @@ import {
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { SocialAbstract } from '@postmill-ai/provider-kernel';
+import {
+  BadBody,
+  SocialRateLimitError,
+  isRefreshTokenError,
+} from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
@@ -374,45 +379,90 @@ export class WordpressProvider
     message: string,
     integration: Integration
   ): Promise<SocialCommentDTO> {
+    const body = parseWordPressCallback(accessToken);
+    const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
+
+    const requestBody = JSON.stringify({
+      post: parseInt(postId, 10),
+      parent: parseInt(parentCommentId, 10),
+      content: message,
+    });
+    const ambiguousOutcomeMessage =
+      'WordPress did not confirm whether the reply was posted. Check WordPress before retrying.';
+
+    let response: Response;
     try {
-      const body = parseWordPressCallback(accessToken);
-      const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
-
-      const response = await this.fetch(`${body.domain}/wp-json/wp/v2/comments`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${auth}`,
-          'Content-Type': 'application/json',
+      response = await this.fetch(
+        `${body.domain}/wp-json/wp/v2/comments`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${auth}`,
+            'Content-Type': 'application/json',
+          },
+          body: requestBody,
         },
-        body: JSON.stringify({
-          post: parseInt(postId, 10),
-          parent: parseInt(parentCommentId, 10),
-          content: message,
-        }),
-      });
-      const data = await response.json() as any;
-
-      return {
-        platformCommentId: String(data.id),
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration.internalId,
-          name: integration.name,
-          username: integration.profile,
-          picture: integration.picture,
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+        this.identifier
+      );
     } catch (err) {
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: { id: integration?.internalId || '', name: integration?.name || '' },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      // A definitive provider rejection stays intact. Transport failures after
+      // the POST was sent are ambiguous: WordPress may already have created
+      // the reply, so retrying automatically could publish a duplicate.
+      if (
+        err instanceof SocialRateLimitError ||
+        isRefreshTokenError(err) ||
+        (err as Error)?.name === 'BadBodyError'
+      ) {
+        throw err;
+      }
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        ambiguousOutcomeMessage
+      );
     }
+
+    let data: any;
+    try {
+      data = await response.json();
+    } catch {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        ambiguousOutcomeMessage
+      );
+    }
+
+    const rawId = data?.id;
+    const commentId =
+      typeof rawId === 'number' && Number.isInteger(rawId) && rawId > 0
+        ? String(rawId)
+        : typeof rawId === 'string' && /^[1-9]\d*$/.test(rawId.trim())
+          ? rawId.trim()
+          : undefined;
+    if (!commentId) {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        ambiguousOutcomeMessage
+      );
+    }
+
+    return {
+      platformCommentId: commentId,
+      parentPlatformCommentId: parentCommentId,
+      author: {
+        id: integration.internalId,
+        name: integration.name,
+        username: integration.profile,
+        picture: integration.picture,
+      },
+      content: message,
+      createdAt: new Date().toISOString(),
+    };
   }
 
   async deletePost(
