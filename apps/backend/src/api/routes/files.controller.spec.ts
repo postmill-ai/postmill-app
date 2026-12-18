@@ -127,6 +127,7 @@ vi.mock('@postmill-ai/nestjs-libraries/media/video-thumbnail.service', () => ({
 
 const mockNotifyMediaSaveFailed = vi.fn();
 const mockNotifyMediaBulkSaveFailed = vi.fn();
+const mockNotifyRecordedVoiceoverSaved = vi.fn();
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service',
@@ -134,6 +135,7 @@ vi.mock(
     NotificationService: class {
       notifyMediaSaveFailed = mockNotifyMediaSaveFailed;
       notifyMediaBulkSaveFailed = mockNotifyMediaBulkSaveFailed;
+      notifyRecordedVoiceoverSaved = mockNotifyRecordedVoiceoverSaved;
     },
   })
 );
@@ -418,6 +420,94 @@ describe('FilesController', () => {
       expect(result).toEqual({ path: '/uploads/org-1/vid.mp4' });
       expect(mockSaveFile).not.toHaveBeenCalled();
       expect(mockEnqueueGenerate).not.toHaveBeenCalled();
+    });
+
+    it('records a persistent in-app notice for a recorded voiceover upload', async () => {
+      adapter.uploadFile.mockResolvedValue({
+        originalname: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+      mockSaveFile.mockResolvedValue({
+        id: 'file-rec',
+        name: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+      const controller = makeController();
+
+      const result = await controller.uploadSimple(
+        org,
+        { originalname: 'voiceover.webm', mimetype: 'audio/webm', size: 100 } as any,
+        { voiceoverRecording: true } as any,
+        user
+      );
+
+      expect(result).toEqual({
+        id: 'file-rec',
+        name: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+      expect(mockNotifyRecordedVoiceoverSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        {
+          id: 'file-rec',
+          name: 'voiceover-123.webm',
+          path: '/uploads/org-1/voiceover-123.webm',
+        }
+      );
+    });
+
+    it('does not record a voiceover notice for ordinary upload-simple uploads', async () => {
+      const controller = makeController();
+
+      await controller.uploadSimple(
+        org,
+        { originalname: 'img.png', mimetype: 'image/png', size: 100 } as any,
+        {} as any,
+        user
+      );
+
+      expect(mockNotifyRecordedVoiceoverSaved).not.toHaveBeenCalled();
+    });
+
+    it('does not record a voiceover notice on the preventSave path', async () => {
+      const controller = makeController();
+
+      await controller.uploadSimple(
+        org,
+        { originalname: 'voiceover.webm', mimetype: 'audio/webm', size: 100 } as any,
+        { preventSave: true, voiceoverRecording: true } as any,
+        user
+      );
+
+      expect(mockNotifyRecordedVoiceoverSaved).not.toHaveBeenCalled();
+    });
+
+    it('still returns the saved recording when the voiceover notice fails', async () => {
+      adapter.uploadFile.mockResolvedValue({
+        originalname: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+      mockSaveFile.mockResolvedValue({
+        id: 'file-rec',
+        name: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+      mockNotifyRecordedVoiceoverSaved.mockRejectedValueOnce(new Error('notification store down'));
+      const controller = makeController();
+
+      await expect(
+        controller.uploadSimple(
+          org,
+          { originalname: 'voiceover.webm', mimetype: 'audio/webm', size: 100 } as any,
+          { voiceoverRecording: true } as any,
+          user
+        )
+      ).resolves.toEqual({
+        id: 'file-rec',
+        name: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
     });
   });
 
