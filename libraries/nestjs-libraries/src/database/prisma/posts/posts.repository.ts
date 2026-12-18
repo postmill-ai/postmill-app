@@ -20,7 +20,11 @@ import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/data
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { redactSecrets } from '@postmill-ai/provider-kernel';
 import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
-import { campaignChangeApprovalReset } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
+import {
+  campaignChangeApprovalReset,
+  DETACHED_CAMPAIGN_APPROVAL_RESET,
+  MOVED_CAMPAIGN_APPROVAL_RESET,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 import {
   comparePublicPostIds,
   comparePublicPostsKeys,
@@ -2954,7 +2958,7 @@ export class PostsRepository {
         parentPostId: null,
         deletedAt: null,
       },
-      select: { group: true, campaignId: true, state: true },
+      select: { group: true, campaignId: true },
     });
     if (!root) {
       return null;
@@ -2973,19 +2977,51 @@ export class PostsRepository {
     const operations: Prisma.PrismaPromise<any>[] = [];
 
     if (campaignId !== undefined) {
-      operations.push(
-        this._post.model.post.updateMany({
-          where: { organizationId: orgId, group: root.group, deletedAt: null },
-          data: {
-            campaignId,
-            ...campaignChangeApprovalReset(
-              root.campaignId,
+      const groupScope = {
+        organizationId: orgId,
+        group: root.group,
+        deletedAt: null,
+      };
+      if (campaignId === null) {
+        operations.push(
+          this._post.model.post.updateMany({
+            where: groupScope,
+            data: {
+              campaignId: null,
+              ...DETACHED_CAMPAIGN_APPROVAL_RESET,
+            },
+          })
+        );
+      } else if (root.campaignId && root.campaignId !== campaignId) {
+        // A group can mix DRAFT and non-draft rows. Approval-state changes are
+        // per-row: moved drafts return to pending review, while moved
+        // published/queued/failed siblings just lose stale approval state.
+        operations.push(
+          this._post.model.post.updateMany({
+            where: { ...groupScope, state: State.DRAFT },
+            data: {
               campaignId,
-              root.state
-            ),
-          },
-        })
-      );
+              ...MOVED_CAMPAIGN_APPROVAL_RESET,
+            },
+          })
+        );
+        operations.push(
+          this._post.model.post.updateMany({
+            where: { ...groupScope, state: { not: State.DRAFT } },
+            data: {
+              campaignId,
+              ...DETACHED_CAMPAIGN_APPROVAL_RESET,
+            },
+          })
+        );
+      } else {
+        operations.push(
+          this._post.model.post.updateMany({
+            where: groupScope,
+            data: { campaignId },
+          })
+        );
+      }
     }
 
     if (tagIds !== undefined) {
