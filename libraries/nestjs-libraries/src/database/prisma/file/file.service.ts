@@ -1808,6 +1808,24 @@ export class FileService {
   }
 
   /**
+   * Validate a client-supplied import destination before any licensed provider
+   * download is minted. Foreign or unknown folder ids fall back to the org's
+   * default folder (matching importFromUrl); an owned folder whose storage
+   * provider is unmounted rejects with 400 UNMOUNTED_FOLDER_WRITE.
+   */
+  async assertImportFolderWritable(
+    orgId: string,
+    folderId?: string | null,
+  ): Promise<void> {
+    const ownedFolderId = await this.resolveOwnedFolderId(orgId, folderId);
+    await this._storageService.resolveStorageConfigIdForFolder(
+      ownedFolderId,
+      orgId,
+      { forWrite: true },
+    );
+  }
+
+  /**
    * Like `resolveOwnedFolderId`, but only returns a folder whose mount root
    * resolves to `storageProviderId` and is still mounted. Returns undefined for a
    * foreign folder, a folder on another backend, an unmounted provider, or
