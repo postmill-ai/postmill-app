@@ -7602,6 +7602,86 @@ describe('AiDesignerComposerService risky-crop subject detection (round 7 D)', (
     expect(el.subjectPoint).toEqual({ x: 0.02, y: 0.5 });
     expect(el.focalPoint).toEqual({ x: 0.5, y: 0.5 });
   });
+
+  it('does no focal-point lookup when the session signal is already aborted', async () => {
+    const imageFocalPoint = vi.fn();
+    const service = makeService(imageFocalPoint);
+    const doc = docWith({ naturalWidth: 1024, naturalHeight: 1024, width: 583, height: 1080 });
+
+    await expect(
+      service.applySubjectFocalPoints(doc, 'org-1', AbortSignal.abort())
+    ).rejects.toThrow('Cancelled');
+    expect(imageFocalPoint).not.toHaveBeenCalled();
+  });
+
+  it('stops further focal-point lookups when the session aborts mid-lookup', async () => {
+    const controller = new AbortController();
+    let releaseFirst: (value: any) => void = () => undefined;
+    const imageFocalPoint = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseFirst = resolve;
+          })
+      )
+      .mockResolvedValue({ x: 0.3, y: 0.5, source: 'provider' });
+    const service = makeService(imageFocalPoint);
+    const doc = {
+      mode: 'image',
+      outputs: [
+        {
+          id: 'o1',
+          formatId: 'ig-story',
+          width: 1080,
+          height: 1920,
+          background: '#fff',
+          children: [
+            {
+              id: 'e1',
+              originId: 'image',
+              type: 'image',
+              src: 'https://example.com/a.png',
+              fileId: 'f1',
+              x: 0,
+              y: 0,
+              width: 583,
+              height: 1080,
+              naturalWidth: 1024,
+              naturalHeight: 1024,
+            },
+            {
+              id: 'e2',
+              originId: 'image',
+              type: 'image',
+              src: 'https://example.com/b.png',
+              fileId: 'f2',
+              x: 0,
+              y: 0,
+              width: 583,
+              height: 1080,
+              naturalWidth: 1024,
+              naturalHeight: 1024,
+            },
+          ],
+        },
+      ],
+    } as any;
+
+    const pending = service.applySubjectFocalPoints(
+      doc,
+      'org-1',
+      controller.signal
+    );
+    await vi.waitFor(() => expect(imageFocalPoint).toHaveBeenCalledTimes(1));
+    controller.abort();
+    // Resolve the underlying vision call too so the pre-fix path settles
+    // (and visibly makes the second lookup) instead of hanging.
+    releaseFirst({ x: 0.3, y: 0.5, source: 'provider' });
+
+    await expect(pending).rejects.toThrow('Cancelled');
+    expect(imageFocalPoint).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('AiDesignerComposerService.compose (new designer vocabulary)', () => {
