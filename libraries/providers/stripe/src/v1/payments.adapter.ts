@@ -1036,9 +1036,18 @@ export class StripePaymentsAdapter implements PaymentsCapability {
    * same key automatically). The minute bucket keeps a concurrent first-purchase
    * burst on one key while ensuring a later re-purchase after cancellation is
    * not mistaken for the original attempt (Stripe retains keys for 24h).
+   * Replacing an existing incomplete add-on includes its id so the fresh create
+   * can never replay the prior incomplete create's key.
    */
-  private _addonCreateIdempotencyKey(customerRef: string, type: string): string {
-    return `postmill-addon:${customerRef}:${type}:${Math.floor(Date.now() / 60_000)}`;
+  private _addonCreateIdempotencyKey(
+    customerRef: string,
+    type: string,
+    replacingSubscriptionId?: string,
+  ): string {
+    const bucket = Math.floor(Date.now() / 60_000);
+    return `postmill-addon:${customerRef}:${type}:${bucket}${
+      replacingSubscriptionId ? `:replace:${replacingSubscriptionId}` : ''
+    }`;
   }
 
   async upsertAddon(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void> {
@@ -1055,7 +1064,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const existing = (await this._getAddonSubscriptionsForCancellation(customerRef)).find(
       (s) => s.metadata?.addon === addon.type,
     );
-    if (existing) {
+    let replacingIncompleteId: string | undefined;
+    if (existing?.status === 'incomplete') {
+      // `incomplete` subscriptions only accept metadata/default_source updates,
+      // so cancel_at_period_end and item updates are rejected (KAN-711). They
+      // never provided capacity; cancel the stale row and create a fresh one.
+      await this.stripe.subscriptions.cancel(existing.id);
+      replacingIncompleteId = existing.id;
+    } else if (existing) {
       await this.stripe.subscriptions.update(existing.id, {
         cancel_at_period_end: false,
         items: [{ id: existing.items.data[0].id, quantity }],
@@ -1070,7 +1086,13 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         items: [{ price: price.id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
       },
-      { idempotencyKey: this._addonCreateIdempotencyKey(customerRef, addon.type) },
+      {
+        idempotencyKey: this._addonCreateIdempotencyKey(
+          customerRef,
+          addon.type,
+          replacingIncompleteId,
+        ),
+      },
     );
   }
 
