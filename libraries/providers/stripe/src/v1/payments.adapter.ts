@@ -1039,6 +1039,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
    * still dedupes against the first attempt, while a later re-purchase after the
    * previous add-on was canceled gets a new key so Stripe's 24h idempotency
    * window cannot return the canceled subscription.
+   * Replacing an existing incomplete add-on includes its id so the fresh create
+   * can never replay the prior incomplete create's key.
    */
   private async _addonPurchaseGeneration(customer: string, type: string): Promise<string> {
     const terminal = (await this._listSubscriptions(customer, { status: 'all' }))
@@ -1054,9 +1056,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   private async _addonCreateIdempotencyKey(
     customerRef: string,
     type: string,
+    replacingSubscriptionId?: string,
   ): Promise<string> {
     const generation = await this._addonPurchaseGeneration(customerRef, type);
-    return `postmill-addon:${customerRef}:${type}:${generation}`;
+    return `postmill-addon:${customerRef}:${type}:${generation}${
+      replacingSubscriptionId ? `:replace:${replacingSubscriptionId}` : ''
+    }`;
   }
 
   async upsertAddon(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void> {
@@ -1068,10 +1073,19 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (base?.cancel_at_period_end || base?.cancel_at) {
       throw new Error('Add-ons cannot be changed while the subscription is scheduled to cancel');
     }
-    const existing = (await this._getAddonSubscriptions(customerRef)).find(
+    // Use the non-terminal lookup: a past_due/unpaid/incomplete add-on still
+    // exists and must be updated or canceled, never duplicated by a create.
+    const existing = (await this._getAddonSubscriptionsForCancellation(customerRef)).find(
       (s) => s.metadata?.addon === addon.type,
     );
-    if (existing) {
+    let replacingIncompleteId: string | undefined;
+    if (existing?.status === 'incomplete') {
+      // `incomplete` subscriptions only accept metadata/default_source updates,
+      // so cancel_at_period_end and item updates are rejected (KAN-711). They
+      // never provided capacity; cancel the stale row and create a fresh one.
+      await this.stripe.subscriptions.cancel(existing.id);
+      replacingIncompleteId = existing.id;
+    } else if (existing) {
       await this.stripe.subscriptions.update(existing.id, {
         cancel_at_period_end: false,
         items: [{ id: existing.items.data[0].id, quantity }],
@@ -1080,27 +1094,34 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       return;
     }
     const price = await this._getOrCreateAddonPrice(addon);
-    const idempotencyKey = await this._addonCreateIdempotencyKey(customerRef, addon.type);
     await this.stripe.subscriptions.create(
       {
         customer: customerRef,
         items: [{ price: price.id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
       },
-      { idempotencyKey },
+      {
+        idempotencyKey: await this._addonCreateIdempotencyKey(
+          customerRef,
+          addon.type,
+          replacingIncompleteId,
+        ),
+      },
     );
   }
 
   async cancelAddon(customerRef: string, type: string): Promise<void> {
-    const matches = (await this._getAddonSubscriptions(customerRef)).filter(
+    const matches = (await this._getAddonSubscriptionsForCancellation(customerRef)).filter(
       (s) => s.metadata?.addon === type,
     );
     await Promise.all(
       matches.map((s) =>
-        this.stripe.subscriptions.update(s.id, {
-          cancel_at_period_end: true,
-          metadata: { service: SERVICE_TAG, addon: type },
-        }),
+        s.status === 'incomplete'
+          ? this.stripe.subscriptions.cancel(s.id)
+          : this.stripe.subscriptions.update(s.id, {
+              cancel_at_period_end: true,
+              metadata: { service: SERVICE_TAG, addon: type },
+            }),
       ),
     );
   }

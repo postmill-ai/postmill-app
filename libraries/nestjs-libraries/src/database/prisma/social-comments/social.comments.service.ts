@@ -11,6 +11,10 @@ import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurre
 import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/guardrail.service';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
+import {
+  acquireLockWithOwner,
+  releaseLock,
+} from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 import { isCuid } from '@postmill-ai/nestjs-libraries/pipes/parse-cuid.pipe';
 import { GetInboxDto } from '@postmill-ai/nestjs-libraries/dtos/social-comments/get-inbox.dto';
 import {
@@ -67,6 +71,12 @@ export const VALID_COMMENT_STATUSES: readonly string[] = Object.values(CommentSt
 // The approval cards in the agent UI map it to a translated message instead of
 // surfacing the server's English text (KAN-925).
 export const COMMENT_REPLY_UNSUPPORTED_CODE = 'comment_reply_unsupported';
+
+// A bot-wide update queue has one consumer cluster-wide: polling and storing
+// the cursor is wrapped in a short distributed lease so two replicas cannot
+// read and persist the same getUpdates batch. Long enough to cover five pages
+// plus the database writes for a full batch; crashes release it by expiry.
+const QUEUED_COMMENT_LEASE_TTL_SECONDS = 300;
 
 export interface InboxFilterOptions {
   status?: string;
@@ -1493,11 +1503,13 @@ export class SocialCommentsService {
    */
   async getQueuedCommentCursor(
     providerIdentifier: string,
-    clientInformation?: ClientInformation
+    clientInformation?: ClientInformation,
+    fallbackIdentity?: string
   ): Promise<string | undefined> {
     const cursorKey = this._commentUpdateCursorKey(
       providerIdentifier,
-      clientInformation
+      clientInformation,
+      fallbackIdentity
     );
     try {
       return (await ioRedis.get(cursorKey)) ?? undefined;
@@ -1517,11 +1529,13 @@ export class SocialCommentsService {
     updates: SocialCommentUpdate[],
     nextCursor: string | undefined,
     clientInformation?: ClientInformation,
-    providerConfigId?: string | null
+    providerConfigId?: string | null,
+    fallbackIdentity?: string
   ): Promise<void> {
     const cursorKey = this._commentUpdateCursorKey(
       providerIdentifier,
-      clientInformation
+      clientInformation,
+      fallbackIdentity
     );
     await this._persistQueuedUpdates(
       providerIdentifier,
@@ -1530,6 +1544,56 @@ export class SocialCommentsService {
       cursorKey,
       { providerConfigId }
     );
+  }
+
+  /**
+   * Serialize a bot-wide queue operation (poll + persistence) across replicas
+   * with a Redis lease keyed by the hashed bot credential. Returns `null` when
+   * another replica holds the lease so the caller can skip this tick instead of
+   * reading the same unacknowledged updates.
+   */
+  async runQueuedCommentExclusive<T>(
+    providerIdentifier: string,
+    clientInformation: ClientInformation | undefined,
+    task: () => Promise<T>,
+    fallbackIdentity?: string
+  ): Promise<T | null> {
+    const lockKey = `${this._commentUpdateCursorKey(
+      providerIdentifier,
+      clientInformation,
+      fallbackIdentity
+    )}:lease`;
+    let owner: string | null = null;
+    try {
+      owner = await acquireLockWithOwner(
+        lockKey,
+        QUEUED_COMMENT_LEASE_TTL_SECONDS
+      );
+    } catch {
+      // Redis unavailable: proceed unlocked rather than dropping comment sync.
+      // The atomic comment insert still prevents duplicate webhooks.
+      this._logger.warn(
+        'Queued comment lease unavailable; proceeding without cross-replica serialization',
+        { providerIdentifier }
+      );
+      owner = '';
+    }
+    if (owner === null) {
+      return null;
+    }
+    try {
+      return await task();
+    } finally {
+      if (owner) {
+        try {
+          await releaseLock(lockKey, owner);
+        } catch {
+          this._logger.warn('Queued comment lease release failed', {
+            providerIdentifier,
+          });
+        }
+      }
+    }
   }
 
   private async _syncQueuedComments(
@@ -1545,51 +1609,60 @@ export class SocialCommentsService {
       post.integration.providerConfigId || post.integration.id
     );
 
-    let cursor: string | undefined;
-    try {
-      cursor = (await ioRedis.get(cursorKey)) ?? undefined;
-    } catch {
-      // A missing cursor only means Telegram replays its pending queue; the
-      // upserts below are idempotent.
-      cursor = undefined;
-    }
-
-    let result: Awaited<ReturnType<NonNullable<SocialProvider['fetchCommentUpdates']>>>;
-    try {
-      result = await provider.fetchCommentUpdates!(
-        post.integration.internalId,
-        token,
-        post.integration,
-        cursor,
-        clientInformation
-      );
-    } catch (err: unknown) {
-      const detail =
-        err instanceof RefreshToken || err instanceof BadBody
-          ? err.message
-          : undefined;
-      this._logger.warn('Comment update drain failed; stored comments were not reconciled', {
-        organizationId: orgId,
-        integrationId: post.integration.id,
-        providerIdentifier: post.integration.providerIdentifier,
-        postId: post.id,
-        errorName: err instanceof Error ? err.name : 'UnknownError',
-        ...(detail ? { detail } : {}),
-      });
-      return [];
-    }
-
-    return this._persistQueuedUpdates(
+    const newCommentIds = await this.runQueuedCommentExclusive(
       post.integration.providerIdentifier,
-      result.updates ?? [],
-      result.nextCursor,
-      cursorKey,
-      {
-        fallbackIntegrationId: post.integrationId ?? post.integration.id,
-        newCommentOrgId: orgId,
-        providerConfigId: post.integration.providerConfigId ?? null,
-      }
+      clientInformation,
+      async () => {
+        let cursor: string | undefined;
+        try {
+          cursor = (await ioRedis.get(cursorKey)) ?? undefined;
+        } catch {
+          // A missing cursor only means Telegram replays its pending queue; the
+          // upserts below are idempotent.
+          cursor = undefined;
+        }
+
+        let result: Awaited<ReturnType<NonNullable<SocialProvider['fetchCommentUpdates']>>>;
+        try {
+          result = await provider.fetchCommentUpdates!(
+            post.integration.internalId,
+            token,
+            post.integration,
+            cursor,
+            clientInformation
+          );
+        } catch (err: unknown) {
+          const detail =
+            err instanceof RefreshToken || err instanceof BadBody
+              ? err.message
+              : undefined;
+          this._logger.warn('Comment update drain failed; stored comments were not reconciled', {
+            organizationId: orgId,
+            integrationId: post.integration.id,
+            providerIdentifier: post.integration.providerIdentifier,
+            postId: post.id,
+            errorName: err instanceof Error ? err.name : 'UnknownError',
+            ...(detail ? { detail } : {}),
+          });
+          return [];
+        }
+
+        return this._persistQueuedUpdates(
+          post.integration.providerIdentifier,
+          result.updates ?? [],
+          result.nextCursor,
+          cursorKey,
+          {
+            fallbackIntegrationId: post.integrationId ?? post.integration.id,
+            newCommentOrgId: orgId,
+            providerConfigId: post.integration.providerConfigId ?? null,
+          }
+        );
+      },
+      post.integration.providerConfigId || post.integration.id
     );
+
+    return newCommentIds ?? [];
   }
 
   // The chat a comment's message lives in, read from its stored raw payload
@@ -1737,6 +1810,9 @@ export class SocialCommentsService {
       { postId: string; organizationId: string }
     >();
     const knownByPost = new Map<string, Set<string>>();
+    const canReportCreated =
+      typeof this._socialCommentsRepository.upsertCommentWithCreated ===
+      'function';
     for (const update of updates) {
       const comment = update.comment;
       let target = targets.get(
@@ -1768,21 +1844,7 @@ export class SocialCommentsService {
         continue;
       }
 
-      let knownCommentIds = knownByPost.get(target.id);
-      if (!knownCommentIds) {
-        knownCommentIds = new Set(
-          (
-            await this._socialCommentsRepository.getKnownCommentIds(
-              integrationId,
-              updates.map((update) => update.comment.platformCommentId),
-              target.organizationId
-            )
-          ).map((comment) => comment.platformCommentId)
-        );
-        knownByPost.set(target.id, knownCommentIds);
-      }
-
-      await this._socialCommentsRepository.upsertComment({
+      const commentData = {
         organizationId: target.organizationId,
         postId: target.id,
         integrationId,
@@ -1800,7 +1862,36 @@ export class SocialCommentsService {
           ? new Date(comment.createdAt)
           : undefined,
         raw: comment.raw ? JSON.stringify(comment.raw) : undefined,
-      });
+      };
+
+      let created: boolean;
+      if (canReportCreated) {
+        const result =
+          await this._socialCommentsRepository.upsertCommentWithCreated(
+            commentData
+          );
+        created = result?.created === true;
+      } else {
+        // Fallback for lightweight test doubles that only implement the
+        // original upsertComment contract.
+        let knownCommentIds = knownByPost.get(target.id);
+        if (!knownCommentIds) {
+          knownCommentIds = new Set(
+            (
+              await this._socialCommentsRepository.getKnownCommentIds(
+                integrationId,
+                updates.map((update) => update.comment.platformCommentId),
+                target.organizationId
+              )
+            ).map((existing) => existing.platformCommentId)
+          );
+          knownByPost.set(target.id, knownCommentIds);
+        }
+        await this._socialCommentsRepository.upsertComment(commentData);
+        created = !knownCommentIds.has(comment.platformCommentId);
+        knownCommentIds.add(comment.platformCommentId);
+      }
+
       affectedPosts.set(target.id, {
         postId: target.id,
         organizationId: target.organizationId,
@@ -1822,10 +1913,13 @@ export class SocialCommentsService {
         }
       );
 
-      if (knownCommentIds.has(comment.platformCommentId)) {
+      // The atomic insert outcome is the single-consumer gate: only the replica
+      // whose insert created the row announces it, so a duplicate getUpdates
+      // delivery (or a lease that expired mid-batch) can never fire the
+      // external comment.new webhook twice.
+      if (!created) {
         continue;
       }
-      knownCommentIds.add(comment.platformCommentId);
       if (
         !options.newCommentOrgId ||
         target.organizationId === options.newCommentOrgId

@@ -634,14 +634,20 @@ describe('TelegramProvider shared per-bot update reader', () => {
       })
     ).resolves.toEqual({ chatId: -1001234567890 });
 
-    // Each reply on the acknowledged page was written before the poll moved on.
-    expect(persistReplies).toHaveBeenCalledTimes(1);
+    // Each reply on the acknowledged page was written before the poll moved on,
+    // and the handled /connect settles its own cursor so other replicas do not
+    // replay the command.
+    expect(persistReplies).toHaveBeenCalledTimes(2);
     expect(
       (persisted as any[]).map((u) => u.comment.platformCommentId)
     ).toEqual(['305', '350', '399']);
     expect((persisted as any[])[0].chatPlatformId).toBe('-1001234567890');
-    // The acknowledgement cursor covers the page those replies came from.
-    expect(storedCursor).toBe('101');
+    expect(persistReplies.mock.calls[1][0]).toEqual({
+      updates: [],
+      nextCursor: '122',
+    });
+    // The acknowledgement cursor covers the replies and the claimed connect.
+    expect(storedCursor).toBe('122');
 
     // The connect-time pass was the replies' final consumer: it persisted them
     // and dispatched their webhooks. Later drains resume past them via the
@@ -654,7 +660,7 @@ describe('TelegramProvider shared per-bot update reader', () => {
       { client_id: botToken } as any
     );
     expect(drained.updates).toEqual([]);
-    expect(drained.nextCursor).toBe('122');
+    expect(drained.nextCursor).toBeUndefined();
   });
 
   it('does not move the acknowledgement past replies it cannot persist', async () => {

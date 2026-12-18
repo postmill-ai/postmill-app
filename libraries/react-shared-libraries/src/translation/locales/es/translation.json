@@ -5143,6 +5143,7 @@
   "comment_inbox.no_filtered_results": "Nada coincide con estos filtros",
   "comment_inbox.clear_filters": "Borrar filtros",
   "comment_inbox.load_more": "Cargar más",
+  "comment_inbox.load_more_failed": "No se pudieron cargar más comentarios",
   "comment_inbox.mark_handled": "Marcar como gestionado",
   "comment_inbox.filter_all": "Todos",
   "comment_inbox.filter_needs_reply": "Necesita respuesta",

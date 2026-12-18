@@ -154,6 +154,13 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     getGracePeriod: vi.fn().mockResolvedValue(null),
     setGracePeriod: vi.fn().mockResolvedValue(undefined),
   };
+  const grantIntent = {
+    get: vi.fn().mockResolvedValue(null),
+    begin: vi.fn().mockResolvedValue(undefined),
+    markVendorCanceled: vi.fn().mockResolvedValue(undefined),
+    recordFailure: vi.fn().mockResolvedValue(undefined),
+    clear: vi.fn().mockResolvedValue(undefined),
+  };
   const notificationService = {
     notify: vi.fn().mockResolvedValue(undefined),
     notifySubscriptionCancellation: vi.fn().mockResolvedValue(undefined),
@@ -176,11 +183,12 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     userService as any,
     trackService as any,
     paymentEventRepository as any,
+    grantIntent as any,
     notificationService as any,
     audit as any,
     config as any,
   );
-  return { service, org, capability, subscriptionService, organizationService, userService, trackService, paymentEventRepository, notificationService, audit, config, ledger };
+  return { service, org, capability, subscriptionService, organizationService, userService, trackService, paymentEventRepository, grantIntent, notificationService, audit, config, ledger };
 }
 
 const state = (overrides: Record<string, any> = {}) => ({
@@ -3425,6 +3433,236 @@ describe('operator plan grants', () => {
 
     expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
     expect(subscriptionService.addSubscription).toHaveBeenCalled();
+  });
+
+  it('persists a grant intent before cancellation and records a failed local write', async () => {
+    const { service, capability, subscriptionService, grantIntent, audit } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(state());
+    subscriptionService.getSubscription.mockResolvedValue({
+      subscriptionTier: 'PRO',
+      provider: 'stripe',
+      deletedAt: null,
+    });
+    subscriptionService.addSubscription.mockRejectedValue(new Error('local write failed'));
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(
+      /Cancelled the organization's stripe subscription cus_1, but the manual plan grant failed: local write failed/
+    );
+
+    expect(grantIntent.begin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-1',
+        userId: 'user-1',
+        tier: 'TEAM',
+        previousPaymentId: 'cus_1',
+        previousPaymentProvider: 'stripe',
+        previousTier: 'PRO',
+        previousProvider: 'stripe',
+        vendorProvider: 'stripe',
+        vendorCustomerRef: 'cus_1',
+      })
+    );
+    expect(grantIntent.begin.mock.invocationCallOrder[0]).toBeLessThan(
+      capability.cancelNow.mock.invocationCallOrder[0]
+    );
+    expect(capability.cancelNow).toHaveBeenCalledTimes(1);
+    expect(grantIntent.markVendorCanceled).toHaveBeenCalledWith(
+      'org-1',
+      'stripe',
+      'cus_1'
+    );
+    expect(grantIntent.recordFailure).toHaveBeenCalledWith(
+      'org-1',
+      'local write failed'
+    );
+    expect(grantIntent.clear).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a cancelled vendor grant intent on retry and completes the intended grant', async () => {
+    const { service, capability, subscriptionService, grantIntent, audit } = build();
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    capability.fetchSubscriptionState
+      .mockResolvedValueOnce(state())
+      .mockResolvedValueOnce(state({ status: 'canceled' }));
+    subscriptionService.getSubscription.mockResolvedValue({
+      subscriptionTier: 'PRO',
+      provider: 'stripe',
+      deletedAt: null,
+    });
+    subscriptionService.addSubscription
+      .mockRejectedValueOnce(new Error('local write failed'))
+      .mockResolvedValueOnce({ ok: true });
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/pending grant intent was recorded/);
+
+    // The retry finds the durable intent after the earlier cancellation.
+    grantIntent.get.mockResolvedValue({
+      organizationId: 'org-1',
+      userId: 'user-1',
+      tier: 'TEAM',
+      status: 'vendor_canceled',
+      previousPaymentId: 'cus_1',
+      previousPaymentProvider: 'stripe',
+      previousTier: 'PRO',
+      previousProvider: 'stripe',
+      vendorProvider: 'stripe',
+      vendorCustomerRef: 'cus_1',
+      vendorCanceledAt: new Date('2030-01-01'),
+    });
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).resolves.toEqual({ ok: true });
+
+    // The retry re-verifies vendor state before skipping cancellation; the
+    // vendor confirms it is canceled, so cancelNow is not repeated. The original
+    // previous plan/binding is retained in the audit row and the intent is
+    // cleared after the local write.
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledTimes(2);
+    expect(capability.cancelNow).toHaveBeenCalledTimes(1);
+    expect(grantIntent.begin).toHaveBeenLastCalledWith(
+      expect.objectContaining({ resumeVendorCancellation: true })
+    );
+    expect(subscriptionService.addSubscription).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.addSubscription).toHaveBeenLastCalledWith(
+      'org-1',
+      'user-1',
+      'TEAM'
+    );
+    expect(audit.record).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      userId: 'user-1',
+      action: 'billing.subscription.granted',
+      resource: 'subscription',
+      resourceId: 'org-1',
+      resourceName: 'TEAM',
+      metadata: {
+        tier: 'TEAM',
+        previousTier: 'PRO',
+        previousProvider: 'stripe',
+        cancelledVendorSubscription: {
+          provider: 'stripe',
+          customerRef: 'cus_1',
+        },
+      },
+    });
+    expect(grantIntent.clear).toHaveBeenCalledWith('org-1');
+    warn.mockRestore();
+  });
+
+  it('re-cancels a new live vendor subscription under the same customer ref on retry', async () => {
+    const { service, capability, subscriptionService, grantIntent, audit } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ providerSubscriptionRef: 'sub_new' })
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      subscriptionTier: 'PRO',
+      provider: 'stripe',
+      deletedAt: null,
+    });
+    subscriptionService.addSubscription
+      .mockRejectedValueOnce(new Error('local write failed'))
+      .mockResolvedValueOnce({ ok: true });
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).rejects.toThrow(/pending grant intent was recorded/);
+
+    // Before the operator retries, the customer starts a new subscription
+    // under the same Stripe customer ref. The retry must not trust the old
+    // vendor_canceled marker and leave that new subscription billing.
+    grantIntent.get.mockResolvedValue({
+      organizationId: 'org-1',
+      userId: 'user-1',
+      tier: 'TEAM',
+      status: 'vendor_canceled',
+      previousPaymentId: 'cus_1',
+      previousPaymentProvider: 'stripe',
+      previousTier: 'PRO',
+      previousProvider: 'stripe',
+      vendorProvider: 'stripe',
+      vendorCustomerRef: 'cus_1',
+      vendorCanceledAt: new Date('2030-01-01'),
+    });
+
+    await expect(
+      service.grantSubscription('org-1', 'user-1', 'TEAM')
+    ).resolves.toEqual({ ok: true });
+
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledTimes(2);
+    expect(capability.cancelNow).toHaveBeenCalledTimes(2);
+    expect(capability.cancelNow).toHaveBeenLastCalledWith('cus_1');
+    expect(
+      capability.cancelNow.mock.invocationCallOrder[1]
+    ).toBeLessThan(subscriptionService.addSubscription.mock.invocationCallOrder[1]);
+    expect(subscriptionService.addSubscription).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.addSubscription).toHaveBeenLastCalledWith(
+      'org-1',
+      'user-1',
+      'TEAM'
+    );
+    expect(grantIntent.markVendorCanceled).toHaveBeenCalledTimes(2);
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          tier: 'TEAM',
+          previousTier: 'PRO',
+          previousProvider: 'stripe',
+          cancelledVendorSubscription: {
+            provider: 'stripe',
+            customerRef: 'cus_1',
+          },
+        }),
+      })
+    );
+    expect(grantIntent.clear).toHaveBeenCalledWith('org-1');
+  });
+
+  it('does not resume a stale intent after the org moved on to a new vendor binding', async () => {
+    const { service, capability, subscriptionService, grantIntent } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(state());
+    subscriptionService.getSubscription.mockResolvedValue(null);
+    grantIntent.get.mockResolvedValue({
+      organizationId: 'org-1',
+      userId: 'user-1',
+      tier: 'TEAM',
+      previousPaymentId: 'cus_old',
+      previousPaymentProvider: 'stripe',
+      previousTier: 'PRO',
+      previousProvider: 'stripe',
+      vendorProvider: 'stripe',
+      vendorCustomerRef: 'cus_old',
+      vendorCanceledAt: new Date('2030-01-01'),
+    });
+
+    await service.grantSubscription('org-1', 'user-1', 'AGENCY');
+
+    expect(grantIntent.begin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        previousPaymentId: 'cus_1',
+        previousPaymentProvider: 'stripe',
+        vendorCustomerRef: 'cus_1',
+      })
+    );
+    expect(grantIntent.begin.mock.calls[0][0]).not.toHaveProperty(
+      'resumeVendorCancellation'
+    );
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: 'cus_1',
+    });
+    expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
+    expect(subscriptionService.addSubscription).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'AGENCY'
+    );
   });
 });
 

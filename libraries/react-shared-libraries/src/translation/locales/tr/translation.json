@@ -5136,6 +5136,7 @@
   "comment_inbox.no_filtered_results": "Bu filtrelerle eşleşen sonuç yok",
   "comment_inbox.clear_filters": "Filtreleri temizle",
   "comment_inbox.load_more": "Daha fazla yükle",
+  "comment_inbox.load_more_failed": "Daha fazla yorum yüklenemedi",
   "comment_inbox.mark_handled": "İşlendi olarak işaretle",
   "comment_inbox.filter_all": "Tümü",
   "comment_inbox.filter_needs_reply": "Yanıt gerekli",

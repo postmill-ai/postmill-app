@@ -314,8 +314,10 @@ export class SubscriptionService {
     // Manual customer refs must identify one org. Using the granting user's id
     // made every org that operator granted share a paymentId, so a later lookup
     // by that ref could resolve (and prune) the wrong organization.
+    // The org binding is written inside the subscription transaction (see
+    // SubscriptionRepository.createOrUpdateSubscription), so a failed upsert
+    // leaves the previous vendor binding and local row intact.
     const customerId = `manual:${orgId}`;
-    await this._subscriptionRepository.setCustomerId(orgId, customerId, 'manual');
     return this.createOrUpdateSubscription(
       false,
       makeId(5),

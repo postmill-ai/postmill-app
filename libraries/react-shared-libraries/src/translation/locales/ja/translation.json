@@ -5136,6 +5136,7 @@
   "comment_inbox.no_filtered_results": "これらのフィルターに一致するものはありません",
   "comment_inbox.clear_filters": "フィルターをクリア",
   "comment_inbox.load_more": "さらに読み込む",
+  "comment_inbox.load_more_failed": "さらにコメントを読み込めませんでした",
   "comment_inbox.mark_handled": "対応済みにする",
   "comment_inbox.filter_all": "すべて",
   "comment_inbox.filter_needs_reply": "返信が必要",
