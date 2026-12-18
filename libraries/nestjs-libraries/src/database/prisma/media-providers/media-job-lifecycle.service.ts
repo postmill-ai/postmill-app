@@ -1302,8 +1302,17 @@ export class MediaJobLifecycleService {
       // updateMediaJob can commit and still throw (e.g. the connection drops before
       // the reply arrives). Re-read the row: if it already points at this attempt's
       // artifact, the completion landed — keep the artifact and do not fail the job.
-      if (stored && (await this._completionLanded(current, stored))) {
-        return this._afterBufferCompletion(current, options, stored?.mediaId);
+      if (stored) {
+        const state = await this._completionState(current, stored);
+        if (state === 'landed') {
+          return this._afterBufferCompletion(current, options, stored.mediaId);
+        }
+        if (state === 'unknown') {
+          // We cannot prove the terminal write did not land, so keep the artifact
+          // and leave the claimed row for stale-landing recovery instead of failing
+          // it or deleting bytes a completed row may already reference.
+          throw err;
+        }
       }
       // The sweep may have completed this job from the artifact while the live run
       // was still saving ancillary state. Never overwrite a completed row with a
@@ -1375,21 +1384,44 @@ export class MediaJobLifecycleService {
         extraArtifactMetadata: metadata,
       });
     } catch (err) {
-      // The update can commit and still throw (e.g. the connection drops before
-      // the reply arrives). If the job row already points at this artifact, the
-      // completion landed: keep the File row/object and finish the success path.
-      if (stored && (await this._completionLanded(job, stored))) {
-        return this._afterJobCompletion(job, stored, options);
-      }
-      // The artifact was written but the terminal completion did not land. A
-      // retry will store the artifact again, so remove this attempt's File row
-      // and storage object before deferring/failing — otherwise the retry
-      // leaves a second, unowned copy in the library and quota.
       if (stored) {
+        const state = await this._completionState(job, stored);
+        // The update can commit and still throw (e.g. the connection drops before
+        // the reply arrives). If the job row already points at this artifact, the
+        // completion landed: keep the File row/object and finish the success path.
+        if (state === 'landed') {
+          return this._afterJobCompletion(job, stored, options);
+        }
+        if (state === 'unknown') {
+          return this._handleUnknownCompletion(job, err, options);
+        }
+        // The artifact was written but the terminal completion did not land. A
+        // retry will store the artifact again, so remove this attempt's File row
+        // and storage object before deferring/failing — otherwise the retry
+        // leaves a second, unowned copy in the library and quota.
         await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
       }
       return this._handleCompletionFailure(job, err, options);
     }
+  }
+
+  // Completion state could not be confirmed because the fresh read failed. Never
+  // delete the stored artifact in that case: the terminal write may have committed
+  // and the completed row may already reference it. Retryable callers leave the
+  // row for retry/stale-landing reconciliation; direct callers surface the original
+  // error so the caller can reconcile instead of overwriting a possible success.
+  private async _handleUnknownCompletion(
+    job: AIMediaJob,
+    err: unknown,
+    options?: { retryable?: boolean },
+  ): Promise<boolean> {
+    if (options?.retryable) {
+      this._logger.warn(
+        `Media job ${job.id} completion state unknown; keeping its stored artifact for reconciliation`,
+      );
+      return false;
+    }
+    throw err;
   }
 
   // Terminal artifact failures (expired/gone URL, invalid payload, oversize) are
@@ -1510,12 +1542,16 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored);
     } catch (err) {
-      // Same compensation as the URL-artifact path, and the same commit-then-throw
-      // guard: if the row already points at this artifact, completion landed.
-      if (stored && (await this._completionLanded(job, stored))) {
-        return this._afterJobCompletion(job, stored);
-      }
       if (stored) {
+        const state = await this._completionState(job, stored);
+        // Same compensation as the URL-artifact path, and the same commit-then-throw
+        // guard: if the row already points at this artifact, completion landed.
+        if (state === 'landed') {
+          return this._afterJobCompletion(job, stored);
+        }
+        if (state === 'unknown') {
+          return this._handleUnknownCompletion(job, err, options);
+        }
         await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
       }
       return this._handleCompletionFailure(job, err, options);
@@ -2301,9 +2337,25 @@ export class MediaJobLifecycleService {
   // Did the terminal `completed` write land? `updateMediaJob` can commit and
   // still throw, so a failed write is not proof the job did not complete. Re-read
   // the row and compare the artifact it points at with this attempt's artifact.
-  private async _completionLanded(job: AIMediaJob, stored: StoredArtifact): Promise<boolean> {
-    const latest = await this._latestJobOrNull(job);
-    return latest?.status === 'completed' && latest.artifactUrl === stored.path;
+  // A failed read is UNKNOWN, not proof of non-completion: callers must preserve
+  // the stored artifact rather than discard it.
+  private async _completionState(
+    job: AIMediaJob,
+    stored: StoredArtifact,
+  ): Promise<'landed' | 'not_landed' | 'unknown'> {
+    let latest: AIMediaJob | null;
+    try {
+      latest = await this.getJob(job.id, job.organizationId);
+    } catch (err) {
+      this._logger.warn(
+        `Could not confirm completion state for media job ${job.id}; preserving its stored artifact: ${(err as Error).message}`,
+      );
+      return 'unknown';
+    }
+    if (!latest) return 'unknown';
+    return latest.status === 'completed' && latest.artifactUrl === stored.path
+      ? 'landed'
+      : 'not_landed';
   }
 
   /**
