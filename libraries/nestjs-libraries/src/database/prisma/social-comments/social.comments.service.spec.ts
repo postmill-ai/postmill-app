@@ -1,5 +1,28 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { BadRequestException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import { createHash } from 'crypto';
+
+function replyIdempotencyFingerprint(
+  route: 'add-comment' | 'reply-to-comment',
+  postId: string,
+  message: string,
+  commentId?: string,
+) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        route,
+        postId,
+        commentId: commentId ?? null,
+        message,
+      }),
+    )
+    .digest('hex');
+}
 
 const { mockRedisSet, mockRedisDel, mockRedisGet } = vi.hoisted(() => ({
   mockRedisSet: vi.fn(),
@@ -931,7 +954,14 @@ describe('SocialCommentsService — controller-moved logic', () => {
       });
       expect(mockRedisSet).toHaveBeenCalledWith(
         'idem:org-1:idem-key',
-        '1',
+        JSON.stringify({
+          status: 'pending',
+          fingerprint: replyIdempotencyFingerprint(
+            'add-comment',
+            'post-1',
+            'hello'
+          ),
+        }),
         'EX',
         86400,
         'NX'
@@ -1010,7 +1040,15 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(mockRedisDel).not.toHaveBeenCalled();
       expect(mockRedisSet).toHaveBeenCalledWith(
         'idem:org-1:idem-key',
-        JSON.stringify({ result: { platformCommentId: 'c1' } }),
+        JSON.stringify({
+          status: 'completed',
+          fingerprint: replyIdempotencyFingerprint(
+            'add-comment',
+            'post-1',
+            'hi'
+          ),
+          result: { platformCommentId: 'c1' },
+        }),
         'EX',
         86400
       );
@@ -1019,7 +1057,15 @@ describe('SocialCommentsService — controller-moved logic', () => {
     it('replays the stored receipt on a same-key retry instead of dispatching again', async () => {
       mockRedisSet.mockResolvedValueOnce(null);
       mockRedisGet.mockResolvedValueOnce(
-        JSON.stringify({ result: { platformCommentId: 'c1' } })
+        JSON.stringify({
+          status: 'completed',
+          fingerprint: replyIdempotencyFingerprint(
+            'add-comment',
+            'post-1',
+            'hi'
+          ),
+          result: { platformCommentId: 'c1' },
+        })
       );
       (service as any).replyToPost = vi.fn();
 
@@ -4267,13 +4313,31 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
     expect(mockRedisDel).not.toHaveBeenCalled();
     expect(mockRedisSet).toHaveBeenCalledWith(
       'idem:org-1:k',
-      JSON.stringify({ result: reply }),
+      JSON.stringify({
+        status: 'completed',
+        fingerprint: replyIdempotencyFingerprint(
+          'add-comment',
+          'post-1',
+          'hi'
+        ),
+        result: reply,
+      }),
       'EX',
       86400,
     );
 
     mockRedisSet.mockResolvedValueOnce(null);
-    mockRedisGet.mockResolvedValueOnce(JSON.stringify({ result: reply }));
+    mockRedisGet.mockResolvedValueOnce(
+      JSON.stringify({
+        status: 'completed',
+        fingerprint: replyIdempotencyFingerprint(
+          'add-comment',
+          'post-1',
+          'hi'
+        ),
+        result: reply,
+      })
+    );
 
     await expect(
       replyService.addComment(
@@ -4427,7 +4491,18 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
     expect(mockRedisDel).not.toHaveBeenCalled();
 
     mockRedisSet.mockResolvedValueOnce(null);
-    mockRedisGet.mockResolvedValueOnce(JSON.stringify({ result: reply }));
+    mockRedisGet.mockResolvedValueOnce(
+      JSON.stringify({
+        status: 'completed',
+        fingerprint: replyIdempotencyFingerprint(
+          'reply-to-comment',
+          'post-1',
+          'hi',
+          'comment-1'
+        ),
+        result: reply,
+      })
+    );
 
     await expect(
       replyService.replyToCommentGuarded(
@@ -4689,5 +4764,326 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
       expect(provider.replyToComment).not.toHaveBeenCalled();
       expect(repository.upsertComment).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('reply idempotency payload fingerprints (KAN-2567)', () => {
+  const org = { id: 'org-1', name: 'Test Org' } as any;
+  const user = { id: 'user-1', name: 'Test User' } as any;
+
+  let service: SocialCommentsService;
+  let store: Map<string, string>;
+  let replyToPost: ReturnType<typeof vi.fn>;
+  let replyToComment: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    store = new Map();
+    mockRedisSet.mockImplementation(
+      async (key: string, value: string, ...args: unknown[]) => {
+        if (args.includes('NX') && store.has(key)) return null;
+        store.set(key, value);
+        return 'OK';
+      }
+    );
+    mockRedisGet.mockImplementation(
+      async (key: string) => store.get(key) ?? null
+    );
+    mockRedisDel.mockImplementation(async (key: string) =>
+      store.delete(key) ? 1 : 0
+    );
+
+    service = new SocialCommentsService(
+      {
+        getCommentById: vi.fn(),
+        upsertComment: vi.fn(),
+      } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {
+        checkOutput: vi
+          .fn()
+          .mockImplementation((message: string) => Promise.resolve(message)),
+      } as any,
+      { getBrand: vi.fn() } as any,
+      undefined,
+      undefined
+    );
+
+    replyToPost = vi.fn().mockImplementation(
+      async (
+        _orgId: string,
+        _userId: string,
+        _postId: string,
+        _message: string,
+        _retried: boolean,
+        onOutboundWritten: (result: unknown) => Promise<void>
+      ) => {
+        const result = { platformCommentId: 'post-reply' };
+        await onOutboundWritten(result);
+        return result;
+      }
+    );
+    replyToComment = vi.fn().mockImplementation(
+      async (
+        _orgId: string,
+        _userId: string,
+        _postId: string,
+        _commentId: string,
+        _message: string,
+        _retried: boolean,
+        onOutboundWritten: (result: unknown) => Promise<void>
+      ) => {
+        const result = { platformCommentId: 'thread-reply' };
+        await onOutboundWritten(result);
+        return result;
+      }
+    );
+    (service as any).replyToPost = replyToPost;
+    (service as any).replyToComment = replyToComment;
+  });
+
+  it('replays a completed top-level receipt only for the same operation', async () => {
+    const first = await service.addComment(
+      'org-1',
+      'user-1',
+      'post-1',
+      'hi',
+      org,
+      user,
+      'key-1'
+    );
+    const second = await service.addComment(
+      'org-1',
+      'user-1',
+      'post-1',
+      'hi',
+      org,
+      user,
+      'key-1'
+    );
+
+    expect(second).toEqual(first);
+    expect(replyToPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects reusing a top-level key for a different post with 409', async () => {
+    await service.addComment(
+      'org-1',
+      'user-1',
+      'post-1',
+      'hi',
+      org,
+      user,
+      'key-1'
+    );
+
+    await expect(
+      service.addComment(
+        'org-1',
+        'user-1',
+        'post-2',
+        'hi',
+        org,
+        user,
+        'key-1'
+      )
+    ).rejects.toMatchObject({ status: 409 });
+    expect(replyToPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects reusing a top-level key for a different message with 409', async () => {
+    await service.addComment(
+      'org-1',
+      'user-1',
+      'post-1',
+      'hi',
+      org,
+      user,
+      'key-1'
+    );
+
+    await expect(
+      service.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'different',
+        org,
+        user,
+        'key-1'
+      )
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(replyToPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects reusing a key across top-level and nested reply routes', async () => {
+    await service.addComment(
+      'org-1',
+      'user-1',
+      'post-1',
+      'hi',
+      org,
+      user,
+      'key-1'
+    );
+
+    await expect(
+      service.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'hi',
+        org,
+        user,
+        'key-1'
+      )
+    ).rejects.toMatchObject({ status: 409 });
+    expect(replyToComment).not.toHaveBeenCalled();
+  });
+
+  it('rejects reusing a nested key for a different parent comment with 409', async () => {
+    await service.replyToCommentGuarded(
+      'org-1',
+      'user-1',
+      'post-1',
+      'comment-1',
+      'hi',
+      org,
+      user,
+      'key-1'
+    );
+
+    await expect(
+      service.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-2',
+        'hi',
+        org,
+        user,
+        'key-1'
+      )
+    ).rejects.toMatchObject({ status: 409 });
+    expect(replyToComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('replays a completed nested receipt only for the same operation', async () => {
+    const first = await service.replyToCommentGuarded(
+      'org-1',
+      'user-1',
+      'post-1',
+      'comment-1',
+      'hi',
+      org,
+      user,
+      'key-1'
+    );
+    const second = await service.replyToCommentGuarded(
+      'org-1',
+      'user-1',
+      'post-1',
+      'comment-1',
+      'hi',
+      org,
+      user,
+      'key-1'
+    );
+
+    expect(second).toEqual(first);
+    expect(replyToComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns duplicate for the same pending claim and 409 for a different payload', async () => {
+    store.set(
+      'idem:org-1:pending-key',
+      JSON.stringify({
+        status: 'pending',
+        fingerprint: replyIdempotencyFingerprint(
+          'add-comment',
+          'post-1',
+          'hi'
+        ),
+      })
+    );
+
+    await expect(
+      service.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'pending-key'
+      )
+    ).resolves.toEqual({ duplicate: true });
+    await expect(
+      service.addComment(
+        'org-1',
+        'user-1',
+        'post-2',
+        'hi',
+        org,
+        user,
+        'pending-key'
+      )
+    ).rejects.toMatchObject({ status: 409 });
+    expect(replyToPost).not.toHaveBeenCalled();
+  });
+
+  it('rejects a pending nested claim reused for a different parent comment', async () => {
+    store.set(
+      'idem:org-1:pending-nested',
+      JSON.stringify({
+        status: 'pending',
+        fingerprint: replyIdempotencyFingerprint(
+          'reply-to-comment',
+          'post-1',
+          'hi',
+          'comment-1'
+        ),
+      })
+    );
+
+    await expect(
+      service.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-2',
+        'hi',
+        org,
+        user,
+        'pending-nested'
+      )
+    ).rejects.toMatchObject({ status: 409 });
+    expect(replyToComment).not.toHaveBeenCalled();
+  });
+
+  it('does not replay a legacy receipt that has no fingerprint', async () => {
+    store.set(
+      'idem:org-1:legacy-key',
+      JSON.stringify({ result: { platformCommentId: 'old' } })
+    );
+
+    await expect(
+      service.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'legacy-key'
+      )
+    ).rejects.toMatchObject({ status: 409 });
+    expect(replyToPost).not.toHaveBeenCalled();
   });
 });

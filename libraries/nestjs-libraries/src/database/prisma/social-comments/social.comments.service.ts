@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   Logger,
   Optional,
@@ -177,21 +178,43 @@ export class SocialCommentsService {
   // (the agent HITL card, or any retry after an ambiguous timeout) sends the same
   // X-Idempotency-Key so a retry cannot double-dispatch an outward comment.
   //
-  // Contract: the key is claimed with SET NX right before dispatch. The claim is
+  // Contract: the key is claimed with SET NX right before dispatch, storing the
+  // request fingerprint alongside a `pending`/`completed` state. Reusing a key
+  // for a different route, post, parent comment, or message is a 409 conflict;
+  // only an exact fingerprint match may replay the stored receipt. The claim is
   // RELEASED only if something throws *before* the outward provider write
   // succeeds, so a definite pre-dispatch failure (provider error, missing post,
   // failed token refresh) stays retryable. Once the provider write succeeds the
   // key is kept even if subsequent local persistence throws — the outward reply
   // already exists, so a same-key retry must replay the stored receipt instead of
   // publishing a duplicate. The receipt is written right after dispatch and
-  // upgrades the claim marker to the serialized result; if that write itself
-  // fails the `'1'` marker still blocks a second dispatch. Guardrail validation
+  // upgrades the claim record to the serialized result; if that write itself
+  // fails the pending record still blocks a second dispatch. Guardrail validation
   // runs BEFORE the claim, so a blocked message never burns a slot. Best-effort
   // throughout: a Redis outage fails OPEN (proceeds without dedup), matching the
   // shared IdempotencyFactory. Absent key → always proceed (unchanged). (3.2)
+  private _idempotencyFingerprint(
+    route: 'add-comment' | 'reply-to-comment',
+    postId: string,
+    message: string,
+    commentId?: string,
+  ): string {
+    return createHash('sha256')
+      .update(
+        JSON.stringify({
+          route,
+          postId,
+          commentId: commentId ?? null,
+          message,
+        })
+      )
+      .digest('hex');
+  }
+
   private async _withIdempotency<T>(
     orgId: string,
     key: string | undefined,
+    fingerprint: string,
     dispatch: (
       onOutboundWritten: (
         result: T,
@@ -199,19 +222,28 @@ export class SocialCommentsService {
       ) => Promise<void>
     ) => Promise<T>,
   ): Promise<T | { duplicate: true }> {
-    if (!(await this._claimIdempotencyKey(orgId, key))) {
-      // A retry after the outward write succeeded gets the original response
-      // instead of a bare `duplicate` so the client can resolve its card.
-      const receipt = await this._readIdempotencyReceipt<T>(orgId, key);
-      if (!receipt) {
+    if (!(await this._claimIdempotencyKey(orgId, key, fingerprint))) {
+      const record = await this._readIdempotencyRecord<T>(orgId, key);
+      if (!record) {
         return { duplicate: true };
       }
+      if (record.fingerprint !== fingerprint) {
+        throw new ConflictException(
+          'This idempotency key was already used for a different request'
+        );
+      }
+      if (record.status !== 'completed' || record.result === undefined) {
+        // Same operation is still in flight; don't dispatch it a second time.
+        return { duplicate: true };
+      }
+      // A retry after the outward write succeeded gets the original response
+      // instead of a bare `duplicate` so the client can resolve its card.
       // A partial fan-out/failed persistence receipt must keep surfacing the
       // partial failure rather than pretending the retry completed cleanly.
-      if (receipt.partialError) {
-        throw new UnprocessableEntityException(receipt.partialError);
+      if (record.partialError) {
+        throw new UnprocessableEntityException(record.partialError);
       }
-      return receipt.result;
+      return record.result;
     }
     let outboundWritten = false;
     const onOutboundWritten = async (
@@ -219,7 +251,13 @@ export class SocialCommentsService {
       meta?: { results?: T[]; partialError?: string }
     ) => {
       outboundWritten = true;
-      await this._recordIdempotencyReceipt(orgId, key, result, meta);
+      await this._recordIdempotencyReceipt(
+        orgId,
+        key,
+        fingerprint,
+        result,
+        meta
+      );
     };
     try {
       return await dispatch(onOutboundWritten);
@@ -237,12 +275,13 @@ export class SocialCommentsService {
   private async _claimIdempotencyKey(
     orgId: string,
     key: string | undefined,
+    fingerprint: string,
   ): Promise<boolean> {
     if (!key) return true;
     try {
       const res = await ioRedis.set(
         `idem:${orgId}:${key}`,
-        '1',
+        JSON.stringify({ status: 'pending', fingerprint }),
         'EX',
         86400,
         'NX'
@@ -268,20 +307,23 @@ export class SocialCommentsService {
 
   // Persist the original provider response under the idempotency key so a
   // same-key retry after a post-dispatch persistence failure can be answered
-  // without re-publishing. The claim marker ('1') is replaced string-for-string,
-  // so the key never lapses between the claim and the receipt.
+  // without re-publishing. The claim record is replaced string-for-string with
+  // the same fingerprint, so the key never lapses between claim and receipt.
   private async _recordIdempotencyReceipt<T>(
     orgId: string,
     key: string | undefined,
+    fingerprint: string,
     result: T,
     meta?: { results?: T[]; partialError?: string },
   ) {
     if (!key) return;
     const receipt: {
+      status: 'completed';
+      fingerprint: string;
       result: T;
       results?: T[];
       partialError?: string;
-    } = { result };
+    } = { status: 'completed', fingerprint, result };
     if (meta?.results?.length) {
       receipt.results = meta.results;
     }
@@ -296,30 +338,48 @@ export class SocialCommentsService {
         86400
       );
     } catch {
-      // best-effort — the '1' claim still blocks a second dispatch, the retry
-      // just cannot replay the original response.
+      // best-effort — the pending record still blocks a second dispatch, the
+      // retry just cannot replay the original response.
     }
   }
 
-  private async _readIdempotencyReceipt<T>(
+  private async _readIdempotencyRecord<T>(
     orgId: string,
     key: string | undefined,
-  ): Promise<{ result: T; results?: T[]; partialError?: string } | undefined> {
+  ): Promise<
+    | {
+        status?: 'pending' | 'completed';
+        fingerprint?: string;
+        result?: T;
+        results?: T[];
+        partialError?: string;
+      }
+    | undefined
+  > {
     if (!key) return undefined;
     try {
       const stored = await ioRedis.get(`idem:${orgId}:${key}`);
-      // The claim marker is '1'; only a JSON receipt is replayable.
+      // Legacy claim markers ('1') carry no operation fingerprint; keep the
+      // historical duplicate response rather than dispatching again.
       if (!stored || !stored.startsWith('{')) return undefined;
       const parsed = JSON.parse(stored) as {
+        status?: 'pending' | 'completed';
+        fingerprint?: string;
         result?: T;
         results?: T[];
         partialError?: string;
       };
-      if (!parsed || typeof parsed !== 'object' || parsed.result === undefined) {
+      if (!parsed || typeof parsed !== 'object') {
         return undefined;
       }
       return {
-        result: parsed.result,
+        ...(parsed.status === 'pending' || parsed.status === 'completed'
+          ? { status: parsed.status }
+          : {}),
+        ...(typeof parsed.fingerprint === 'string'
+          ? { fingerprint: parsed.fingerprint }
+          : {}),
+        ...(parsed.result !== undefined ? { result: parsed.result } : {}),
         ...(Array.isArray(parsed.results) ? { results: parsed.results } : {}),
         ...(typeof parsed.partialError === 'string' && parsed.partialError
           ? { partialError: parsed.partialError }
@@ -420,8 +480,24 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
-    return this._withIdempotency(orgId, idempotencyKey, (onOutboundWritten) =>
-      this.replyToPost(orgId, userId, postId, guarded, false, onOutboundWritten)
+    const fingerprint = this._idempotencyFingerprint(
+      'add-comment',
+      postId,
+      guarded
+    );
+    return this._withIdempotency(
+      orgId,
+      idempotencyKey,
+      fingerprint,
+      (onOutboundWritten) =>
+        this.replyToPost(
+          orgId,
+          userId,
+          postId,
+          guarded,
+          false,
+          onOutboundWritten
+        )
     );
   }
 
@@ -436,16 +512,26 @@ export class SocialCommentsService {
     idempotencyKey?: string,
   ): Promise<SocialCommentDTO | { duplicate: true }> {
     const guarded = await this._guardOutbound(message, org, user);
-    return this._withIdempotency(orgId, idempotencyKey, (onOutboundWritten) =>
-      this.replyToComment(
-        orgId,
-        userId,
-        postId,
-        commentId,
-        guarded,
-        false,
-        onOutboundWritten
-      )
+    const fingerprint = this._idempotencyFingerprint(
+      'reply-to-comment',
+      postId,
+      guarded,
+      commentId
+    );
+    return this._withIdempotency(
+      orgId,
+      idempotencyKey,
+      fingerprint,
+      (onOutboundWritten) =>
+        this.replyToComment(
+          orgId,
+          userId,
+          postId,
+          commentId,
+          guarded,
+          false,
+          onOutboundWritten
+        )
     );
   }
 
