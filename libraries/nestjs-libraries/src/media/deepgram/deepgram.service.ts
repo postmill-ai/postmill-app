@@ -1,7 +1,7 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
@@ -201,12 +201,24 @@ export class DeepgramService {
       costUsd: OPERATION_COST_USD.stt,
       inputJson: JSON.stringify({ operation: 'stt', segments: params.segments?.length ?? 0 }),
     });
-    const completion = await this._lifecycle.completeJobWithBuffer(
-      job,
-      Buffer.from(params.text, 'utf-8'),
-      'text/plain',
-      { provider: 'deepgram', ...(params.segments ? { segments: params.segments } : {}) },
-    );
+    let completion: Awaited<ReturnType<MediaJobLifecycleService['completeJobWithBuffer']>>;
+    try {
+      completion = await this._lifecycle.completeJobWithBuffer(
+        job,
+        Buffer.from(params.text, 'utf-8'),
+        'text/plain',
+        { provider: 'deepgram', ...(params.segments ? { segments: params.segments } : {}) },
+      );
+    } catch (err) {
+      if (err instanceof UnknownCompletionError) {
+        this._logger.warn(
+          `Transcript job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+        );
+        const stored = await this._lifecycle.getJob(job.id, orgId).catch(() => null);
+        return { jobId: job.id, path: stored?.artifactUrl ?? '' };
+      }
+      throw err;
+    }
     if (completion === 'failed') throw new ForbiddenException('Failed to store transcript');
     const stored = await this._aiSettings.getMediaJobById(orgId, job.id);
     return { jobId: job.id, path: stored?.artifactUrl ?? '' };
