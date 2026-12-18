@@ -690,6 +690,10 @@ export function useUppyUploader(props: {
     // A completion keeps this count raised while its `/files/save-media` calls
     // and host callbacks run, so an overlapping batch cannot unlock it.
     let pendingSettlements = 0;
+    // Async `upload-error` handlers may still be reading the server message
+    // while `complete` settles the run. A detached uploader must stay alive
+    // until those failure reports finish so their warning notice is shown.
+    let pendingErrorReports = 0;
     // `onEnd` is the host's "uploading finished" signal: the composer uses it to
     // clear its loading flag. It must follow the same idle boundary as the lock,
     // so a completion cannot end the host's loading state while a second batch
@@ -867,6 +871,25 @@ export function useUppyUploader(props: {
       const batch = localBatchRef.current;
       localBatchRef.current = null;
       endNoWorkspaceSaveBatch(batch ?? undefined);
+    };
+
+    // Destroy a detached uploader once nothing is uploading or reporting a
+    // failure. The composer retains Uppy after unmount so a local failure can
+    // still surface; destroying it while an async upload-error handler is
+    // pending clears Uppy's files and makes that handler drop its notice.
+    const teardownDetachedIfIdle = () => {
+      if (!disposedRef.current) return;
+      if (pendingErrorReports > 0) return;
+      if (hasActiveUploads()) return;
+      releaseLocalBatch();
+      try {
+        uppy.destroy();
+      } catch {
+        // A plugin may already have torn the instance down; nothing to do.
+      }
+      if (uppyRef.current === uppy) {
+        uppyRef.current = null;
+      }
     };
 
     const beginLocalBatch = () => {
@@ -2037,6 +2060,7 @@ export function useUppyUploader(props: {
     });
     uppy.on('upload-error', async (file, error, response) => {
       if (!file) return;
+      pendingErrorReports += 1;
       try {
         const fallback = tRef.current(
           'could_not_upload_file',
@@ -2080,6 +2104,12 @@ export function useUppyUploader(props: {
         // still deferred by `isInActiveTransloaditUpload` until the run ends.
         filesAwaitingErrorMessage.delete(file.id);
         if (!preserveFilesOnErrorRef.current) queueMicrotask(flushFailedFiles);
+        pendingErrorReports -= 1;
+        if (pendingErrorReports === 0) {
+          // Defer teardown so every failure notice and cleanup microtask runs
+          // before the detached Uppy instance is destroyed.
+          queueMicrotask(teardownDetachedIfIdle);
+        }
       }
     });
     uppy.on('complete', async (result) => {
@@ -2104,17 +2134,7 @@ export function useUppyUploader(props: {
             notifySavedMediaWithoutHost(savedMedia, successful, failed);
           }
         }
-        if (!hasActiveUploads()) {
-          releaseLocalBatch();
-          try {
-            uppy.destroy();
-          } catch {
-            // A plugin may already have torn the instance down; nothing to do.
-          }
-          if (uppyRef.current === uppy) {
-            uppyRef.current = null;
-          }
-        }
+        teardownDetachedIfIdle();
         return;
       }
       awaitingEnd = true;
