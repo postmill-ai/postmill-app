@@ -32,6 +32,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
+import { redactError } from '@postmill-ai/provider-kernel';
 
 export interface NotifyOptions {
   orgId: string;
@@ -714,13 +715,18 @@ export class NotificationService {
     const baseMessage = subStep
       ? `Your post on ${integrationName} was published, but the "${subStep}" step failed.`
       : `Your post on ${integrationName} could not be published.`;
-    const detail = errMessage ? ` ${errMessage}` : ' Please review the error details.';
+    const safeErrMessage = errMessage
+      ? redactError(errMessage, 500)
+      : errMessage;
+    const detail = safeErrMessage
+      ? ` ${safeErrMessage}`
+      : ' Please review the error details.';
     await this.notify({
       orgId,
       category: 'post_failed',
       title: subject,
       message: `${baseMessage}${detail}`,
-      metadata: { postId, integrationName, subStep, errMessage },
+      metadata: { postId, integrationName, subStep, errMessage: safeErrMessage },
       channels: { email: true, push: true, inApp: true },
     });
   }
@@ -731,7 +737,10 @@ export class NotificationService {
     postId: string,
     errMessage?: string
   ) {
-    const detail = errMessage ? ` ${errMessage}` : '';
+    const safeErrMessage = errMessage
+      ? redactError(errMessage, 500)
+      : errMessage;
+    const detail = safeErrMessage ? ` ${safeErrMessage}` : '';
     await this.notify({
       orgId,
       category: 'post_failed',
@@ -739,7 +748,7 @@ export class NotificationService {
       message:
         `The publish outcome for your post on ${integrationName} is unknown. ` +
         `Verify the channel to confirm whether it was published before you retry or reschedule it.${detail}`,
-      metadata: { postId, integrationName, errMessage },
+      metadata: { postId, integrationName, errMessage: safeErrMessage },
       channels: { email: true, push: true, inApp: true },
     });
   }

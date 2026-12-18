@@ -117,30 +117,6 @@ export class FilesController {
   }
 
   /**
-   * Run a cross-provider copy cleanup callback and preserve its outcome so a
-   * notice can name the copied object left in storage. Cleanup stays
-   * best-effort: a rejection is logged and reported as not removed, never
-   * rethrown.
-   */
-  private async _cleanupImportedCopy(
-    orgId: string,
-    imported: { path?: string; cleanup?: () => Promise<boolean | void> },
-    fallbackPath: string
-  ): Promise<string | undefined> {
-    if (!imported.cleanup) return undefined;
-    const copiedPath = imported.path ?? fallbackPath;
-    try {
-      const removed = await imported.cleanup();
-      return removed === false ? copiedPath : undefined;
-    } catch (cleanupErr) {
-      this._logger.warn(
-        `Failed to discard copied object ${storagePathForLog(copiedPath)} for org=${orgId} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
-      );
-      return copiedPath;
-    }
-  }
-
-  /**
    * Best-effort removal of already-exported objects whose save was refused.
    * The service keeps any path a File row still references and never throws;
    * this wrapper only makes sure a cleanup failure cannot replace the refusal.
@@ -449,18 +425,27 @@ export class FilesController {
           body.saveAttemptKey
         );
         if (existing) {
-          const remainingCopy = await this._cleanupImportedCopy(
-            org.id,
-            imported,
-            body.path
-          );
-          if (remainingCopy) {
-            await this._recordMediaDuplicateCopy(
-              org.id,
-              user?.id,
-              body,
-              remainingCopy
-            );
+          if (imported.cleanup) {
+            let remainingCopy: string | undefined;
+            try {
+              const copyRemoved = await imported.cleanup();
+              if (copyRemoved === false) {
+                remainingCopy = imported.path ?? body.path;
+              }
+            } catch (cleanupErr) {
+              remainingCopy = imported.path ?? body.path;
+              this._logger.warn(
+                `Failed to discard duplicate copied object ${storagePathForLog(remainingCopy)} for org=${org.id} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+              );
+            }
+            if (remainingCopy) {
+              await this._recordMediaDuplicateCopy(
+                org.id,
+                user?.id,
+                body,
+                remainingCopy
+              );
+            }
           }
           return existing;
         }
@@ -468,11 +453,20 @@ export class FilesController {
       // A cross-provider import copied the bytes into the folder's provider;
       // if the row cannot be written, do not leave the copy behind. Keep track
       // of a failed removal so the durable notice names the remaining object.
-      const remainingCopy = await this._cleanupImportedCopy(
-        org.id,
-        imported,
-        body.path
-      );
+      const remainingCopyPaths: string[] = [];
+      if (imported.cleanup) {
+        try {
+          const copyRemoved = await imported.cleanup();
+          if (copyRemoved === false) {
+            remainingCopyPaths.push(imported.path ?? body.path);
+          }
+        } catch (cleanupErr) {
+          remainingCopyPaths.push(imported.path ?? body.path);
+          this._logger.warn(
+            `Failed to discard copied object ${storagePathForLog(imported.path ?? body.path)} for org=${org.id} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+          );
+        }
+      }
       const removed = await this._discardUntrackedObjects(org.id, [body]);
       await this._recordSaveMediaFailure(
         org.id,
@@ -480,7 +474,7 @@ export class FilesController {
         body,
         err,
         removed,
-        remainingCopy ? [remainingCopy] : []
+        remainingCopyPaths
       );
       throw err;
     }

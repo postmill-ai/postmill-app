@@ -109,7 +109,7 @@ pnpm run prisma-migrate-deploy
 
 `.github/workflows/test.yml` enforces two gates on every PR:
 
-1. **Migration drift check** — applies the committed migrations to an empty CI Postgres with `prisma-migrate-deploy`, then runs `prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel [schema] --exit-code`. It exits 0 only when the deployed migrations fully represent the schema; a schema edit committed **without** a matching migration makes it exit 2 and fails the job.
+1. **Migration drift check** — runs `tools/db/migration-timestamp-guard.mjs` to reject duplicate 14-digit migration timestamp prefixes (apart from the two intentional release/v1.7.0 name pairs), applies the committed migrations to an empty CI Postgres with `prisma-migrate-deploy`, then runs `prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel [schema] --exit-code`. It exits 0 only when the deployed migrations fully represent the schema; a schema edit committed **without** a matching migration makes it exit 2 and fails the job.
 2. **Destructive schema guard** — runs the guard's own unit tests (`node --test tools/db/schema-destructive-guard.test.mjs`), then diffs the PR schema against `origin/main`'s schema and runs `schema-destructive-guard.mjs --file` on the result, so a destructive change cannot merge without the `ALLOW_DESTRUCTIVE_SCHEMA` override.
 
 > **Destructive pushes are exceptional** — they require the expand-contract procedure plus a DB snapshot taken immediately before the push.

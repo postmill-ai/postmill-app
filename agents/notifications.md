@@ -287,10 +287,9 @@ resolves `false` if that destination removal fails; the controller reports the c
 discloses the remaining copied destination object and only marks `removed` when no untracked path
 remains. On a `P2002` duplicate attempt, the winning row is still returned; if this attempt's
 duplicate copy cannot be removed, `duplicateCopy: true` records a notice that the upload was saved
-but the duplicate remains in storage at its path. It runs in the controller's catch block after
-the best-effort cleanup, and a notification failure is logged rather than allowed to mask the
-original save error. The uploader additionally refuses to hand a non-2xx/error-envelope response
-to its host.
+but the duplicate remains in storage at its path. It runs in the controller's catch block after the
+best-effort cleanup, and a notification failure is logged rather than allowed to mask the original
+save error. The uploader additionally refuses to hand a non-2xx/error-envelope response to its host.
 
 Media-job lifecycle notices (ready/failure and the `AI <operation> batch ready` aggregate) are
 in-app only (`email: false`, `push: false`) and addressed to the initiating member via both
