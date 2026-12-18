@@ -1076,10 +1076,12 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       );
       // Preserve typed channel outcomes. A 4xx response is a definite
       // pre-write rejection, so translate it into a typed provider error:
-      // auth/revoked-credential outcomes become RefreshTokenError and other
-      // rejections become a sanitized BadBodyError. Without a response
-      // (timeout/connection failure) or with a 5xx, the thread may already
-      // exist on YouTube, so the outcome is ambiguous and non-retriable.
+      // 401 and bodies positively classified as auth/token failures become
+      // RefreshTokenError, while other rejections (including 403
+      // comments-disabled or insufficient-permission refusals) become a
+      // sanitized BadBodyError. Without a response (timeout/connection
+      // failure) or with a 5xx, the thread may already exist on YouTube, so the
+      // outcome is ambiguous and non-retriable.
       if (
         isRefreshTokenError(err) ||
         err instanceof SocialRateLimitError ||
@@ -1090,11 +1092,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       }
       if (status !== undefined && status >= 400 && status < 500) {
         const handled = this.handleErrors(youtubeErrorBody(err));
-        if (
-          status === 401 ||
-          status === 403 ||
-          handled?.type === 'refresh-token'
-        ) {
+        if (status === 401 || handled?.type === 'refresh-token') {
           throw new RefreshToken(
             this.identifier,
             '{}',
