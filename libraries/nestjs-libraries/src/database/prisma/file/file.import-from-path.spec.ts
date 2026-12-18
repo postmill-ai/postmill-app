@@ -108,26 +108,26 @@ describe('FileService.importFromPath — cross-provider save (KAN-1886)', () => 
     expect(imported.path).toBe(COPIED_PATH);
   });
 
-  it('returns a cleanup callback that removes the destination copy', async () => {
+  it('returns a cleanup callback that removes the destination copy and reports success', async () => {
     const { service, source, destination } = setup();
     source.readFile.mockResolvedValue(Buffer.from('bytes'));
     destination.writeBuffer.mockResolvedValue(COPIED_PATH);
 
     const imported = await service.importFromPath('org-1', SOURCE_PATH, 'folder-b');
-    await expect(imported.cleanup?.()).resolves.toBe(true);
 
+    await expect(imported.cleanup?.()).resolves.toBe(true);
     expect(destination.removeFile).toHaveBeenCalledWith(COPIED_PATH);
   });
 
-  it('reports false when the destination copy cannot be removed', async () => {
+  it('reports false instead of swallowing a destination cleanup failure', async () => {
     const { service, source, destination } = setup();
     source.readFile.mockResolvedValue(Buffer.from('bytes'));
     destination.writeBuffer.mockResolvedValue(COPIED_PATH);
-    destination.removeFile.mockRejectedValue(new Error('remove denied'));
+    destination.removeFile.mockRejectedValue(new Error('AccessDenied'));
 
     const imported = await service.importFromPath('org-1', SOURCE_PATH, 'folder-b');
-    await expect(imported.cleanup?.()).resolves.toBe(false);
 
+    await expect(imported.cleanup?.()).resolves.toBe(false);
     expect(destination.removeFile).toHaveBeenCalledWith(COPIED_PATH);
   });
 

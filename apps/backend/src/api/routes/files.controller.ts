@@ -490,10 +490,25 @@ export class FilesController {
         }
       }
       // A cross-provider import copied the bytes into the folder's provider;
-      // if the row cannot be written, do not leave the copy behind.
-      await imported.cleanup?.();
+      // if the row cannot be written, do not leave the copy behind. Keep track
+      // of a failed removal so the durable notice names the remaining object.
+      const remainingCopyPaths: string[] = [];
+      const copyOutcome = await this._runCopyCleanup(org.id, {
+        path: imported.path ?? body.path,
+        cleanup: imported.cleanup,
+      });
+      if (copyOutcome && !copyOutcome.removed) {
+        remainingCopyPaths.push(copyOutcome.path ?? imported.path ?? body.path);
+      }
       const removed = await this._discardUntrackedObjects(org.id, [body]);
-      await this._recordSaveMediaFailure(org.id, user?.id, body, err, removed);
+      await this._recordSaveMediaFailure(
+        org.id,
+        user?.id,
+        body,
+        err,
+        removed,
+        remainingCopyPaths
+      );
       throw err;
     }
   }
@@ -555,9 +570,14 @@ export class FilesController {
     userId: string | undefined,
     body: SaveMediaDto,
     err: unknown,
-    removed: boolean
+    removed: boolean,
+    remainingPaths: string[] = []
   ) {
     const { status, detail } = describeSaveMediaFailure(err);
+    const remaining = [
+      ...new Set(remainingPaths.filter((value) => Boolean(value))),
+    ];
+    const overallRemoved = removed && remaining.length === 0;
     try {
       await this._notificationService.notifyMediaSaveFailed({
         orgId,
@@ -566,7 +586,11 @@ export class FilesController {
         path: body.path,
         status,
         detail,
-        ...(removed ? { removed: true } : {}),
+        ...(overallRemoved ? { removed: true } : {}),
+        ...(removed && remaining.length > 0
+          ? { sourcePathRemoved: true }
+          : {}),
+        ...(remaining.length > 0 ? { remainingPaths: remaining } : {}),
       });
     } catch (notificationErr) {
       this._logger.warn(
@@ -836,10 +860,11 @@ export class FilesController {
   }
 
   @Post('/bulk/save')
-  @CheckPolicies(
-    [AuthorizationActions.Create, Sections.MEDIA],
-    [AuthorizationActions.Create, Sections.STORAGE]
-  )
+  // STORAGE intentionally stays out of the policy list, matching saveMedia:
+  // the guard would 402 before the handler can discard already-exported
+  // objects. FileService's quota checks (importFromPath/saveFile) enforce the
+  // same cap inside the handler, so a refusal still triggers cleanup.
+  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   async bulkSaveFiles(
     @GetOrgFromRequest() org: Organization,

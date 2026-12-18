@@ -195,6 +195,141 @@ describe('StorageCleanupService', () => {
     );
   });
 
+  it('queues moved thumbnails and posters on the provider that holds them', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        {
+          id: 'f1',
+          path: 'https://byo.example.com/org-1/video.mp4',
+          thumbnail: '/uploads/org-1/thumb.jpg',
+          metadata: { generatedPosterUrl: '/uploads/org-1/poster.jpg' },
+          storageProviderId: 'provider-1',
+          folderId: null,
+        },
+      ]),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage({
+      resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(
+        new Map<string, string | null>([
+          ['/uploads/org-1/thumb.jpg', null],
+          ['/uploads/org-1/poster.jpg', null],
+        ])
+      ),
+    });
+    const service = makeService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({ queued: 3, unreachable: [] });
+    expect(storage.resolveStorageConfigIdsForPaths).toHaveBeenCalledWith(
+      'org-1',
+      ['/uploads/org-1/thumb.jpg', '/uploads/org-1/poster.jpg']
+    );
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          path: 'https://byo.example.com/org-1/video.mp4',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+        expect.objectContaining({
+          path: '/uploads/org-1/thumb.jpg',
+          baseStorage: true,
+          providerType: StorageProviderType.LOCAL,
+        }),
+        expect.objectContaining({
+          path: '/uploads/org-1/poster.jpg',
+          baseStorage: true,
+          providerType: StorageProviderType.LOCAL,
+        }),
+      ],
+      expect.anything()
+    );
+  });
+
+  it('queues moved-to-platform thumbnails and posters on the source BYO provider during erasure', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        {
+          id: 'f1',
+          path: '/uploads/org-1/video.mp4',
+          thumbnail: 'https://byo.example.com/thumb.jpg',
+          metadata: { generatedPosterUrl: 'https://byo.example.com/poster.jpg' },
+          storageProviderId: null,
+          folderId: null,
+        },
+      ]),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage({
+      resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(
+        new Map<string, string | null>([
+          ['https://byo.example.com/thumb.jpg', 'provider-1'],
+          ['https://byo.example.com/poster.jpg', 'provider-1'],
+        ])
+      ),
+    });
+    const service = makeService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({ queued: 3, unreachable: [] });
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          path: '/uploads/org-1/video.mp4',
+          baseStorage: true,
+          providerType: StorageProviderType.LOCAL,
+        }),
+        expect.objectContaining({
+          path: 'https://byo.example.com/thumb.jpg',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+        expect.objectContaining({
+          path: 'https://byo.example.com/poster.jpg',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+      ],
+      expect.anything()
+    );
+  });
+
+  it('skips secondary objects when owner resolution fails instead of queueing them on the wrong provider', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        {
+          id: 'f1',
+          path: '/uploads/org-1/video.mp4',
+          thumbnail: '/uploads/org-1/thumb.jpg',
+          metadata: { generatedPosterUrl: '/uploads/org-1/poster.jpg' },
+          storageProviderId: 'provider-1',
+          folderId: null,
+        },
+      ]),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage({
+      resolveStorageConfigIdsForPaths: vi
+        .fn()
+        .mockRejectedValue(new Error('config lookup failed')),
+    });
+    const service = makeService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({
+      queued: 1,
+      unreachable: ['/uploads/org-1/thumb.jpg', '/uploads/org-1/poster.jpg'],
+    });
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [expect.objectContaining({ path: '/uploads/org-1/video.mp4' })],
+      expect.anything()
+    );
+  });
+
   it('does not abort erasure when an adapter snapshot is unreachable', async () => {
     const repository = makeRepository({
       findOrganizationFiles: vi.fn().mockResolvedValue([

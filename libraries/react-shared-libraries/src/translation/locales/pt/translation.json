@@ -4063,6 +4063,7 @@
   "designer_label_h": "A",
   "designer_locked": "Bloqueado",
   "designer_layer_locked": "A camada está bloqueada",
+  "designer_slot_layer_missing": "A camada deste slot não está mais disponível.",
   "designer_unlocked": "Desbloqueado",
   "designer_label_lock": "Bloquear",
   "designer_label_flip": "Espelhar",
@@ -9102,5 +9103,8 @@
   "designer_blend_lighter_color": "Cor mais clara",
   "generator_media_load_failed_title": "Não foi possível carregar as mídias geradas",
   "generator_media_load_failed_description": "Não foi possível carregar as imagens anexadas a esta publicação. Tente novamente ou continue sem elas.",
-  "continue_without_media": "Continuar sem mídia"
+  "continue_without_media": "Continuar sem mídia",
+  "billing_manager_required_title": "Apenas um proprietário ou gestor de faturação pode subscrever",
+  "billing_manager_required_description": "Peça a um proprietário ou gestor de faturação nesta área de trabalho para alterar o plano.",
+  "designer_slot_import_saved": "A imagem licenciada foi importada e salva em Arquivos, mas o espaço não pôde ser preenchido."
 }

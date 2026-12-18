@@ -42,6 +42,10 @@ export const FileUploader: FC<{
     folderName,
     folderHref,
     cancelOnUnmount: false,
+    // FileManager.handleUploadComplete and onLateSavedMedia both record the
+    // durable /notifications/upload-complete notice for saved rows, including
+    // a partially failed Transloadit batch.
+    hostReportsUploadComplete: true,
     allowedFileTypes: Array.from(UPLOAD_ALLOWED_MIME_TYPES).join(','),
     onUploadSuccess: async (files) => {
       onUploadComplete((files ?? []) as UploadedFile[]);

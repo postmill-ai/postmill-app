@@ -32,6 +32,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
+import { redactError } from '@postmill-ai/provider-kernel';
 
 export interface NotifyOptions {
   orgId: string;
@@ -714,13 +715,18 @@ export class NotificationService {
     const baseMessage = subStep
       ? `Your post on ${integrationName} was published, but the "${subStep}" step failed.`
       : `Your post on ${integrationName} could not be published.`;
-    const detail = errMessage ? ` ${errMessage}` : ' Please review the error details.';
+    const safeErrMessage = errMessage
+      ? redactError(errMessage, 500)
+      : errMessage;
+    const detail = safeErrMessage
+      ? ` ${safeErrMessage}`
+      : ' Please review the error details.';
     await this.notify({
       orgId,
       category: 'post_failed',
       title: subject,
       message: `${baseMessage}${detail}`,
-      metadata: { postId, integrationName, subStep, errMessage },
+      metadata: { postId, integrationName, subStep, errMessage: safeErrMessage },
       channels: { email: true, push: true, inApp: true },
     });
   }
@@ -731,7 +737,10 @@ export class NotificationService {
     postId: string,
     errMessage?: string
   ) {
-    const detail = errMessage ? ` ${errMessage}` : '';
+    const safeErrMessage = errMessage
+      ? redactError(errMessage, 500)
+      : errMessage;
+    const detail = safeErrMessage ? ` ${safeErrMessage}` : '';
     await this.notify({
       orgId,
       category: 'post_failed',
@@ -739,7 +748,7 @@ export class NotificationService {
       message:
         `The publish outcome for your post on ${integrationName} is unknown. ` +
         `Verify the channel to confirm whether it was published before you retry or reschedule it.${detail}`,
-      metadata: { postId, integrationName, errMessage },
+      metadata: { postId, integrationName, errMessage: safeErrMessage },
       channels: { email: true, push: true, inApp: true },
     });
   }
@@ -1088,6 +1097,12 @@ export class NotificationService {
     path?: string;
     detail?: string;
     removed?: boolean;
+    /** Whether the reported path itself was removed while another untracked
+     * path remains (for example a cross-provider copy cleanup failure). */
+    sourcePathRemoved?: boolean;
+    /** Other saved objects still in storage despite best-effort cleanup, such
+     * as a cross-provider copy whose destination removal failed. */
+    remainingPaths?: string[];
   }): Promise<void> {
     if (Array.isArray(params.files)) {
       if (params.files.length === 0) return;
@@ -1121,25 +1136,46 @@ export class NotificationService {
       return;
     }
 
-    const { orgId, userId, status, removed } = params;
+    const { orgId, userId, status } = params;
     const fileName = (params.fileName || 'file').slice(0, 255);
     const path = (params.path || '').slice(0, 1024);
     const detail = (params.detail || 'the save request was refused').slice(0, 300);
+    const remainingPaths = [
+      ...new Set(
+        (params.remainingPaths ?? [])
+          .map((value) => (value || '').trim().slice(0, 1024))
+          .filter((value) => value.length > 0)
+      ),
+    ];
+    const otherRemaining = remainingPaths.filter((value) => value !== path);
+    // If cleanup of the reported path itself is also listed as remaining, the
+    // notice must not claim it was removed.
+    const sourceRemoved =
+      Boolean(params.sourcePathRemoved ?? params.removed) &&
+      !remainingPaths.includes(path);
+    const overallRemoved = sourceRemoved && remainingPaths.length === 0;
+    const copiedRemains =
+      otherRemaining.length === 0
+        ? ''
+        : otherRemaining.length === 1
+          ? ` The copied destination object remains in storage at ${otherRemaining[0]}.`
+          : ` The copied destination objects remain in storage at ${otherRemaining.join(', ')}.`;
 
     await this.notify({
       orgId,
       category: 'media',
       title: 'A finished upload was not added to Files',
-      message: removed
-        ? `"${fileName}" finished uploading but could not be added to your media library (${detail}). The unsaved object at ${path} was removed from storage.`
-        : `"${fileName}" finished uploading but could not be added to your media library (${detail}). The finished file remains in storage at ${path}.`,
+      message: sourceRemoved
+        ? `"${fileName}" finished uploading but could not be added to your media library (${detail}). The unsaved object at ${path} was removed from storage.${copiedRemains}`
+        : `"${fileName}" finished uploading but could not be added to your media library (${detail}). The finished file remains in storage at ${path}.${copiedRemains}`,
       link: '/files',
       metadata: {
         fileName,
         path,
         reason: 'save-media',
         ...(status === undefined ? {} : { status }),
-        ...(removed ? { removed: true } : {}),
+        ...(overallRemoved ? { removed: true } : {}),
+        ...(remainingPaths.length > 0 ? { remainingPaths } : {}),
       },
       targetUserIds: userId ? [userId] : undefined,
       inAppTargetUserId: userId,

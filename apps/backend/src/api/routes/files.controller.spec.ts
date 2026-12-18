@@ -231,16 +231,19 @@ describe('FilesController', () => {
       expect(rbacMetadata || true).toBeTruthy();
     });
 
-    it('leaves save-media reachable at the hosted cap so it can discard the export', () => {
-      // A STORAGE policy would 402 in the guard, before the handler can clean
-      // up the paid Transloadit export. The service enforces the same cap.
-      expect(
-        Reflect.getMetadata(
-          CHECK_POLICIES_KEY,
-          FilesController.prototype.saveMedia
-        )
-      ).toEqual([[AuthorizationActions.Create, Sections.MEDIA]]);
-    });
+    it.each(['saveMedia', 'bulkSaveFiles'] as const)(
+      'leaves %s reachable at the hosted cap so it can discard the export',
+      (handler) => {
+        // A STORAGE policy would 402 in the guard, before the handler can clean
+        // up the paid Transloadit export. The service enforces the same cap.
+        expect(
+          Reflect.getMetadata(
+            CHECK_POLICIES_KEY,
+            FilesController.prototype[handler]
+          )
+        ).toEqual([[AuthorizationActions.Create, Sections.MEDIA]]);
+      }
+    );
   });
 
   // ---------------------------------------------------------------------------
@@ -773,6 +776,105 @@ describe('FilesController', () => {
         4,
       );
       expect(cleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a remaining cross-provider copy when destination cleanup fails', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(false);
+      const copiedPath = 'https://byo.example.com/copied.png';
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: copiedPath,
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+      mockDiscardUntrackedStorageObject.mockResolvedValueOnce(true);
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          folderId: 'folder-1',
+        } as any),
+      ).rejects.toMatchObject({ status: 402 });
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
+        'org-1',
+        'https://cdn.example.com/uploads/asset.png',
+        'folder-1',
+      );
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        status: 402,
+        detail: 'Hosted storage limit reached',
+        sourcePathRemoved: true,
+        remainingPaths: [copiedPath],
+      });
+      expect(mockNotifyMediaSaveFailed.mock.calls[0][0]).not.toHaveProperty(
+        'removed'
+      );
+    });
+
+    it('does not report a remaining copy when destination cleanup succeeds', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(true);
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://byo.example.com/copied.png',
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+      mockDiscardUntrackedStorageObject.mockResolvedValueOnce(true);
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+        } as any),
+      ).rejects.toMatchObject({ status: 402 });
+
+      const notice = mockNotifyMediaSaveFailed.mock.calls[0][0];
+      expect(notice).toEqual(
+        expect.objectContaining({ path: 'https://cdn.example.com/uploads/asset.png', removed: true })
+      );
+      expect(notice).not.toHaveProperty('remainingPaths');
+    });
+
+    it('reports the remaining copy and still rethrows when destination cleanup throws', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockRejectedValue(new Error('provider down'));
+      const copiedPath = 'https://byo.example.com/copied.png';
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: copiedPath,
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+      mockDiscardUntrackedStorageObject.mockResolvedValueOnce(true);
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+        } as any),
+      ).rejects.toMatchObject({ status: 402 });
+
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          remainingPaths: [copiedPath],
+          sourcePathRemoved: true,
+        })
+      );
+      expect(mockNotifyMediaSaveFailed.mock.calls[0][0]).not.toHaveProperty(
+        'removed'
+      );
     });
   });
 

@@ -275,6 +275,23 @@ describe('slimPost via getPostsList (2.5)', () => {
     expect(post.createdAt).toEqual(new Date('2026-07-01T00:00:00.000Z'));
     expect(post.updatedAt).toBeUndefined();
   });
+
+  it('KAN-2387 — walks a retried child up to the thread root and returns the whole thread', async () => {
+    const root = { id: 'p1', parentPostId: null, content: 'root' };
+    const child = { id: 'p2', parentPostId: 'p1', content: 'reply' };
+    const getPostsRecursively = vi
+      .fn()
+      .mockImplementation(async (id: string) =>
+        id === 'p2' ? [child] : [root, child]
+      );
+    const { activity } = build({ _postService: { getPostsRecursively } });
+
+    const posts = await activity.getPostsList('org-1', 'p2');
+
+    expect(getPostsRecursively).toHaveBeenCalledWith('p2', true, 'org-1');
+    expect(getPostsRecursively).toHaveBeenCalledWith('p1', true, 'org-1');
+    expect(posts.map((post: any) => post.id)).toEqual(['p1', 'p2']);
+  });
 });
 
 describe('postSocial poll mapping + capability guard (2.2)', () => {
@@ -827,6 +844,24 @@ describe('PostActivity.notifyPostFailed post.failed dispatch', () => {
       activity.notifyPostFailed('org-1', 'My X', 'p1', 'comment', 'boom')
     ).resolves.toBeUndefined();
   });
+
+  it('redacts credential-bearing URLs before notification and post.failed webhook', async () => {
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishFailure },
+      _webhookService: { dispatchEvent },
+    });
+    const raw =
+      'Outbound request to https://graph.facebook.com/v20.0/video-1?fields=status&access_token=live-secret timed out after 30000ms';
+
+    await activity.notifyPostFailed('org-1', 'Facebook', 'p1', undefined, raw);
+
+    const notifiedMessage = notifyPostPublishFailure.mock.calls[0][4];
+    expect(notifiedMessage).not.toContain('live-secret');
+    expect(notifiedMessage).toContain('access_token=[REDACTED]');
+    expect(dispatchEvent.mock.calls[0][2].error).toBe(notifiedMessage);
+  });
 });
 
 describe('PostActivity.notifyPostPublishOutcomeUnknown', () => {
@@ -857,6 +892,24 @@ describe('PostActivity.notifyPostPublishOutcomeUnknown', () => {
     );
     expect(notifyPostPublishFailure).not.toHaveBeenCalled();
     expect(dispatchEvent).not.toHaveBeenCalled();
+  });
+
+  it('redacts credential-bearing URLs before the outcome-unknown notice', async () => {
+    const notifyPostPublishOutcomeUnknown = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishOutcomeUnknown },
+    });
+
+    await activity.notifyPostPublishOutcomeUnknown(
+      'org-1',
+      'Facebook',
+      'p1',
+      'Outbound request to https://graph.facebook.com/v20.0/me?access_token=live-secret timed out'
+    );
+
+    const notifiedMessage = notifyPostPublishOutcomeUnknown.mock.calls[0][3];
+    expect(notifiedMessage).not.toContain('live-secret');
+    expect(notifiedMessage).toContain('access_token=[REDACTED]');
   });
 });
 

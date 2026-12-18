@@ -740,6 +740,7 @@ model SocialComment {
   handledBy    User?        @relation("SocialCommentHandledBy", fields: [handledById], references: [id], onDelete: SetNull)
 
   @@unique([integrationId, platformCommentId])
+  @@index([platformCommentId])
   @@index([postId])
   @@index([organizationId, postId])
   @@index([parentPlatformCommentId])
