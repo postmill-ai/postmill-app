@@ -560,6 +560,87 @@ describe('HashnodeProvider reply and root comments', () => {
     expect(result.platformCommentId).toBe('comment-1');
     expect(result.createdAt).toBe('2026-12-12T09:00:00.000Z');
   });
+
+  it('rejects GraphQL errors on addReply instead of returning an empty-id DTO', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        errors: [{ message: 'Comment not found' }],
+      }),
+    }));
+
+    const error = await provider
+      .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('Comment not found');
+    expect(error.message).toContain('Check the comment on Hashnode before trying again');
+  });
+
+  it('rejects a missing reply id with check-before-retrying guidance', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: { addReply: { reply: { id: '' } } } }),
+    }));
+
+    const error = await provider
+      .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('did not return the new reply id');
+    expect(error.message).toContain('Check the comment on Hashnode before trying again');
+  });
+
+  it('treats a malformed reply response as ambiguous', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+    }));
+
+    const error = await provider
+      .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('did not confirm whether the reply was posted');
+    expect(error.message).toContain('Check the comment on Hashnode before trying again');
+  });
+
+  it('treats a reply transport failure as ambiguous after the mutation may have been sent', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => {
+      throw new Error('socket hang up');
+    });
+
+    const error = await provider
+      .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('Check the comment on Hashnode before trying again');
+  });
+
+  it('preserves a typed credential error on addReply so the service can refresh the channel', async () => {
+    const provider = new HashnodeProvider();
+    const refreshError = new TestRefreshTokenError();
+    (provider as any).fetch = vi.fn(async () => {
+      throw refreshError;
+    });
+
+    await expect(
+      provider.replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration),
+    ).rejects.toBe(refreshError);
+  });
 });
 
 describe('HashnodeProvider comment likes capability', () => {
