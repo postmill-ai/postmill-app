@@ -4214,8 +4214,10 @@ describe('StorageService — migration identity metadata failures (KAN-2486)', (
       { unresolved: true },
     );
     expect(repo.findMediaLocation).toHaveBeenCalledWith('org-1', 'm1');
-    expect(adapterMock.removeFile).toHaveBeenCalledTimes(1);
-    expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
+    // Source identity metadata is unavailable in this fixture, so the
+    // reference guard fails closed and retains the source alongside the
+    // committed destination.
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
     expect(adapterMock.removeFile).not.toHaveBeenCalledWith('new-path');
   });
 });
