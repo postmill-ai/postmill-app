@@ -3324,6 +3324,17 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const recordVoiceover = useCallback(
     async (blob: Blob, mimeType: string) => {
       if (!vo) return;
+      // Capture the design that started this upload. The upload and audio
+      // probe can outlive the dialog, and the recording must never land in
+      // (or autosave) a design opened in the meantime. `designSession`
+      // distinguishes reloads/switches even when the id is still null.
+      const originDesignId = store.getState().designId;
+      const originDesignSession = store.getState().designSession;
+      const stillSameDesign = () => {
+        const current = store.getState();
+        if (current.designSession !== originDesignSession) return false;
+        return originDesignId === null || current.designId === originDesignId;
+      };
       const failure = translate('voiceover_generation_failed', 'Voiceover generation failed');
       const ext = mimeType.includes('mp4') ? 'mp4' : mimeType.includes('ogg') ? 'ogg' : 'webm';
       const form = new FormData();
@@ -3340,7 +3351,20 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       const landed = await addVoiceoverToTimeline(store, {
         url: uploaded.path,
         fileId: uploaded.id,
+        designGuard: stillSameDesign,
       });
+      if (landed === 'design-switched') {
+        if (mountedRef.current) {
+          toaster.show(
+            translate(
+              'voiceover_saved_to_files_design_switched',
+              'Voiceover saved to Files — it was not added because you switched designs'
+            ),
+            'warning'
+          );
+        }
+        return;
+      }
       if (!landed) {
         // The recording uploaded fine (it is in Files) — only the landing failed.
         throw new Error(

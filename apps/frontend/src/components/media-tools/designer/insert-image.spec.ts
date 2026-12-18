@@ -107,6 +107,57 @@ describe('addImageElementFromMedia', () => {
     expect(el.naturalHeight).toBe(1000);
   });
 
+  it('leaves a directly locked image untouched when the probe resolves', async () => {
+    let resolveProbe!: (dims: { width: number; height: number }) => void;
+    vi.mocked(probeImageNaturalSize).mockReturnValue(
+      new Promise((resolve) => {
+        resolveProbe = resolve;
+      })
+    );
+    const store = createDesignerStore(1080, 1080);
+
+    addImageElementFromMedia(store, { url: '/uploads/locked.jpg' });
+    const [placed] = imagesOf(store);
+    expect(store.getState().updateElement(placed.id, { locked: true })).toBe(true);
+    store.getState().markSaved();
+    const before = imagesOf(store)[0];
+    const dirtyBefore = store.getState().isDirty;
+
+    resolveProbe({ width: 2000, height: 1000 });
+    await flush();
+
+    expect(imagesOf(store)[0]).toEqual(before);
+    expect(store.getState().isDirty).toBe(dirtyBefore);
+  });
+
+  it('leaves an image in a locked group untouched when the probe resolves', async () => {
+    let resolveProbe!: (dims: { width: number; height: number }) => void;
+    vi.mocked(probeImageNaturalSize).mockReturnValue(
+      new Promise((resolve) => {
+        resolveProbe = resolve;
+      })
+    );
+    const store = createDesignerStore(1080, 1080);
+
+    addImageElementFromMedia(store, { url: '/uploads/group-locked.jpg' });
+    const [placed] = imagesOf(store);
+    store.getState().addElement({
+      id: 'locked-group', type: 'group', x: 0, y: 0, width: 0, height: 0,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    expect(store.getState().updateElement(placed.id, { parentId: 'locked-group' })).toBe(true);
+    expect(store.getState().updateElement('locked-group', { locked: true })).toBe(true);
+    store.getState().markSaved();
+    const before = imagesOf(store)[0];
+    const dirtyBefore = store.getState().isDirty;
+
+    resolveProbe({ width: 2000, height: 1000 });
+    await flush();
+
+    expect(imagesOf(store)[0]).toEqual(before);
+    expect(store.getState().isDirty).toBe(dirtyBefore);
+  });
+
   it('keeps the provisional box when the probe fails', async () => {
     vi.mocked(probeImageNaturalSize).mockResolvedValue(null);
     const store = createDesignerStore(1080, 1080);

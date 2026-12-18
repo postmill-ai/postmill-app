@@ -38,12 +38,14 @@ import { SocialCommentsService } from './social.comments.service';
 import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import {
+  BadBody,
   NotEnoughScopes,
   RefreshToken,
 } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import {
+  SocialCommentAmbiguousError,
   SocialCommentPartialError,
   SocialRateLimitError,
 } from '@postmill-ai/provider-kernel';
@@ -646,6 +648,36 @@ describe('SocialCommentsService — controller-moved logic', () => {
       expect(repository.upsertComment).not.toHaveBeenCalled();
     });
 
+    it('refuses a legacy own reply when the remote comment sweep is incomplete', async () => {
+      repository.getCommentById.mockResolvedValue(legacyComment);
+      repository.upsertComment = vi.fn();
+      const provider = {
+        fetchComments: vi.fn().mockResolvedValue({
+          comments: [
+            {
+              platformCommentId: '456',
+              author: { id: 'urn:li:person:person-1', username: 'person-1' },
+              content: 'Legacy reply',
+            },
+          ],
+          complete: false,
+        }),
+        likeComment: vi.fn(),
+      };
+      const { localService } = buildLikeService(provider);
+
+      await expect(
+        localService.likeComment('org-1', 'user-1', 'post-1', 'comment-1', true)
+      ).rejects.toMatchObject({
+        response: {
+          code: 'legacy_linkedin_comment_id',
+          message: expect.stringContaining("can't be liked on LinkedIn"),
+        },
+      });
+      expect(provider.likeComment).not.toHaveBeenCalled();
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+    });
+
     it('refuses a legacy reply that is not our own without fetching remote comments', async () => {
       repository.getCommentById.mockResolvedValue({ ...legacyComment, isOwn: false });
       repository.upsertComment = vi.fn();
@@ -972,6 +1004,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         'post-1',
         'hello',
         false,
+        expect.any(Function),
         expect.any(Function)
       );
       expect(result).toEqual({ platformCommentId: 'c1' });
@@ -1147,6 +1180,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
         'comment-1',
         'reply text',
         false,
+        expect.any(Function),
         expect.any(Function)
       );
       expect(result).toEqual({ platformCommentId: 'reply-1' });
@@ -4586,8 +4620,10 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
     expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
   });
 
-  it('releases the claim when the provider fails before writing', async () => {
-    replyProvider.replyToComment.mockRejectedValueOnce(new Error('provider 500'));
+  it('releases the claim when the provider rejects definitely before writing', async () => {
+    replyProvider.replyToComment.mockRejectedValueOnce(
+      new BadBody('x', '{}', '{}', 'provider 400', 400),
+    );
 
     await expect(
       replyService.addComment(
@@ -4599,10 +4635,226 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
         user,
         'k',
       ),
-    ).rejects.toThrow('provider 500');
+    ).rejects.toThrow('provider 400');
 
     expect(mockRedisDel).toHaveBeenCalledWith('idem:org-1:k');
     expect(replyRepository.upsertComment).not.toHaveBeenCalled();
+  });
+
+  it('releases the claim on a pre-write rate-limit failure', async () => {
+    replyProvider.replyToComment.mockRejectedValueOnce(
+      new SocialRateLimitError('x', 429, 'rate limited'),
+    );
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toBeInstanceOf(SocialRateLimitError);
+
+    expect(mockRedisDel).toHaveBeenCalledWith('idem:org-1:k');
+    expect(replyRepository.upsertComment).not.toHaveBeenCalled();
+  });
+
+  it('keeps the claim and replays the check-before-retrying guidance after an ambiguous write', async () => {
+    const ambiguous = new SocialCommentAmbiguousError(
+      'x',
+      'X did not confirm whether the reply was posted. Check the post before retrying.',
+      502,
+    );
+    replyProvider.replyToComment.mockRejectedValueOnce(ambiguous);
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toBe(ambiguous);
+
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+    expect(replyRepository.upsertComment).not.toHaveBeenCalled();
+    expect(mockRedisDel).not.toHaveBeenCalled();
+    const receiptCall = mockRedisSet.mock.calls
+      .filter((call) => call[0] === 'idem:org-1:k')
+      .pop();
+    expect(JSON.parse(receiptCall![1])).toEqual({
+      status: 'completed',
+      fingerprint: replyIdempotencyFingerprint(
+        'add-comment',
+        'post-1',
+        'hi'
+      ),
+      ambiguousError: {
+        identifier: 'x',
+        message:
+          'X did not confirm whether the reply was posted. Check the post before retrying.',
+        status: 502,
+      },
+    });
+    expect(receiptCall![2]).toBe('EX');
+    expect(receiptCall![3]).toBe(86400);
+
+    // A same-key retry replays the original guidance and makes no second
+    // provider mutation.
+    mockRedisSet.mockResolvedValueOnce(null);
+    mockRedisGet.mockResolvedValueOnce(receiptCall![1]);
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'k',
+      ),
+    ).rejects.toMatchObject({
+      name: 'SocialCommentAmbiguousError',
+      message:
+        'X did not confirm whether the reply was posted. Check the post before retrying.',
+      status: 502,
+    });
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+    expect(replyRepository.upsertComment).not.toHaveBeenCalled();
+  });
+
+  it('keeps the claim for an ambiguous nested reply and replays the guidance on retry', async () => {
+    const ambiguous = new SocialCommentAmbiguousError(
+      'x',
+      'X did not confirm whether the reply was posted. Check the comment before retrying.',
+    );
+    replyProvider.replyToComment.mockRejectedValueOnce(ambiguous);
+
+    await expect(
+      replyService.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'hi',
+        org,
+        user,
+        'nested-key',
+      ),
+    ).rejects.toBe(ambiguous);
+
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+    expect(mockRedisDel).not.toHaveBeenCalledWith('idem:org-1:nested-key');
+    const receiptCall = mockRedisSet.mock.calls
+      .filter((call) => call[0] === 'idem:org-1:nested-key')
+      .pop();
+
+    mockRedisSet.mockResolvedValueOnce(null);
+    mockRedisGet.mockResolvedValueOnce(receiptCall![1]);
+    await expect(
+      replyService.replyToCommentGuarded(
+        'org-1',
+        'user-1',
+        'post-1',
+        'comment-1',
+        'hi',
+        org,
+        user,
+        'nested-key',
+      ),
+    ).rejects.toThrow(
+      'X did not confirm whether the reply was posted. Check the comment before retrying.',
+    );
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the claim after an empty-id post-dispatch result so a same-key retry cannot repost', async () => {
+    replyProvider.replyToComment.mockResolvedValueOnce({
+      ...reply,
+      platformCommentId: '',
+    });
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'empty-id-key',
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+    expect(mockRedisDel).not.toHaveBeenCalledWith('idem:org-1:empty-id-key');
+    const claimCall = mockRedisSet.mock.calls
+      .filter((call) => call[0] === 'idem:org-1:empty-id-key')
+      .pop();
+    expect(JSON.parse(claimCall![1])).toMatchObject({ status: 'pending' });
+
+    mockRedisSet.mockResolvedValueOnce(null);
+    mockRedisGet.mockResolvedValueOnce(claimCall![1]);
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'empty-id-key',
+      ),
+    ).resolves.toEqual({ duplicate: true });
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the claim after an unclassified post-dispatch BadBodyError so a same-key retry cannot repost', async () => {
+    replyProvider.replyToComment.mockRejectedValueOnce(
+      new BadBody('x', '{}', '{}', 'provider returned no usable body'),
+    );
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'unclassified-key',
+      ),
+    ).rejects.toThrow('provider returned no usable body');
+
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+    expect(mockRedisDel).not.toHaveBeenCalledWith(
+      'idem:org-1:unclassified-key',
+    );
+    const claimCall = mockRedisSet.mock.calls
+      .filter((call) => call[0] === 'idem:org-1:unclassified-key')
+      .pop();
+    expect(JSON.parse(claimCall![1])).toMatchObject({ status: 'pending' });
+
+    mockRedisSet.mockResolvedValueOnce(null);
+    mockRedisGet.mockResolvedValueOnce(claimCall![1]);
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'unclassified-key',
+      ),
+    ).resolves.toEqual({ duplicate: true });
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
   });
 
   describe('inbox replies VPN egress', () => {

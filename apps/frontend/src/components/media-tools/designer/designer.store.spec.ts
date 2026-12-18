@@ -496,6 +496,30 @@ describe('createDesignerStore', () => {
     expect(store.getState().updateElement('inherited', { hidden: true })).toBe(true);
   });
 
+  it('refuses targeted silent writes to locked layers and accepts unlocked peers', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'locked', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: true, hidden: false,
+    });
+    store.getState().addElement({
+      id: 'open', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().markSaved();
+    const before = store.getState().doc;
+    const scope = { outputIndex: 0, pageIndex: 0 };
+
+    expect(store.getState().updateElementsSilent(['locked'], { width: 100 }, scope)).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().isDirty).toBe(false);
+
+    expect(store.getState().updateElementsSilent(['locked', 'open'], { width: 100 }, scope)).toBe(true);
+    const children = store.getState().doc.outputs[0].children;
+    expect(children.find((element) => element.id === 'locked')).toMatchObject({ width: 40 });
+    expect(children.find((element) => element.id === 'open')).toMatchObject({ width: 100 });
+  });
+
   it('refuses updates for an unknown element without touching the document', () => {
     const store = createDesignerStore();
     store.getState().addElement({

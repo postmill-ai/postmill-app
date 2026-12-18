@@ -114,25 +114,30 @@ const AddOrEditAutopost: FC<{ data?: any; reload: () => void }> = ({ data, reloa
   }, [options, form]);
 
   const callBack = useCallback(async (values: any) => {
-    const res = await fetch(data?.id ? `/autopost/${data?.id}` : '/autopost', {
-      method: data?.id ? 'PUT' : 'POST',
-      body: JSON.stringify({
-        ...(data?.id ? { id: data.id } : {}),
-        ...values,
-        ...(!syncLast ? { lastUrl } : { lastUrl: '' }),
-      }),
-    });
-    // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429) with
-    // the raw Response instead of throwing. Keep the form open and surface the
-    // failure instead of confirming a rule the server refused. A 429 already
-    // gets the shared localized notice from LayoutContext.afterRequest.
-    if (!res.ok) {
-      if (res.status !== 429) {
-        toast.show(
-          await readErrorMessage(res, t('autopost_save_failed', 'Could not save the autopost rule')),
-          'warning'
-        );
+    try {
+      const res = await fetch(data?.id ? `/autopost/${data?.id}` : '/autopost', {
+        method: data?.id ? 'PUT' : 'POST',
+        body: JSON.stringify({
+          ...(data?.id ? { id: data.id } : {}),
+          ...values,
+          ...(!syncLast ? { lastUrl } : { lastUrl: '' }),
+        }),
+      });
+      // `useFetch` resolves handled refusals (billing 402, ordinary 403, 429) with
+      // the raw Response instead of throwing. Keep the form open and surface the
+      // failure instead of confirming a rule the server refused. A 429 already
+      // gets the shared localized notice from LayoutContext.afterRequest.
+      if (!res.ok) {
+        if (res.status !== 429) {
+          toast.show(
+            await readErrorMessage(res, t('autopost_save_failed', 'Could not save the autopost rule')),
+            'warning'
+          );
+        }
+        return;
       }
+    } catch {
+      toast.show(t('autopost_save_failed', 'Could not save the autopost rule'), 'warning');
       return;
     }
     toast.show(
@@ -305,19 +310,24 @@ export const Autopost: FC = () => {
 
   const deleteRule = useCallback((rule: any) => async () => {
     if (await deleteDialog(t('are_you_sure_delete_autopost', 'Are you sure you want to delete this autopost rule?'))) {
-      const res = await fetch(`/autopost/${rule.id}`, { method: 'DELETE' });
-      // A refused delete (RBAC 403, 500) used to toast "Autopost rule deleted"
-      // while the rule stayed in the list. Only claim success on a 2xx.
-      if (!res.ok) {
-        // A 429 already gets the shared localized notice; the body is raw ThrottlerException text.
-        if (res.status !== 429) {
-          const body = await res.json().catch(() => ({} as any));
-          const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-          toaster.show(
-            message || t('autopost_delete_failed', 'Could not delete the autopost rule'),
-            'warning'
-          );
+      try {
+        const res = await fetch(`/autopost/${rule.id}`, { method: 'DELETE' });
+        // A refused delete (RBAC 403, 500) used to toast "Autopost rule deleted"
+        // while the rule stayed in the list. Only claim success on a 2xx.
+        if (!res.ok) {
+          // A 429 already gets the shared localized notice; the body is raw ThrottlerException text.
+          if (res.status !== 429) {
+            const body = await res.json().catch(() => ({} as any));
+            const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+            toaster.show(
+              message || t('autopost_delete_failed', 'Could not delete the autopost rule'),
+              'warning'
+            );
+          }
+          return;
         }
+      } catch {
+        toaster.show(t('autopost_delete_failed', 'Could not delete the autopost rule'), 'warning');
         return;
       }
       await mutate();
@@ -326,22 +336,26 @@ export const Autopost: FC = () => {
   }, [fetch, mutate, toaster, t]);
 
   const toggleActive = useCallback((rule: any) => async (ac: 'on' | 'off') => {
-    const res = await fetch(`/autopost/${rule.id}/active`, {
-      method: 'POST',
-      body: JSON.stringify({ active: ac === 'on' }),
-    });
-    // The slider is driven by the refetched row, so a refused toggle snapped
-    // back with no explanation. Refetch either way and surface the refusal.
-    if (!res.ok) {
-      // A 429 already gets the shared localized notice; the body is raw ThrottlerException text.
-      if (res.status !== 429) {
-        const body = await res.json().catch(() => ({} as any));
-        const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
-        toaster.show(
-          message || t('autopost_toggle_failed', 'Could not change the autopost rule'),
-          'warning'
-        );
+    try {
+      const res = await fetch(`/autopost/${rule.id}/active`, {
+        method: 'POST',
+        body: JSON.stringify({ active: ac === 'on' }),
+      });
+      // The slider is driven by the refetched row, so a refused toggle snapped
+      // back with no explanation. Refetch either way and surface the refusal.
+      if (!res.ok) {
+        // A 429 already gets the shared localized notice; the body is raw ThrottlerException text.
+        if (res.status !== 429) {
+          const body = await res.json().catch(() => ({} as any));
+          const message = Array.isArray(body?.message) ? body.message.join(', ') : body?.message;
+          toaster.show(
+            message || t('autopost_toggle_failed', 'Could not change the autopost rule'),
+            'warning'
+          );
+        }
       }
+    } catch {
+      toaster.show(t('autopost_toggle_failed', 'Could not change the autopost rule'), 'warning');
     }
     await mutate();
   }, [fetch, mutate, toaster, t]);
