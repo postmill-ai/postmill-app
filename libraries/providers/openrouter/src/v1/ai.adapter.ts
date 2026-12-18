@@ -116,13 +116,17 @@ export class OpenRouterAdapter implements AIProviderAdapter {
   async validateCredentials(creds: Record<string, string>): Promise<{ ok: boolean; error?: string }> {
     if (!creds.apiKey) return { ok: false, error: 'API key is required' };
     // 0.4/5.15: only over the SSRF-safe fetch — never the global fetch on a
-    // tenant baseURL. `GET /key` returns key metadata (limits, usage) without
-    // running inference, so validation consumes no generation credits and
-    // succeeds even when the key is restricted from any one hardcoded model.
+    // tenant baseURL. Both validation reads are free metadata/listing calls
+    // that consume no generation credits and succeed even when the key is
+    // restricted from any one hardcoded model.
+    // Canonical OpenRouter exposes its proprietary `GET /key` metadata read;
+    // custom OpenAI-compatible baseURLs may implement only `/models`, so never
+    // require the OpenRouter-only `/key` endpoint on them (KAN-2367).
     if (!this._safeFetch) return { ok: false, error: 'cannot validate' };
     const baseURL = (creds.baseURL || OPENROUTER_BASE_URL).replace(/\/+$/, '');
+    const validationPath = baseURL === OPENROUTER_BASE_URL ? 'key' : 'models';
     try {
-      const response = await this._safeFetch(`${baseURL}/key`, {
+      const response = await this._safeFetch(`${baseURL}/${validationPath}`, {
         headers: { Authorization: `Bearer ${creds.apiKey}` },
       });
       if (response.ok) return { ok: true };

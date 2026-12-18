@@ -9094,5 +9094,7 @@
   "designer_blend_lighter_color": "Warna Lebih Terang",
   "generator_media_load_failed_title": "Tidak dapat memuat media yang dihasilkan",
   "generator_media_load_failed_description": "Gambar yang dilampirkan pada postingan ini tidak dapat dimuat. Coba lagi, atau lanjutkan tanpanya.",
-  "continue_without_media": "Lanjutkan tanpa media"
+  "continue_without_media": "Lanjutkan tanpa media",
+  "billing_manager_required_title": "Hanya pemilik atau manajer penagihan yang dapat berlangganan",
+  "billing_manager_required_description": "Minta pemilik atau manajer penagihan di ruang kerja ini untuk mengubah paket."
 }

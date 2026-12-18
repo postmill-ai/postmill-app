@@ -316,55 +316,82 @@ export class AiSettingsRepository {
     model?: string | null;
     version?: string | null;
     inputJson?: string | null;
+    idempotencyKey?: string;
     designId?: string | null;
     designTarget?: string | null;
   }) {
     if (!billingEnabled()) {
-      return this.createMediaJob(data);
+      return data.idempotencyKey
+        ? this.createMediaJobIdempotently({ ...data, idempotencyKey: data.idempotencyKey })
+        : this.createMediaJob(data);
     }
 
-    return this._transaction.model.$transaction(async (tx) => {
-      await acquireQuotaLock(tx, data.organizationId, 'video_exports');
+    try {
+      return await this._transaction.model.$transaction(async (tx) => {
+        await acquireQuotaLock(tx, data.organizationId, 'video_exports');
 
-      const organization = await tx.organization.findUnique({
-        where: { id: data.organizationId },
-        select: { createdAt: true, subscription: true },
+        // A replayed request owns the job it already created: return it before
+        // admission so a retry at/over the cap cannot be refused with 402.
+        if (data.idempotencyKey) {
+          const existing = await tx.aIMediaJob.findUnique({
+            where: {
+              organizationId_idempotencyKey: {
+                organizationId: data.organizationId,
+                idempotencyKey: data.idempotencyKey,
+              },
+            },
+          });
+          if (existing) return existing;
+        }
+
+        const organization = await tx.organization.findUnique({
+          where: { id: data.organizationId },
+          select: { createdAt: true, subscription: true },
+        });
+        const subscription = organization?.subscription ?? null;
+        const now = new Date();
+        const limit = effectiveQuotaLimit(subscription, 'video_exports', now);
+        // Match the entitlement gate's billing window: any subscription that is
+        // not live (soft-deleted, lapsed dunning grace, or cancelAt past its 24h
+        // slack) falls back to the org's own createdAt, so both gates count the
+        // same credits rows (PermissionsService.calculateVideoExportAllowance).
+        const anchor = isSubscriptionLive(subscription, now)
+          ? subscription
+          : null;
+        const from = getBillingMonthStart(
+          anchor?.createdAt ?? organization?.createdAt ?? now
+        ).toDate();
+
+        const [recorded, inFlight] = await Promise.all([
+          tx.credits.aggregate({
+            _sum: { credits: true },
+            where: {
+              organizationId: data.organizationId,
+              type: 'video_export',
+              createdAt: { gte: from },
+            },
+          }),
+          tx.aIMediaJob.count({
+            where: videoExportInFlightWhere(data.organizationId, from),
+          }),
+        ]);
+
+        const used = recorded._sum.credits ?? 0;
+        if (used + inFlight >= limit) {
+          throw new QuotaExceededException('video_exports');
+        }
+
+        return tx.aIMediaJob.create({ data });
       });
-      const subscription = organization?.subscription ?? null;
-      const now = new Date();
-      const limit = effectiveQuotaLimit(subscription, 'video_exports', now);
-      // Match the entitlement gate's billing window: any subscription that is
-      // not live (soft-deleted, lapsed dunning grace, or cancelAt past its 24h
-      // slack) falls back to the org's own createdAt, so both gates count the
-      // same credits rows (PermissionsService.calculateVideoExportAllowance).
-      const anchor = isSubscriptionLive(subscription, now)
-        ? subscription
-        : null;
-      const from = getBillingMonthStart(
-        anchor?.createdAt ?? organization?.createdAt ?? now
-      ).toDate();
-
-      const [recorded, inFlight] = await Promise.all([
-        tx.credits.aggregate({
-          _sum: { credits: true },
-          where: {
-            organizationId: data.organizationId,
-            type: 'video_export',
-            createdAt: { gte: from },
-          },
-        }),
-        tx.aIMediaJob.count({
-          where: videoExportInFlightWhere(data.organizationId, from),
-        }),
-      ]);
-
-      const used = recorded._sum.credits ?? 0;
-      if (used + inFlight >= limit) {
-        throw new QuotaExceededException('video_exports');
-      }
-
-      return tx.aIMediaJob.create({ data });
-    });
+    } catch (err) {
+      if ((err as { code?: string })?.code !== 'P2002' || !data.idempotencyKey) throw err;
+      const existing = await this.getMediaJobByIdempotencyKey(
+        data.organizationId,
+        data.idempotencyKey,
+      );
+      if (!existing) throw err;
+      return existing;
+    }
   }
 
   updateMediaJob(

@@ -16,6 +16,7 @@ import { Readable } from 'stream';
 import { createHash } from 'crypto';
 import { strFromU8, unzipSync } from 'fflate';
 import {
+  ORG_PORTABILITY_BATCH_SIZE,
   ORG_PORTABILITY_JOB_TTL_HOURS,
   ORG_PORTABILITY_MAX_ARCHIVE_BYTES,
   orgPortabilityMaxArchiveBytes,
@@ -497,6 +498,27 @@ describe('OrgPortabilityService export', () => {
     expect(existsSync(fresh)).toBe(true);
   });
 
+  it('cleans up a large expired-archive backlog in cursor-paged batches', async () => {
+    const { service, repository } = makeService();
+    const firstPage = Array.from({ length: ORG_PORTABILITY_BATCH_SIZE }, (_, index) => ({
+      id: `job-${String(index).padStart(4, '0')}`,
+      spoolPath: `/spool/${index}.zip`,
+    }));
+    const last = { id: 'job-last', spoolPath: '/spool/last.zip' };
+    repository.expiredArchives.mockImplementation(async (cursor?: string) => (
+      cursor ? [last] : firstPage
+    ));
+
+    await expect(service.purgeExpired()).resolves.toBe(ORG_PORTABILITY_BATCH_SIZE + 1);
+
+    expect(repository.expiredArchives).toHaveBeenNthCalledWith(1, undefined);
+    expect(repository.expiredArchives).toHaveBeenNthCalledWith(
+      2,
+      firstPage[firstPage.length - 1].id,
+    );
+    expect(repository.clearExpiredArchive).toHaveBeenCalledTimes(ORG_PORTABILITY_BATCH_SIZE + 1);
+  });
+
   it('removes partial output and records a sanitized failure', async () => {
     const { service, repository, adapter, job } = makeService();
     adapter.readFileStream.mockRejectedValue(new Error('Cannot read https://cdn.example.test/asset?signature=secret'));
@@ -556,7 +578,7 @@ describe('OrgPortabilityService export', () => {
 });
 
 describe('OrgPortabilityService interrupted export recovery', () => {
-  it('re-dispatches stale processing exports with event-unique ids', async () => {
+  it('re-dispatches stale processing exports with claim-deterministic event ids', async () => {
     const { service, repository, job } = makeService();
     inngestMock.enabled = true;
     repository.staleExportJobs.mockResolvedValue([job]);
@@ -569,8 +591,44 @@ describe('OrgPortabilityService interrupted export recovery', () => {
     expect(inngestMock.send).toHaveBeenCalledWith([{
       name: 'org/portability.export',
       data: { jobId: job.id },
-      id: expect.stringMatching(/^org-portability-export-recovery-job-1-/),
+      id: `org-portability-export-recovery-job-1-${job.updatedAt.getTime()}`,
     }]);
+  });
+
+  it('reuses the same event id when an unchanged recovery step is retried', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    repository.staleExportJobs.mockResolvedValue([job]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    expect(inngestMock.send).toHaveBeenCalledTimes(2);
+    const first = inngestMock.send.mock.calls[0][0];
+    const second = inngestMock.send.mock.calls[1][0];
+    expect(first).toEqual([{
+      name: 'org/portability.export',
+      data: { jobId: job.id },
+      id: `org-portability-export-recovery-job-1-${job.updatedAt.getTime()}`,
+    }]);
+    expect(second).toEqual(first);
+  });
+
+  it('uses a fresh event id after the claim updatedAt changes', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    repository.staleExportJobs.mockResolvedValueOnce([job]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    const reclaimed = { ...job, updatedAt: new Date(job.updatedAt.getTime() + 60_000) };
+    repository.staleExportJobs.mockResolvedValueOnce([reclaimed]);
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(1);
+
+    const first = inngestMock.send.mock.calls[0][0][0].id;
+    const second = inngestMock.send.mock.calls[1][0][0].id;
+    expect(second).not.toBe(first);
   });
 
   it('does not dispatch while Inngest is disabled', async () => {
@@ -599,7 +657,35 @@ describe('OrgPortabilityService interrupted export recovery', () => {
     expect(inngestMock.send).toHaveBeenCalledWith([{
       name: 'org/portability.export',
       data: { jobId: 'job-live' },
-      id: expect.stringMatching(/^org-portability-export-recovery-job-live-/),
+      id: `org-portability-export-recovery-job-live-${live.updatedAt.getTime()}`,
+    }]);
+  });
+
+  it('re-dispatches a large stale-export backlog in cursor-paged batches', async () => {
+    const { service, repository, job } = makeService();
+    inngestMock.enabled = true;
+    const firstPage = Array.from({ length: ORG_PORTABILITY_BATCH_SIZE }, (_, index) => ({
+      ...job,
+      id: `job-${String(index).padStart(4, '0')}`,
+    }));
+    const last = { ...job, id: 'job-last' };
+    repository.staleExportJobs.mockImplementation(async (_staleBefore: Date, cursor?: string) => (
+      cursor ? [last] : firstPage
+    ));
+
+    await expect(service.recoverInterruptedExports()).resolves.toBe(ORG_PORTABILITY_BATCH_SIZE + 1);
+
+    expect(repository.staleExportJobs).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Date),
+      firstPage[firstPage.length - 1].id,
+    );
+    expect(inngestMock.send).toHaveBeenCalledTimes(2);
+    expect(inngestMock.send.mock.calls[0][0]).toHaveLength(ORG_PORTABILITY_BATCH_SIZE);
+    expect(inngestMock.send.mock.calls[1][0]).toEqual([{
+      name: 'org/portability.export',
+      data: { jobId: 'job-last' },
+      id: expect.stringMatching(/^org-portability-export-recovery-job-last-/),
     }]);
   });
 

@@ -346,21 +346,6 @@ describe('AiSettingsController', () => {
       });
     });
 
-    it('saveRagSettings clears a secret supplied as null', async () => {
-      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
-        secretSettings: { qdrantApiKey: 'stored-key', pgUrl: 'postgres://stored' },
-      });
-
-      await controller.saveRagSettings(superAdmin, {
-        ragSettings: { vectorStore: 'qdrant', qdrantApiKey: null },
-      } as any);
-
-      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith({
-        ragSettings: { vectorStore: 'qdrant' },
-        secretSettings: { qdrantApiKey: '', pgUrl: 'postgres://stored' },
-      });
-    });
-
     it('getRagSettings never returns vector-store secrets', async () => {
       (aiSettings as any).getSystemSettings.mockResolvedValue({
         ragSettings: JSON.stringify({
@@ -408,6 +393,165 @@ describe('AiSettingsController', () => {
       }));
     });
 
+    it('saveRagSettings migrates legacy plaintext secrets on a GET→PUT round-trip', async () => {
+      const legacyRag = {
+        vectorStore: 'qdrant',
+        qdrantUrl: 'https://qdrant.example.test',
+        qdrantApiKey: 'legacy-key',
+        pgUrl: 'postgres://user:pass@db.example.test/postmill',
+        pineconeApiKey: 'pc-legacy-key',
+      };
+      (aiSettings as any).getSystemSettings.mockResolvedValue({
+        ragSettings: JSON.stringify(legacyRag),
+      });
+      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
+        ragSettings: legacyRag,
+        secretSettings: undefined,
+      });
+
+      const current = await controller.getRagSettings(superAdmin);
+      expect(current).toEqual({
+        vectorStore: 'qdrant',
+        qdrantUrl: 'https://qdrant.example.test',
+      });
+
+      await controller.saveRagSettings(superAdmin, { ragSettings: current } as any);
+
+      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith({
+        ragSettings: { vectorStore: 'qdrant', qdrantUrl: 'https://qdrant.example.test' },
+        secretSettings: {
+          qdrantApiKey: 'legacy-key',
+          pgUrl: 'postgres://user:pass@db.example.test/postmill',
+          pineconeApiKey: 'pc-legacy-key',
+        },
+      });
+    });
+
+    it('saveRagSettings preserves encrypted secrets and migrates missing legacy ones', async () => {
+      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
+        ragSettings: {
+          vectorStore: 'qdrant',
+          qdrantApiKey: 'legacy-key',
+          pgUrl: 'postgres://legacy@db.example.test/postmill',
+        },
+        secretSettings: {
+          qdrantApiKey: 'encrypted-key',
+          otelHeaders: '{"x-api-key":"secret"}',
+        },
+      });
+
+      await controller.saveRagSettings(superAdmin, {
+        ragSettings: { vectorStore: 'qdrant' },
+      } as any);
+
+      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith({
+        ragSettings: { vectorStore: 'qdrant' },
+        secretSettings: {
+          qdrantApiKey: 'encrypted-key',
+          otelHeaders: '{"x-api-key":"secret"}',
+          pgUrl: 'postgres://legacy@db.example.test/postmill',
+        },
+      });
+    });
+
+    it('saveRagSettings lets an explicit clear override a legacy plaintext secret', async () => {
+      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
+        ragSettings: { vectorStore: 'qdrant', qdrantApiKey: 'legacy-key' },
+        secretSettings: undefined,
+      });
+
+      await controller.saveRagSettings(superAdmin, {
+        ragSettings: { vectorStore: 'qdrant', qdrantApiKey: '' },
+      } as any);
+
+      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith({
+        ragSettings: { vectorStore: 'qdrant' },
+        secretSettings: { qdrantApiKey: '' },
+      });
+    });
+
+    it('saveRagSettings clears a secret supplied as null', async () => {
+      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
+        secretSettings: { qdrantApiKey: 'stored-key', pgUrl: 'postgres://stored' },
+      });
+
+      await controller.saveRagSettings(superAdmin, {
+        ragSettings: { vectorStore: 'qdrant', qdrantApiKey: null },
+      } as any);
+
+      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith({
+        ragSettings: { vectorStore: 'qdrant' },
+        secretSettings: { qdrantApiKey: '', pgUrl: 'postgres://stored' },
+      });
+    });
+
+    it('saveRagSettings lets an explicit null clear one legacy plaintext secret without dropping others', async () => {
+      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
+        ragSettings: {
+          vectorStore: 'qdrant',
+          qdrantApiKey: 'legacy-key',
+          pgUrl: 'postgres://legacy@db.example.test/postmill',
+        },
+        secretSettings: undefined,
+      });
+
+      await controller.saveRagSettings(superAdmin, {
+        ragSettings: { vectorStore: 'qdrant', qdrantApiKey: null },
+      } as any);
+
+      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith({
+        ragSettings: { vectorStore: 'qdrant' },
+        secretSettings: {
+          qdrantApiKey: '',
+          pgUrl: 'postgres://legacy@db.example.test/postmill',
+        },
+      });
+    });
+
+    it('saveGovernance migrates legacy plaintext secrets on a GET→PUT round-trip', async () => {
+      const legacyRag = {
+        vectorStore: 'qdrant',
+        qdrantUrl: 'https://qdrant.example.test',
+        qdrantApiKey: 'legacy-key',
+        pgUrl: 'postgres://user:pass@db.example.test/postmill',
+        pineconeApiKey: 'pc-legacy-key',
+      };
+      (aiSettings as any).getSystemSettings.mockResolvedValue({
+        guardrailSettings: null,
+        budgetSettings: null,
+        observability: null,
+        mcpSettings: null,
+        ragSettings: JSON.stringify(legacyRag),
+        fallbackProvider: null,
+        fallbackImageProvider: null,
+      });
+      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
+        ragSettings: legacyRag,
+        secretSettings: undefined,
+      });
+
+      const current = await controller.getGovernance(superAdmin);
+      expect(current.ragSettings).toEqual({
+        vectorStore: 'qdrant',
+        qdrantUrl: 'https://qdrant.example.test',
+      });
+
+      await controller.saveGovernance(superAdmin, {
+        ragSettings: current.ragSettings,
+        fallbackProvider: null,
+        fallbackImageProvider: null,
+      } as any);
+
+      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith(expect.objectContaining({
+        ragSettings: { vectorStore: 'qdrant', qdrantUrl: 'https://qdrant.example.test' },
+        secretSettings: {
+          qdrantApiKey: 'legacy-key',
+          pgUrl: 'postgres://user:pass@db.example.test/postmill',
+          pineconeApiKey: 'pc-legacy-key',
+        },
+      }));
+    });
+
     it('saveGovernance clears a rag secret supplied as null', async () => {
       (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
         secretSettings: { qdrantApiKey: 'stored-key', pgUrl: 'postgres://stored' },
@@ -422,6 +566,31 @@ describe('AiSettingsController', () => {
       expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith(expect.objectContaining({
         ragSettings: { vectorStore: 'qdrant' },
         secretSettings: { qdrantApiKey: '', pgUrl: 'postgres://stored' },
+      }));
+    });
+
+    it('saveGovernance lets an explicit null clear one legacy plaintext secret without dropping others', async () => {
+      (aiSettings as any).getDecryptedSystemSettings.mockResolvedValue({
+        ragSettings: {
+          vectorStore: 'qdrant',
+          qdrantApiKey: 'legacy-key',
+          pgUrl: 'postgres://legacy@db.example.test/postmill',
+        },
+        secretSettings: undefined,
+      });
+
+      await controller.saveGovernance(superAdmin, {
+        ragSettings: { vectorStore: 'qdrant', qdrantApiKey: null },
+        fallbackProvider: null,
+        fallbackImageProvider: null,
+      } as any);
+
+      expect(aiSettings.upsertSystemSettings).toHaveBeenCalledWith(expect.objectContaining({
+        ragSettings: { vectorStore: 'qdrant' },
+        secretSettings: {
+          qdrantApiKey: '',
+          pgUrl: 'postgres://legacy@db.example.test/postmill',
+        },
       }));
     });
 

@@ -55,6 +55,7 @@ describe('FileUploader', () => {
     );
 
     expect(screen.getByTestId('dashboard')).toBeTruthy();
+    expect(uppyProps.current.hostReportsUploadComplete).toBe(true);
     const rows = [{ id: 'f1', folderId: 'd1' }];
     uppyProps.current.onUploadSuccess(rows);
 

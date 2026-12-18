@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OrgPortabilityRepository } from './org-portability.repository';
 import { OrgImportRepository } from './org-import.repository';
+import { ORG_PORTABILITY_BATCH_SIZE } from './org-portability.types';
 
 describe('OrgPortabilityRepository export claims', () => {
   it('atomically claims pending jobs and processing jobs stale for one hour', async () => {
@@ -43,7 +44,24 @@ describe('OrgPortabilityRepository export claims', () => {
       },
       select: { id: true, updatedAt: true, expiresAt: true },
       orderBy: { id: 'asc' },
+      take: ORG_PORTABILITY_BATCH_SIZE,
     });
+  });
+
+  it('pages stale exports with a cursor', async () => {
+    const findMany = vi.fn(async () => []);
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { findMany },
+    } as any);
+    const staleBefore = new Date('2026-12-12T10:00:00.000Z');
+
+    await repository.staleExportJobs(staleBefore, 'job-250');
+
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+      take: ORG_PORTABILITY_BATCH_SIZE,
+      skip: 1,
+      cursor: { id: 'job-250' },
+    }));
   });
 });
 
@@ -111,7 +129,7 @@ describe('OrgPortabilityRepository expiry', () => {
     expect(updateMany.mock.calls[0][0].where).toMatchObject({ id: 'ready', expiresAt: { lt: now } });
   });
 
-  it('lists every expired job that still references an archive so cleanup can be retried', async () => {
+  it('lists expired jobs that still reference an archive in bounded pages', async () => {
     const findMany = vi.fn(async () => []);
     const repository = new OrgPortabilityRepository({
       orgPortabilityJob: { findMany },
@@ -122,7 +140,47 @@ describe('OrgPortabilityRepository expiry', () => {
     expect(findMany).toHaveBeenCalledWith({
       where: { status: 'expired', spoolPath: { not: null } },
       orderBy: { id: 'asc' },
+      take: ORG_PORTABILITY_BATCH_SIZE,
     });
+
+    await repository.expiredArchives('job-250');
+
+    expect(findMany).toHaveBeenLastCalledWith({
+      where: { status: 'expired', spoolPath: { not: null } },
+      orderBy: { id: 'asc' },
+      take: ORG_PORTABILITY_BATCH_SIZE,
+      skip: 1,
+      cursor: { id: 'job-250' },
+    });
+  });
+
+  it('expires large backlogs in cursor-paged batches', async () => {
+    const firstPage = Array.from({ length: ORG_PORTABILITY_BATCH_SIZE }, (_, index) => ({
+      id: `job-${String(index).padStart(4, '0')}`,
+      status: 'completed',
+      expiresAt: hoursAgo(1),
+      updatedAt: hoursAgo(1),
+    }));
+    const last = { id: 'job-last', status: 'completed', expiresAt: hoursAgo(1), updatedAt: hoursAgo(1) };
+    const findMany = vi.fn(async ({ cursor }: any) => (
+      cursor ? [last] : firstPage
+    ));
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { findMany, updateMany },
+    } as any);
+
+    const expired = await repository.expireJobs(now);
+
+    expect(expired).toHaveLength(ORG_PORTABILITY_BATCH_SIZE + 1);
+    expect(findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      take: ORG_PORTABILITY_BATCH_SIZE,
+    }));
+    expect(findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      take: ORG_PORTABILITY_BATCH_SIZE,
+      skip: 1,
+      cursor: { id: firstPage[firstPage.length - 1].id },
+    }));
   });
 
   it('clears the archive pointer only after its file was removed', async () => {

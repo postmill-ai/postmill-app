@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync, ReadStream } from 'fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Readable } from 'stream';
@@ -39,6 +41,7 @@ vi.mock('@aws-sdk/client-s3', () => ({
 import {
   PlatformS3StorageBase,
   S3StorageBase,
+  SsrfSafeS3HttpHandler,
   makeS3StorageModule,
   resolveS3StorageEndpoint,
   resolveS3StorageRegion,
@@ -370,6 +373,21 @@ describe('S3StorageBase', () => {
       expect((await config.httpAgentProvider()).options.lookup).toBe(safeLookup);
     });
 
+    it('sets finite request and socket timeouts on the SSRF-safe S3 transport', async () => {
+      s3ClientConfigs.length = 0;
+      make('us-east-1', 'bucket', 'https://minio.example.com', undefined, safeLookup);
+
+      const handler = s3ClientConfigs[0].requestHandler;
+      expect(handler).toBeDefined();
+      const config = await (handler as any).configProvider;
+      expect(config.connectionTimeout).toBe(10_000);
+      expect(config.requestTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.requestTimeout)).toBe(true);
+      expect(config.socketTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.socketTimeout)).toBe(true);
+      expect(config.throwOnRequestTimeout).toBe(true);
+    });
+
     it('rejects a blocked literal-IP endpoint before issuing an SDK request', () => {
       s3ClientConfigs.length = 0;
       expect(() =>
@@ -378,11 +396,139 @@ describe('S3StorageBase', () => {
       expect(s3ClientConfigs).toHaveLength(0);
     });
 
-    it('leaves the SDK transport untouched without an injected lookup (platform/tests)', () => {
+    it('bounds the SDK transport with finite timeouts without an injected lookup (platform/tests)', async () => {
       s3ClientConfigs.length = 0;
       make('us-east-1', 'bucket', 'https://minio.example.com');
-      expect(s3ClientConfigs[0].requestHandler).toBeUndefined();
+
+      const handler = s3ClientConfigs[0].requestHandler;
+      expect(handler).toBeDefined();
+      const config = await (handler as any).configProvider;
+      expect(config.connectionTimeout).toBe(10_000);
+      expect(config.requestTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.requestTimeout)).toBe(true);
+      expect(config.socketTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.socketTimeout)).toBe(true);
+      expect(config.throwOnRequestTimeout).toBe(true);
+      expect((await config.httpAgentProvider()).options.lookup).toBeUndefined();
     });
+  });
+
+  describe('ssrf-safe S3 transport timeout behavior', () => {
+    const permitLookup = ((_hostname: string, options: any, callback: any) => {
+      const address = { address: '127.0.0.1', family: 4 };
+      if (options?.all) callback(null, [address]);
+      else callback(null, address.address, address.family);
+    }) as any;
+
+    const listen = async (
+      onRequest: Parameters<typeof createServer>[0],
+    ) => {
+      const server = createServer(onRequest);
+      await new Promise<void>((resolve) => {
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const port = (server.address() as AddressInfo).port;
+      return {
+        port,
+        close: async () => {
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        },
+      };
+    };
+
+    const requestFor = (port: number) => ({
+      protocol: 'http:',
+      hostname: 's3.test',
+      port,
+      method: 'GET',
+      path: '/bucket/key',
+      headers: { host: `s3.test:${port}` },
+    });
+
+    const drain = async (body: unknown) => {
+      for await (const _chunk of body as Readable) {
+        // consume the response body
+      }
+    };
+
+    it('rejects a stalled request with a TimeoutError instead of hanging', async () => {
+      const { port, close } = await listen((_req, _res) => {
+        // accept the request and never respond
+      });
+      const handler = new SsrfSafeS3HttpHandler(permitLookup, {
+        connectionTimeout: 1_000,
+        requestTimeout: 75,
+        socketTimeout: 30_000,
+      });
+      try {
+        const started = Date.now();
+        await expect(handler.handle(requestFor(port))).rejects.toMatchObject({
+          name: 'TimeoutError',
+          code: 'ETIMEDOUT',
+        });
+        expect(Date.now() - started).toBeLessThan(2_000);
+      } finally {
+        handler.destroy();
+        await close();
+      }
+    });
+
+    it('aborts a response that keeps trickling past the overall request timeout', async () => {
+      const { port, close } = await listen((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/octet-stream' });
+        res.flushHeaders();
+        const timer = setInterval(() => {
+          if (!res.destroyed && !res.writableEnded) res.write('x');
+        }, 20);
+        res.on('close', () => clearInterval(timer));
+      });
+      const handler = new SsrfSafeS3HttpHandler(permitLookup, {
+        connectionTimeout: 1_000,
+        requestTimeout: 150,
+        socketTimeout: 1_000,
+      });
+      try {
+        const { response } = await handler.handle(requestFor(port));
+        await expect(drain(response.body)).rejects.toMatchObject({
+          name: 'TimeoutError',
+          code: 'ETIMEDOUT',
+        });
+      } finally {
+        handler.destroy();
+        await close();
+      }
+    });
+
+    it(
+      'aborts a response body that stalls after fast headers',
+      async () => {
+        const { port, close } = await listen((_req, res) => {
+          res.writeHead(200, { 'content-type': 'application/octet-stream' });
+          res.flushHeaders();
+          res.write('partial');
+          // never finish the response body
+        });
+        // >= 6 s exercises NodeHttpHandler's deferred socketTimeout path,
+        // which it clears when headers arrive before the defer timer fires.
+        const handler = new SsrfSafeS3HttpHandler(permitLookup, {
+          connectionTimeout: 1_000,
+          requestTimeout: 20_000,
+          socketTimeout: 6_000,
+        });
+        try {
+          const { response } = await handler.handle(requestFor(port));
+          await expect(drain(response.body)).rejects.toMatchObject({
+            name: 'TimeoutError',
+            code: 'ETIMEDOUT',
+          });
+        } finally {
+          handler.destroy();
+          await close();
+        }
+      },
+      15_000,
+    );
   });
 
   describe('testConnection', () => {
@@ -782,6 +928,21 @@ describe('S3StorageBase', () => {
         'org-1',
         'https://app.postmill.ai/uploads',
       );
+
+    it('uses a bounded HTTP transport with finite timeouts', async () => {
+      s3ClientConfigs.length = 0;
+      makeTenant();
+
+      const handler = s3ClientConfigs[0].requestHandler;
+      expect(handler).toBeDefined();
+      const config = await (handler as any).configProvider;
+      expect(config.connectionTimeout).toBe(10_000);
+      expect(config.requestTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.requestTimeout)).toBe(true);
+      expect(config.socketTimeout).toBeGreaterThan(0);
+      expect(Number.isFinite(config.socketTimeout)).toBe(true);
+      expect(config.throwOnRequestTimeout).toBe(true);
+    });
 
     it('writes date-partitioned objects beneath the organization prefix', async () => {
       s3ClientMock.send.mockResolvedValue({});

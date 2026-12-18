@@ -124,17 +124,55 @@ describe('OpenRouterAdapter', () => {
       expect(createOpenRouter).not.toHaveBeenCalled();
     });
 
-    it('uses a custom baseURL for validation', async () => {
+    it('validates canonical baseURL with trailing slash through /key', async () => {
       const safeFetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
       adapter.setSafeFetch(safeFetch);
-      await adapter.validateCredentials({
+      const result = await adapter.validateCredentials({
+        apiKey: 'sk-or-test',
+        baseURL: 'https://openrouter.ai/api/v1/',
+      });
+      expect(result).toEqual({ ok: true });
+      expect(safeFetch).toHaveBeenCalledWith(
+        'https://openrouter.ai/api/v1/key',
+        expect.any(Object),
+      );
+    });
+
+    // KAN-2367: custom OpenAI-compatible endpoints support /models and chat
+    // but not OpenRouter's proprietary /key endpoint.
+    it('validates a custom baseURL through /models, not /key', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({
         apiKey: 'sk-or-test',
         baseURL: 'https://custom.openrouter.ai/api/v1/',
       });
+      expect(result).toEqual({ ok: true });
+      expect(safeFetch).toHaveBeenCalledTimes(1);
       expect(safeFetch).toHaveBeenCalledWith(
-        'https://custom.openrouter.ai/api/v1/key',
+        'https://custom.openrouter.ai/api/v1/models',
         expect.any(Object),
       );
+    });
+
+    it('maps a custom baseURL 401 to a generic invalid-key message', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('', { status: 401 }));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({
+        apiKey: 'bad-key',
+        baseURL: 'https://custom.openrouter.ai/api/v1',
+      });
+      expect(result).toEqual({ ok: false, error: 'Invalid API key' });
+    });
+
+    it('reports an unexpected status from a custom baseURL /models read', async () => {
+      const safeFetch = vi.fn().mockResolvedValue(new Response('', { status: 404 }));
+      adapter.setSafeFetch(safeFetch);
+      const result = await adapter.validateCredentials({
+        apiKey: 'sk-or-test',
+        baseURL: 'https://custom.openrouter.ai/api/v1',
+      });
+      expect(result).toEqual({ ok: false, error: 'Unexpected response: 404' });
     });
 
     it('maps 401/403 to a generic invalid-key message', async () => {

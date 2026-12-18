@@ -1507,7 +1507,7 @@ describe('AnalyticsActivity', () => {
       expect(analyticsRepository.upsertChannelSnapshots).not.toHaveBeenCalled();
     });
 
-    it('handles generic errors during backfill by logging', async () => {
+    it('logs and rethrows generic errors during backfill so Inngest retries the window', async () => {
       const integration = buildIntegration();
       const provider = stubProvider();
 
@@ -1515,7 +1515,9 @@ describe('AnalyticsActivity', () => {
       (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
       provider.analytics.mockRejectedValue(new Error('Backfill API error'));
 
-      await activity.backfillIntegration({ integrationId, organizationId });
+      await expect(
+        activity.backfillIntegration({ integrationId, organizationId })
+      ).rejects.toThrow('Backfill API error');
 
       expect(Logger.prototype.error).toHaveBeenCalledWith(
         expect.stringContaining('Error backfilling int-1'),
@@ -1523,11 +1525,100 @@ describe('AnalyticsActivity', () => {
       );
     });
 
+    it('rethrows a failed windowed batch instead of advancing to the next offset', async () => {
+      const integration = buildIntegration({ providerIdentifier: 'instagram' });
+      const provider = stubProvider({
+        identifier: 'instagram',
+        analyticsMaxWindowDays: 30,
+      });
+      provider.analytics.mockRejectedValue(new Error('Backfill API error'));
+
+      (analyticsRepository.findIntegrationByIdRaw as any).mockResolvedValue(integration);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+
+      await expect(
+        activity.backfillIntegration({ integrationId, organizationId })
+      ).rejects.toThrow('Backfill API error');
+
+      expect(analyticsRepository.upsertChannelSnapshots).not.toHaveBeenCalled();
+    });
+
+    it('rethrows a failed snapshot upsert in a windowed batch instead of advancing', async () => {
+      const integration = buildIntegration({ providerIdentifier: 'instagram' });
+      const provider = stubProvider({
+        identifier: 'instagram',
+        analyticsMaxWindowDays: 30,
+      });
+      provider.analytics.mockResolvedValue([
+        buildAnalyticsEntry('Likes', [{ date: '2024-01-15', total: 5 }]),
+      ]);
+
+      (analyticsRepository.findIntegrationByIdRaw as any).mockResolvedValue(integration);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      (normalizeMetric as any).mockReturnValue('likes');
+      (analyticsRepository.upsertChannelSnapshots as any).mockRejectedValueOnce(
+        new Error('DB write failed')
+      );
+
+      await expect(
+        activity.backfillIntegration({ integrationId, organizationId })
+      ).rejects.toThrow('DB write failed');
+    });
+
     it('imports RefreshToken from the real social.abstract module', () => {
       expect(RefreshToken).toBeDefined();
       const err = new RefreshToken('fb-page-1', '{}', 'body', 'Token expired');
       expect(err).toBeInstanceOf(RefreshToken);
       expect(err.message).toBe('Token expired');
+    });
+
+    it('splits windowed providers into bounded offset batches and persists each batch', async () => {
+      const integration = buildIntegration({ providerIdentifier: 'instagram' });
+      const provider = stubProvider({
+        identifier: 'instagram',
+        analyticsMaxWindowDays: 30,
+      });
+      provider.analytics.mockResolvedValue([
+        buildAnalyticsEntry('Likes', [{ date: '2024-01-15', total: 5 }]),
+      ]);
+
+      (analyticsRepository.findIntegrationByIdRaw as any).mockResolvedValue(integration);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      (normalizeMetric as any).mockReturnValue('likes');
+
+      const first = await activity.backfillIntegration({ integrationId, organizationId });
+      expect(provider.analytics).toHaveBeenCalledWith(
+        'fb-page-1',
+        'fb-token',
+        30,
+        expect.anything()
+      );
+      expect(first).toEqual({ nextOffsetDays: 30 });
+      expect(analyticsRepository.upsertChannelSnapshots).toHaveBeenCalledTimes(1);
+
+      provider.analytics.mockClear();
+      const second = await activity.backfillIntegration({
+        integrationId,
+        organizationId,
+        offsetDays: 30,
+      });
+      expect(provider.analytics).toHaveBeenCalledWith(
+        'fb-page-1',
+        'fb-token',
+        30,
+        expect.anything(),
+        { offsetDays: 30 }
+      );
+      expect(second).toEqual({ nextOffsetDays: 60 });
+      expect(analyticsRepository.upsertChannelSnapshots).toHaveBeenCalledTimes(2);
+
+      const last = await activity.backfillIntegration({
+        integrationId,
+        organizationId,
+        offsetDays: 60,
+      });
+      expect(last).toBeUndefined();
+      expect(analyticsRepository.upsertChannelSnapshots).toHaveBeenCalledTimes(3);
     });
   });
 

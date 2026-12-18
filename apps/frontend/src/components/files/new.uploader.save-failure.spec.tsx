@@ -94,7 +94,7 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 
 import { useUppyUploader } from './new.uploader';
 
-const renderUploader = () => {
+const renderUploader = (props: Record<string, unknown> = {}) => {
   const onUploadSuccess = vi.fn();
   const onStart = vi.fn();
   const onEnd = vi.fn();
@@ -105,6 +105,7 @@ const renderUploader = () => {
       onUploadSuccess,
       onStart,
       onEnd,
+      ...props,
     })
   );
   return { ...hook, onUploadSuccess, onStart, onEnd };
@@ -124,6 +125,27 @@ const completeWith = (name: string) =>
               user_meta: { addedOrder: 0 },
             },
           ],
+        },
+      },
+    ],
+  });
+
+const completeWithMany = (names: string[]) =>
+  hoisted.FakeUppy.instance.emit('complete', {
+    successful: names.map((name, order) => ({
+      id: `file-${order}`,
+      name,
+      meta: { addedOrder: order },
+    })),
+    failed: [],
+    transloadit: [
+      {
+        results: {
+          ':original': names.map((name, order) => ({
+            url: `https://cdn.example.com/uploads/${name}`,
+            name,
+            user_meta: { addedOrder: order },
+          })),
         },
       },
     ],
@@ -197,5 +219,92 @@ describe('useUppyUploader — durable save-failure notice', () => {
         ([url]: [string]) => url === '/notifications/media-save-failed'
       )
     ).toBe(false);
+  });
+
+  const mockPartialBatch = () => {
+    mockFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/files/limits') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => hoisted.limits });
+      }
+      if (
+        url === '/notifications/media-save-failed' ||
+        url === '/notifications/media-saved'
+      ) {
+        return Promise.resolve({ ok: true, status: 201, json: async () => ({ success: true }) });
+      }
+      if (url.startsWith('/files/save-attempt/')) {
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
+      }
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (body.name === 'b.png') {
+        return Promise.resolve({
+          ok: false,
+          status: 402,
+          json: async () => ({ statusCode: 402, message: 'storage quota reached' }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: `media-${body.name}`,
+          name: body.name,
+          path: `/uploads/${body.name}`,
+        }),
+      });
+    });
+  };
+
+  const urls = () => mockFetch.mock.calls.map(([url]: [string]) => url);
+
+  it('does not post a saved-media notice when the host records upload-complete', async () => {
+    mockPartialBatch();
+    const onUploadFinished = vi.fn();
+    renderUploader({ onUploadFinished });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    await completeWithMany(['a.png', 'b.png']);
+
+    await waitFor(() => expect(urls()).toContain('/notifications/media-save-failed'));
+    expect(onUploadFinished).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: 'media-a.png', path: '/uploads/a.png' })],
+      [expect.objectContaining({ name: 'b.png' })]
+    );
+    expect(urls()).not.toContain('/notifications/media-saved');
+  });
+
+  it('does not post a saved-media notice for a host whose success callback records upload-complete', async () => {
+    mockPartialBatch();
+    const { onUploadSuccess } = renderUploader({ hostReportsUploadComplete: true });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    await completeWithMany(['a.png', 'b.png']);
+
+    await waitFor(() => expect(urls()).toContain('/notifications/media-save-failed'));
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
+    expect(urls()).not.toContain('/notifications/media-saved');
+  });
+
+  it('keeps the saved-media notice for hosts without a completion notice', async () => {
+    mockPartialBatch();
+    const { onUploadSuccess } = renderUploader();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/files/limits'));
+
+    await completeWithMany(['a.png', 'b.png']);
+
+    await waitFor(() => expect(urls()).toContain('/notifications/media-saved'));
+    expect(urls()).toContain('/notifications/media-save-failed');
+    const savedCall = mockFetch.mock.calls.find(
+      ([url]: [string]) => url === '/notifications/media-saved'
+    );
+    expect(JSON.parse(String(savedCall?.[1]?.body))).toEqual({
+      files: ['a.png'],
+      total: 1,
+    });
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png' }),
+    ]);
   });
 });

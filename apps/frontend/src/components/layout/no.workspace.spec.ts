@@ -6,6 +6,7 @@ import {
   NO_WORKSPACE_SAVED_MEDIA_KEY,
   beginNoWorkspaceBatch,
   beginNoWorkspaceMediaSaveBatch,
+  clearNoWorkspaceMediaNotices,
   clearNoWorkspacePendingMedia,
   clearNoWorkspaceSavedMedia,
   consumeNoWorkspaceRedirectPending,
@@ -696,10 +697,20 @@ describe('NO_WORKSPACE pending-media notice', () => {
     ).toBeNull();
   });
 
-  it('clears the whole notice when the screen unmounts', () => {
+  it('clears the whole notice when the handoff is retired', () => {
     stashNoWorkspacePendingMedia(2);
     clearNoWorkspacePendingMedia();
 
+    expect(readNoWorkspacePendingMedia()).toBeNull();
+  });
+
+  it('clears both notices together when the workspace returns or on logout', () => {
+    stashNoWorkspaceSavedMedia({ count: 2, names: ['a.png'] });
+    stashNoWorkspacePendingMedia(1);
+
+    clearNoWorkspaceMediaNotices();
+
+    expect(readNoWorkspaceSavedMedia()).toBeNull();
     expect(readNoWorkspacePendingMedia()).toBeNull();
   });
 });

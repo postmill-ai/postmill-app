@@ -47,8 +47,15 @@ export class ApiKeysService {
 
   async revokeKey(id: string, userId: string, orgId: string) {
     const revoked = await this.repo.revoke(id, userId, orgId);
-    if (revoked.count !== 1) {
-      throw new NotFoundException('API key not found or already revoked');
+    if (revoked.count === 1) {
+      return revoked;
+    }
+    // The conditional update matched no active row. Retrying revocation of an
+    // owned key that is already revoked must still succeed because the desired
+    // state holds; only a missing or foreign key is a 404.
+    const owned = await this.repo.findOwned(id, userId, orgId);
+    if (!owned) {
+      throw new NotFoundException('API key not found');
     }
     return revoked;
   }

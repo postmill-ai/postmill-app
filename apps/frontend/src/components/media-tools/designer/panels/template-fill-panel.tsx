@@ -63,10 +63,22 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
           );
           return false;
         }
-        store
-          .getState()
-          .updateElement(elementId, { src: resolved.url, fileId: resolved.fileId });
-        store.getState().pushHistory('fill_slot');
+        const state = store.getState();
+        const accepted = state.updateElement(elementId, {
+          src: resolved.url,
+          fileId: resolved.fileId,
+        });
+        if (!accepted) {
+          const frozen = state.doc.outputs[state.currentOutput]?.frozen === true;
+          toaster.show(
+            frozen
+              ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
+              : t('designer_layer_locked', 'Layer is locked'),
+            'warning'
+          );
+          return false;
+        }
+        state.pushHistory('fill_slot');
         return resolved.fileId ? [resolved.fileId] : true;
       },
     });

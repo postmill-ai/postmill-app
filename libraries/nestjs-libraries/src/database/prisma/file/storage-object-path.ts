@@ -1,3 +1,5 @@
+import { posix as pathPosix } from 'path';
+
 const HTTP_URL = /^https?:\/\//i;
 
 function stripQueryStringAndFragment(value: string): string {
@@ -140,6 +142,169 @@ function canonicalizeStorageObjectPathInternal(
   return `${leadingSlash ? '/' : ''}${normalized.segments.join('/')}${
     normalized.trailingSlash ? '/' : ''
   }`;
+}
+
+
+const STORAGE_URL_PREFIX = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/?#]+)([\s\S]*)$/;
+
+/**
+ * Collapse dot segments and repeated separators in a storage path while
+ * preserving the URL origin, matching the object key both local (path.resolve)
+ * and platform-S3 (URL pathname + segment validation) adapters resolve.
+ *
+ * Platform S3 parses http(s) URLs with the WHATWG URL parser, which also trims
+ * leading/trailing C0 controls and treats backslashes as separators for these
+ * special schemes before resolving dot segments. Mirror that parse first so a
+ * path alias that adapter accepts resolves to the same tracked object spelling.
+ */
+function normalizeStoragePath(filePath: string): string {
+  if (!filePath) {
+    return filePath;
+  }
+  if (/^https?:\/\//i.test(filePath)) {
+    try {
+      const parsed = new URL(filePath);
+      const normalizedPath = pathPosix.normalize(parsed.pathname || '/');
+      return `${parsed.origin}${normalizedPath}`;
+    } catch {
+      // Malformed URL: fall through to the generic path normalization below.
+    }
+  }
+  const url = STORAGE_URL_PREFIX.exec(filePath);
+  if (!url) {
+    return pathPosix.normalize(filePath);
+  }
+  const origin = url[1];
+  const rawPath = url[2];
+  if (!rawPath) {
+    return origin;
+  }
+  const normalizedPath = pathPosix.normalize(
+    rawPath.startsWith('/') ? rawPath : `/${rawPath}`,
+  );
+  return `${origin}${normalizedPath}`;
+}
+
+// RFC 3986 path pchar, plus brackets (WHATWG URLs leave them literal in paths).
+// Literal characters such as `+` and `@` must stay literal: org-mounted
+// S3-family adapters read the URL pathname verbatim as the object key, so
+// escaping them with encodeURIComponent would change the key.
+const STORAGE_PATH_SAFE_CHAR = /^[A-Za-z0-9\-._~!$&'()*+,;=:@[\]]$/;
+
+function encodeStoragePathSegments(pathname: string): string {
+  return pathname
+    .split('/')
+    .map((segment) =>
+      Array.from(segment)
+        .map((char) => {
+          // `%` is the escape marker itself; `?`/`#` would change the URL's
+          // query/fragment boundary; whitespace/control/non-ASCII get encoded.
+          if (char === '%') return '%25';
+          if (STORAGE_PATH_SAFE_CHAR.test(char)) return char;
+          return encodeURIComponent(char);
+        })
+        .join('')
+    )
+    .join('/');
+}
+
+/**
+ * Canonical adapter-resolved spelling of a storage path. This is the value a
+ * File row should persist: trim surrounding whitespace/C0 controls (WHATWG URL
+ * parsing does this for http(s)), strip query/fragment, decode percent escapes,
+ * collapse dot/repeated segments, and re-encode URL delimiters only (keeping
+ * literal `+`/`@`/etc. that org-mounted S3-family adapters resolve verbatim).
+ * Keeping stored rows canonical means later refusal cleanup can match them by
+ * object identity instead of by the exact spelling a client happened to submit.
+ */
+export function canonicalStoragePath(filePath: string): string {
+  if (!filePath) {
+    return filePath;
+  }
+  if (/^[\s\u0000-\u0020]*https?:\/\//i.test(filePath)) {
+    try {
+      const parsed = new URL(filePath);
+      let pathname = parsed.pathname || '/';
+      try {
+        pathname = decodeURIComponent(pathname);
+      } catch {
+        // Malformed percent-encoding: adapters reject it; keep the URL pathname.
+      }
+      pathname = pathPosix.normalize(pathname);
+      if (!pathname.startsWith('/')) {
+        pathname = `/${pathname}`;
+      }
+      return `${parsed.origin}${encodeStoragePathSegments(pathname)}`;
+    } catch {
+      // Malformed URL: fall through to the generic path normalization below.
+    }
+  }
+  const stripped = filePath.trim().split(/[?#]/, 1)[0];
+  if (!stripped) {
+    return stripped;
+  }
+  let decoded = stripped;
+  try {
+    decoded = decodeURIComponent(stripped);
+  } catch {
+    // Malformed percent-encoding: adapters reject it; keep the stripped path.
+  }
+  return encodeStoragePathSegments(pathPosix.normalize(decoded));
+}
+
+/**
+ * Safe storage path for server logs: the canonical query/fragment-stripped
+ * spelling, or a placeholder when the input cannot be canonicalized. Never
+ * echoes the original signed URL, its query credentials, or fragment.
+ */
+export function storagePathForLog(filePath: string): string {
+  try {
+    return canonicalStoragePath(filePath) || '[REDACTED_PATH]';
+  } catch {
+    return '[REDACTED_PATH]';
+  }
+}
+
+/**
+ * The candidate spellings a storage path may resolve to the same object key.
+ * Local and platform-S3 adapters ignore query/fragment, trim surrounding
+ * whitespace (platform S3), decode percent escapes, and collapse dot/repeated
+ * segments, so a client can submit a tracked object's URL through an alias.
+ * Tracking/ownership checks must compare every form before a refusal cleanup is
+ * allowed to unlink an object.
+ */
+export function storagePathVariants(filePath: string): string[] {
+  const variants = new Set<string>();
+  const add = (value: string) => {
+    if (value) {
+      variants.add(value);
+    }
+  };
+  const addNormalized = (value: string) => {
+    add(value);
+    add(normalizeStoragePath(value));
+    add(canonicalStoragePath(value));
+  };
+
+  const bases = [filePath];
+  const trimmed = filePath.trim();
+  if (trimmed && trimmed !== filePath) {
+    bases.push(trimmed);
+  }
+  for (const base of bases) {
+    add(base);
+    const stripped = base.split(/[?#]/, 1)[0];
+    addNormalized(stripped);
+    if (!stripped) {
+      continue;
+    }
+    try {
+      addNormalized(decodeURIComponent(stripped));
+    } catch {
+      // Malformed percent-encoding: adapters reject it too; keep raw/stripped.
+    }
+  }
+  return [...variants];
 }
 
 /**
