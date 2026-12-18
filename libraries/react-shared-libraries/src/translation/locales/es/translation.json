@@ -5435,5 +5435,7 @@
   "sell_job_error_unknown": "La comprobación de preparación del envío detectó un problema. Inténtalo de nuevo y, si se repite, pide a un administrador que revise el sistema de tareas en segundo plano.",
   "sell_mode_image": "Diseño de imagen",
   "sell_mode_video": "Diseño de video",
-  "sell_status_unknown": "Estado desconocido"
+  "sell_status_unknown": "Estado desconocido",
+  "comment_inbox.status_update_failed": "No se pudo actualizar el estado del comentario — inténtalo de nuevo",
+  "comment_inbox.assign_failed": "No se pudo actualizar la asignación del comentario — inténtalo de nuevo"
 }
