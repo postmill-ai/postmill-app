@@ -208,7 +208,7 @@ export class FileRepository {
    * partial lookup is reported so callers persist the unresolved guard
    * instead of a v4-complete identity missing its concrete bucket scope.
    */
-  private async #storageConfigMetadataFor(
+  async #storageConfigMetadataFor(
     org: string,
     providerIds: readonly (string | null | undefined)[],
   ): Promise<{
@@ -244,7 +244,7 @@ export class FileRepository {
     }
   }
 
-  private #identityMetadataMissing(
+  #identityMetadataMissing(
     loaded: {
       resolverAvailable: boolean;
       failed: boolean;
@@ -262,7 +262,7 @@ export class FileRepository {
     );
   }
 
-  private async #primaryIdentityOptions(
+  async #primaryIdentityOptions(
     org: string,
     storageProviderId: string | null | undefined,
   ): Promise<StoredStorageIdentityOptions> {
@@ -281,7 +281,7 @@ export class FileRepository {
     };
   }
 
-  private #identityOptionsForPaths(
+  #identityOptionsForPaths(
     primaryPath: string,
     primaryProviderId: string | null | undefined,
     secondaryPaths: readonly (string | null | undefined)[],
@@ -339,7 +339,7 @@ export class FileRepository {
    * ownership. Keeps a moved thumbnail/poster scoped to its source provider
    * across metadata/thumbnail updates.
    */
-  private #inferProviderFromStoredKeys(
+  #inferProviderFromStoredKeys(
     keys: readonly string[] | null | undefined,
     path: string | null | undefined,
   ): string | null | undefined {
@@ -803,6 +803,29 @@ export class FileRepository {
     return this._file.model.file.findUnique({
       where: {
         id,
+        organizationId: org,
+      },
+      include: {
+        folder: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+      },
+    });
+  }
+
+  // Full File records for a set of ids (org-scoped, same row shape as
+  // getFileById — including storageProviderId and soft-deleted rows) so internal
+  // batch callers can resolve storage provenance and sizes in one query.
+  // Prisma does not preserve the input id order; callers must map back onto
+  // their requested order.
+  async getFileRecordsByIds(org: string, ids: string[]) {
+    if (!ids.length) return [];
+    return this._file.model.file.findMany({
+      where: {
+        id: { in: ids },
         organizationId: org,
       },
       include: {

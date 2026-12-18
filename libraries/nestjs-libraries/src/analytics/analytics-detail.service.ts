@@ -336,27 +336,46 @@ export class AnalyticsDetailService {
       // Secondary, best-effort list. Under campaign scope it is scoped to the
       // selected campaigns as well as their derived channels — a channel-only
       // read would leak sibling campaigns that share the channel.
-      const topPostsSnapshots =
-        await this.analyticsRepository.getMetricDetailTopPosts(
-          org.id, ids, metric, snapshotFromDate, snapshotToDate, scoped ? campaignIds : undefined
+      // Post snapshots are cumulative lifetime LEVELS, so rank distinct posts
+      // by their in-window contribution against the pre-window baseline
+      // (absent ⇒ 0) instead of by raw lifetime value. Percent metrics rank by
+      // their latest level, matching aggregatePostSnapshotTotal.
+      let topPostsSnapshots: Awaited<
+        ReturnType<AnalyticsRepository['getMetricDetailTopPosts']>
+      >;
+      let topPostBaselines: Map<string, number>;
+      if (scoped) {
+        topPostBaselines = baselines;
+        topPostsSnapshots = await this.analyticsRepository.getMetricDetailTopPosts(
+          org.id, ids, metric, snapshotFromDate, snapshotToDate, campaignIds
         );
-      // Rows are value-desc LEVELS; dedup to one entry per post (its highest
-      // row = latest level) so one daily-snapshotted post can't fill the list.
-      const seenPosts = new Set<string>();
-      topPosts = topPostsSnapshots
-        .filter((snap) => {
-          if (seenPosts.has(snap.postId)) return false;
-          seenPosts.add(snap.postId);
-          return true;
-        })
+      } else {
+        const [rows, baselineRows] = await Promise.all([
+          this.analyticsRepository.getMetricDetailTopPosts(
+            org.id, ids, metric, snapshotFromDate, snapshotToDate
+          ),
+          this.analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations(
+            org.id, ids, metric, snapshotFromDate
+          ),
+        ]);
+        topPostsSnapshots = rows;
+        topPostBaselines = new Map(
+          baselineRows.map((row) => [row.postId, row.value])
+        );
+      }
+      topPosts = rankPostSnapshotContributions(
+        topPostsSnapshots,
+        topPostBaselines,
+        metric
+      )
         .slice(0, 10)
-        .map((snap) => ({
-        postId: snap.postId,
-        content: (snap.post as any)?.content?.substring(0, 200) || '',
-        publishedAt: (snap.post as any)?.publishDate?.toISOString() || '',
-        value: snap.value,
-        integrationId: snap.integrationId,
-      }));
+        .map(({ row, value }) => ({
+          postId: row.postId,
+          content: row.post?.content?.substring(0, 200) || '',
+          publishedAt: row.post?.publishDate?.toISOString() || '',
+          value,
+          integrationId: row.integrationId,
+        }));
     } catch (err) {
       this._logger.error(`getMetricDetail top-posts fallback: ${(err as Error)?.message}`);
     }
@@ -758,25 +777,33 @@ export class AnalyticsDetailService {
       cursor = cursor.add(1, 'day');
     }
 
-    const postSnapshots = await this.analyticsRepository.getChannelPostSnapshots(
-      org.id, integrationId, metric, snapshotFromDate, snapshotToDate
-    );
+    const [postSnapshots, baselineRows] = await Promise.all([
+      this.analyticsRepository.getChannelPostSnapshots(
+        org.id, integrationId, metric, snapshotFromDate, snapshotToDate
+      ),
+      this.analyticsRepository.getLatestPostSnapshotsBeforeByIntegrations(
+        org.id, [integrationId], metric, snapshotFromDate
+      ),
+    ]);
 
-    // Same per-post dedup as getMetricDetail: rows are value-desc levels.
-    const seenTopPosts = new Set<string>();
-    const topPosts = postSnapshots
-      .filter((snap) => {
-        if (seenTopPosts.has(snap.postId)) return false;
-        seenTopPosts.add(snap.postId);
-        return true;
-      })
+    // Post snapshots are cumulative lifetime LEVELS: rank distinct posts by
+    // their in-window contribution against the pre-window baseline (absent ⇒ 0)
+    // instead of by raw lifetime value.
+    const topPostBaselines = new Map(
+      baselineRows.map((row) => [row.postId, row.value])
+    );
+    const topPosts = rankPostSnapshotContributions(
+      postSnapshots,
+      topPostBaselines,
+      metric
+    )
       .slice(0, 10)
-      .map((snap) => ({
-      postId: snap.postId,
-      content: (snap.post as any)?.content?.substring(0, 200) || '',
-      publishedAt: (snap.post as any)?.publishDate?.toISOString() || '',
-      value: snap.value,
-    }));
+      .map(({ row, value }) => ({
+        postId: row.postId,
+        content: (row.post as any)?.content?.substring(0, 200) || '',
+        publishedAt: (row.post as any)?.publishDate?.toISOString() || '',
+        value,
+      }));
 
     const dayTotals: Record<string, number> = {};
     for (const row of snapshots) {

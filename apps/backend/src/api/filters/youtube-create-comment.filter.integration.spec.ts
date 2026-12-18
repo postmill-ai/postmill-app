@@ -117,8 +117,8 @@ describe('YouTube createComment 4xx through the global filter chain', () => {
 
   it('answers an authentication rejection as 400 reconnect with no Sentry capture', async () => {
     sdk.commentThreadsInsert.mockRejectedValue(
-      Object.assign(new Error('Forbidden'), {
-        response: { status: 403, data: { error: { message: 'Forbidden' } } },
+      Object.assign(new Error('Unauthorized'), {
+        response: { status: 401, data: { error: { message: 'Unauthorized' } } },
       })
     );
 
@@ -132,6 +132,43 @@ describe('YouTube createComment 4xx through the global filter chain', () => {
       message:
         'Token expired or invalid, please reconnect your YouTube account.',
     });
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(Sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
+  it('answers a 403 comments-disabled rejection as 422 without asking to reconnect', async () => {
+    sdk.commentThreadsInsert.mockRejectedValue(
+      Object.assign(
+        new Error(
+          'request to https://www.googleapis.com/youtube/v3/commentThreads?access_token=secret-token failed'
+        ),
+        {
+          response: {
+            status: 403,
+            data: {
+              error: {
+                code: 403,
+                message: 'The video has comments disabled.',
+                errors: [{ reason: 'commentsDisabled' }],
+              },
+            },
+          },
+        }
+      )
+    );
+
+    const response = await fetch(`${baseUrl}/youtube-comment`);
+
+    expect(response.status).toBe(422);
+    const body = await response.json();
+    expect(body).toEqual({
+      statusCode: 422,
+      error: 'BadBodyError',
+      message:
+        'YouTube rejected the comment. Check the comment content and the channel permissions, then try again.',
+    });
+    expect(JSON.stringify(body)).not.toContain('reconnect');
+    expect(JSON.stringify(body)).not.toContain('secret-token');
     expect(Sentry.captureException).not.toHaveBeenCalled();
     expect(Sentry.captureMessage).not.toHaveBeenCalled();
   });
