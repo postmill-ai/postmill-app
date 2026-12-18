@@ -9104,5 +9104,6 @@
   "generator_media_load_failed_description": "Non è stato possibile caricare le immagini associate a questo post. Riprova oppure continua senza di esse.",
   "continue_without_media": "Continua senza media",
   "billing_manager_required_title": "Solo un proprietario o un responsabile della fatturazione può abbonarsi",
-  "billing_manager_required_description": "Chiedi a un proprietario o a un responsabile della fatturazione in questo spazio di lavoro di cambiare piano."
+  "billing_manager_required_description": "Chiedi a un proprietario o a un responsabile della fatturazione in questo spazio di lavoro di cambiare piano.",
+  "designer_slot_import_saved": "L'immagine con licenza è stata importata e salvata in File, ma lo slot non può essere compilato."
 }
