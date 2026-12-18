@@ -858,6 +858,60 @@ describe('PostActivity.notifyPostFailed post.failed dispatch', () => {
     expect(JSON.stringify(dispatchEvent.mock.calls[0][2])).not.toContain('SECRET123');
   });
 
+  it('keeps already-redacted failure text idempotent for notifications and webhooks', async () => {
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishFailure },
+      _webhookService: { dispatchEvent },
+    });
+    const already =
+      'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out';
+
+    await activity.notifyPostFailed('org-1', 'Threads', 'p1', undefined, already);
+
+    expect(notifyPostPublishFailure).toHaveBeenCalledWith(
+      'org-1',
+      'Threads',
+      'p1',
+      undefined,
+      already
+    );
+    expect(dispatchEvent).toHaveBeenCalledWith('org-1', 'post.failed', {
+      postId: 'p1',
+      integrationName: 'Threads',
+      error: already,
+    });
+    expect(notifyPostPublishFailure.mock.calls[0][4]).not.toContain('[REDACTED]]');
+    expect(JSON.stringify(dispatchEvent.mock.calls[0][2])).not.toContain('[REDACTED]]');
+  });
+
+  it('preserves ordinary prose in failure messages', async () => {
+    const notifyPostPublishFailure = vi.fn().mockResolvedValue(undefined);
+    const dispatchEvent = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishFailure },
+      _webhookService: { dispatchEvent },
+    });
+    const message =
+      'This is basic information about the release; error code: 500, key: value.';
+
+    await activity.notifyPostFailed('org-1', 'Threads', 'p1', undefined, message);
+
+    expect(notifyPostPublishFailure).toHaveBeenCalledWith(
+      'org-1',
+      'Threads',
+      'p1',
+      undefined,
+      message
+    );
+    expect(dispatchEvent).toHaveBeenCalledWith('org-1', 'post.failed', {
+      postId: 'p1',
+      integrationName: 'Threads',
+      error: message,
+    });
+  });
+
   it('still resolves when the webhook dispatch throws', async () => {
     const { activity } = build({
       _notificationService: {

@@ -967,7 +967,7 @@ describe('PostsRepository', () => {
         'ERROR',
         'org-1',
         'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123',
-        'body token=SECRET456'
+        'body ?token=SECRET456'
       );
 
       const storedError = update.mock.calls[0][0].data.error;
@@ -1003,6 +1003,30 @@ describe('PostsRepository', () => {
       expect(storedError).toContain('timeout');
       expect(storedError).not.toContain('SECRET789');
       expect(storedError).toContain('access_token=[REDACTED]');
+    });
+
+    it('keeps already-redacted errors idempotent', async () => {
+      const update = vi.fn().mockResolvedValue({
+        id: 'post-1',
+        organizationId: 'org-1',
+        integration: { providerIdentifier: 'threads' },
+      });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+      (repository as any)._errors = { model: { errors: { create: vi.fn() } } };
+      const already =
+        'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out';
+
+      await repository.changeState(
+        'post-1',
+        'ERROR',
+        'org-1',
+        new Error(already),
+        []
+      );
+
+      expect(update.mock.calls[0][0].data.error).toBe(already);
+      expect(update.mock.calls[0][0].data.error).not.toContain('[REDACTED]]');
     });
   });
 
