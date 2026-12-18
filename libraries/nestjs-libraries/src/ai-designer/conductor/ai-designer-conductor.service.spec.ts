@@ -3717,10 +3717,14 @@ describe('AiDesignerConductorService variant expansion', () => {
     await conductor.handleAcceptPlan(SESSION_ID, ctx, 'reply-1', undefined, false, undefined, emitter);
 
     expect(composer.applySubjectFocalPoints).toHaveBeenCalledTimes(1);
-    const [docArg, orgArg] = composer.applySubjectFocalPoints.mock.calls[0];
+    const [docArg, orgArg, signalArg] =
+      composer.applySubjectFocalPoints.mock.calls[0];
     // Every planned format, not just the primary.
     expect(docArg.outputs).toHaveLength(2);
     expect(orgArg).toBe(ctx.orgId);
+    // The session AbortSignal rides along so a cancel stops the vision calls.
+    expect(signalArg).toBeInstanceOf(AbortSignal);
+    expect(signalArg.aborted).toBe(false);
     // After the re-fit (so each output carries its own final box) and before
     // the sanitizer/render.
     expect(
@@ -3730,6 +3734,62 @@ describe('AiDesignerConductorService variant expansion', () => {
       composer.applySubjectFocalPoints.mock.invocationCallOrder[0]
     ).toBeLessThan(composer.sanitizeDoc.mock.invocationCallOrder[0]);
     expect(docService.applyOps).toHaveBeenCalled();
+  });
+
+  it('does not persist the expanded doc when the session cancels during focal-point repair', async () => {
+    const emitter = makeEmitter();
+    const { conductor, saver, composer } = makeExpansionConductor(() => []);
+    composer.applySubjectFocalPoints.mockImplementation(async (doc: any) => {
+      (conductor as any)._aborts.get(SESSION_ID)?.abort();
+      return doc;
+    });
+
+    await conductor.handleAcceptPlan(
+      SESSION_ID,
+      ctx,
+      'reply-1',
+      undefined,
+      false,
+      undefined,
+      emitter
+    );
+
+    expect(saver.updateDesign).not.toHaveBeenCalled();
+  });
+
+  it('treats a cancelled focal-point rejection as cancellation, without retrying or persisting', async () => {
+    const emitter = makeEmitter();
+    const { conductor, saver, composer, service } = makeExpansionConductor(
+      () => []
+    );
+    composer.applySubjectFocalPoints.mockImplementation(async () => {
+      (conductor as any)._aborts.get(SESSION_ID)?.abort();
+      throw new Error('Cancelled');
+    });
+    const warnSpy = vi
+      .spyOn((conductor as any)._logger, 'warn')
+      .mockImplementation(() => undefined);
+
+    await conductor.handleAcceptPlan(
+      SESSION_ID,
+      ctx,
+      'reply-1',
+      undefined,
+      false,
+      undefined,
+      emitter
+    );
+
+    expect(composer.applySubjectFocalPoints).toHaveBeenCalledTimes(1);
+    expect(saver.updateDesign).not.toHaveBeenCalled();
+    expect(
+      warnSpy.mock.calls.map(([message]: any[]) => String(message)).join('\n')
+    ).not.toContain('Variant expansion failed');
+    const notes = (service.appendMessage as ReturnType<typeof vi.fn>).mock.calls
+      .map(([arg]: any) => arg?.content?.md)
+      .filter(Boolean)
+      .join('\n');
+    expect(notes).not.toContain('could only be delivered in its original format');
   });
 
   // Round 8 C6: the seeded multi-output doc is persisted BEFORE the per-format

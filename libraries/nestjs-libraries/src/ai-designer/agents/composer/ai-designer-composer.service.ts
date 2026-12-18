@@ -70,6 +70,7 @@ import {
   type AiDesignerStylePreset,
 } from '../../styles';
 import { raceWithTimeout } from '../../util/race-with-timeout';
+import { throwIfAborted } from '../../util/throw-if-aborted';
 import {
   isAgentInputError,
   parseAgentInput,
@@ -7587,7 +7588,8 @@ export class AiDesignerComposerService implements OnModuleInit {
    *
    * Fail-soft in every direction: no vision provider, a timeout, a malformed
    * or `fallback` answer, or no intrinsic size to convert with → the doc comes
-   * back untouched and centred. It never throws.
+   * back untouched and centred. Cancel/abort is the one exception: it rejects
+   * with `Cancelled` so the caller cannot keep spending after abort.
    *
    * PUBLIC because compose only ever sees the PRIMARY format (the conductor
    * hands it `outputs.slice(0, 1)`), which is the one output least likely to
@@ -7599,8 +7601,10 @@ export class AiDesignerComposerService implements OnModuleInit {
    */
   async applySubjectFocalPoints(
     doc: DesignerDoc,
-    orgId: string
+    orgId: string,
+    signal?: AbortSignal
   ): Promise<DesignerDoc> {
+    throwIfAborted(signal);
     if (!this._aiDefaults || !orgId) return doc;
 
     // Distinct source images whose crop is risky ANYWHERE in the doc.
@@ -7626,7 +7630,8 @@ export class AiDesignerComposerService implements OnModuleInit {
 
     const points = new Map<string, { x: number; y: number }>();
     for (const src of [...risky].slice(0, MAX_SUBJECT_POINT_LOOKUPS)) {
-      const point = await this._detectSubjectPoint(orgId, src);
+      throwIfAborted(signal);
+      const point = await this._detectSubjectPoint(orgId, src, signal);
       if (point) points.set(src, point);
     }
     if (points.size === 0) return doc;
@@ -7707,14 +7712,17 @@ export class AiDesignerComposerService implements OnModuleInit {
    */
   private async _detectSubjectPoint(
     orgId: string,
-    src: string
+    src: string,
+    signal?: AbortSignal
   ): Promise<{ x: number; y: number } | undefined> {
+    throwIfAborted(signal);
     try {
       const result = await raceWithTimeout(
         this._aiDefaults!.imageFocalPoint(orgId, src),
         SUBJECT_POINT_TIMEOUT_MS,
-        { label: 'Subject focal point' }
+        { label: 'Subject focal point', signal }
       );
+      throwIfAborted(signal);
       if (
         result?.source !== 'provider' ||
         typeof result.x !== 'number' ||
@@ -7729,6 +7737,7 @@ export class AiDesignerComposerService implements OnModuleInit {
         y: Math.min(1, Math.max(0, result.y)),
       };
     } catch (err) {
+      throwIfAborted(signal);
       // No vision provider (imageFocalPoint throws through the defaults gate),
       // budget/policy refusal, or a timeout — the crop stays centred.
       this._logger.warn(
