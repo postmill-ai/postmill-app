@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { DailyBrief } from './daily.brief';
 
 const push = vi.fn();
@@ -298,6 +298,11 @@ describe('DailyBrief controlled mode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockAiActive.mockReturnValue(true);
+    mockGenerate.mockReset();
+    mockGenerate.mockResolvedValue({
+      brief: 'Generated brief.',
+      generatedAt: '2026-01-01T00:00:00Z',
+    });
     mockBriefHook.mockReturnValue({
       data: { cached: false },
       error: undefined,
@@ -322,6 +327,50 @@ describe('DailyBrief controlled mode', () => {
     fireEvent.click(screen.getByRole('button', { name: /daily brief/i }));
 
     await waitFor(() => expect(mockGenerate).toHaveBeenCalled());
+  });
+
+  it('generates a brief when the controlled open prop becomes true', async () => {
+    const onOpenChange = vi.fn();
+    const { rerender } = render(
+      <DailyBrief open={false} onOpenChange={onOpenChange} />
+    );
+
+    expect(mockGenerate).not.toHaveBeenCalled();
+
+    rerender(<DailyBrief open onOpenChange={onOpenChange} />);
+
+    await waitFor(() => expect(mockGenerate).toHaveBeenCalledTimes(1));
+  });
+
+  it('does not start a second generation while one is in flight', async () => {
+    let resolveGenerate!: (value: {
+      brief: string;
+      generatedAt: string;
+    }) => void;
+    mockGenerate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveGenerate = resolve;
+        })
+    );
+    const onOpenChange = vi.fn();
+    const { rerender } = render(
+      <DailyBrief open={false} onOpenChange={onOpenChange} />
+    );
+
+    rerender(<DailyBrief open onOpenChange={onOpenChange} />);
+    await waitFor(() => expect(mockGenerate).toHaveBeenCalledTimes(1));
+
+    rerender(<DailyBrief open={false} onOpenChange={onOpenChange} />);
+    rerender(<DailyBrief open onOpenChange={onOpenChange} />);
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveGenerate({
+        brief: 'Generated brief.',
+        generatedAt: '2026-01-01T00:00:00Z',
+      });
+    });
   });
 
   it('asks the parent to close when it is already open', () => {
