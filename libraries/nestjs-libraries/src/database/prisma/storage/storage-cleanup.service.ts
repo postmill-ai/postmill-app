@@ -5,6 +5,7 @@ import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/fi
 import {
   canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
+  storageObjectCandidateFlatKeyScopes,
   storageObjectIdentityKeys,
   unresolvedStorageIdentityKey,
 } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
@@ -397,11 +398,22 @@ export class StorageCleanupService {
    */
   private async _isReferencedByAnotherRow(task: PendingTask): Promise<boolean> {
     const canonicalPath = canonicalizeStoredStorageObjectPath(task.path);
+    // Only org-mounted flat-key adapters (non-base S3-family/R2/MediaLocker)
+    // resolve objects by basename. Platform local/S3 and LOCAL configs keep the
+    // tenant/path-relative key, so a basename from another namespace must never
+    // match. Flat-key candidates are scoped to the path origin/directory and
+    // matched against persisted provider/origin-scoped identities.
+    const usesFlatKey =
+      !task.baseStorage && task.providerType !== StorageProviderType.LOCAL;
     const identityKeys = new Set<string>([
       ...storageObjectIdentityKeys(task.path, [], task.organizationId, {
-        flatKey: true,
+        flatKey: usesFlatKey,
         resolveDotSegments: true,
-        includeAllSuffixes: true,
+        flatKeyScopes: usesFlatKey
+          ? storageObjectCandidateFlatKeyScopes(
+              canonicalPath ?? task.path
+            )
+          : undefined,
       }),
       unresolvedStorageIdentityKey(),
     ]);

@@ -26,6 +26,7 @@ import {
   canonicalizeStoragePrefix,
   canonicalStoragePath,
   generatedPosterUrlFromMetadata,
+  storageObjectCandidateFlatKeyScopes,
   storageObjectIdentityKeys,
   storagePathForLog,
   storagePathVariants,
@@ -68,45 +69,31 @@ export interface ImportFromPathResult {
 }
 
 /**
- * Flat-bucket key extraction used by org-mounted S3/R2/MediaLocker adapters:
- * the last pathname segment (query/fragment stripped, but NOT percent-decoded).
- * Kept as the fallback when an adapter does not expose its own key resolver.
+ * True when the resolved adapter reduces any URL/path to its last path segment
+ * before reading or removing it. Org-mounted S3-family, R2, and MediaLocker
+ * adapters extract the basename (flat key), while LOCAL and the platform S3
+ * base adapter keep the tenant/path-relative key. Unknown adapters (for
+ * example lightweight test doubles) are treated as flat-key conservatively so
+ * a tracked object is never unlinked, but their identity is still scoped to the
+ * path origin or directory so equal basenames in other namespaces do not match.
  */
-function flatStorageObjectKey(value: string): string | undefined {
-  if (!value) {
-    return undefined;
+function adapterUsesFlatObjectKey(
+  adapter: { type?: unknown } | null | undefined,
+  configId: string | null | undefined,
+): boolean {
+  const type = typeof adapter?.type === 'string' ? adapter.type : undefined;
+  if (!type) {
+    return true;
   }
-  let pathname: string;
-  try {
-    pathname = new URL(value).pathname;
-  } catch {
-    pathname = value.split(/[?#]/, 1)[0];
+  if (type === 'LOCAL') {
+    return false;
   }
-  const key = pathname.includes('/') ? pathname.split('/').pop() : pathname;
-  return key || undefined;
-}
-
-type StorageObjectKeyResolver = {
-  resolveStorageObjectKey?: (pathOrKey: string) => string | undefined;
-};
-
-/**
- * The adapter-resolved object identity for a storage path. Comparing this
- * identity catches aliases that map to the same object key despite different
- * URL spellings (for example org-mounted S3 flat keys where `/dir1/a.png` and
- * `/dir2/a.png` both resolve to key `a.png`).
- */
-function adapterStorageObjectKey(adapter: unknown, value: string): string | undefined {
-  const resolver = (adapter as StorageObjectKeyResolver | null | undefined)
-    ?.resolveStorageObjectKey;
-  if (typeof resolver === 'function') {
-    try {
-      return resolver.call(adapter, value) || undefined;
-    } catch {
-      return undefined;
-    }
+  // The platform S3 base adapter has no provider config id and maps
+  // tenant-prefixed paths; an org-mounted S3 config has a config id.
+  if (type === 'S3' && (configId === null || configId === undefined)) {
+    return false;
   }
-  return flatStorageObjectKey(value);
+  return true;
 }
 
 /**
@@ -587,10 +574,24 @@ export class FileService {
       );
     }
 
+    const primaryUsesFlatKey = adapterUsesFlatObjectKey(
+      primary.adapter,
+      primary.configId
+    );
+    const pathIdentities = new Map(
+      [...storagePaths].map((storagePath) => [
+        storagePath,
+        {
+          flatKey: primaryUsesFlatKey,
+          storageProviderId: primary.configId,
+        },
+      ])
+    );
     const referenceScan = await this._fileRepository.findReferencedStoragePaths(
       org,
       id,
-      [...storagePaths]
+      [...storagePaths],
+      { pathIdentities }
     );
     if (referenceScan.guard) {
       this._logger?.warn?.(
@@ -768,10 +769,25 @@ export class FileService {
             throw new Error('storage owner resolution unavailable');
           }
 
+          const primary = await adapterFor(file);
+          const primaryUsesFlatKey = adapterUsesFlatObjectKey(
+            primary.adapter,
+            primary.configId
+          );
+          const pathIdentities = new Map(
+            [...storagePaths].map((storagePath) => [
+              storagePath,
+              {
+                flatKey: primaryUsesFlatKey,
+                storageProviderId: primary.configId,
+              },
+            ])
+          );
           const referenceScan = await this._fileRepository.findReferencedStoragePaths(
             file.organizationId,
             file.id,
-            [...storagePaths]
+            [...storagePaths],
+            { pathIdentities }
           );
           if (referenceScan.guard) {
             this._logger.warn(
@@ -780,8 +796,6 @@ export class FileService {
             continue;
           }
           const referencedPaths = referenceScan.referencedPaths;
-
-          const primary = await adapterFor(file);
           // Match deleteFile's defence in depth: a shared base adapter can reach
           // every organization's objects, so a legacy/tampered row whose path
           // falls outside this org's namespace must not unlink someone else's
@@ -2021,17 +2035,31 @@ export class FileService {
 
           // Persisted rows store normalized storage-object identity keys for
           // path, thumbnail, and generated poster references. Derive the same
-          // identity shapes from the source path; `unresolved` makes cleanup
+          // scoped identity shapes from the source path; only a flat-key
+          // adapter may match by basename, and a known provider config scopes
+          // that identity to its concrete bucket. `unresolved` makes cleanup
           // fail closed when any stored row cannot be canonicalized.
+          const sourceUsesFlatKey = adapterUsesFlatObjectKey(
+            source.adapter,
+            source.configId
+          );
+          const sourceFlatKeyScopes = (candidate: string) =>
+            sourceUsesFlatKey
+              ? storageObjectCandidateFlatKeyScopes(
+                  candidate,
+                  source.configId
+                )
+              : undefined;
           const identityKeys = new Set<string>([
             ...storageObjectIdentityKeys(
               canonicalPath,
               canonicalPrefixes,
               orgId,
               {
-                flatKey: true,
+                flatKey: sourceUsesFlatKey,
                 resolveDotSegments: true,
-                includeAllSuffixes: true,
+                flatKeyScopes: sourceFlatKeyScopes(canonicalPath),
+                storageProviderId: source.configId,
               }
             ),
             ...storageObjectIdentityKeys(
@@ -2039,9 +2067,10 @@ export class FileService {
               canonicalPrefixes,
               orgId,
               {
-                flatKey: true,
+                flatKey: sourceUsesFlatKey,
                 resolveDotSegments: true,
-                includeAllSuffixes: true,
+                flatKeyScopes: sourceFlatKeyScopes(filePath),
+                storageProviderId: source.configId,
               }
             ),
             unresolvedStorageIdentityKey(),
@@ -2069,10 +2098,6 @@ export class FileService {
               // indexed lookup: compare legacy alias rows by object identity.
               const rows =
                 await repository.findStorageReferencesByPrefixes(prefixes);
-              const targetKey = adapterStorageObjectKey(
-                source.adapter,
-                canonicalPath
-              );
               referenced = rows.some((row) => {
                 const metadata =
                   row.metadata &&
@@ -2103,18 +2128,14 @@ export class FileService {
                     canonicalPrefixes,
                     orgId,
                     {
-                      flatKey: true,
+                      flatKey: sourceUsesFlatKey,
                       resolveDotSegments: true,
-                      includeAllSuffixes: true,
+                      flatKeyScopes: sourceFlatKeyScopes(reference),
+                      storageProviderId: source.configId,
                     }
                   );
-                  if ([...storedKeys].some((key) => identityKeys.has(key))) {
-                    return true;
-                  }
-                  return (
-                    !!targetKey &&
-                    adapterStorageObjectKey(source.adapter, reference) ===
-                      targetKey
+                  return [...storedKeys].some((key) =>
+                    identityKeys.has(key)
                   );
                 });
               });
@@ -2227,7 +2248,10 @@ export class FileService {
       // Resolve the storage provider that owns the path before the reference
       // guard: a cross-provider export must be removed through the bucket that
       // actually holds it, not the destination folder's adapter (#2205).
-      let owner: { adapter: IStorageAdapter } | null | undefined;
+      let owner:
+        | { adapter: IStorageAdapter; configId?: string | null }
+        | null
+        | undefined;
       if (
         typeof this._storageService.resolveAdapterForPathWithConfigId ===
         'function'
@@ -2251,17 +2275,31 @@ export class FileService {
       const trackingVariants = new Set(variants);
       trackingVariants.add(canonicalPath);
       expandStorageAliasVariants(trackingVariants, canonicalPrefixes);
-      // Persisted keys are stored with flat-key and all-suffix identities
-      // (storedFileStorageIdentityKeys), so derive the same candidate keys from
-      // the canonical request path. The unresolved marker makes cleanup fail
-      // closed whenever any stored row could not be canonicalized.
+      // Persisted keys are scoped to the object's path/org or concrete flat-key
+      // bucket (storedFileStorageIdentityKeys), so derive the same candidate
+      // keys only when the resolved adapter actually uses flat keys. The
+      // unresolved marker makes cleanup fail closed whenever any stored row
+      // could not be canonicalized.
+      const discardUsesFlatKey = adapterUsesFlatObjectKey(
+        adapter,
+        owner?.configId ?? null
+      );
       const identityKeys = [
         ...new Set([
           ...storageObjectIdentityKeys(
             canonicalPath,
             canonicalPrefixes,
             orgId,
-            { flatKey: true }
+            {
+              flatKey: discardUsesFlatKey,
+              flatKeyScopes: discardUsesFlatKey
+                ? storageObjectCandidateFlatKeyScopes(
+                    canonicalPath,
+                    owner?.configId ?? null
+                  )
+                : undefined,
+              storageProviderId: owner?.configId ?? null,
+            }
           ),
           unresolvedStorageIdentityKey(),
         ]),

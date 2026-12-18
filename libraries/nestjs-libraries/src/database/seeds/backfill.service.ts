@@ -1426,6 +1426,7 @@ export class BackfillService {
             pngPath,
             row.thumbnail ?? null,
             generatedPosterUrlFromMetadata(row.metadata),
+            { storageProviderId: row.storageProviderId },
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
@@ -1746,6 +1747,7 @@ export class BackfillService {
             pngPath,
             row.thumbnail ?? null,
             generatedPosterUrlFromMetadata(row.metadata),
+            { storageProviderId: row.storageProviderId },
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
@@ -2151,9 +2153,10 @@ export class BackfillService {
                 path: string;
                 thumbnail: string | null;
                 metadata: Prisma.JsonValue | null;
+                storageProviderId: string | null;
               }>
             >`
-              SELECT "id", "organizationId", "path", "thumbnail", "metadata"
+              SELECT "id", "organizationId", "path", "thumbnail", "metadata", "storageProviderId"
               FROM "File"
               WHERE NOT ("storageIdentityKeys" @> ${marker})
               ${cursor ? Prisma.sql`AND "id" > ${cursor}` : Prisma.empty}
@@ -2175,6 +2178,7 @@ export class BackfillService {
                 path: true,
                 thumbnail: true,
                 metadata: true,
+                storageProviderId: true,
               },
             });
       if (!rows.length) break;
@@ -2196,6 +2200,7 @@ export class BackfillService {
               row.path,
               row.thumbnail,
               generatedPosterUrlFromMetadata(row.metadata),
+              { storageProviderId: row.storageProviderId },
             ),
           },
         });

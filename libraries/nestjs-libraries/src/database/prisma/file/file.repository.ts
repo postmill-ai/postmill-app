@@ -12,7 +12,8 @@ import {
   generatedPosterUrlFromMetadata,
   STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   storedFileStorageIdentityKeys,
-  storedStorageIdentityKeys,
+  storageObjectCandidateFlatKeyScopes,
+  storageObjectIdentityKeys,
   storagePathVariants,
   unresolvedStorageIdentityKey,
 } from './storage-object-path';
@@ -347,7 +348,8 @@ export class FileRepository {
         org,
         filePath,
         null,
-        generatedPosterUrlFromMetadata(meta)
+        generatedPosterUrlFromMetadata(meta),
+        { storageProviderId }
       ),
       originalName: originalName || null,
       fileSize: resolvedFileSize,
@@ -401,7 +403,8 @@ export class FileRepository {
           org,
           data.path,
           null,
-          generatedPosterUrlFromMetadata(data.metadata)
+          generatedPosterUrlFromMetadata(data.metadata),
+          { storageProviderId: data.storageProviderId }
         ),
         // Callers pass either a bare category or a full MIME; only the bare
         // category is stored, so the library's type filter can find the row.
@@ -566,7 +569,7 @@ export class FileRepository {
     // media-information update (which could fail or race a refusal cleanup).
     const existing = await this._file.model.file.findFirst({
       where: { id, organizationId: org, deletedAt: null },
-      select: { path: true, thumbnail: true },
+      select: { path: true, thumbnail: true, storageProviderId: true },
     });
     return this._file.model.file.updateMany({
       where: { id, organizationId: org, deletedAt: null },
@@ -578,7 +581,8 @@ export class FileRepository {
                 org,
                 existing.path,
                 existing.thumbnail,
-                generatedPosterUrlFromMetadata(metadata)
+                generatedPosterUrlFromMetadata(metadata),
+                { storageProviderId: existing.storageProviderId }
               ),
             }
           : {}),
@@ -858,7 +862,19 @@ export class FileRepository {
   async findReferencedStoragePaths(
     org: string,
     excludeFileId: string,
-    storagePaths: string[]
+    storagePaths: string[],
+    options: {
+      /**
+       * Per-agent object identity for each candidate path. The adapter layer
+       * knows whether the path's owning adapter uses flat keys and which
+       * concrete provider config holds it; without that knowledge the guard
+       * falls back to the safe origin/directory-scoped candidate identity.
+       */
+      pathIdentities?: ReadonlyMap<
+        string,
+        { flatKey?: boolean; storageProviderId?: string | null }
+      >;
+    } = {}
   ): Promise<ReferencedStoragePathsResult> {
     const candidates = [
       ...new Set(storagePaths.filter((path): path is string => !!path)),
@@ -870,10 +886,24 @@ export class FileRepository {
     const referencedPaths = new Set<string>();
     let guard: ReferencedStoragePathsResult['guard'] = null;
     for (const storagePath of candidates) {
+      const pathIdentity = options.pathIdentities?.get(storagePath);
+      const flatKey = pathIdentity?.flatKey ?? true;
+      const storageProviderId = pathIdentity?.storageProviderId ?? null;
       const variants = storagePathVariants(storagePath);
       const identityKeys = new Set<string>([unresolvedStorageIdentityKey()]);
       for (const variant of [...variants, storagePath]) {
-        for (const key of storedStorageIdentityKeys(org, variant)) {
+        // Query the same scoped identity shapes persisted at write time. A
+        // candidate with a resolved provider queries only that provider's flat
+        // scope; platform/non-flat adapters pass flatKey:false so no basename
+        // identity can match an unrelated directory or organization.
+        for (const key of storageObjectIdentityKeys(variant, [], org, {
+          flatKey,
+          resolveDotSegments: true,
+          flatKeyScopes: flatKey
+            ? storageObjectCandidateFlatKeyScopes(variant, storageProviderId)
+            : undefined,
+          storageProviderId,
+        })) {
           if (key !== unresolvedStorageIdentityKey()) {
             identityKeys.add(key);
           }
@@ -1053,7 +1083,12 @@ export class FileRepository {
   async saveMediaInformation(org: string, data: SaveMediaInformationDto) {
     const existing = await this._file.model.file.findFirst({
       where: { id: data.id, organizationId: org },
-      select: { path: true, thumbnail: true, metadata: true },
+      select: {
+        path: true,
+        thumbnail: true,
+        metadata: true,
+        storageProviderId: true,
+      },
     });
     return this._file.model.file.update({
       where: {
@@ -1072,7 +1107,8 @@ export class FileRepository {
                 data.thumbnail === undefined
                   ? existing.thumbnail
                   : data.thumbnail,
-                generatedPosterUrlFromMetadata(existing.metadata)
+                generatedPosterUrlFromMetadata(existing.metadata),
+                { storageProviderId: existing.storageProviderId }
               ),
             }
           : {}),
@@ -1414,7 +1450,8 @@ export class FileRepository {
                 org,
                 newPath,
                 existing.thumbnail,
-                generatedPosterUrlFromMetadata(existing.metadata)
+                generatedPosterUrlFromMetadata(existing.metadata),
+                { storageProviderId }
               ),
             }
           : {}),

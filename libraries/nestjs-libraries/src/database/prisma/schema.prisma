@@ -236,7 +236,7 @@ model File {
   // Canonical path/thumbnail/generated-poster identities plus the current schema
   // marker (see storage-object-path.ts). Rows missing the marker fail refused
   // save cleanup closed until BackfillService reconciles them; the partial
-  // stale-keys index lives in migration 20261217121000_file_storage_identity_keys_current_idx.
+  // stale-keys index lives in migration 20261218100000_file_storage_identity_keys_v3_idx.
   storageIdentityKeys String[]           @default([])
   organizationId     String
   createdAt          DateTime            @default(now())

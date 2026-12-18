@@ -563,7 +563,7 @@ describe('FileRepository — storage reference tracking', () => {
       expect.arrayContaining([
         'path:https://cdn.example.com/org-1/clip.mp4',
         'path:https://cdn.example.com/org-1/2026/01/15/poster.jpg',
-        'flat:poster.jpg',
+        'key:org-1:2026/01/15/poster.jpg',
       ])
     );
   });
@@ -1407,9 +1407,9 @@ describe('FileRepository — design metadata backfill', () => {
     });
     expect(data.storageIdentityKeys).toEqual(
       expect.arrayContaining([
-        'storage-identity:v2',
+        'storage-identity:v3',
         'path:https://cdn.example.com/org-1/2026/01/15/poster.jpg',
-        'flat:poster.jpg',
+        'key:org-1:2026/01/15/poster.jpg',
         'path:https://cdn.example.com/org-1/clip.mp4',
         'path:https://cdn.example.com/org-1/thumb.jpg',
       ])
@@ -1721,8 +1721,8 @@ describe('FileRepository — referenced storage paths', () => {
           storageIdentityKeys: {
             hasSome: expect.arrayContaining([
               `path:${canonical}`,
-              'flat:image.png',
-              'key:2026/01/15/image.png',
+              'flat:url:https://app.example.com|image.png',
+              'key:org-1:2026/01/15/image.png',
             ]),
           },
         },

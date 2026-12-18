@@ -5,6 +5,7 @@ import {
   canonicalizeStoragePrefix,
   canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
+  storageObjectCandidateFlatKeyScopes,
   storageObjectIdentityKeys,
   storedFileStorageIdentityKeys,
 } from './storage-object-path';
@@ -59,6 +60,75 @@ describe('storage-object-path — canonical identities', () => {
     expect([...request].some((key) => stored.has(key))).toBe(true);
   });
 
+
+  it('keeps equal basenames in different directories and organizations disjoint', () => {
+    const keysFor = (orgId: string, path: string) =>
+      new Set(
+        storedFileStorageIdentityKeys(orgId, path, null).filter(
+          (key) => key !== 'storage-identity:v3'
+        )
+      );
+
+    const orgADirA = keysFor('org-a', '/uploads/org-a/dir-a/shared.png');
+    const orgADirB = keysFor('org-a', '/uploads/org-a/dir-b/shared.png');
+    const orgBDirA = keysFor('org-b', '/uploads/org-b/dir-a/shared.png');
+    const orgBFlatA = keysFor(
+      'org-b',
+      'https://app.example.com/uploads/org-b/dir-a/shared.png'
+    );
+
+    for (const other of [orgADirB, orgBDirA, orgBFlatA]) {
+      for (const key of orgADirA) {
+        expect(other.has(key)).toBe(false);
+      }
+    }
+    expect([...orgADirA].some((key) => key.startsWith('flat:'))).toBe(false);
+    expect([...orgBFlatA].some((key) => key.startsWith('flat:'))).toBe(false);
+    expect([...orgADirA].some((key) => key === 'key:shared.png')).toBe(false);
+    expect(orgADirA.has('key:org-a:dir-a/shared.png')).toBe(true);
+  });
+
+  it('scopes flat-key identities to the concrete provider/origin and only emits them when requested for the adapter', () => {
+    const storedA = new Set(
+      storedFileStorageIdentityKeys(
+        'org-a',
+        'https://cdn.example.com/dir1/shared.png',
+        null,
+        null,
+        { storageProviderId: 'cfg-a' }
+      ).filter((key) => key !== 'storage-identity:v3')
+    );
+    expect(
+      storedA.has('flat:provider:cfg-a|shared.png')
+    ).toBe(true);
+    expect(
+      storedA.has('flat:url:https://cdn.example.com|shared.png')
+    ).toBe(true);
+    expect(storageObjectCandidateFlatKeyScopes(
+      'https://cdn.example.com/dir2/shared.png',
+      'cfg-a'
+    )).toEqual(['provider:cfg-a']);
+    expect(
+      storageObjectCandidateFlatKeyScopes(
+        'https://cdn.example.com/dir2/shared.png',
+        'cfg-b'
+      )
+    ).toEqual(['provider:cfg-b']);
+
+    const storedB = new Set(
+      storedFileStorageIdentityKeys(
+        'org-b',
+        'https://other-cdn.example.com/dir1/shared.png',
+        null,
+        null,
+        { storageProviderId: 'cfg-b' }
+      ).filter((key) => key !== 'storage-identity:v3')
+    );
+    for (const key of storedA) {
+      expect(storedB.has(key)).toBe(false);
+    }
+  });
+
   it('includes generated poster identities and extracts the poster URL from metadata', () => {
     expect(
       generatedPosterUrlFromMetadata({
@@ -77,11 +147,11 @@ describe('storage-object-path — canonical identities', () => {
     );
     expect(keys).toEqual(
       expect.arrayContaining([
-        'storage-identity:v2',
+        'storage-identity:v3',
         'path:https://app.example.com/uploads/org-1/video.mp4',
         'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
-        'flat:poster.jpg',
-        'key:2026/01/15/poster.jpg',
+        'key:org-1:video.mp4',
+        'key:org-1:2026/01/15/poster.jpg',
       ]),
     );
   });
@@ -95,7 +165,7 @@ describe('storage-object-path — canonical identities', () => {
       ),
     ).toEqual(
       expect.arrayContaining([
-        'storage-identity:v2',
+        'storage-identity:v3',
         'path:https://app.example.com/uploads/org-1/export.png',
       ])
     );
@@ -108,14 +178,14 @@ describe('storage-object-path — canonical identities', () => {
         'https://app.example.com/uploads/org-1/bad%ZZ.png',
         null,
       ),
-    ).toEqual(['storage-identity:v2', 'unresolved']);
+    ).toEqual(['storage-identity:v3', 'unresolved']);
     expect(
       storedFileStorageIdentityKeys(
         'org-2',
         'https://cdn.example.com/../export.png',
         null,
       ),
-    ).toEqual(['storage-identity:v2', 'unresolved']);
+    ).toEqual(['storage-identity:v3', 'unresolved']);
   });
 
   it('keeps RFC 3986 pchar path characters literal in configured prefixes and paths', () => {

@@ -1167,6 +1167,12 @@ export class OrgImportService {
           stage.path,
           typeof row.thumbnail === 'string' ? row.thumbnail : null,
           generatedPosterUrlFromMetadata(row.metadata),
+          {
+            storageProviderId:
+              typeof row.storageProviderId === 'string'
+                ? row.storageProviderId
+                : null,
+          },
         );
       }
       if (['Design', 'DesignVersion', 'DesignTemplate'].includes(model) && row.doc) {

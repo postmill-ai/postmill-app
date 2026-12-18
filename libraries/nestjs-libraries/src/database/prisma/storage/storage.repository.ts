@@ -204,7 +204,8 @@ export class StorageRepository {
                 orgId,
                 path,
                 existing.thumbnail,
-                generatedPosterUrlFromMetadata(existing.metadata)
+                generatedPosterUrlFromMetadata(existing.metadata),
+                { storageProviderId }
               ),
             }
           : {}),

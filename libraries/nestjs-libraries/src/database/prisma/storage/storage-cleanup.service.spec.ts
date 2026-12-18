@@ -5,6 +5,8 @@ import { StorageCleanupService } from './storage-cleanup.service';
 import type { StorageCleanupRepository } from './storage-cleanup.repository';
 import type { StorageService } from './storage.service';
 import type { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import { FileRepository as FileRepositoryImpl } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import { storedFileStorageIdentityKeys } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 
 const baseSnapshot = {
   organizationId: 'org-1',
@@ -580,13 +582,18 @@ describe('StorageCleanupService', () => {
     expect(fileRepository.findStorageReference).toHaveBeenCalledWith({
       identityKeys: expect.arrayContaining([
         'path:/uploads/org-b/shared.png',
-        'flat:shared.png',
-        'key:org-b/shared.png',
-        'key:shared.png',
         'unresolved',
       ]),
       rawPaths: expect.arrayContaining(['/uploads/org-b/shared.png']),
     });
+    const calledKeys =
+      fileRepository.findStorageReference.mock.calls[0][0].identityKeys;
+    expect(calledKeys).not.toEqual(
+      expect.arrayContaining(['key:shared.png'])
+    );
+    expect(
+      calledKeys.some((key: string) => key.startsWith('flat:'))
+    ).toBe(false);
   });
 
   it('logs a canonical path without signed URL credentials when a confirmed reference skips deletion', async () => {
@@ -811,4 +818,76 @@ describe('StorageCleanupService', () => {
     expect(failedError).not.toContain('X-Amz-Signature');
     warn.mockRestore();
   });
+  it.each([
+    [
+      'another organization',
+      'org-2',
+      '/uploads/org-1/shared.png',
+      '/uploads/org-2/shared.png',
+    ],
+    [
+      'another directory in the same organization',
+      'org-1',
+      '/uploads/org-1/dir-a/shared.png',
+      '/uploads/org-1/dir-b/shared.png',
+    ],
+  ])(
+    'organization erasure deletes the queued object when a row in %s only shares the basename',
+    async (_label, otherOrg, taskPath, otherPath) => {
+      const row = {
+        id: 'foreign-row',
+        organizationId: otherOrg,
+        path: otherPath,
+        thumbnail: null,
+        metadata: null,
+      };
+      const rowKeys = storedFileStorageIdentityKeys(
+        row.organizationId,
+        row.path,
+        row.thumbnail,
+        row.metadata
+      );
+      const model = {
+        file: {
+          findFirst: vi.fn(async (args: any) => {
+            const where = args?.where ?? {};
+            if (where.NOT) return null;
+            if (where.storageIdentityKeys?.has === 'unresolved') return null;
+            if (!where.OR) return null;
+            const keys = new Set<string>();
+            const rawPaths = new Set<string>();
+            for (const clause of where.OR as any[]) {
+              for (const key of clause?.storageIdentityKeys?.hasSome ?? []) {
+                keys.add(key);
+              }
+              for (const value of clause?.path?.in ?? []) rawPaths.add(value);
+              for (const value of clause?.thumbnail?.in ?? []) rawPaths.add(value);
+            }
+            if (rawPaths.has(row.path)) return { id: row.id };
+            if (rowKeys.some((key) => keys.has(key))) return { id: row.id };
+            return null;
+          }),
+        },
+      };
+      const realFileRepository = new FileRepositoryImpl(
+        { model } as any,
+        { model } as any
+      );
+      const repository = makeRepository({
+        findOrganizationTasks: vi.fn().mockResolvedValue([task('t1', taskPath)]),
+      });
+      const storage = makeStorage();
+      const service = makeService(repository, storage, realFileRepository);
+
+      const result = await service.processOrganizationTasks('org-1');
+
+      expect(result).toEqual({ removed: 1, pending: 0 });
+      expect(storage.removeObjectForSnapshot).toHaveBeenCalledWith(
+        expect.anything(),
+        taskPath
+      );
+      expect(repository.deleteTask).toHaveBeenCalledWith('t1');
+    }
+  );
+
 });
