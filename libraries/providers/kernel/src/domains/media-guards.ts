@@ -36,13 +36,16 @@ const SIGNED_URL_PARAMS = [
   'skoid',
 ];
 
-// Truncate a raw provider error body to a bounded length and redact any signed-token query
-// params inside URLs it embeds. Used everywhere an adapter persists `await res.text()`.
+// Truncate a raw provider error body to a bounded length and redact any signed-token or
+// OAuth-credential query params inside URLs it embeds. Used everywhere an adapter persists
+// `await res.text()` or forwards provider error text to logs.
 export function redactError(body: string, max = 500): string {
   let out = (body || '').slice(0, max);
   // Redact `?param=value` / `&param=value` for sensitive param names (URL-encoded bodies too).
+  // Covers presigned-storage params plus OAuth credentials (client_secret, code,
+  // fb_exchange_token, access/refresh tokens) that Graph/OAuth error URLs can carry.
   out = out.replace(
-    /([?&](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|signature|sig|token|access_token|apikey|api_key|key|se|sp|sr|skoid)=)[^&\s"']+/gi,
+    /([?&](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|signature|sig|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|fb[_-]?exchange[_-]?token|id[_-]?token|authorization|password|secret|code|state|apikey|api_key|key|se|sp|sr|skoid)=)[^&\s"']+/gi,
     '$1[REDACTED]',
   );
   return out;

@@ -32,7 +32,10 @@ import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prism
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { isAllowedReturnUrl } from '@postmill-ai/nestjs-libraries/security/return-url.validator';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
-import { instagramOAuthErrorDetail } from '@postmill-ai/provider-kernel';
+import {
+  instagramOAuthErrorDetail,
+  redactError,
+} from '@postmill-ai/provider-kernel';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { Integration } from '@prisma/client';
 
@@ -428,7 +431,10 @@ export class NoAuthIntegrationsController {
         }
       } catch (err) {
         this._logger.warn(
-          `Failed to fetch pages: ${(err as Error)?.message ?? String(err)}`
+          `Failed to fetch pages: ${redactError(
+            (err as Error)?.message ?? String(err),
+            500
+          )}`
         );
       }
     }
