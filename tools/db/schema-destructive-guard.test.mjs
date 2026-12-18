@@ -875,6 +875,22 @@ test('flags renames with a keyword split across concatenated EXECUTE literals', 
   assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
 });
 
+test('keeps punctuation-only quoted identifiers separate in EXECUTE expressions', () => {
+  // A quoted identifier supplies a run-time value even when its text has no
+  // letters, digits or non-ASCII characters; it must stay opaque instead of
+  // letting adjacent literals join into a false RENAME finding (KAN-2657).
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"$\" || 'ME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \" \" || 'ME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"+\" || 'ME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENA') || (\"$\") || ('ME TO y'); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('flags renames whose table name comes from a function call or subquery', () => {
   // A function call or scalar subquery supplies the relation name at run time.
   // Its arguments are values, so the call must flatten to one identifier token

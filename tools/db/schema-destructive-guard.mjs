@@ -651,14 +651,16 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
   let code = '';
   const map = [];
   let pending = -1;
+  let pendingQuoted = false;
 
   const flush = (at = i) => {
     if (pending === -1) return;
     const run = sql.slice(pending, at);
-    if (/[\p{L}\p{N}_\u0080-\u{10FFFF}]/u.test(run)) {
+    if (pendingQuoted || /[\p{L}\p{N}_\u0080-\u{10FFFF}]/u.test(run)) {
       // A function call, variable or quoted identifier supplies a run-time
       // value (e.g. `format(...)`, `quote_ident(name)`); keep it as one token so
-      // the surrounding literals stay separate words.
+      // the surrounding literals stay separate words. Quoted identifiers stay
+      // opaque even when their text is punctuation-only (`"$"`, `" "`).
       for (const ch of [' ', 'x', ' ']) {
         code += ch;
         map.push(pending);
@@ -668,6 +670,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
     // the command string, so emit nothing and let adjacent literals join
     // exactly as PostgreSQL concatenates them.
     pending = -1;
+    pendingQuoted = false;
   };
   const appendContent = (text, sourceOf) => {
     for (let k = 0; k < text.length; ) {
@@ -757,6 +760,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
     if (char === '"') {
       // A quoted identifier is expression syntax, not command-string text.
       if (pending === -1) pending = i;
+      pendingQuoted = true;
       i++;
       while (i < limit) {
         if (sql[i] === '"') {
@@ -792,6 +796,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
             // The format string is SQL text with placeholders; only that
             // argument is scanned, the remaining arguments are values.
             pending = -1;
+            pendingQuoted = false;
             const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
             if (args.length > 0 && args[0].start < args[0].end) {
               appendResult(
@@ -803,6 +808,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
           } else {
             emitPlaceholder(pending === -1 ? i : pending);
             pending = -1;
+            pendingQuoted = false;
           }
           i = callEnd;
           continue;
