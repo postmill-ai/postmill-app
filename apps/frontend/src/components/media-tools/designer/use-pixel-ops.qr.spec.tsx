@@ -1,13 +1,19 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDesignerStore, type VideoOutput } from './designer.store';
+import { createDesignerStore, type DesignerOutput, type VideoOutput } from './designer.store';
 import { usePixelOps } from './use-pixel-ops';
 
 const rebakeMock = vi.hoisted(() => vi.fn(async () => ({ src: '/baked.png', fileId: 'baked-file' })));
+const reconcileMock = vi.hoisted(() => vi.fn());
 
 vi.mock('./smart-filters', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./smart-filters')>();
   return { ...actual, rebakeSmartFilters: rebakeMock };
+});
+
+vi.mock('./raster-layers', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./raster-layers')>();
+  return { ...actual, reconcileBuffersWithDoc: reconcileMock };
 });
 
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
@@ -32,7 +38,10 @@ const qr = {
 };
 
 describe('QR settings through smart-filter rebakes', () => {
-  beforeEach(() => rebakeMock.mockClear());
+  beforeEach(() => {
+    rebakeMock.mockClear();
+    reconcileMock.mockReset();
+  });
 
   it('preserves editable settings on a static QR layer', async () => {
     const store = createDesignerStore();
@@ -53,6 +62,91 @@ describe('QR settings through smart-filter rebakes', () => {
     expect(store.getState().doc.outputs[0].children[0].smartFilters).toEqual([
       { id: 'blur', params: {} },
     ]);
+  });
+
+  it('skips history and reconciles buffers when a rebake write is refused', async () => {
+    const pendingBakes: Array<(value: { src: string; fileId: string }) => void> = [];
+    const pending = () => new Promise<{ src: string; fileId: string }>((resolve) => {
+      pendingBakes.push(resolve);
+    });
+    rebakeMock.mockImplementationOnce(pending).mockImplementationOnce(pending);
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'filter-layer', type: 'image', x: 0, y: 0, width: 256, height: 256,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      src: '/filter.png', qr,
+    });
+    store.getState().setSelectedIds(['filter-layer']);
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
+
+    act(() => result.current.onFilter('blur'));
+    await waitFor(() => expect(rebakeMock).toHaveBeenCalled());
+
+    const doc = store.getState().doc;
+    const source = doc.outputs[0] as { frozen?: boolean };
+    store.getState().replaceDocTrusted({
+      ...doc,
+      outputs: [{ ...source, frozen: true }],
+    });
+    reconcileMock.mockClear();
+    const historyBefore = store.getState().history;
+    const labelsBefore = store.getState().historyLabels;
+    const indexBefore = store.getState().historyIndex;
+
+    await act(async () => {
+      pendingBakes.forEach((resolve) => resolve({ src: '/baked.png', fileId: 'baked-file' }));
+    });
+    await waitFor(() => expect(reconcileMock).toHaveBeenCalled());
+
+    expect(store.getState().history).toBe(historyBefore);
+    expect(store.getState().historyLabels).toBe(labelsBefore);
+    expect(store.getState().historyIndex).toBe(indexBefore);
+    expect(store.getState().doc.outputs[0].children[0].src).toBe('/filter.png');
+    expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
+  });
+
+  it('skips history and reconciles buffers when a rebake target is peer-deleted mid-bake', async () => {
+    const pendingBakes: Array<(value: { src: string; fileId: string }) => void> = [];
+    const pending = () => new Promise<{ src: string; fileId: string }>((resolve) => {
+      pendingBakes.push(resolve);
+    });
+    rebakeMock.mockImplementationOnce(pending).mockImplementationOnce(pending);
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'filter-layer', type: 'image', x: 0, y: 0, width: 256, height: 256,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+      src: '/filter.png', qr,
+    });
+    store.getState().setSelectedIds(['filter-layer']);
+    const { result } = renderHook(() => usePixelOps({ store, fetchFn: vi.fn() }));
+
+    act(() => result.current.onFilter('blur'));
+    await waitFor(() => expect(rebakeMock).toHaveBeenCalled());
+
+    const doc = store.getState().doc;
+    const source = doc.outputs[0] as DesignerOutput;
+    store.getState().replaceDocTrusted({
+      ...doc,
+      outputs: [{
+        ...source,
+        children: source.children.filter((element) => element.id !== 'filter-layer'),
+      }],
+    });
+    reconcileMock.mockClear();
+    const historyBefore = store.getState().history;
+    const labelsBefore = store.getState().historyLabels;
+    const indexBefore = store.getState().historyIndex;
+
+    await act(async () => {
+      pendingBakes.forEach((resolve) => resolve({ src: '/baked.png', fileId: 'baked-file' }));
+    });
+    await waitFor(() => expect(reconcileMock).toHaveBeenCalled());
+
+    expect(store.getState().history).toBe(historyBefore);
+    expect(store.getState().historyLabels).toBe(labelsBefore);
+    expect(store.getState().historyIndex).toBe(indexBefore);
+    expect(store.getState().doc.outputs[0].children).toHaveLength(0);
+    expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
   });
 
   it('preserves editable settings on a still-image video clip', async () => {

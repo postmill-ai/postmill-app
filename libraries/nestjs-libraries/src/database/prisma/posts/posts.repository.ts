@@ -18,6 +18,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { CreateTagDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.tag.dto';
 import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
+import { redactSecrets } from '@postmill-ai/provider-kernel';
 import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
 import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 
@@ -1215,23 +1216,17 @@ export class PostsRepository {
   }
 
   private _redactSensitive(value: string): string {
-    const SENSITIVE_KEYS = [
-      'token', 'accessToken', 'access_token', 'refreshToken', 'refresh_token',
-      'apiKey', 'api_key', 'secret', 'password', 'Authorization',
-      // 4.1a: compound keys added explicitly — the `\b${key}\b` boundary on `secret`
-      // won't match inside `client_secret`, so the underscore-joined names need their own
-      // entries. `cookie`/`set-cookie` and private-key variants likewise.
-      'client_secret', 'clientSecret', 'cookie', 'set-cookie',
-      'privateKey', 'private_key',
-    ];
-    let result = value;
-    for (const key of SENSITIVE_KEYS) {
-      const regex = new RegExp(`("${key}"\\s*:\\s*)"[^"]*"`, 'gi');
-      result = result.replace(regex, `$1"[REDACTED]"`);
-      const regex2 = new RegExp(`(\\b${key}\\b\\s*[:=]\\s*)[^\\s,;&"]+`, 'gi');
-      result = result.replace(regex2, `$1[REDACTED]`);
+    return redactSecrets(value);
+  }
+
+  private _serializeError(err: any): string {
+    if (typeof err === 'string') return err;
+    if (err instanceof Error) return err.message || err.name;
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return String(err);
     }
-    return result;
   }
 
   async changePostStatus(id: string, state: State, orgId: string) {
@@ -1258,7 +1253,7 @@ export class PostsRepository {
       data: {
         state,
         ...(err
-          ? { error: typeof err === 'string' ? this._redactSensitive(err) : this._redactSensitive(JSON.stringify(err)) }
+          ? { error: this._redactSensitive(this._serializeError(err)) }
           : {}),
       },
       include: {
@@ -1272,8 +1267,10 @@ export class PostsRepository {
 
     if (state === 'ERROR' && err && body) {
       try {
-        const safeErr = typeof err === 'string' ? err : this._redactSensitive(JSON.stringify(err));
-        const safeBody = typeof body === 'string' ? body : this._redactSensitive(JSON.stringify(body));
+        const safeErr = this._redactSensitive(this._serializeError(err));
+        const safeBody = this._redactSensitive(
+          typeof body === 'string' ? body : JSON.stringify(body)
+        );
         await this._errors.model.errors.create({
           data: {
             message: safeErr,

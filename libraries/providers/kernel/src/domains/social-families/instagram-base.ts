@@ -545,7 +545,9 @@ export class InstagramProvider
             }`
           )}` +
           `&client_secret=${clientInformation?.client_secret || ''}` +
-          `&code=${params.code}`
+          `&code=${params.code}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -555,13 +557,17 @@ export class InstagramProvider
           '?grant_type=fb_exchange_token' +
           `&client_id=${clientInformation?.client_id || ''}` +
           `&client_secret=${clientInformation?.client_secret || ''}` +
-          `&fb_exchange_token=${getAccessToken.access_token}`
+          `&fb_exchange_token=${getAccessToken.access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
     const { data } = await (
       await this.fetch(
-        `https://graph.facebook.com/v20.0/me/permissions?access_token=${access_token}`
+        `https://graph.facebook.com/v20.0/me/permissions?access_token=${access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -572,7 +578,9 @@ export class InstagramProvider
 
     const { id, name, picture } = await (
       await this.fetch(
-        `https://graph.facebook.com/v20.0/me?fields=id,name,picture&access_token=${access_token}`
+        `https://graph.facebook.com/v20.0/me?fields=id,name,picture&access_token=${access_token}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -596,7 +604,7 @@ export class InstagramProvider
       let nextUrl: string | undefined = startUrl;
       let pageCount = 0;
       while (nextUrl && pageCount < INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH) {
-        const response = await (await this.fetch(nextUrl)).json();
+        const response = await (await this.fetch(nextUrl, {}, this.identifier)).json();
         if (response.data) {
           for (const page of response.data) {
             if (!seenPageIds.has(page.id)) {
@@ -624,7 +632,7 @@ export class InstagramProvider
       let bizPageCount = 0;
 
       while (bizUrl && bizPageCount < INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH) {
-        const bizResponse = await (await this.fetch(bizUrl)).json();
+        const bizResponse = await (await this.fetch(bizUrl, {}, this.identifier)).json();
         if (bizResponse.data) {
           for (const business of bizResponse.data) {
             try {
@@ -659,7 +667,9 @@ export class InstagramProvider
             pageId: p.id,
             ...(await (
               await this.fetch(
-                `https://graph.facebook.com/v20.0/${p.instagram_business_account.id}?fields=name,profile_picture_url&access_token=${accessToken}`
+                `https://graph.facebook.com/v20.0/${p.instagram_business_account.id}?fields=name,profile_picture_url&access_token=${accessToken}`,
+                {},
+                this.identifier
               )
             ).json()),
             id: p.instagram_business_account.id,
@@ -682,13 +692,17 @@ export class InstagramProvider
     const [accessToken, userToken] = token.split('___');
     const { access_token, ...all } = await (
       await this.fetch(
-        `https://graph.facebook.com/v20.0/${data.pageId}?fields=access_token,name,picture.type(large)&access_token=${accessToken}`
+        `https://graph.facebook.com/v20.0/${data.pageId}?fields=access_token,name,picture.type(large)&access_token=${accessToken}`,
+        {},
+        this.identifier
       )
     ).json();
 
     const { id, name, profile_picture_url, username } = await (
       await this.fetch(
-        `https://graph.facebook.com/v20.0/${data.id}?fields=username,name,profile_picture_url&access_token=${accessToken}`
+        `https://graph.facebook.com/v20.0/${data.id}?fields=username,name,profile_picture_url&access_token=${accessToken}`,
+        {},
+        this.identifier
       )
     ).json();
 
@@ -708,7 +722,7 @@ export class InstagramProvider
    */
   private async fetchPermalinkAfterPublish(url: string): Promise<string> {
     try {
-      const { permalink } = await (await this.fetch(url)).json();
+      const { permalink } = await (await this.fetch(url, {}, this.identifier)).json();
       return permalink || '';
     } catch {
       // Do not log the raw error: a transport timeout includes the request URL,
@@ -788,7 +802,8 @@ export class InstagramProvider
             `https://${type}/v20.0/${id}/media?${params.toString()}`,
             {
               method: 'POST',
-            }
+            },
+            this.identifier
           )
         ).json();
 
@@ -804,7 +819,7 @@ export class InstagramProvider
                 userToken || accessToken
               }&fields=status_code`,
               undefined,
-              '',
+              this.identifier,
               0,
               true
             )
@@ -835,7 +850,8 @@ export class InstagramProvider
               `https://${type}/v20.0/${id}/media_publish?creation_id=${mediaCreationId}&access_token=${accessToken}&field=id`,
               {
                 method: 'POST',
-              }
+              },
+              this.identifier
             )
           ).json();
           return mediaId;
@@ -876,7 +892,8 @@ export class InstagramProvider
           `https://${type}/v20.0/${id}/media_publish?creation_id=${medias[0]}&access_token=${accessToken}&field=id`,
           {
             method: 'POST',
-          }
+          },
+          this.identifier
         )
       ).json();
 
@@ -904,7 +921,8 @@ export class InstagramProvider
           )}&access_token=${accessToken}`,
           {
             method: 'POST',
-          }
+          },
+          this.identifier
         )
       ).json();
 
@@ -920,7 +938,7 @@ export class InstagramProvider
               userToken || accessToken
             }`,
             undefined,
-            '',
+            this.identifier,
             0,
             true
           )
@@ -942,7 +960,8 @@ export class InstagramProvider
           `https://${type}/v20.0/${id}/media_publish?creation_id=${containerId}&access_token=${accessToken}&field=id`,
           {
             method: 'POST',
-          }
+          },
+          this.identifier
         )
       ).json();
 
@@ -989,7 +1008,8 @@ export class InstagramProvider
         )}&access_token=${accessToken}`,
         {
           method: 'POST',
-        }
+        },
+        this.identifier
       )
     ).json();
 
@@ -1161,7 +1181,9 @@ export class InstagramProvider
     return this.fetch(
       `https://graph.facebook.com/v20.0/music/search?q=${encodeURIComponent(
         data.q
-      )}&access_token=${accessToken}`
+      )}&access_token=${accessToken}`,
+      {},
+      this.identifier
     );
   }
 
@@ -1180,7 +1202,9 @@ export class InstagramProvider
       // Fetch media insights from Instagram Graph API
       const { data } = await (
         await this.fetch(
-          `https://${graphHost}/v21.0/${postId}/insights?metric=views,reach,saved,likes,comments,shares&access_token=${accessToken}`
+          `https://${graphHost}/v21.0/${postId}/insights?metric=views,reach,saved,likes,comments,shares&access_token=${accessToken}`,
+          {},
+          this.identifier
         )
       ).json();
 
@@ -1230,7 +1254,12 @@ export class InstagramProvider
 
       return result;
     } catch (err) {
-      this.logger.error(`Error fetching Instagram post analytics: ${(err as Error)?.message || String(err)}`);
+      this.logger.error(
+        `Error fetching Instagram post analytics: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
+      );
       return [];
     }
   }
@@ -1264,7 +1293,7 @@ export class InstagramProvider
         url += `&after=${cursor}`;
       }
 
-      const response = await this.fetch(url);
+      const response = await this.fetch(url, {}, this.identifier);
       const json = await response.json() as any;
 
       // An empty list is authoritative for comment reconciliation, so only a
