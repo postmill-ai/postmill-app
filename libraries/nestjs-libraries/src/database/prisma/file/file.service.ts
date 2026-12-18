@@ -23,7 +23,7 @@ import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/de
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import {
-  canonicalizeStorageObjectPath,
+  canonicalizeStoragePrefix,
   canonicalStoragePath,
   generatedPosterUrlFromMetadata,
   storageObjectIdentityKeys,
@@ -31,6 +31,7 @@ import {
   storagePathVariants,
   unresolvedStorageIdentityKey,
 } from './storage-object-path';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import { Readable } from 'stream';
 
 export {
@@ -38,6 +39,13 @@ export {
   storagePathForLog,
   storagePathVariants,
 } from './storage-object-path';
+
+export interface CopyCleanupOutcome {
+  /** True when the copied destination object is no longer in storage. */
+  removed: boolean;
+  /** Copied path left untracked in storage when removal failed. */
+  path?: string;
+}
 
 export interface ImportFromPathResult {
   buffer: Buffer;
@@ -55,8 +63,12 @@ export interface ImportFromPathResult {
   folderId?: string | null;
   /** User-facing notice explaining a fallback destination. */
   notice?: string;
-  /** Best-effort removal of a copied object when the File row cannot be saved. */
-  cleanup?: () => Promise<void>;
+  /**
+   * Best-effort removal of a copied object when the File row cannot be saved.
+   * Resolves true when the copy was removed, false when removal failed and the
+   * copied object remains in storage. Never throws.
+   */
+  cleanup?: () => Promise<boolean>;
   /** Best-effort removal of an unreferenced source export after the File row
    * is committed. Never removes a path still referenced by a File row. */
   removeSource?: () => Promise<void>;
@@ -102,6 +114,34 @@ function adapterStorageObjectKey(adapter: unknown, value: string): string | unde
     }
   }
   return flatStorageObjectKey(value);
+}
+
+/**
+ * Add each variant's relative path under every owned canonical prefix so raw
+ * row lookups see all equivalent public-base spellings of the same object.
+ * Matching runs on the canonical spelling of both the variant and the prefix,
+ * so uppercase hosts, padded URLs, and pchar path characters (for example `@`
+ * or `&`) still expand correctly.
+ */
+function expandStorageAliasVariants(
+  variants: Set<string>,
+  canonicalPrefixes: readonly string[],
+): void {
+  for (const variant of [...variants]) {
+    const canonicalVariant = canonicalStoragePath(variant);
+    const candidates = new Set([variant]);
+    if (canonicalVariant) candidates.add(canonicalVariant);
+    for (const candidate of candidates) {
+      for (const prefix of canonicalPrefixes) {
+        if (!candidate.startsWith(prefix)) continue;
+        const relativePath = candidate.slice(prefix.length);
+        if (!relativePath) continue;
+        for (const targetPrefix of canonicalPrefixes) {
+          variants.add(`${targetPrefix}${relativePath}`);
+        }
+      }
+    }
+  }
 }
 
 // NOTE (6.3): `image/svg+xml` is intentionally NOT allowed. Iconify serves icons
@@ -852,9 +892,11 @@ export class FileService {
 
   /**
    * Remove every artifact a failed/crashed design export may have persisted.
-   * `deleteFile` removes the zip object + row; the copied thumbnail is a second
-   * paid object on the same row, so remove it too when it is not the same path.
-   * Best-effort on storage: the row still goes away if an object is already gone.
+   * `deleteFile` owns the whole guarded lifecycle for each row: it scans for
+   * references shared with other File rows, durably claims the row, and removes
+   * the primary object, separately stored thumbnail, and generated poster
+   * through their owning adapters. Best-effort per row: a cleanup failure is
+   * logged and the job row stays the source of truth.
    */
   async discardDesignExportArtifacts(
     org: string,
@@ -864,19 +906,6 @@ export class FileService {
     const files = await this._fileRepository.findDesignExportFilesByJob(org, jobId, fileId);
     let removed = 0;
     for (const file of files) {
-      if (file.thumbnail && file.thumbnail !== file.path) {
-        try {
-          const { adapter } = await this._storageService.resolveAdapterForFile(
-            file,
-            org
-          );
-          await adapter.removeFile(file.thumbnail);
-        } catch (err) {
-          this._logger.warn(
-            `Could not remove thumbnail for discarded design export file ${file.id}: ${(err as Error).message}`
-          );
-        }
-      }
       try {
         await this.deleteFile(org, file.id);
         removed++;
@@ -1701,13 +1730,21 @@ export class FileService {
       storageConfigId?: string | null;
       /** User-facing notice explaining a fallback destination. */
       notice?: string;
-      /** Remove a cross-provider copy if this item's row cannot be saved. */
-      cleanup?: () => Promise<void>;
+      /** Remove a cross-provider copy if this item's row cannot be saved.
+       * Accepts ImportFromPathResult.cleanup's boolean outcome; false means
+       * the copied object could not be removed and remains in storage. */
+      cleanup?: () => Promise<boolean | void>;
       /** Remove the source export after this item's row is committed. */
       removeSource?: () => Promise<void>;
     }>
   ): Promise<{
     saved: Array<any>;
+    failed: Array<{
+      index: number;
+      error: unknown;
+      /** Outcome of removing the failed item's copied destination object. */
+      cleanup?: CopyCleanupOutcome;
+    }>;
     error?: unknown;
   }> {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
@@ -1716,8 +1753,8 @@ export class FileService {
     // remove the objects that never got a row: no save is still in flight when
     // the outcome surfaces.
     const saved: Array<any> = [];
-    const errors: unknown[] = [];
-    for (const item of items) {
+    const failed: Array<{ index: number; error: unknown }> = [];
+    for (const [index, item] of items.entries()) {
       try {
         const row = await this.saveFile(
           org,
@@ -1731,11 +1768,31 @@ export class FileService {
         saved.push(item.notice ? { ...row, notice: item.notice } : row);
         await item.removeSource?.();
       } catch (err) {
-        await item.cleanup?.();
-        errors.push(err);
+        let cleanupOutcome: CopyCleanupOutcome | undefined;
+        if (item.cleanup) {
+          try {
+            const removed = await item.cleanup();
+            cleanupOutcome =
+              removed === false
+                ? { removed: false, path: item.path }
+                : { removed: true };
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `Failed to remove copied storage object ${storagePathForLog(item.path)} for org=${org} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+            );
+            cleanupOutcome = { removed: false, path: item.path };
+          }
+        }
+        failed.push({
+          index,
+          error: err,
+          ...(cleanupOutcome ? { cleanup: cleanupOutcome } : {}),
+        });
       }
     }
-    return errors.length > 0 ? { saved, error: errors[0] } : { saved };
+    return failed.length > 0
+      ? { saved, failed, error: failed[0].error }
+      : { saved, failed: [] };
   }
 
   async bulkSave(
@@ -1932,10 +1989,12 @@ export class FileService {
       cleanup: async () => {
         try {
           await destination.adapter.removeFile(copiedPath);
+          return true;
         } catch (err) {
           this._logger.warn(
             `save-media could not remove copied object ${storagePathForLog(copiedPath)} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
+          return false;
         }
       },
       removeSource: async () => {
@@ -1968,6 +2027,9 @@ export class FileService {
             prefixes = Array.isArray(resolved) ? resolved : [];
           }
 
+          const canonicalPrefixes = prefixes
+            .map((prefix) => canonicalizeStoragePrefix(prefix))
+            .filter((prefix): prefix is string => !!prefix);
           // Include every spelling the request might have used and every
           // public alias prefix the org owns, so rows persisted under an alias
           // are matched by raw equality as well as by object identity.
@@ -1976,28 +2038,13 @@ export class FileService {
             ...storagePathVariants(filePath),
           ]);
           trackingVariants.add(canonicalPath);
-          for (const variant of [...trackingVariants]) {
-            for (const prefix of prefixes) {
-              if (!variant.startsWith(prefix)) continue;
-              const relativePath = variant.slice(prefix.length);
-              for (const targetPrefix of prefixes) {
-                trackingVariants.add(`${targetPrefix}${relativePath}`);
-              }
-            }
-          }
+          expandStorageAliasVariants(trackingVariants, canonicalPrefixes);
           const rawPaths = [...trackingVariants];
 
           // Persisted rows store normalized storage-object identity keys for
           // path, thumbnail, and generated poster references. Derive the same
           // identity shapes from the source path; `unresolved` makes cleanup
           // fail closed when any stored row cannot be canonicalized.
-          const canonicalPrefixes = prefixes
-            .map((prefix) =>
-              canonicalizeStorageObjectPath(prefix, {
-                allowTrailingSlash: true,
-              })
-            )
-            .filter((prefix): prefix is string => !!prefix);
           const identityKeys = new Set<string>([
             ...storageObjectIdentityKeys(
               canonicalPath,
@@ -2184,11 +2231,17 @@ export class FileService {
       safePath = canonicalPath;
       const prefixes =
         await this._storageService.getOrgStoragePublicPrefixes(orgId);
+      const canonicalPrefixes = prefixes
+        .map((prefix) => canonicalizeStoragePrefix(prefix))
+        .filter((prefix): prefix is string => !!prefix);
       // Ownership and tenant confinement are judged on the adapter-resolved
       // canonical spelling (WHATWG URL parsing trims C0/whitespace, collapses
       // backslash/dot segments, and decodes/strips query+fragment), so an alias
       // can neither claim a foreign object nor dodge the tenant namespace.
-      const owned = prefixes.some((prefix) => canonicalPath.startsWith(prefix));
+      const owned = isStoragePathWithinPrefixes(
+        canonicalPath,
+        canonicalPrefixes
+      );
       if (!owned || !this._isInPlatformTenantNamespace(orgId, canonicalPath)) {
         return false;
       }
@@ -2219,23 +2272,7 @@ export class FileService {
       const variants = storagePathVariants(filePath);
       const trackingVariants = new Set(variants);
       trackingVariants.add(canonicalPath);
-      for (const variant of [...trackingVariants]) {
-        for (const prefix of prefixes) {
-          if (!variant.startsWith(prefix)) {
-            continue;
-          }
-          const relativePath = variant.slice(prefix.length);
-          for (const targetPrefix of prefixes) {
-            trackingVariants.add(`${targetPrefix}${relativePath}`);
-          }
-        }
-      }
-
-      const canonicalPrefixes = prefixes
-        .map((prefix) =>
-          canonicalizeStorageObjectPath(prefix, { allowTrailingSlash: true })
-        )
-        .filter((prefix): prefix is string => !!prefix);
+      expandStorageAliasVariants(trackingVariants, canonicalPrefixes);
       // Persisted keys are stored with flat-key and all-suffix identities
       // (storedFileStorageIdentityKeys), so derive the same candidate keys from
       // the canonical request path. The unresolved marker makes cleanup fail

@@ -134,11 +134,11 @@ describe('Facebook - comment capabilities', () => {
       expect(result.author.name).toBe('Test User');
     });
 
-    it('handles API error gracefully', async () => {
+    it('propagates API errors instead of returning an empty comment id', async () => {
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('API error'));
-      const result = await provider.replyToComment('page-1', 'tok', 'post-1', 'parent-1', 'Thanks!', mockIntegration);
-      expect(result.platformCommentId).toBe('');
-      expect(result.content).toBe('Thanks!');
+      await expect(
+        provider.replyToComment('page-1', 'tok', 'post-1', 'parent-1', 'Thanks!', mockIntegration)
+      ).rejects.toThrow('API error');
     });
 
     it('creates the reply through the comments edge with the message', async () => {

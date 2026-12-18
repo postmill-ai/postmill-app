@@ -433,6 +433,37 @@ describe('SocialAbstract.fetch', () => {
       authorization: 'secret',
     });
   });
+
+  it('redacts access_token from the timeout message when no identifier is supplied', async () => {
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    setPorts(vi.fn(async () => { throw timeout; }));
+
+    const err = await new TestProvider()
+      .fetch('https://graph.threads.net/v1.0/123/threads?media_type=IMAGE&access_token=SECRET123', {
+        method: 'POST',
+      })
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('Outbound request to');
+    expect(err.message).toContain('timed out after');
+    expect(err.message).not.toContain('SECRET123');
+    expect(err.message).toContain('access_token=[REDACTED]');
+  });
+
+  it('uses the supplied identifier instead of the URL in timeout messages', async () => {
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    setPorts(vi.fn(async () => { throw timeout; }));
+
+    const err = await new TestProvider()
+      .fetch('https://graph.threads.net/v1.0/123/threads?access_token=SECRET123', {}, 'threads')
+      .catch((e) => e);
+
+    expect(err.message).toBe(
+      'Outbound request to threads timed out after 30000ms'
+    );
+    expect(err.message).not.toContain('SECRET123');
+  });
 });
 
 

@@ -154,13 +154,18 @@ export const CommentInbox: FC = () => {
       if (!res.ok) {
         // The 402 already opened the payment dialog (LayoutContext.afterRequest);
         // marking it keeps SWR from retrying into the same prompt.
-        throw res.status === 402
-          ? new PaymentRequiredError('UPGRADE_REQUIRED')
-          : new Error('Failed to fetch inbox');
+        if (res.status === 402) {
+          throw new PaymentRequiredError('UPGRADE_REQUIRED');
+        }
+        // Tag the status so SWR skips retrying final 4xx refusals (e.g. 403)
+        // while 5xx and network failures stay retryable.
+        throw Object.assign(new Error('Failed to fetch inbox'), {
+          status: res.status,
+        });
       }
       return res.json();
     },
-    { revalidateOnFocus: false }
+    { revalidateOnFocus: false, shouldRetryOnError: shouldRetryReadError }
   );
 
   // A fresh page-1 payload (filters changed / revalidation) resets accumulated pages.
@@ -503,6 +508,8 @@ export const CommentInbox: FC = () => {
                 key={integration.id}
                 integrationId={integration.id}
                 identifier={integration.identifier}
+                providerConfigId={integration.providerConfigId}
+                customFields={integration.customFields}
               />
             ))}
           </div>

@@ -1255,19 +1255,21 @@ export class OrgImportService {
     // Legacy imported Notifications have recipientScoped=false, so a notification
     // with no read row for the destination owner is visible and unread through
     // the legacy fallback. Every archive member maps to the destination owner:
-    // collapse rows onto that key, prefer a real read/deleted marker over an
-    // unread placeholder, and skip placeholders entirely.
+    // collapse rows onto that key, keep the notification visible if any
+    // recipient kept it live, preserve a tombstone when every recipient deleted
+    // it, prefer a real read/deleted marker over an unread placeholder, and skip
+    // placeholders entirely when they are the only rows.
     const collapsedNotificationReads = new Map<string, {
       id: string;
       notificationId: string | undefined;
       userId: string;
       readAt: Date | undefined;
       deletedAt: Date | undefined;
+      hasLiveRow: boolean;
     }>();
     for (const source of await readOrgDomainRows(extraction, 'notificationRead')) {
       const readAt = source.readAt ? new Date(source.readAt) : undefined;
       const deletedAt = source.deletedAt ? new Date(source.deletedAt) : undefined;
-      if (!readAt && !deletedAt) continue;
       const notificationId = maps.ids.Notifications.get(source.notificationId);
       const userId = maps.users.get(source.userId) || maps.ownerId;
       const key = `${notificationId}:${userId}`;
@@ -1279,13 +1281,20 @@ export class OrgImportService {
           userId,
           readAt,
           deletedAt,
+          hasLiveRow: !deletedAt,
         });
         continue;
       }
       if (!existing.readAt && readAt) existing.readAt = readAt;
       if (!existing.deletedAt && deletedAt) existing.deletedAt = deletedAt;
+      if (!deletedAt) existing.hasLiveRow = true;
     }
-    const notificationReads = [...collapsedNotificationReads.values()];
+    const notificationReads = [...collapsedNotificationReads.values()]
+      .filter((row) => row.readAt || row.deletedAt)
+      .map(({ hasLiveRow, ...row }) => ({
+        ...row,
+        deletedAt: hasLiveRow ? undefined : row.deletedAt,
+      }));
     for (let offset = 0; offset < notificationReads.length; offset += INSERT_BATCH_SIZE) {
       await this._repository.createManyModel(tx, 'notificationRead', notificationReads.slice(offset, offset + INSERT_BATCH_SIZE));
     }

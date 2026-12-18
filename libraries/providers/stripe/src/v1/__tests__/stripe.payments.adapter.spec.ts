@@ -1778,6 +1778,97 @@ describe('discounts, add-ons, charges', () => {
     expect((await adapter.listCharges('cus_shared')).map((charge) => charge.id)).toEqual(['ch_own']);
   });
 
+  it('listCharges shares payment-intent and invoice-payment lookups across a multi-charge history (KAN-2508)', async () => {
+    const charges = Array.from({ length: 100 }, (_, i) =>
+      stripeCharge({ id: `ch_${i}`, payment_intent: `pi_${i % 10}` }),
+    );
+    mockStripe.charges.list.mockResolvedValue({ data: charges });
+    mockStripe.paymentIntents.retrieve.mockImplementation(async (id: string) => ({
+      id,
+      metadata: {},
+    }));
+    mockStripe.invoicePayments.list.mockImplementation(async ({ payment }: any) => {
+      const index = Number(payment.payment_intent.split('_')[1]);
+      return {
+        data: [
+          {
+            invoice: {
+              id: `in_${index}`,
+              object: 'invoice',
+              invoice_pdf: `pdf-${index}`,
+              parent: {
+                subscription_details: {
+                  metadata: { service: index % 2 === 0 ? 'postmill' : 'other-app' },
+                },
+              },
+            },
+          },
+        ],
+      };
+    });
+
+    const result = await adapter.listCharges('cus_shared');
+
+    expect(result).toHaveLength(50);
+    expect(result.map((charge) => charge.id)).toEqual(
+      charges.filter((_, i) => i % 2 === 0).map((charge) => charge.id),
+    );
+    expect(result.every((charge, i) => charge.invoicePdfUrl === `pdf-${(i * 2) % 10}`)).toBe(true);
+    expect(mockStripe.paymentIntents.retrieve).toHaveBeenCalledTimes(10);
+    expect(mockStripe.invoicePayments.list).toHaveBeenCalledTimes(10);
+    expect(mockStripe.invoices.retrieve).not.toHaveBeenCalled();
+  });
+
+  it('listCharges caches invoice and subscription ownership across charges (KAN-2508)', async () => {
+    mockStripe.charges.list.mockResolvedValue({
+      data: [
+        stripeCharge({ id: 'ch_1', invoice: 'in_1' }),
+        stripeCharge({ id: 'ch_2', invoice: 'in_2' }),
+        stripeCharge({ id: 'ch_3', invoice: 'in_1' }),
+      ],
+    });
+    mockStripe.invoices.retrieve.mockImplementation(async (id: string) => ({
+      id,
+      subscription: 'sub_shared',
+      parent: { subscription_details: {} },
+    }));
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_shared',
+      metadata: { service: 'postmill' },
+    });
+
+    const result = await adapter.listCharges('cus_1');
+
+    expect(result.map((charge) => charge.id)).toEqual(['ch_1', 'ch_2', 'ch_3']);
+    expect(mockStripe.invoices.retrieve).toHaveBeenCalledTimes(2);
+    expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledTimes(1);
+  });
+
+  it('listCharges bounds concurrent vendor lookups for large histories (KAN-2508)', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    mockStripe.charges.list.mockResolvedValue({
+      data: Array.from({ length: 12 }, (_, i) =>
+        stripeCharge({ id: `ch_${i}`, payment_intent: `pi_${i}` }),
+      ),
+    });
+    mockStripe.paymentIntents.retrieve.mockImplementation(async (id: string) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight--;
+      return { id, metadata: { service: 'postmill' } };
+    });
+    mockStripe.invoicePayments.list.mockResolvedValue({ data: [] });
+
+    const result = await adapter.listCharges('cus_1');
+
+    expect(result).toHaveLength(12);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(5);
+    expect(mockStripe.paymentIntents.retrieve).toHaveBeenCalledTimes(12);
+  });
+
   it('refuses to refund a foreign-tagged charge on a shared customer', async () => {
     mockStripe.charges.retrieve.mockResolvedValue(
       stripeCharge({ id: 'ch_foreign', customer: 'cus_shared', invoice: 'in_foreign' }),

@@ -130,11 +130,13 @@ describe('Instagram - comment capabilities', () => {
       expect(result.author.name).toBe('Test User');
     });
 
-    it('handles API error gracefully', async () => {
+    it('propagates API errors without leaking the access token', async () => {
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('API error'));
-      const result = await provider.replyToComment('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', mockIntegration);
-      expect(result.platformCommentId).toBe('');
-      expect(result.content).toBe('Thanks!');
+      const err = await provider
+        .replyToComment('ig-1', 'tok', 'media-1', 'parent-1', 'Thanks!', mockIntegration)
+        .then(() => undefined, (e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(String((err as Error).message)).not.toContain('access_token=tok');
     });
 
     it('sends POST to correct endpoint with message', async () => {
