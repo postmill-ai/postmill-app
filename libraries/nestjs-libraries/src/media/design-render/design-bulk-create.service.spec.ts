@@ -1900,6 +1900,149 @@ describe('DesignBulkCreateService stuck-job recovery (KAN-2172)', () => {
   });
 });
 
+describe('DesignBulkCreateService snapshot read failures (KAN-2496)', () => {
+  const error = 'Export exceeded its wall-clock budget with no live runner';
+  const queuedCleanup = () => [...(redisSets.get('design-bulk:sweep-cleanup') ?? [])];
+  const seedBatchRedisState = () => {
+    seedPayload();
+    redis.set('design-bulk:claim:job-1', 'claim-token');
+    redis.set('design-bulk:progress:job-1', JSON.stringify({ done: 1, total: 2 }));
+  };
+  const expectBatchRedisStateKept = () => {
+    expect(redis.get('design-bulk:payload:job-1')).toBeDefined();
+    expect(redis.get('design-bulk:claim:job-1')).toBe('claim-token');
+    expect(redis.get('design-bulk:progress:job-1')).toBeDefined();
+  };
+  const expectBatchRedisStateCleared = () => {
+    expect(redis.get('design-bulk:payload:job-1')).toBeUndefined();
+    expect(redis.get('design-bulk:claim:job-1')).toBeUndefined();
+    expect(redis.get('design-bulk:progress:job-1')).toBeUndefined();
+  };
+
+  it('keeps the batch, Redis state, and cleanup marker when the batch lookup rejects', async () => {
+    const { service, designService, fileService, notificationService, job } = makeService();
+    job.status = 'processing';
+    seedBatchRedisState();
+    const batchLookup = designService.getBatchByJobId.getMockImplementation()!;
+    designService.getBatchByJobId.mockRejectedValue(new Error('batch read failed'));
+
+    await expect(service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    )).resolves.toBe(true);
+
+    noSnapshotRollback(designService, fileService, notificationService);
+    expectBatchRedisStateKept();
+    expect(queuedCleanup()).toHaveLength(1);
+
+    // A later sweep still cannot read the snapshot, so the marker must stay.
+    await expect(service.resumeStuckBulkCreateCleanups()).resolves.toBe(0);
+    expect(queuedCleanup()).toHaveLength(1);
+    expect(designService.deleteBatch).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+
+    designService.getBatchByJobId.mockImplementation(batchLookup);
+    await expect(service.resumeStuckBulkCreateCleanups()).resolves.toBe(1);
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(fileService.deleteFolder).toHaveBeenCalledWith('org-1', 'batch-folder');
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(queuedCleanup()).toHaveLength(0);
+    expectBatchRedisStateCleared();
+  });
+
+  it('keeps the batch, Redis state, and cleanup marker when the batch detail read rejects', async () => {
+    const { service, designService, fileService, notificationService, job } = makeService();
+    job.status = 'processing';
+    seedBatchRedisState();
+    designService.getBatch.mockRejectedValueOnce(new Error('batch detail read failed'));
+
+    await expect(service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    )).resolves.toBe(true);
+
+    noSnapshotRollback(designService, fileService, notificationService);
+    expectBatchRedisStateKept();
+    expect(queuedCleanup()).toHaveLength(1);
+  });
+
+  it('keeps the batch, Redis state, and cleanup marker when a design snapshot read rejects', async () => {
+    const { service, designService, fileService, notificationService, job } = makeService();
+    job.status = 'processing';
+    seedBatchRedisState();
+    designService.getBatch.mockResolvedValue({
+      id: 'batch-1', name: 'Launch', designs: [{ id: 'design-1' }, { id: 'design-2' }] as any[],
+    });
+    let failDesignRead = true;
+    designService.getDesign.mockImplementation(async (_org: string, id: string) => {
+      if (id === 'design-1') return { id, previewFileId: 'preview-1' };
+      if (failDesignRead) {
+        failDesignRead = false;
+        throw new Error('design read failed');
+      }
+      return null;
+    });
+
+    await expect(service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    )).resolves.toBe(true);
+
+    noSnapshotRollback(designService, fileService, notificationService);
+    expectBatchRedisStateKept();
+    expect(queuedCleanup()).toHaveLength(1);
+
+    await expect(service.resumeStuckBulkCreateCleanups()).resolves.toBe(1);
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-2');
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'preview-1');
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(queuedCleanup()).toHaveLength(0);
+    expectBatchRedisStateCleared();
+  });
+
+  it('keeps the batch, Redis state, and cleanup marker when the generated-files read rejects', async () => {
+    const { service, designService, fileService, notificationService, job } = makeService();
+    job.status = 'processing';
+    seedBatchRedisState();
+    designService.getDesign.mockResolvedValue({
+      id: 'design-1', previewFileId: 'preview-1',
+    } as any);
+    fileService.getFilesByJobId.mockRejectedValueOnce(new Error('file query failed'));
+
+    await expect(service.failStuckBulkCreate(
+      { id: 'job-1', organizationId: 'org-1', userId: 'user-1' },
+      error,
+    )).resolves.toBe(true);
+
+    noSnapshotRollback(designService, fileService, notificationService);
+    expectBatchRedisStateKept();
+    expect(queuedCleanup()).toHaveLength(1);
+
+    await expect(service.resumeStuckBulkCreateCleanups()).resolves.toBe(1);
+    expect(designService.deleteDesign).toHaveBeenCalledWith('org-1', 'design-1');
+    expect(fileService.deleteFile).toHaveBeenCalledWith('org-1', 'preview-1');
+    expect(designService.deleteBatch).toHaveBeenCalledWith('org-1', 'batch-1');
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(queuedCleanup()).toHaveLength(0);
+    expectBatchRedisStateCleared();
+  });
+});
+
+const noSnapshotRollback = (
+  designService: { deleteDesign: any; deleteBatch: any },
+  fileService: { deleteFile: any; deleteFolder: any },
+  notificationService: { notify: any },
+) => {
+  expect(designService.deleteDesign).not.toHaveBeenCalled();
+  expect(fileService.deleteFile).not.toHaveBeenCalled();
+  expect(fileService.deleteFolder).not.toHaveBeenCalled();
+  expect(designService.deleteBatch).not.toHaveBeenCalled();
+  expect(notificationService.notify).not.toHaveBeenCalled();
+};
+
 describe('DesignBulkCreateService lease renewal (KAN-2362)', () => {
   afterEach(() => {
     vi.useRealTimers();

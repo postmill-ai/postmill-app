@@ -70,6 +70,7 @@ import {
   type AiDesignerStylePreset,
 } from '../../styles';
 import { raceWithTimeout } from '../../util/race-with-timeout';
+import { throwIfAborted } from '../../util/throw-if-aborted';
 import {
   isAgentInputError,
   parseAgentInput,
@@ -95,7 +96,12 @@ import { buildBadgePlate } from './badge-plate';
 import { buildExtraSlots, resolveIconSlots } from './extra-slots';
 import type { ResolvedIcon } from '../../../media/designer-doc/icon-resolver';
 import { emphasise, emphasisTokens } from './rich-text';
-import { applyKnockouts, knockoutRequests } from './subject-knockout';
+import {
+  applyKnockouts,
+  knockoutRequests,
+  MAX_KNOCKOUTS_PER_DESIGN,
+  type KnockoutRequest,
+} from './subject-knockout';
 import {
   groupByRole,
   layoutSlots,
@@ -3001,10 +3007,12 @@ export class AiDesignerComposerService implements OnModuleInit {
       return doc;
     }
 
-    // Plain parse first (op arrays carry https:// URLs that repair()'s
-    // string-unaware comment strip would mangle); repair() then throws
-    // UnrepairableError when the reply is not salvageable (e.g. a refusal) —
-    // that is "no valid ops", so the doc stays unchanged.
+    // parseOrRepair tries a plain parse first, which is cheaper and avoids
+    // rewriting a valid reply. Repair 2.0 is string-aware (it removes real
+    // JSON comments while preserving https:// URLs, escaped strings and
+    // comment-like text); repair() still throws UnrepairableError when the
+    // reply is not salvageable (e.g. a refusal) — that is "no valid ops", so
+    // the doc stays unchanged.
     let repaired: unknown;
     try {
       repaired = await parseOrRepair(DesignerDocOpsSchema, raw);
@@ -3723,9 +3731,11 @@ export class AiDesignerComposerService implements OnModuleInit {
     copy: SlotTextMap,
     assets: Record<string, AssetResult>
   ): Promise<DesignerDoc> {
-    // Plain parse first (see _llmReviseOps — repair() mangles https:// URLs);
-    // repair() then throws UnrepairableError on unsalvageable input — fall
-    // through to the deterministic compose instead of aborting the variant.
+    // Parse first (see _llmReviseOps — repair 2.0 is string-aware and
+    // preserves https:// URLs, while a plain parse still avoids rewriting an
+    // already-valid reply); repair() throws UnrepairableError on unsalvageable
+    // input — fall through to the deterministic compose instead of aborting
+    // the variant.
     let repaired: unknown = null;
     try {
       repaired = await parseOrRepair(DesignerDocOpsSchema, rawOps);
@@ -6483,38 +6493,69 @@ export class AiDesignerComposerService implements OnModuleInit {
       return doc;
     }
 
+    // Resolve each distinct knockout source ONCE for the whole design, then
+    // apply the resulting patch to every output that paints that element.
+    // Previously this called applyKnockouts per output, paying for an identical
+    // background removal once per format on a multi-format design.
+    const uniqueRequests: KnockoutRequest[] = [];
+    const seen = new Set<string>();
+    for (const out of doc.outputs) {
+      if (!('children' in out) || !Array.isArray(out.children)) continue;
+      for (const request of knockoutRequests(plan.slots, out.children)) {
+        const key = `${request.slot.id}\0${request.element.src ?? ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        uniqueRequests.push(request);
+        if (uniqueRequests.length >= MAX_KNOCKOUTS_PER_DESIGN) break;
+      }
+      if (uniqueRequests.length >= MAX_KNOCKOUTS_PER_DESIGN) break;
+    }
+    if (!uniqueRequests.length) return doc;
+
     let changed = false;
-    const outputs = await Promise.all(
-      doc.outputs.map(async (out) => {
-        if (!('children' in out) || !Array.isArray(out.children)) return out;
-
-        const requests = knockoutRequests(plan.slots, out.children);
-        if (!requests.length) return out;
-
-        const patches = await applyKnockouts(
-          requests,
-          {
-            removeBackground: (url, org) =>
-              (media as unknown as {
-                removeBackground(u: string, o?: { orgId?: string }): Promise<string | undefined>;
-              }).removeBackground(url, { orgId: org }),
-            importFromUrl: async (url) => ({ path: url }),
-            warn: (message) => this._logger.warn(message, AiDesignerComposerService.name),
-          },
-          orgId
-        );
-        if (!patches.size) return out;
-
-        changed = true;
-        return {
-          ...out,
-          children: out.children.map((el) => {
-            const patch = patches.get(el.id) || patches.get(el.originId || '');
-            return patch ? { ...el, ...patch } : el;
-          }),
-        };
-      })
+    const patches = await applyKnockouts(
+      uniqueRequests,
+      {
+        removeBackground: (url, org) =>
+          (media as unknown as {
+            removeBackground(u: string, o?: { orgId?: string }): Promise<string | undefined>;
+          }).removeBackground(url, { orgId: org }),
+        importFromUrl: async (url) => ({ path: url }),
+        warn: (message) => this._logger.warn(message, AiDesignerComposerService.name),
+      },
+      orgId
     );
+    if (!patches.size) return doc;
+
+    const bySlotAndSource = new Map<string, Partial<DesignerElement>>();
+    for (const request of uniqueRequests) {
+      const patch =
+        patches.get(request.element.id || request.slot.id) ??
+        patches.get(request.slot.id);
+      if (!patch) continue;
+      bySlotAndSource.set(
+        `${request.slot.id}\0${request.element.src ?? ''}`,
+        patch
+      );
+    }
+    if (!bySlotAndSource.size) return doc;
+
+    const outputs = doc.outputs.map((out) => {
+      if (!('children' in out) || !Array.isArray(out.children)) return out;
+      let outChanged = false;
+      const children = out.children.map((el) => {
+        if (el.type !== 'image') return el;
+        const slotId = el.originId || el.id;
+        if (!slotId) return el;
+        const patch = bySlotAndSource.get(`${slotId}\0${el.src ?? ''}`);
+        if (!patch) return el;
+        outChanged = true;
+        return { ...el, ...patch };
+      });
+      if (!outChanged) return out;
+      changed = true;
+      return { ...out, children } as DesignerOutput;
+    });
 
     return changed ? ({ ...doc, outputs } as DesignerDoc) : doc;
   }
@@ -7547,7 +7588,8 @@ export class AiDesignerComposerService implements OnModuleInit {
    *
    * Fail-soft in every direction: no vision provider, a timeout, a malformed
    * or `fallback` answer, or no intrinsic size to convert with → the doc comes
-   * back untouched and centred. It never throws.
+   * back untouched and centred. Cancel/abort is the one exception: it rejects
+   * with `Cancelled` so the caller cannot keep spending after abort.
    *
    * PUBLIC because compose only ever sees the PRIMARY format (the conductor
    * hands it `outputs.slice(0, 1)`), which is the one output least likely to
@@ -7559,8 +7601,10 @@ export class AiDesignerComposerService implements OnModuleInit {
    */
   async applySubjectFocalPoints(
     doc: DesignerDoc,
-    orgId: string
+    orgId: string,
+    signal?: AbortSignal
   ): Promise<DesignerDoc> {
+    throwIfAborted(signal);
     if (!this._aiDefaults || !orgId) return doc;
 
     // Distinct source images whose crop is risky ANYWHERE in the doc.
@@ -7586,7 +7630,8 @@ export class AiDesignerComposerService implements OnModuleInit {
 
     const points = new Map<string, { x: number; y: number }>();
     for (const src of [...risky].slice(0, MAX_SUBJECT_POINT_LOOKUPS)) {
-      const point = await this._detectSubjectPoint(orgId, src);
+      throwIfAborted(signal);
+      const point = await this._detectSubjectPoint(orgId, src, signal);
       if (point) points.set(src, point);
     }
     if (points.size === 0) return doc;
@@ -7667,14 +7712,17 @@ export class AiDesignerComposerService implements OnModuleInit {
    */
   private async _detectSubjectPoint(
     orgId: string,
-    src: string
+    src: string,
+    signal?: AbortSignal
   ): Promise<{ x: number; y: number } | undefined> {
+    throwIfAborted(signal);
     try {
       const result = await raceWithTimeout(
         this._aiDefaults!.imageFocalPoint(orgId, src),
         SUBJECT_POINT_TIMEOUT_MS,
-        { label: 'Subject focal point' }
+        { label: 'Subject focal point', signal }
       );
+      throwIfAborted(signal);
       if (
         result?.source !== 'provider' ||
         typeof result.x !== 'number' ||
@@ -7689,6 +7737,7 @@ export class AiDesignerComposerService implements OnModuleInit {
         y: Math.min(1, Math.max(0, result.y)),
       };
     } catch (err) {
+      throwIfAborted(signal);
       // No vision provider (imageFocalPoint throws through the defaults gate),
       // budget/policy refusal, or a timeout — the crop stays centred.
       this._logger.warn(

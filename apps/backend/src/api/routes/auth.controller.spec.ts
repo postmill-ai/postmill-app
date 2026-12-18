@@ -1839,10 +1839,12 @@ describe('AuthController — F1 behavioural tests', () => {
 
       await controller.oauthNativeExists(
         { cookies: {}, headers: {} } as any,
-        'code-1',
-        '',
-        state,
-        verifier,
+        {
+          code: 'code-1',
+          redirect_uri: '',
+          state,
+          code_verifier: verifier,
+        },
         'GOOGLE',
         res,
         '1.2.3.4',
@@ -1876,10 +1878,7 @@ describe('AuthController — F1 behavioural tests', () => {
 
       await controller.oauthNativeExists(
         { cookies: {}, headers: {} } as any,
-        'code-1',
-        '',
-        state,
-        undefined,
+        { code: 'code-1', redirect_uri: '', state },
         'GOOGLE',
         res,
         '1.2.3.4',
@@ -1914,10 +1913,7 @@ describe('AuthController — F1 behavioural tests', () => {
             'content-type': 'application/json',
           },
         } as any,
-        'code-1',
-        '',
-        state,
-        undefined,
+        { code: 'code-1', redirect_uri: '', state },
         'GOOGLE',
         res,
         '1.2.3.4',
@@ -1947,10 +1943,12 @@ describe('AuthController — F1 behavioural tests', () => {
       await expect(
         controller.oauthNativeExists(
           { cookies: {}, headers: {} } as any,
-          'code-1',
-          '',
-          'postmill:google:abcdefghijklmnop',
-          ['a', 'b'] as any,
+          {
+            code: 'code-1',
+            redirect_uri: '',
+            state: 'postmill:google:abcdefghijklmnop',
+            code_verifier: ['a', 'b'] as any,
+          },
           'GOOGLE',
           res,
           '1.2.3.4',
