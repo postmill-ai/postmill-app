@@ -366,7 +366,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         `https://graph.threads.net/v1.0/${userId}/threads?${mediaParams.toString()}`,
         {
           method: 'POST',
-        }
+        },
+        this.identifier
       )
     ).json();
 
@@ -412,7 +413,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         `https://graph.threads.net/v1.0/${userId}/threads?${params.toString()}`,
         {
           method: 'POST',
-        }
+        },
+        this.identifier
       )
     ).json();
 

@@ -7,6 +7,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
 import {
+  redactError,
   SocialProvider,
   SocialPostPartialError,
   splitReleaseIds,
@@ -517,7 +518,9 @@ const runPostPublish = (postActivity: PostActivity) =>
                         : undefined,
                     status:
                       typeof err.status === 'number' ? err.status : undefined,
-                    message: err.message || 'Partial comment failure',
+                    message: err.message
+                      ? redactError(err.message, 500)
+                      : 'Partial comment failure',
                   };
                 }
               }
@@ -585,6 +588,18 @@ const runPostPublish = (postActivity: PostActivity) =>
           );
           break;
         } catch (err) {
+          const rawErrorMessage = (err as any)?.message;
+          const safeErrorMessage =
+            typeof rawErrorMessage === 'string' && rawErrorMessage
+              ? redactError(rawErrorMessage, 500)
+              : rawErrorMessage;
+          const stateError =
+            typeof rawErrorMessage === 'string' &&
+            rawErrorMessage &&
+            safeErrorMessage !== rawErrorMessage
+              ? safeErrorMessage
+              : err;
+
           if (
             err instanceof RefreshTokenError ||
             (err as any)?.name === 'RefreshTokenError'
@@ -603,7 +618,7 @@ const runPostPublish = (postActivity: PostActivity) =>
             const refresh = await step.run('refresh-token', async () => {
               const result = await postActivity.refreshTokenWithCause(
                 post.integration,
-                (err as any)?.message || ''
+                safeErrorMessage || ''
               );
               return {
                 refreshed: !!(result && result.accessToken),
@@ -619,7 +634,7 @@ const runPostPublish = (postActivity: PostActivity) =>
                   isRoot ? postsList[0].id : postsList[i].id,
                   'ERROR',
                   organizationId,
-                  err,
+                  stateError,
                   isRoot ? postsList : [postsList[i]]
                 )
               );
@@ -718,7 +733,7 @@ const runPostPublish = (postActivity: PostActivity) =>
               isRoot ? postsList[0].id : postsList[i].id,
               'ERROR',
               organizationId,
-              err,
+              stateError,
               isRoot ? postsList : [postsList[i]]
             )
           );
@@ -730,7 +745,7 @@ const runPostPublish = (postActivity: PostActivity) =>
               post?.integration?.name ?? '',
               post.id,
               isRoot ? undefined : 'comment',
-              (err as any)?.message
+              safeErrorMessage
             )
           );
 
@@ -766,9 +781,10 @@ const runPostPublish = (postActivity: PostActivity) =>
         );
       } catch (err) {
         logger.error?.(
-          `Post ${post.id} was published but its release id could not be recorded; retrying: ${
-            err instanceof Error ? err.message : String(err)
-          }`
+          `Post ${post.id} was published but its release id could not be recorded; retrying: ${redactError(
+            err instanceof Error ? err.message : String(err),
+            500
+          )}`
         );
         // A rethrown StepError is final in Inngest: the run would fail with the
         // row left PUBLISHING, and stale-claim recovery would flag it ERROR even
@@ -801,9 +817,10 @@ const runPostPublish = (postActivity: PostActivity) =>
           );
         } catch (err) {
           logger.warn?.(
-            `Post ${post.id} was published but the published notification failed: ${
-              err instanceof Error ? err.message : String(err)
-            }`
+            `Post ${post.id} was published but the published notification failed: ${redactError(
+              err instanceof Error ? err.message : String(err),
+              500
+            )}`
           );
         }
       }
@@ -829,6 +846,8 @@ const runPostPublish = (postActivity: PostActivity) =>
             post.id,
             'comment',
             (err as any)?.message
+              ? redactError((err as any).message, 500)
+              : undefined
           )
         );
       }

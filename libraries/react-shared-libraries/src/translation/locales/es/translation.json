@@ -4063,6 +4063,7 @@
   "designer_label_h": "A",
   "designer_locked": "Bloqueado",
   "designer_layer_locked": "La capa está bloqueada",
+  "designer_slot_layer_missing": "La capa de este espacio ya no está disponible.",
   "designer_unlocked": "Desbloqueado",
   "designer_label_lock": "Bloquear",
   "designer_label_flip": "Voltear",
@@ -9104,5 +9105,6 @@
   "generator_media_load_failed_description": "No se pudieron cargar las imágenes adjuntas a esta publicación. Vuelve a intentarlo o continúa sin ellas.",
   "continue_without_media": "Continuar sin medios",
   "billing_manager_required_title": "Solo un propietario o un responsable de facturación puede suscribirse",
-  "billing_manager_required_description": "Pide a un propietario o responsable de facturación de este espacio de trabajo que cambie el plan."
+  "billing_manager_required_description": "Pide a un propietario o responsable de facturación de este espacio de trabajo que cambie el plan.",
+  "designer_slot_import_saved": "La imagen con licencia se importó y se guardó en Archivos, pero no se pudo rellenar el espacio."
 }

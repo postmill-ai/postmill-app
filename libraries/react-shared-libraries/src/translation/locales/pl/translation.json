@@ -4101,6 +4101,7 @@
   "designer_label_h": "W",
   "designer_locked": "Zablokowane",
   "designer_layer_locked": "Warstwa jest zablokowana",
+  "designer_slot_layer_missing": "Warstwa tego miejsca nie jest już dostępna.",
   "designer_unlocked": "Odblokowane",
   "designer_label_lock": "Blokada",
   "designer_label_flip": "Odbicie",
@@ -9276,5 +9277,6 @@
   "generator_media_load_failed_description": "Nie udało się wczytać obrazów dołączonych do tego posta. Spróbuj ponownie lub kontynuuj bez nich.",
   "continue_without_media": "Kontynuuj bez multimediów",
   "billing_manager_required_title": "Subskrypcję może kupić tylko właściciel lub menedżer rozliczeń",
-  "billing_manager_required_description": "Poproś właściciela lub menedżera rozliczeń w tej przestrzeni roboczej o zmianę planu."
+  "billing_manager_required_description": "Poproś właściciela lub menedżera rozliczeń w tej przestrzeni roboczej o zmianę planu.",
+  "designer_slot_import_saved": "Licencjonowany obraz został zaimportowany i zapisany w Plikach, ale nie udało się wypełnić pola."
 }

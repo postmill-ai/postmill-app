@@ -3564,6 +3564,22 @@ describe('FileService — discarding a refused import', () => {
     expect(adapter.removeFile).toHaveBeenCalledWith(filePath);
   });
 
+  it.each([
+    ['@', 'https://cdn.example.com/Photos@2024/export.png', 'https://cdn.example.com/Photos@2024/'],
+    ['&', 'https://cdn.example.com/Photos&2024/export.png', 'https://cdn.example.com/Photos&2024/'],
+  ])('removes an untracked export under a publicUrl path containing %s', async (_char, path, prefix) => {
+    const { service, adapter, repository } = makeImportService({
+      prefixes: [prefix],
+    });
+
+    await expect(
+      service.discardUntrackedStorageObject('org-1', path),
+    ).resolves.toBe(true);
+
+    expect(repository.findStorageReference).toHaveBeenCalledTimes(1);
+    expect(adapter.removeFile).toHaveBeenCalledWith(path);
+  });
+
   it('uses the bounded indexed lookup without prefix-scanning when no exact row matches', async () => {
     const canonical =
       'https://app.example.com/uploads/org-1/2026/01/15/export.png';
@@ -4606,6 +4622,40 @@ describe('FileService — bulkSave settling', () => {
         { name: 'b.png', path: 'https://cdn.example.com/b.png' },
       ]),
     ).resolves.toEqual([{ id: 'id-a.png' }, { id: 'id-b.png' }]);
+  });
+
+  it('reports the committed rows and failed item indexes from bulkSaveWithOutcomes', async () => {
+    const failure = new HttpException('Hosted storage limit reached', 402);
+    const repository = {
+      saveFile: vi.fn(async (_org: string, name: string) => {
+        if (name === 'b.png') throw failure;
+        return { id: `id-${name}`, name };
+      }),
+    };
+    const storage = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
+      withHostedStorageQuota: vi
+        .fn()
+        .mockImplementation(async (_orgId, _bytes, write) => write()),
+      resolveStorageConfigIdForFolder: vi.fn().mockResolvedValue(null),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(
+      service.bulkSaveWithOutcomes('org-1', [
+        { name: 'a.png', path: 'https://cdn.example.com/a.png' },
+        { name: 'b.png', path: 'https://cdn.example.com/b.png' },
+        { name: 'c.png', path: 'https://cdn.example.com/c.png' },
+      ]),
+    ).resolves.toEqual({
+      saved: [
+        { id: 'id-a.png', name: 'a.png' },
+        { id: 'id-c.png', name: 'c.png' },
+      ],
+      failed: [{ index: 1, error: failure }],
+      error: failure,
+    });
+    expect(repository.saveFile).toHaveBeenCalledTimes(3);
   });
 });
 
