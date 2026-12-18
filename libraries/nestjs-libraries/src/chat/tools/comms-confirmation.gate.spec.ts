@@ -15,6 +15,11 @@ const makeRedis = () => {
       store.set(k, v);
       return 'OK';
     }),
+    setIfAbsent: vi.fn(async (k: string, v: string) => {
+      if (store.has(k)) return false;
+      store.set(k, v);
+      return true;
+    }),
     del: vi.fn(async (k: string) => (store.delete(k) ? 1 : 0)),
     compareAndDelete: vi.fn(async (k: string, expected: string) => {
       if (store.get(k) !== expected) return false;
@@ -340,6 +345,103 @@ describe('CommsConfirmationGate', () => {
       { requestContext: rc, confirmedAction: pending },
     );
     expect(result).toMatchObject({ output: ['post-1'] });
+  });
+
+  it('claims a UI parked action into an executing outcome and replays it instead of 404ing', async () => {
+    const tool = outwardTool();
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
+    const parked = await wrapped.execute(
+      { socialPost: [{ integrationId: 'a' }] },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+
+    const claim = await gate.claimUiPending(
+      parked.confirmationId,
+      'org-1',
+      'user-1',
+      'idem-key-1',
+    );
+    expect(claim.state).toBe('new');
+    await expect(gate.getUiPending(parked.confirmationId)).resolves.toBeNull();
+    const executing = JSON.parse(
+      redis.store.get(`ui:confirmation:${parked.confirmationId}`)!,
+    );
+    expect(executing).toMatchObject({
+      confirmationId: parked.confirmationId,
+      orgId: 'org-1',
+      userId: 'user-1',
+      toolId: 'schedulePostTool',
+      status: 'executing',
+      idempotencyKey: 'idem-key-1',
+    });
+
+    // A second click while the first approval runs sees in-progress, not 404.
+    const concurrent = await gate.claimUiPending(
+      parked.confirmationId,
+      'org-1',
+      'user-1',
+      'idem-key-1',
+    );
+    expect(concurrent).toEqual({ state: 'executing' });
+    expect(
+      await gate.claimUiPending(parked.confirmationId, 'org-2', 'user-1', 'idem-key-1'),
+    ).toEqual({ state: 'missing' });
+
+    const pending = (claim as any).pending;
+    const result = { designId: 'design-1', fileId: 'file-1' };
+    await gate.completeUiPending(pending, result, 'idem-key-1');
+
+    // A retry after an ambiguous lost response replays the original result.
+    expect(
+      await gate.claimUiPending(
+        parked.confirmationId,
+        'org-1',
+        'user-1',
+        'idem-key-1',
+      ),
+    ).toEqual({ state: 'completed', result });
+    expect(
+      await gate.claimUiPending(
+        parked.confirmationId,
+        'org-2',
+        'user-1',
+        'idem-key-1',
+      ),
+    ).toEqual({ state: 'missing' });
+    // A different key cannot replay someone else's operation result.
+    expect(
+      await gate.claimUiPending(
+        parked.confirmationId,
+        'org-1',
+        'user-1',
+        'idem-key-2',
+      ),
+    ).toEqual({ state: 'conflict' });
+    expect(tool.execute).not.toHaveBeenCalled();
+  });
+
+  it('persists a failed UI outcome and replays the same error on retry', async () => {
+    const wrapped = gate.wrap('integrationSchedulePostTool', outwardTool());
+    const parked = await wrapped.execute(
+      { socialPost: [{ integrationId: 'a' }] },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    const claim = await gate.claimUiPending(
+      parked.confirmationId,
+      'org-1',
+      'user-1',
+    );
+    expect(claim.state).toBe('new');
+    await gate.failUiPending(
+      (claim as any).pending,
+      { statusCode: 400, message: 'Monthly post limit reached' },
+    );
+    expect(
+      await gate.claimUiPending(parked.confirmationId, 'org-1', 'user-1'),
+    ).toEqual({
+      state: 'failed',
+      error: { statusCode: 400, message: 'Monthly post limit reached' },
+    });
   });
 
   it('allows only one concurrent consume to win using the actual in-process Redis fallback', async () => {

@@ -93,11 +93,15 @@ vi.mock('@ag-ui/mastra', () => ({
   },
 }));
 
-const mockConsumeUiPending = vi.fn();
+const mockClaimUiPending = vi.fn();
+const mockCompleteUiPending = vi.fn();
+const mockFailUiPending = vi.fn();
 const mockExecuteConfirmed = vi.fn();
 vi.mock('@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate', () => ({
   CommsConfirmationGate: class {
-    consumeUiPending = mockConsumeUiPending;
+    claimUiPending = mockClaimUiPending;
+    completeUiPending = mockCompleteUiPending;
+    failUiPending = mockFailUiPending;
     executeConfirmed = mockExecuteConfirmed;
   },
 }));
@@ -401,13 +405,17 @@ describe('CopilotController', () => {
       expiresAt: Date.now() + 60_000,
     };
 
+    const claimedNew = () => ({ state: 'new' as const, pending });
+
     beforeEach(() => {
-      mockConsumeUiPending.mockReset();
+      mockClaimUiPending.mockReset();
+      mockCompleteUiPending.mockReset();
+      mockFailUiPending.mockReset();
       mockExecuteConfirmed.mockReset();
     });
 
-    it('consumes the parked action and re-runs it with ui=false under the user identity', async () => {
-      mockConsumeUiPending.mockResolvedValue(pending);
+    it('claims the parked action and re-runs it with ui=false under the user identity', async () => {
+      mockClaimUiPending.mockResolvedValue(claimedNew());
       let captured: any;
       mockExecuteConfirmed.mockImplementation(async (_p: any, rc: any) => {
         captured = rc;
@@ -418,13 +426,20 @@ describe('CopilotController', () => {
         org,
         user,
         pending.confirmationId,
+        'idem-key-1',
       );
 
       expect(result).toEqual({ success: true, group: 'g-1' });
-      expect(mockConsumeUiPending).toHaveBeenCalledWith(
+      expect(mockClaimUiPending).toHaveBeenCalledWith(
         pending.confirmationId,
         'org-1',
         'user-1',
+        'idem-key-1',
+      );
+      expect(mockCompleteUiPending).toHaveBeenCalledWith(
+        pending,
+        { success: true, group: 'g-1' },
+        'idem-key-1',
       );
       expect(captured.get('ui')).toBe('false');
       // KAN-1159 (#1617) requires the re-run to carry the current effective
@@ -439,18 +454,66 @@ describe('CopilotController', () => {
       expect(JSON.parse(captured.get('user'))).toEqual({ id: 'user-1' });
     });
 
-    it('forbids a member who no longer resolves effective permissions without consuming the record', async () => {
+    it('replays a completed outcome without executing the tool again', async () => {
+      mockClaimUiPending.mockResolvedValue({
+        state: 'completed',
+        result: { designId: 'design-1', fileId: 'file-1' },
+      });
+
+      await expect(
+        controller.confirmAgentAction(
+          org,
+          user,
+          pending.confirmationId,
+          'idem-key-1',
+        ),
+      ).resolves.toEqual({ designId: 'design-1', fileId: 'file-1' });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+      expect(mockCompleteUiPending).not.toHaveBeenCalled();
+    });
+
+    it('replays a persisted failure with the same status and message', async () => {
+      mockClaimUiPending.mockResolvedValue({
+        state: 'failed',
+        error: { statusCode: 400, message: 'Monthly post limit reached' },
+      });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: HttpStatus.BAD_REQUEST,
+        message: 'Monthly post limit reached',
+      });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('409s while another approval of the same confirmation is executing', async () => {
+      mockClaimUiPending.mockResolvedValue({ state: 'executing' });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('409s when the confirmation was used with a different idempotency key', async () => {
+      mockClaimUiPending.mockResolvedValue({ state: 'conflict' });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('forbids a member who no longer resolves effective permissions without claiming the record', async () => {
       mockGetEffectivePermissions.mockResolvedValue(null);
       await expect(
         controller.confirmAgentAction(org, user, pending.confirmationId),
       ).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
-      expect(mockConsumeUiPending).not.toHaveBeenCalled();
+      expect(mockClaimUiPending).not.toHaveBeenCalled();
       expect(mockExecuteConfirmed).not.toHaveBeenCalled();
     });
 
     it('gives a super-admin the bypass snapshot', async () => {
       const superAdmin = { id: 'user-1', isSuperAdmin: true } as any;
-      mockConsumeUiPending.mockResolvedValue(pending);
+      mockClaimUiPending.mockResolvedValue(claimedNew());
       let captured: any;
       mockExecuteConfirmed.mockImplementation(async (_p: any, rc: any) => {
         captured = rc;
@@ -469,7 +532,7 @@ describe('CopilotController', () => {
     });
 
     it('404s when the confirmation is unknown, expired, or owned by someone else', async () => {
-      mockConsumeUiPending.mockResolvedValue(null);
+      mockClaimUiPending.mockResolvedValue({ state: 'missing' });
       await expect(
         controller.confirmAgentAction(org, user, 'abcdef123456'),
       ).rejects.toBeInstanceOf(NotFoundException);
@@ -480,25 +543,39 @@ describe('CopilotController', () => {
       await expect(
         controller.confirmAgentAction(org, user, '../nope'),
       ).rejects.toBeInstanceOf(NotFoundException);
-      expect(mockConsumeUiPending).not.toHaveBeenCalled();
+      expect(mockClaimUiPending).not.toHaveBeenCalled();
     });
 
-    it('surfaces a model-facing tool error as a 400 so the card can show the reason', async () => {
-      mockConsumeUiPending.mockResolvedValue(pending);
+    it('surfaces a model-facing tool error as a 400 and persists it for replay', async () => {
+      mockClaimUiPending.mockResolvedValue(claimedNew());
       mockExecuteConfirmed.mockResolvedValue({
         errors: 'Monthly post limit reached for this plan',
       });
       await expect(
         controller.confirmAgentAction(org, user, pending.confirmationId),
       ).rejects.toThrow('Monthly post limit reached for this plan');
+      expect(mockFailUiPending).toHaveBeenCalledWith(
+        pending,
+        {
+          statusCode: HttpStatus.BAD_REQUEST,
+          message: 'Monthly post limit reached for this plan',
+        },
+        undefined,
+      );
+      expect(mockCompleteUiPending).not.toHaveBeenCalled();
     });
 
-    it('maps an unexpected tool failure to a 400 rather than a bare 500', async () => {
-      mockConsumeUiPending.mockResolvedValue(pending);
+    it('maps an unexpected tool failure to a 400, persists it, and not a bare 500', async () => {
+      mockClaimUiPending.mockResolvedValue(claimedNew());
       mockExecuteConfirmed.mockRejectedValue(new Error('channel disconnected'));
       await expect(
         controller.confirmAgentAction(org, user, pending.confirmationId),
       ).rejects.toThrow('channel disconnected');
+      expect(mockFailUiPending).toHaveBeenCalledWith(
+        pending,
+        { statusCode: HttpStatus.BAD_REQUEST, message: 'channel disconnected' },
+        undefined,
+      );
     });
   });
 

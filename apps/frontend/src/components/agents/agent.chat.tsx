@@ -1110,12 +1110,33 @@ const ApprovedActionResult: FC<{ toolId?: string; result: any }> = ({
   );
 };
 
+// A 4xx approval error (except in-flight/rate-limit timeouts) is a definitive
+// server answer: the one-shot confirmation is consumed/failed, so re-offering
+// Approve would only replay the same failure or 404. Ambiguous network/5xx
+// failures stay retryable with the same confirmation id + idempotency key.
+const isRetryableApprovalStatus = (status: number): boolean =>
+  !status ||
+  status === 408 ||
+  status === 409 ||
+  status === 425 ||
+  status === 429 ||
+  status >= 500;
+
+class DefinitiveApprovalError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) => {
   const fetch = useFetch();
   const toaster = useToaster();
   const t = useT();
   const [loading, setLoading] = useState(false);
-  const [resolved, setResolved] = useState<'sent' | 'rejected' | null>(null);
+  const [resolved, setResolved] = useState<'sent' | 'rejected' | 'failed' | null>(
+    null
+  );
+  const [failureMessage, setFailureMessage] = useState<string | null>(null);
   const [approvedResult, setApprovedResult] = useState<any>(null);
   // One idempotency key per card: a retry after an ambiguous failure (the POST
   // succeeded server-side but the client saw a timeout) re-sends the SAME key, so
@@ -1183,9 +1204,14 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
           }
         );
         if (!res.ok) {
-          throw new Error(
-            await errorMessageFromResponse(res, t('action_failed', 'Action failed'))
+          const message = await errorMessageFromResponse(
+            res,
+            t('action_failed', 'Action failed')
           );
+          if (!isRetryableApprovalStatus(res.status)) {
+            throw new DefinitiveApprovalError(message, res.status);
+          }
+          throw new Error(message);
         }
         // Keep the tool result on the card (generated file, design, campaign,
         // scheduled posts) instead of only toasting and discarding it.
@@ -1199,7 +1225,12 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
       }
       setResolved('sent');
     } catch (err: any) {
-      toaster.show(err.message || t('action_failed', 'Action failed'), 'warning');
+      const message = err.message || t('action_failed', 'Action failed');
+      if (err instanceof DefinitiveApprovalError) {
+        setFailureMessage(message);
+        setResolved('failed');
+      }
+      toaster.show(message, 'warning');
     } finally {
       setLoading(false);
     }
@@ -1213,6 +1244,22 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
             toolId={pending.draft.toolId}
             result={approvedResult}
           />
+        </div>
+      );
+    }
+    if (resolved === 'failed') {
+      return (
+        <div className="mt-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner p-[10px] text-[11px] text-newTableText">
+          <div className="font-[600] text-textColor">
+            {t('action_failed', 'Action failed')}
+          </div>
+          {failureMessage && <div className="mt-[4px]">{failureMessage}</div>}
+          <div className="mt-[4px]">
+            {t(
+              'approval_new_draft_required',
+              'Ask the assistant to create a new draft to try again.'
+            )}
+          </div>
         </div>
       );
     }

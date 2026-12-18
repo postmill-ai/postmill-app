@@ -459,6 +459,125 @@ describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(view.getByText('Rejected')).toBeTruthy();
   });
+
+  it('a retry after an ambiguous network error re-sends the same key and shows the replayed result', async () => {
+    fetchMock.mockReset();
+    fetchMock
+      .mockRejectedValueOnce(new Error('network blip'))
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => '{"designId":"design-1","previewFileId":"file-1"}',
+        json: async () => ({ designId: 'design-1', previewFileId: 'file-1' }),
+      });
+
+    const view = render(<PendingApprovalCard pending={pending} />);
+    const approveBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /approve|sending/i.test(b.textContent || '')
+      )!;
+
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    // The card is still retryable after an ambiguous failure.
+    expect(approveBtn()).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      '/copilot/confirmations/abcdef123456'
+    );
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      '/copilot/confirmations/abcdef123456'
+    );
+    const key1 = fetchMock.mock.calls[0][1].headers['X-Idempotency-Key'];
+    const key2 = fetchMock.mock.calls[1][1].headers['X-Idempotency-Key'];
+    expect(key1).toBeTruthy();
+    expect(key2).toBe(key1);
+    await waitFor(() => {
+      expect(
+        view.container.querySelector('a[href="/media/designer?designId=design-1"]')
+      ).toBeTruthy();
+      expect(
+        view.container.querySelector('a[href="/files?highlight=file-1"]')
+      ).toBeTruthy();
+    });
+  });
+
+  it('makes a definitive server error terminal and asks for a fresh draft', async () => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      text: async () =>
+        JSON.stringify({ statusCode: 400, message: 'Monthly post limit reached' }),
+    });
+
+    const view = render(<PendingApprovalCard pending={pending} />);
+    const approveBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /approve|sending/i.test(b.textContent || '')
+      )!;
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() =>
+      expect(view.getByText('Monthly post limit reached')).toBeTruthy()
+    );
+    expect(
+      view.getByText(/Ask the assistant to create a new draft/i)
+    ).toBeTruthy();
+    expect(
+      Array.from(view.container.querySelectorAll('button')).some((b) =>
+        /approve/i.test(b.textContent || '')
+      )
+    ).toBe(false);
+    expect(toastShow).toHaveBeenCalledWith('Monthly post limit reached', 'warning');
+  });
+
+  it('keeps a 409 in-flight approval retryable with the same key', async () => {
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 409,
+        text: async () =>
+          JSON.stringify({
+            statusCode: 409,
+            message: 'This action is already being processed. Please try again.',
+          }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => '{"id":"post-1"}',
+        json: async () => ({ id: 'post-1' }),
+      });
+
+    const view = render(<PendingApprovalCard pending={pending} />);
+    const approveBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /approve|sending/i.test(b.textContent || '')
+      )!;
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(approveBtn()).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][1].headers['X-Idempotency-Key']).toBe(
+      fetchMock.mock.calls[0][1].headers['X-Idempotency-Key']
+    );
+  });
 });
 
 describe('AgentChat CopilotKit transport', () => {
