@@ -366,6 +366,7 @@ export interface DesignerActions {
   setDesignId: (id: string | null) => void;
   setTemplateId: (id: string | null) => void;
   addElement: (element: DesignerElement, beforeId?: string, options?: ElementMutationOptions) => ElementMutationResult;
+  // Returns whether the write landed; an unknown, locked, or frozen target is refused.
   updateElement: (id: string, updates: Partial<DesignerElement>) => boolean;
   updateElements: (ids: string[], updates: Partial<DesignerElement>) => void;
   // Same as updateElements but does NOT commit history — for continuous controls
@@ -1022,7 +1023,12 @@ export const createDesignerStore = (
         // those two keys are the only writes a locked layer accepts.
         const source = activePageChildren();
         const target = source.find((el) => el.id === id);
-        if (target && isEffectivelyLocked(source, target)) {
+        // A missing target is a refused write, like an unknown clip in
+        // updateClipSilent: async commits that finish after a peer deletes the
+        // layer must not treat the no-op as landed and push peer deletion
+        // into local history.
+        if (!target) return false;
+        if (isEffectivelyLocked(source, target)) {
           const allowed = Object.keys(updates).every(
             (key) => key === 'locked' || key === 'hidden'
           );

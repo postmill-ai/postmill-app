@@ -478,6 +478,20 @@ describe('createDesignerStore', () => {
     expect(store.getState().updateElement('inherited', { hidden: true })).toBe(true);
   });
 
+  it('refuses updates for an unknown element without touching the document', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'present', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    const before = store.getState().doc;
+    const historyLength = store.getState().history.length;
+
+    expect(store.getState().updateElement('missing', { x: 40 })).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toHaveLength(historyLength);
+  });
+
   it('lets internal replace-in-place calls bypass lock protection', () => {
     const store = createDesignerStore();
     for (const element of [

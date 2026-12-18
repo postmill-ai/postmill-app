@@ -89,6 +89,18 @@ describe('usePaintTools active-page painting', () => {
     });
   };
 
+  const removeLayerFromDoc = (store: ReturnType<typeof createDesignerStore>, layerId: string) => {
+    const doc = store.getState().doc;
+    const source = doc.outputs[0] as DesignerOutput;
+    store.getState().replaceDocTrusted({
+      ...doc,
+      outputs: [{
+        ...source,
+        children: source.children.filter((element) => element.id !== layerId),
+      }],
+    });
+  };
+
   it('skips history and reconciles buffers when a paint flush is refused', async () => {
     const store = createDesignerStore();
     store.getState().addElement({
@@ -107,6 +119,7 @@ describe('usePaintTools active-page painting', () => {
     });
 
     act(() => freezeActiveOutput(store));
+    reconcileMock.mockClear();
     const historyBefore = store.getState().history;
     const labelsBefore = store.getState().historyLabels;
     const indexBefore = store.getState().historyIndex;
@@ -141,6 +154,7 @@ describe('usePaintTools active-page painting', () => {
     });
 
     act(() => freezeActiveOutput(store));
+    reconcileMock.mockClear();
     const historyBefore = store.getState().history;
     const labelsBefore = store.getState().historyLabels;
     const indexBefore = store.getState().historyIndex;
@@ -153,6 +167,77 @@ describe('usePaintTools active-page painting', () => {
     expect(store.getState().history).toBe(historyBefore);
     expect(store.getState().historyLabels).toBe(labelsBefore);
     expect(store.getState().historyIndex).toBe(indexBefore);
+    expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
+  });
+
+  it('skips history and reconciles buffers when a paint target is peer-deleted mid-upload', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'paint-1', type: 'raster', x: 0, y: 0, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    store.getState().setSelectedIds(['paint-1']);
+    const { result } = mountPaintHook(store);
+
+    act(() => result.current.beginPaint('brush', { x: 20, y: 30 }, new MouseEvent('mousedown')));
+    const commit = deferred<{ src: string; fileId: string } | null>();
+    commitMock.mockReturnValueOnce(commit.promise);
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.endPaint();
+    });
+
+    act(() => removeLayerFromDoc(store, 'paint-1'));
+    reconcileMock.mockClear();
+    const historyBefore = store.getState().history;
+    const labelsBefore = store.getState().historyLabels;
+    const indexBefore = store.getState().historyIndex;
+
+    await act(async () => {
+      commit.resolve({ src: '/painted.png', fileId: 'painted-file' });
+      await pending;
+    });
+
+    expect(store.getState().history).toBe(historyBefore);
+    expect(store.getState().historyLabels).toBe(labelsBefore);
+    expect(store.getState().historyIndex).toBe(indexBefore);
+    expect(store.getState().doc.outputs[0].children).toHaveLength(0);
+    expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
+  });
+
+  it('skips history and reconciles buffers when a mask owner is peer-deleted mid-upload', async () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'mask-owner', type: 'image', x: 0, y: 0, width: 100, height: 100,
+      rotation: 0, opacity: 1, locked: false, hidden: false, src: '/owner.png',
+    });
+    store.getState().setSelectedIds(['mask-owner']);
+    store.getState().setMaskTarget('mask-owner');
+    const { result } = mountPaintHook(store);
+
+    act(() => result.current.beginPaint('brush', { x: 20, y: 30 }, new MouseEvent('mousedown')));
+    const commit = deferred<{ src: string; fileId: string } | null>();
+    commitMock.mockReturnValueOnce(commit.promise);
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.endPaint();
+    });
+
+    act(() => removeLayerFromDoc(store, 'mask-owner'));
+    reconcileMock.mockClear();
+    const historyBefore = store.getState().history;
+    const labelsBefore = store.getState().historyLabels;
+    const indexBefore = store.getState().historyIndex;
+
+    await act(async () => {
+      commit.resolve({ src: '/mask.png', fileId: 'mask-file' });
+      await pending;
+    });
+
+    expect(store.getState().history).toBe(historyBefore);
+    expect(store.getState().historyLabels).toBe(labelsBefore);
+    expect(store.getState().historyIndex).toBe(indexBefore);
+    expect(store.getState().doc.outputs[0].children).toHaveLength(0);
     expect(reconcileMock).toHaveBeenCalledWith(store.getState().doc);
   });
 });
