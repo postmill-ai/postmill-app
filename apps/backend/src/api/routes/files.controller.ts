@@ -120,13 +120,14 @@ export class FilesController {
    * Best-effort removal of already-exported objects whose save was refused.
    * The service keeps any path a File row still references and never throws;
    * this wrapper only makes sure a cleanup failure cannot replace the refusal.
+   * Returns each item's cleanup outcome so a refusal notice can say whether
+   * its exported object was actually removed.
    */
-  private async _discardUntrackedObjects(
+  private async _discardUntrackedObjectsWithOutcomes<T extends { path: string; folderId?: string | null }>(
     orgId: string,
-    items: Array<{ path: string; folderId?: string | null }>
-  ): Promise<boolean> {
-    let removedAny = false;
-    await Promise.all(
+    items: T[]
+  ): Promise<Array<{ item: T; removed: boolean }>> {
+    return Promise.all(
       items.map(async (item) => {
         try {
           const removed = await this._fileService.discardUntrackedStorageObject(
@@ -134,15 +135,23 @@ export class FilesController {
             item.path,
             item.folderId
           );
-          if (removed) removedAny = true;
+          return { item, removed: Boolean(removed) };
         } catch (cleanupErr) {
           this._logger.warn(
             `Failed to discard stored object ${storagePathForLog(item.path)} for org=${orgId} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
           );
+          return { item, removed: false };
         }
       })
     );
-    return removedAny;
+  }
+
+  private async _discardUntrackedObjects(
+    orgId: string,
+    items: Array<{ path: string; folderId?: string | null }>
+  ): Promise<boolean> {
+    const results = await this._discardUntrackedObjectsWithOutcomes(orgId, items);
+    return results.some((result) => result.removed);
   }
 
   // ── File CRUD ────────────────────────────────────────────
@@ -726,6 +735,43 @@ export class FilesController {
     return this._fileService.getFolderContents(org.id, folderId);
   }
 
+  /**
+   * Persist a per-user in-app notice for a failed or partially failed bulk
+   * save. Saved rows already live in Files and refused exports may remain in
+   * storage, so the notice names both sides and each refused export's cleanup
+   * outcome. Never let notification failure mask the original save error.
+   */
+  private async _notifyMediaBulkSaveFailed(
+    orgId: string,
+    userId: string | undefined,
+    err: unknown,
+    saved: any[],
+    refused: Array<{ name: string; path: string; removed: boolean }>
+  ) {
+    if (!userId) return;
+    const { status, detail } = describeSaveMediaFailure(err);
+    try {
+      await this._notificationService.notifyMediaBulkSaveFailed({
+        orgId,
+        userId,
+        saved: saved.map((file: any) =>
+          String(file?.name || file?.originalName || 'file')
+        ),
+        refused: refused.map((item) => ({
+          name: String(item?.name || 'file'),
+          path: String(item?.path || ''),
+          removed: Boolean(item.removed),
+        })),
+        status,
+        detail,
+      });
+    } catch (notificationErr) {
+      this._logger.warn(
+        `Failed to record bulk save failure for org=${orgId}: ${(notificationErr as Error)?.message}`
+      );
+    }
+  }
+
   @Post('/bulk/save')
   @CheckPolicies(
     [AuthorizationActions.Create, Sections.MEDIA],
@@ -737,6 +783,11 @@ export class FilesController {
     @GetUserFromRequest() user: User,
     @Body() body: BulkSaveMediaDto
   ) {
+    let saved: any[] = [];
+    // Until an outcome says otherwise, the whole batch is refused: an import
+    // failure leaves no row for any item.
+    let refusedItems: Array<{ name: string; path: string; folderId?: string | null }> =
+      body.items;
     try {
       const settled = await Promise.allSettled(
         body.items.map(async (item) => {
@@ -781,7 +832,6 @@ export class FilesController {
       const items = settled.flatMap((result) =>
         result.status === 'fulfilled' ? [result.value] : []
       );
-      let saved: any[];
       let saveError: unknown;
       if (typeof this._fileService.bulkSaveWithOutcomes === 'function') {
         const outcome = await this._fileService.bulkSaveWithOutcomes(
@@ -790,8 +840,27 @@ export class FilesController {
         );
         saved = outcome.saved;
         saveError = outcome.error;
+        if (Array.isArray(outcome.failed) && outcome.failed.length > 0) {
+          refusedItems = outcome.failed
+            .map((entry) => body.items[entry.index])
+            .filter(
+              (
+                item
+              ): item is { name: string; path: string; folderId?: string | null } =>
+                Boolean(item)
+            );
+        } else if (saveError && outcome.failed === undefined) {
+          // Older service shapes only returned the first error. Treat the
+          // batch as refused rather than claiming rows were saved.
+          refusedItems = body.items;
+        }
       } else {
-        saved = await this._fileService.bulkSave(org.id, items);
+        try {
+          saved = await this._fileService.bulkSave(org.id, items);
+        } catch (bulkErr) {
+          saved = [];
+          saveError = bulkErr;
+        }
       }
       const fallbacks = saved.filter((file: any) => file.notice);
       if (fallbacks.length > 0) {
@@ -809,8 +878,22 @@ export class FilesController {
     } catch (err) {
       // The exports are already in storage: on a refused batch remove the
       // objects that got no row. bulkSave settles every save before it
-      // rejects, so no row can commit after this cleanup runs.
-      await this._discardUntrackedObjects(org.id, body.items);
+      // returns its outcome, so no row can commit after this cleanup runs.
+      const cleanup = await this._discardUntrackedObjectsWithOutcomes(
+        org.id,
+        refusedItems
+      );
+      await this._notifyMediaBulkSaveFailed(
+        org.id,
+        user?.id,
+        err,
+        saved,
+        cleanup.map(({ item, removed }) => ({
+          name: item.name,
+          path: item.path,
+          removed,
+        }))
+      );
       throw err;
     }
   }

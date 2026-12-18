@@ -1554,6 +1554,7 @@ export class FileService {
     }>
   ): Promise<{
     saved: Array<any>;
+    failed: Array<{ index: number; error: unknown }>;
     error?: unknown;
   }> {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
@@ -1562,8 +1563,8 @@ export class FileService {
     // remove the objects that never got a row: no save is still in flight when
     // the outcome surfaces.
     const saved: Array<any> = [];
-    const errors: unknown[] = [];
-    for (const item of items) {
+    const failed: Array<{ index: number; error: unknown }> = [];
+    for (const [index, item] of items.entries()) {
       try {
         const row = await this.saveFile(
           org,
@@ -1578,10 +1579,12 @@ export class FileService {
         await item.removeSource?.();
       } catch (err) {
         await item.cleanup?.();
-        errors.push(err);
+        failed.push({ index, error: err });
       }
     }
-    return errors.length > 0 ? { saved, error: errors[0] } : { saved };
+    return failed.length > 0
+      ? { saved, failed, error: failed[0].error }
+      : { saved, failed: [] };
   }
 
   async bulkSave(
