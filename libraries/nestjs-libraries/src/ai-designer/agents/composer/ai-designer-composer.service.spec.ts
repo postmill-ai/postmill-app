@@ -7673,3 +7673,167 @@ describe('AiDesignerComposerService.compose (new designer vocabulary)', () => {
     ]);
   });
 });
+
+describe('AiDesignerComposerService subject knockouts', () => {
+  const knockoutDoc = () =>
+    ({
+      mode: 'image',
+      outputs: [
+        {
+          id: 'o1',
+          formatId: 'ig-square',
+          name: 'IG',
+          width: 1080,
+          height: 1080,
+          background: '#ffffff',
+          children: [
+            {
+              id: 'hero-el',
+              originId: 'hero',
+              type: 'image',
+              x: 0,
+              y: 0,
+              width: 1080,
+              height: 1080,
+              rotation: 0,
+              opacity: 1,
+              locked: false,
+              hidden: false,
+              src: 'https://cdn.example.test/photo.jpg',
+              fileId: 'orig-file',
+            },
+          ],
+        },
+      ],
+    }) as any;
+
+  const knockoutPlan = () =>
+    ({
+      slots: [
+        {
+          id: 'hero',
+          role: 'image',
+          kind: 'image',
+          mask: 'subject-knockout',
+        },
+      ],
+    }) as any;
+
+  const makeService = (over: {
+    aiDefaults?: Record<string, unknown>;
+    fileService?: Record<string, unknown>;
+  } = {}) => {
+    const aiDefaults = over.aiDefaults ?? {
+      removeBackground: vi.fn(async () => 'https://provider.test/cut.png'),
+    };
+    const fileService = over.fileService ?? {
+      importFromUrl: vi.fn(async () => ({
+        id: 'cut-file',
+        path: '/uploads/cut.png',
+      })),
+    };
+    const service = new AiDesignerComposerService(
+      { applyOps: vi.fn() } as any,
+      { generateText: vi.fn() } as any,
+      aiDefaults as any,
+      fileService as any
+    );
+    return { service, aiDefaults, fileService };
+  };
+
+  it('imports the provider cut-out into platform storage and keeps its file id', async () => {
+    const { service, aiDefaults, fileService } = makeService();
+
+    const out = await (service as any)._applySubjectKnockouts(
+      knockoutDoc(),
+      knockoutPlan(),
+      'org-1',
+      'session-1'
+    );
+
+    expect(out.outputs[0].children[0]).toMatchObject({
+      src: '/uploads/cut.png',
+      fileId: 'cut-file',
+      fitMode: 'contain',
+      originalSrc: 'https://cdn.example.test/photo.jpg',
+    });
+    expect(aiDefaults.removeBackground).toHaveBeenCalledWith(
+      'https://cdn.example.test/photo.jpg',
+      { orgId: 'org-1' }
+    );
+    expect(fileService.importFromUrl).toHaveBeenCalledWith('org-1', {
+      url: 'https://provider.test/cut.png',
+      name: 'subject-knockout',
+      aiDesigner: 'asset',
+      aiDesignerSessionId: 'session-1',
+    });
+  });
+
+  it('keeps the original asset when the cut-out cannot be imported', async () => {
+    const { service } = makeService({
+      fileService: {
+        importFromUrl: vi.fn(async () => {
+          throw new Error('download failed');
+        }),
+      },
+    });
+
+    const out = await (service as any)._applySubjectKnockouts(
+      knockoutDoc(),
+      knockoutPlan(),
+      'org-1',
+      'session-1'
+    );
+
+    expect(out.outputs[0].children[0]).toMatchObject({
+      src: 'https://cdn.example.test/photo.jpg',
+      fileId: 'orig-file',
+    });
+    expect(out.outputs[0].children[0].fitMode).toBeUndefined();
+  });
+
+  it('does not call the provider when platform storage is unavailable', async () => {
+    const aiDefaults = {
+      removeBackground: vi.fn(async () => 'https://provider.test/cut.png'),
+    };
+    const service = new AiDesignerComposerService(
+      { applyOps: vi.fn() } as any,
+      { generateText: vi.fn() } as any,
+      aiDefaults as any
+    );
+    const doc = knockoutDoc();
+
+    const out = await (service as any)._applySubjectKnockouts(
+      doc,
+      knockoutPlan(),
+      'org-1'
+    );
+
+    expect(out).toBe(doc);
+    expect(aiDefaults.removeBackground).not.toHaveBeenCalled();
+  });
+
+  it('passes the agent session id from dispatch metadata into composition', async () => {
+    const { service } = makeService();
+    const spy = vi
+      .spyOn(service as any, '_composeTracked')
+      .mockResolvedValue({ doc: { outputs: [] }, usedFallback: false });
+
+    await (service as any)._handler({
+      raw_input: JSON.stringify({
+        plan: {},
+        copy: {},
+        assets: {},
+        outputs: [],
+        orgId: 'org-1',
+        userId: 'user-1',
+      }),
+      metadata: { orgId: 'org-1', sessionId: 'session-1' },
+    });
+
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: 'org-1' }),
+      'session-1'
+    );
+  });
+});
