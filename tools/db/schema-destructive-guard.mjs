@@ -268,13 +268,14 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, bodies = null } 
     if (char === "'" || char === '"') {
       const escapes =
         char === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? '');
-      // `U&'...'` is a Unicode escape string literal; account for its prefix so
-      // the literal can still be recognized as a code body after `DO`/`AS`.
-      const unicodeEscape =
-        char === "'" &&
+      // `U&'...'` / `U&"..."` are Unicode-escaped string literals/identifiers;
+      // account for their prefix so the whole token is masked as one unit.
+      const unicodeEscapePrefix =
         sql[i - 1] === '&' &&
         /[Uu]/.test(sql[i - 2] ?? '') &&
         !/[A-Za-z0-9_$]/.test(sql[i - 3] ?? '');
+      const unicodeEscape = char === "'" && unicodeEscapePrefix;
+      const unicodeEscapeIdentifier = char === '"' && unicodeEscapePrefix;
       const prefixStart = escapes ? i - 1 : unicodeEscape ? i - 2 : i;
       if (char === "'" && !maskDollarQuoted && opensCodeBody(chars, prefixStart)) {
         // `DO '...'` or a function body `AS '...'`: the literal is code that runs
@@ -288,6 +289,10 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, bodies = null } 
         }
         i = j;
         continue;
+      }
+      if (unicodeEscapeIdentifier) {
+        chars[i - 2] = ' ';
+        chars[i - 1] = ' ';
       }
       chars[i] = ' ';
       quote = char;
@@ -405,12 +410,65 @@ function blankDollarQuoteDelimiters(text) {
   return chars.join('');
 }
 
+// The offset just after a double-quoted identifier starting at `quoteAt`,
+// including doubled quotes (`"My""Table"`).
+function quotedIdentifierEnd(sql, quoteAt) {
+  let i = quoteAt + 1;
+  while (i < sql.length) {
+    if (sql[i] === '"') {
+      if (sql[i + 1] === '"') i += 2;
+      else return i + 1;
+    } else {
+      i++;
+    }
+  }
+  return i;
+}
+
+// The offset just after a PostgreSQL Unicode-escaped quoted identifier
+// `U&"..."` (with an optional `UESCAPE '...'` clause) at `index`, or -1 when
+// no such identifier starts there. The clause is part of the same identifier
+// token, just as PostgreSQL's parser consumes it after UIDENT.
+function unicodeEscapedIdentifierEnd(sql, index) {
+  if (
+    (sql[index] !== 'U' && sql[index] !== 'u') ||
+    sql[index + 1] !== '&' ||
+    sql[index + 2] !== '"' ||
+    (index > 0 && IDENTIFIER_CHAR.test(sql[index - 1] ?? ''))
+  ) {
+    return -1;
+  }
+  let end = quotedIdentifierEnd(sql, index + 2);
+  const at = skipWhitespaceAndComments(sql, end);
+  const word = IDENTIFIER_WORD.exec(sql.slice(at, at + 128));
+  if (!word || word[0].toUpperCase() !== 'UESCAPE') return end;
+  let quote = skipWhitespaceAndComments(sql, at + word[0].length);
+  let escapes = false;
+  if (/[Ee]/.test(sql[quote] ?? '') && sql[quote + 1] === "'") {
+    escapes = true;
+    quote++;
+  }
+  if (sql[quote] !== "'") return end;
+  let j = quote + 1;
+  while (j < sql.length) {
+    if (escapes && sql[j] === '\\') j += 2;
+    else if (sql[j] === "'") {
+      if (sql[j + 1] === "'") j += 2;
+      else return j + 1;
+    } else {
+      j++;
+    }
+  }
+  return j;
+}
+
 // The next token at or after `index` in the original SQL, skipping whitespace
-// and comments: `"` for a quoted identifier (consumed whole), an upper-cased
-// word, or the next character. Reads the original text because masking blanks
-// quoted identifiers, which would make `ADD "y" "Enum" NOT NULL` look like
-// `ADD NOT NULL`. PostgreSQL identifiers may contain non-ASCII characters, so
-// the word pattern is Unicode-aware (`RENAME café TO …`, `DROP ©col`).
+// and comments: `"` for a quoted identifier (consumed whole), including its
+// Unicode-escaped `U&"..."` form, an upper-cased word, or the next character.
+// Reads the original text because masking blanks quoted identifiers, which
+// would make `ADD "y" "Enum" NOT NULL` look like `ADD NOT NULL`. PostgreSQL
+// identifiers may contain non-ASCII characters, so the word pattern is
+// Unicode-aware (`RENAME café TO …`, `DROP ©col`).
 function tokenAt(sql, index) {
   let i = index;
   for (;;) {
@@ -432,22 +490,12 @@ function tokenAt(sql, index) {
     } else break;
   }
   const start = i;
+  const unicodeEnd = unicodeEscapedIdentifierEnd(sql, i);
+  if (unicodeEnd !== -1) return { token: '"', start, end: unicodeEnd };
   if (sql[i] === '"') {
     // A quoted identifier is one token; return its end so a caller can read the
     // token that follows it (`RENAME "a" TO "b"`).
-    let j = i + 1;
-    while (j < sql.length) {
-      if (sql[j] === '"') {
-        if (sql[j + 1] === '"') j += 2;
-        else {
-          j++;
-          break;
-        }
-      } else {
-        j++;
-      }
-    }
-    return { token: '"', start, end: j };
+    return { token: '"', start, end: quotedIdentifierEnd(sql, i) };
   }
   const word = IDENTIFIER_WORD.exec(sql.slice(i, i + 128));
   return word
@@ -901,6 +949,13 @@ function maskForRenameScan(sql, inCodeBody = false) {
           i++;
         }
       }
+      continue;
+    }
+    const unicodeEnd = unicodeEscapedIdentifierEnd(sql, i);
+    if (unicodeEnd !== -1) {
+      // Keep the whole `U&"..."` (and any `UESCAPE '...'` clause) visible for
+      // tokenization, including its optional escape string literal.
+      i = unicodeEnd;
       continue;
     }
     if (char === '"') {

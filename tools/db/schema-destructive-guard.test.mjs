@@ -778,6 +778,50 @@ test('flags keyword-named and non-ASCII columns in the optional COLUMN form', ()
   assert.equal(findings.length, 6, result.stderr);
 });
 
+test('flags renames on Unicode-escaped quoted identifiers', () => {
+  // PostgreSQL accepts U&"..." (with an optional UESCAPE '...' clause) as a
+  // quoted identifier for table and column names (KAN-2667).
+  const sql =
+    'ALTER TABLE U&"x" RENAME TO y;\n' +
+    'ALTER TABLE U&"x" RENAME COLUMN a TO b;\n' +
+    'ALTER TABLE U&"x" RENAME a TO b;\n' +
+    'ALTER TABLE "x" RENAME U&"a" TO b;\n' +
+    'ALTER TABLE public.U&"x" RENAME TO y;\n' +
+    "ALTER TABLE U&\"x\" UESCAPE '!' RENAME TO y;\n" +
+    'ALTER TABLE U&"s".U&"x" RENAME U&"a" TO U&"b";\n' +
+    'ALTER TABLE u&"x""y" RENAME TO "z";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 7\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 8\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 8, result.stderr);
+});
+
+test('flags bare column drops after Unicode-escaped quoted table names', () => {
+  const sql =
+    'ALTER TABLE U&"x" DROP a;\n' +
+    "ALTER TABLE public.U&\"x\" UESCAPE '!' DROP b;\n" +
+    'ALTER TABLE U&"x" OWNER TO app;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.doesNotMatch(result.stderr, /\(line 3\)/);
+  const findings = result.stderr.match(/\[DROP COLUMN\]/g) ?? [];
+  assert.equal(findings.length, 2, result.stderr);
+});
+
 test('does not treat a table named rename as a rename action', () => {
   const sql =
     'ALTER TABLE rename OWNER TO app;\n' +
