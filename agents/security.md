@@ -505,9 +505,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   array.
 - `CsrfMiddleware` (`apps/backend/src/services/auth/csrf.middleware.ts`): unsafe
   methods only (POST/PUT/PATCH/DELETE, :14); only when auth came from the `auth`
-  cookie (:20-30) — header/API-key clients are exempt; double-submit compare of
-  `csrf_token` cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch
-  → 403.
+  cookie (:20-30) — header/API-key/OAuth clients are exempt (on the public API,
+  `PublicAuthMiddleware` selects `Authorization` and stamps `authSource`
+  `api-key`/`oauth` before this middleware runs, so an ambient dashboard cookie
+  does not impose CSRF on that request); double-submit compare of `csrf_token`
+  cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch → 403.
+  Cookie-selected sessions still require the token even if an unused
+  `Authorization` header is present.
 - `/auth/login`, `/auth/register`, `/auth/activate`, and
   `/auth/oauth/:provider/exists` are origin-checked before credentials, invites,
   activation codes, OAuth exchanges, or cookies are processed: they call
