@@ -694,13 +694,16 @@ describe('CommsConfirmationGate', () => {
 
   it('prepares comms approval args before summarizing and storing the parked action', async () => {
     const prepareApprovalArgs = vi.fn(async (input: any) => ({
-      ...input,
-      socialPost: [
-        {
-          ...input.socialPost[0],
-          postsAndComments: [{ content: '<p>SAFE comms body</p>', attachments: [] }],
-        },
-      ],
+      args: {
+        ...input,
+        socialPost: [
+          {
+            ...input.socialPost[0],
+            postsAndComments: [{ content: '<p>SAFE comms body</p>', attachments: [] }],
+          },
+        ],
+      },
+      approvalPrepared: true,
     }));
     const tool = { ...outwardTool(), prepareApprovalArgs };
     const wrapped = gate.wrap('integrationSchedulePostTool', tool);
@@ -715,6 +718,45 @@ describe('CommsConfirmationGate', () => {
       '<p>SAFE comms body</p>',
     );
     expect(stored.summary).toBe(result.summary);
+  });
+
+  it('does not mark approvalPrepared when preparation returns unprepared args', async () => {
+    const input = scheduleInput('<p>RAW comms body</p>');
+    const prepareApprovalArgs = vi.fn(async () => ({
+      args: input,
+      approvalPrepared: false,
+    }));
+    const wrapped = gate.wrap('integrationSchedulePostTool', {
+      ...outwardTool(),
+      prepareApprovalArgs,
+    });
+    const result = await wrapped.execute(input, ctx());
+
+    expect(result.summary).toContain('RAW comms body');
+    const stored = JSON.parse(redis.store.get('comms:pending:comms:link-1:D1')!);
+    expect(stored.approvalPrepared).toBe(false);
+    expect(stored.args).toEqual(input);
+  });
+
+  it('clears an older parked comms action when a replacement preparation rejects', async () => {
+    const first = gate.wrap('integrationSchedulePostTool', outwardTool());
+    await first.execute(scheduleInput('<p>RAW first body</p>'), ctx());
+    expect(await gate.getPending('comms:link-1:D1')).not.toBeNull();
+
+    const blockedTool = {
+      ...outwardTool(),
+      id: 'commentReply',
+      prepareApprovalArgs: vi.fn(async () => {
+        throw new Error('Content blocked');
+      }),
+    };
+    const blocked = gate.wrap('commentReply', blockedTool);
+    await expect(
+      blocked.execute({ postId: 'p1', message: 'blocked' }, ctx()),
+    ).rejects.toThrow('Content blocked');
+
+    expect(await gate.getPending('comms:link-1:D1')).toBeNull();
+    expect(redis.store.has('comms:pending:comms:link-1:D1')).toBe(false);
   });
 
   it('does not park a call when approval preparation rejects it', async () => {

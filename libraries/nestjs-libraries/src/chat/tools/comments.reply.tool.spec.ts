@@ -464,4 +464,73 @@ describe('CommentReplyTool comms approval preparation', () => {
       'SAFE comment',
     );
   });
+
+  it('leaves args unprepared when the channel cannot reply and re-guards on confirmation', async () => {
+    const redis = makeRedis();
+    const gate = new CommsConfirmationGate(redis as any);
+    const { tool, socialCommentsService, guardrailService } = makeTool();
+    socialCommentsService.getCommentReplyCapability.mockResolvedValue({
+      canReply: false,
+      channelName: 'Dev.to',
+    });
+    const wrapped = gate.wrap('commentReply', tool);
+    const input = { postId: 'p1', message: 'RAW comment' };
+
+    const parked = await wrapped.execute(input, commsCtx());
+    expect(guardrailService.checkOutput).not.toHaveBeenCalled();
+    const stored = JSON.parse(redis.store.get('comms:pending:comms:link-1:D1')!);
+    expect(stored.approvalPrepared).toBe(false);
+    expect(stored.args).toEqual(input);
+
+    // The channel becomes reply-capable before the user confirms.
+    socialCommentsService.getCommentReplyCapability.mockResolvedValue({
+      canReply: true,
+      channelName: 'X',
+    });
+    await gate.clearPending('comms:link-1:D1');
+    const rc = commsCtx({ confirmed: parked.confirmationId }).requestContext;
+    await gate.executeConfirmed(stored, rc);
+
+    expect(guardrailService.checkOutput).toHaveBeenCalledTimes(1);
+    expect(socialCommentsService.replyToPost).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'p1',
+      'SAFE comment',
+    );
+  });
+
+  it('marks malformed comment reply preparation as unprepared', async () => {
+    const { tool } = makeTool();
+    const input = { postId: 'p1', message: 42 };
+
+    const prepared = await (tool as any).prepareApprovalArgs(
+      input,
+      commsCtx().requestContext,
+    );
+
+    expect(prepared).toEqual({ args: input, approvalPrepared: false });
+  });
+
+  it('clears an older parked reply when a replacement reply is refused during preparation', async () => {
+    const redis = makeRedis();
+    const gate = new CommsConfirmationGate(redis as any);
+    const checkOutput = vi.fn(async (content: string) => {
+      if (content.includes('BLOCK')) throw new Error('Content blocked');
+      return content.replace('RAW', 'SAFE');
+    });
+    const { tool, socialCommentsService } = makeTool(checkOutput);
+    const wrapped = gate.wrap('commentReply', tool);
+
+    await wrapped.execute({ postId: 'p1', message: 'RAW comment' }, commsCtx());
+    expect(await gate.getPending('comms:link-1:D1')).not.toBeNull();
+
+    await expect(
+      wrapped.execute({ postId: 'p1', message: 'BLOCK comment' }, commsCtx()),
+    ).rejects.toThrow('Content blocked');
+
+    expect(await gate.getPending('comms:link-1:D1')).toBeNull();
+    expect(redis.store.has('comms:pending:comms:link-1:D1')).toBe(false);
+    expect(socialCommentsService.replyToPost).not.toHaveBeenCalled();
+  });
 });

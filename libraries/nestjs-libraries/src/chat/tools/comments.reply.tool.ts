@@ -164,7 +164,7 @@ export class CommentReplyTool implements AgentToolInterface {
           typeof inputData?.postId !== 'string' ||
           typeof inputData?.message !== 'string'
         ) {
-          return inputData;
+          return { args: inputData, approvalPrepared: false };
         }
         const org = parseOrg(context);
         const user = parseUser(context);
@@ -172,13 +172,18 @@ export class CommentReplyTool implements AgentToolInterface {
           org.id,
           inputData.postId
         );
-        if (!capability.canReply) return inputData;
+        if (!capability.canReply) {
+          return { args: inputData, approvalPrepared: false };
+        }
         const message = await guardOutbound(
           this._guardrailService,
           inputData.message,
           { userId: user.id, orgId: org.id }
         );
-        return { ...inputData, message };
+        return {
+          args: { ...inputData, message },
+          approvalPrepared: true,
+        };
       },
     });
   }
