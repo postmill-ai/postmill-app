@@ -9098,5 +9098,8 @@
   "continue_without_media": "미디어 없이 계속",
   "billing_manager_required_title": "소유자 또는 결제 관리자만 구독할 수 있습니다",
   "billing_manager_required_description": "이 워크스페이스의 소유자 또는 결제 관리자에게 플랜 변경을 요청하세요.",
-  "designer_slot_import_saved": "라이선스 이미지를 가져와 파일에 저장했지만 슬롯을 채울 수 없습니다."
+  "designer_slot_import_saved": "라이선스 이미지를 가져와 파일에 저장했지만 슬롯을 채울 수 없습니다.",
+  "comment_inbox.mark_handled_failed": "이 댓글을 처리됨으로 표시하지 못했습니다 — 다시 시도해 주세요",
+  "comment_inbox.status_update_failed": "댓글 상태를 업데이트하지 못했습니다 — 다시 시도해 주세요",
+  "comment_inbox.assign_failed": "댓글 담당자를 업데이트하지 못했습니다 — 다시 시도해 주세요"
 }

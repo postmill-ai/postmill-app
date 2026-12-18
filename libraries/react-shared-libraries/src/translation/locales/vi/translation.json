@@ -9098,5 +9098,8 @@
   "continue_without_media": "Tiếp tục không có phương tiện",
   "billing_manager_required_title": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể đăng ký",
   "billing_manager_required_description": "Hãy yêu cầu chủ sở hữu hoặc người quản lý thanh toán trong không gian làm việc này thay đổi gói.",
-  "designer_slot_import_saved": "Hình ảnh có giấy phép đã được nhập và lưu vào Tệp, nhưng không thể điền vào ô."
+  "designer_slot_import_saved": "Hình ảnh có giấy phép đã được nhập và lưu vào Tệp, nhưng không thể điền vào ô.",
+  "comment_inbox.mark_handled_failed": "Không thể đánh dấu bình luận này là đã xử lý — vui lòng thử lại",
+  "comment_inbox.status_update_failed": "Không thể cập nhật trạng thái bình luận — vui lòng thử lại",
+  "comment_inbox.assign_failed": "Không thể cập nhật phân công bình luận — vui lòng thử lại"
 }

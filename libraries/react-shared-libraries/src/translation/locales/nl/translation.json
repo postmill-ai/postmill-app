@@ -9098,5 +9098,8 @@
   "continue_without_media": "Doorgaan zonder media",
   "billing_manager_required_title": "Alleen een eigenaar of factuurbeheerder kan een abonnement afsluiten",
   "billing_manager_required_description": "Vraag een eigenaar of factuurbeheerder in deze werkruimte om het abonnement te wijzigen.",
-  "designer_slot_import_saved": "De gelicentieerde afbeelding is geïmporteerd en opgeslagen in Bestanden, maar de slot kon niet worden gevuld."
+  "designer_slot_import_saved": "De gelicentieerde afbeelding is geïmporteerd en opgeslagen in Bestanden, maar de slot kon niet worden gevuld.",
+  "comment_inbox.mark_handled_failed": "Kon deze reactie niet als behandeld markeren — probeer het opnieuw",
+  "comment_inbox.status_update_failed": "Kon de reactiestatus niet bijwerken — probeer het opnieuw",
+  "comment_inbox.assign_failed": "Kon de reactietoewijzing niet bijwerken — probeer het opnieuw"
 }

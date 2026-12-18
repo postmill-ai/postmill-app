@@ -9278,5 +9278,8 @@
   "continue_without_media": "Kontynuuj bez multimediów",
   "billing_manager_required_title": "Subskrypcję może kupić tylko właściciel lub menedżer rozliczeń",
   "billing_manager_required_description": "Poproś właściciela lub menedżera rozliczeń w tej przestrzeni roboczej o zmianę planu.",
-  "designer_slot_import_saved": "Licencjonowany obraz został zaimportowany i zapisany w Plikach, ale nie udało się wypełnić pola."
+  "designer_slot_import_saved": "Licencjonowany obraz został zaimportowany i zapisany w Plikach, ale nie udało się wypełnić pola.",
+  "comment_inbox.mark_handled_failed": "Nie udało się oznaczyć tego komentarza jako obsłużonego — spróbuj ponownie",
+  "comment_inbox.status_update_failed": "Nie udało się zaktualizować statusu komentarza — spróbuj ponownie",
+  "comment_inbox.assign_failed": "Nie udało się zaktualizować przypisania komentarza — spróbuj ponownie"
 }

@@ -9098,5 +9098,8 @@
   "continue_without_media": "Ohne Medien fortfahren",
   "billing_manager_required_title": "Nur ein Eigentümer oder Abrechnungsmanager kann ein Abonnement abschließen",
   "billing_manager_required_description": "Bitte einen Eigentümer oder Abrechnungsmanager in diesem Workspace, den Plan zu ändern.",
-  "designer_slot_import_saved": "Das lizenzierte Bild wurde importiert und in Dateien gespeichert, aber der Slot konnte nicht ausgefüllt werden."
+  "designer_slot_import_saved": "Das lizenzierte Bild wurde importiert und in Dateien gespeichert, aber der Slot konnte nicht ausgefüllt werden.",
+  "comment_inbox.mark_handled_failed": "Kommentar konnte nicht als erledigt markiert werden – bitte versuche es erneut",
+  "comment_inbox.status_update_failed": "Kommentarstatus konnte nicht aktualisiert werden – bitte versuche es erneut",
+  "comment_inbox.assign_failed": "Kommentarzuweisung konnte nicht aktualisiert werden – bitte versuche es erneut"
 }
