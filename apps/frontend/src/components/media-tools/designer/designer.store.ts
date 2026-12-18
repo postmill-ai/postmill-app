@@ -437,6 +437,12 @@ export interface DesignerActions {
   // the same discipline `updateElementsSilent` gives element sliders.
   /** Returns false when a frozen output rejected the write. */
   setOutputBackground: (bg: DesignerBackground, commit?: boolean) => boolean;
+  /**
+   * Write a background to one specific output even if the user has switched
+   * formats since the action started. Returns false when that output is
+   * missing or frozen.
+   */
+  setOutputBackgroundAt: (outputIndex: number, bg: DesignerBackground, commit?: boolean) => boolean;
   copySelection: () => void; cutSelection: () => void; paste: (at?: { x: number; y: number }) => void;
   groupSelection: (ids?: string[]) => void; ungroupSelection: (ids?: string[]) => void;
   /** Turn the selection into a reusable symbol, replacing it with an instance. */
@@ -1568,12 +1574,15 @@ export const createDesignerStore = (
       })),
       requestRename: (id) => mutate({ renamingId: id }),
 
-      setOutputBackground: (bg, commit = true) => {
-        const { doc, currentOutput } = get();
+      setOutputBackground: (bg, commit = true) =>
+        get().setOutputBackgroundAt(get().currentOutput, bg, commit),
+
+      setOutputBackgroundAt: (outputIndex, bg, commit = true) => {
+        const { doc } = get();
         const outs = [...doc.outputs];
-        const out = outs[currentOutput];
+        const out = outs[outputIndex];
         if (!out || isOutputFrozen(out)) return false;
-        outs[currentOutput] = doc.mode === 'video'
+        outs[outputIndex] = doc.mode === 'video'
           ? { ...(out as VideoOutput), bg }
           : {
               ...(out as DesignerOutput),
