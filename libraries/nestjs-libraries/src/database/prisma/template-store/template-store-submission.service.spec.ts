@@ -540,6 +540,53 @@ describe('TemplateStoreSubmissionService destination binding', () => {
     expect(f.store.request).not.toHaveBeenCalled();
   });
 
+  it('does not infer a destination or upload a legacy submission after a re-pair', async () => {
+    const f = fixture({ storeOrigin: null, storeAccountId: null });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    await f.service.processOne(f.submission.id);
+
+    expect(f.submission.status).toBe('ready');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.local.readFile).not.toHaveBeenCalled();
+    expect(f.store.request).not.toHaveBeenCalled();
+  });
+
+  it('does not enrich a legacy accepted listing with no recorded destination', async () => {
+    const f = fixture({
+      storeTemplateId: 'store-1',
+      status: 'live',
+      storeOrigin: null,
+      storeAccountId: null,
+    });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    const result = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(result.destinationMismatch).toBe(true);
+    expect(f.store.request).not.toHaveBeenCalled();
+    expect(f.submission.status).toBe('live');
+  });
+
+  it('requires explicit reconciliation before resuming a legacy submission with no destination', async () => {
+    const f = fixture({ status: 'uncertain', storeOrigin: null, storeAccountId: null });
+    f.repository.findPairing.mockResolvedValue({
+      needsRepair: false, storeOrigin: 'https://templates.postmill.ai', storeAccountId: 'store-account-2', scopes: 'profile:read templates:publish',
+    });
+
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id)).rejects.toMatchObject({
+      response: { error: 'destination_mismatch' },
+    });
+    expect(f.submission.status).toBe('uncertain');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.repository.transitionSubmission).not.toHaveBeenCalled();
+    expect(f.store.request).not.toHaveBeenCalled();
+  });
+
   it('replays the stable idempotency key after the same account reconnects', async () => {
     const f = fixture();
     f.store.request
