@@ -1187,8 +1187,12 @@ export class FilesController {
           throw new HttpException(err.message, 402);
         }
         // The org's own storage limits (402 hosted quota, 413 size or BYO
-        // quota) carry fixed messages with nothing from the provider in them.
-        if (err instanceof HttpException && [402, 413].includes(err.getStatus())) {
+        // quota) and a write into an unmounted folder (400) carry fixed
+        // actionable messages with nothing from the provider in them.
+        if (
+          err instanceof HttpException &&
+          [400, 402, 413].includes(err.getStatus())
+        ) {
           throw err;
         }
         if (

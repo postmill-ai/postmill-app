@@ -1024,6 +1024,9 @@ export class OrganizationRepository {
       await tx.notificationDigestQueue.deleteMany({
         where: { userId, organizationId: orgId },
       });
+      await tx.notificationDigestDelivery.deleteMany({
+        where: { userId, organizationId: orgId },
+      });
 
       return tx.userOrganization.delete({
         where: {
@@ -1079,6 +1082,9 @@ export class OrganizationRepository {
       });
 
       await tx.notificationDigestQueue.deleteMany({
+        where: { userId, organizationId: orgId },
+      });
+      await tx.notificationDigestDelivery.deleteMany({
         where: { userId, organizationId: orgId },
       });
 

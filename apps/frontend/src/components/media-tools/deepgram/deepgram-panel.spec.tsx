@@ -35,39 +35,27 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 
 import { DeepgramPanel } from './deepgram-panel';
 
+const jsonResponse = (status: number, body: unknown) =>
+  ({
+    ok: false,
+    status,
+    json: async () => body,
+    clone: () => ({ json: async () => body }),
+  }) as unknown as Response;
+
 // A 429 is also the throttler's status: only the body tag identifies a budget
 // refusal, and its raw envelope must never reach the toast.
-const budgetResponse = {
-  ok: false,
-  status: 429,
-  json: async () => ({
-    statusCode: 429,
-    error: 'BudgetExceeded',
-    message: 'org_budget_exceeded',
-  }),
-  text: async () =>
-    JSON.stringify({
-      statusCode: 429,
-      error: 'BudgetExceeded',
-      message: 'org_budget_exceeded',
-    }),
-} as unknown as Response;
+const budgetResponse = jsonResponse(429, {
+  statusCode: 429,
+  error: 'BudgetExceeded',
+  message: 'org_budget_exceeded',
+});
 
-const forbiddenResponse = {
-  ok: false,
-  status: 403,
-  json: async () => ({
-    statusCode: 403,
-    error: 'Forbidden',
-    message: 'File is too large to transcribe (max 250 MB).',
-  }),
-  text: async () =>
-    JSON.stringify({
-      statusCode: 403,
-      error: 'Forbidden',
-      message: 'File is too large to transcribe (max 250 MB).',
-    }),
-} as unknown as Response;
+const forbiddenResponse = jsonResponse(403, {
+  statusCode: 403,
+  error: 'Forbidden',
+  message: 'File is too large to transcribe (max 250 MB).',
+});
 
 const pickSource = () => {
   act(() => {
@@ -114,8 +102,38 @@ describe('DeepgramPanel budget refusal', () => {
     expect(toasterShow).not.toHaveBeenCalled();
   });
 
-  it('keeps a plain transcription-failed toast for a non-budget failure', async () => {
+  it('surfaces an actionable non-budget reason without exposing the raw envelope', async () => {
     fetchMock.mockResolvedValue(forbiddenResponse);
+
+    render(<DeepgramPanel onGenerated={vi.fn()} />);
+    await transcribe();
+
+    await waitFor(() => {
+      expect(toasterShow).toHaveBeenCalledWith(
+        'File is too large to transcribe (max 250 MB).',
+        'warning'
+      );
+    });
+    expect(toasterShow).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(toasterShow).not.toHaveBeenCalledWith(
+      expect.stringContaining('statusCode'),
+      expect.anything()
+    );
+    expect(toasterShow).not.toHaveBeenCalledWith(
+      expect.stringContaining('"error"'),
+      expect.anything()
+    );
+  });
+
+  it('falls back to the generic toast when a non-budget failure has no usable reason', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(500, {
+        statusCode: 500,
+        error: 'Internal Server Error',
+        message: 'Internal Server Error',
+      })
+    );
 
     render(<DeepgramPanel onGenerated={vi.fn()} />);
     await transcribe();
@@ -125,11 +143,7 @@ describe('DeepgramPanel budget refusal', () => {
     });
     expect(screen.queryByRole('alert')).toBeNull();
     expect(toasterShow).not.toHaveBeenCalledWith(
-      expect.stringContaining('max 250 MB'),
-      expect.anything()
-    );
-    expect(toasterShow).not.toHaveBeenCalledWith(
-      expect.stringContaining('statusCode'),
+      expect.stringContaining('Internal Server Error'),
       expect.anything()
     );
   });

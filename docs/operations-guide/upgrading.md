@@ -117,6 +117,12 @@ deploy boot) so the boot reconciliation materializes delivery rows for legacy ro
 the transition. It is idempotent and safe to run on every boot. See
 `agents/notifications.md` § Recipient-scoped in-app state.
 
+Digest delivery has its own mixed-version boundary: v2.0.0 moves claimed batches from
+`NotificationDigestQueue` into the additive `NotificationDigestDelivery` table so v1.7.0 workers
+never select a batch a v2.0.0 worker owns. To close the remaining select-before-move window,
+stop any pre-claim v1.7.0 digest workers and let their queued sends finish before the v2.0.0
+daily/weekly digest workers run.
+
 ### 6. Set new env vars
 
 Check the CHANGELOG for any new env vars required by the release. Add them to your `.env` file,
@@ -124,7 +130,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds seventy-six migrations since v1.6.0. They are schema-additive or
+- **Migrations.** v2.0.0 adds seventy-seven migrations since v1.6.0. They are schema-additive or
   scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
   without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
   before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
@@ -292,6 +298,9 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261217140100_add_digest_delivery_claim_lease` adds nullable
     `NotificationDigestQueue.deliveryClaimToken` and `deliveryLeaseUntil` for the single-owner
     digest delivery claim lease.
+  - `20261218120000_add_digest_delivery_claims` creates `NotificationDigestDelivery` and moves
+    any already-claimed `NotificationDigestQueue` rows into it so v1.7.0 digest workers cannot
+    see or delete a batch claimed by a v2.0.0 worker.
   - `20261217140000_file_purge_claimed_at` adds nullable `File.purgeClaimedAt` so a purge claim
     is persisted before storage objects are deleted.
   - `20261217140200_social_comment_platform_comment_id_idx` builds a concurrent index on

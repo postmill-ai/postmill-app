@@ -126,4 +126,79 @@ describe('useGenerate budget refusal', () => {
     expect(state.budgetExceeded).toBe(false);
     expect(state.error).toBe('Too Many Requests');
   });
+
+  it('clears budget guidance when a later attempt fails missing-field validation', async () => {
+    fetchMock.mockResolvedValue({
+      status: 429,
+      ok: false,
+      json: async () => ({
+        statusCode: 429,
+        error: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+      }),
+    });
+
+    const { result } = renderHook(() => useGenerate());
+    await act(async () => {
+      await result.current();
+    });
+    expect(useReplicateStore.getState().budgetExceeded).toBe(true);
+
+    act(() => {
+      useReplicateStore.setState({ formInput: {} });
+    });
+    await act(async () => {
+      await result.current();
+    });
+
+    const state = useReplicateStore.getState();
+    expect(state.runState).toBe('error');
+    expect(state.budgetExceeded).toBe(false);
+    expect(state.error).toBe('Missing required fields: {{fields}}');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears budget guidance when a later attempt fails model input validation', async () => {
+    fetchMock.mockResolvedValue({
+      status: 429,
+      ok: false,
+      json: async () => ({
+        statusCode: 429,
+        error: 'BudgetExceeded',
+        message: 'org_budget_exceeded',
+      }),
+    });
+    useReplicateStore.setState({
+      selectedModel: {
+        id: 'minimax/video-01',
+        name: 'Video-01',
+        coverImageUrl: null,
+        warm: true,
+        versionId: 'v1',
+        inputSchema: {
+          required: ['prompt'],
+          properties: { prompt: { type: 'string', title: 'Prompt' } },
+        },
+      },
+    });
+
+    const { result } = renderHook(() => useGenerate());
+    await act(async () => {
+      await result.current();
+    });
+    expect(useReplicateStore.getState().budgetExceeded).toBe(true);
+
+    act(() => {
+      useReplicateStore.setState({ formInput: { prompt: 'animate', duration: 6 } });
+    });
+    await act(async () => {
+      await result.current();
+    });
+
+    const state = useReplicateStore.getState();
+    expect(state.runState).toBe('error');
+    expect(state.budgetExceeded).toBe(false);
+    expect(state.error).toMatch(/fixed duration/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
