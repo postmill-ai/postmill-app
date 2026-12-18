@@ -33,6 +33,24 @@ export class TimelineDesignTargetDto {
   @IsString()
   @Length(1, 64)
   clipId!: string;
+
+  /** Fingerprint of the clip source the transform started from. */
+  @IsOptional()
+  @IsString()
+  @Length(1, 128)
+  sourceFingerprint?: string;
+
+  /** Originating clip src (short values only) for readable target matching. */
+  @IsOptional()
+  @IsString()
+  @Length(1, 2048)
+  sourceSrc?: string;
+
+  /** Originating clip fileId when present at request time. */
+  @IsOptional()
+  @IsString()
+  @Length(1, 200)
+  sourceFileId?: string;
 }
 
 export class TimelineMediaContextDto {

@@ -1520,20 +1520,18 @@ export class DesignBulkCreateService extends DesignBulkService {
           const full = await this._designService.getBatch(orgId, batchId);
           for (const summary of full?.designs ?? []) {
             designIds.push(summary.id);
-            try {
-              const design = await this._designService.getDesign(orgId, summary.id);
-              if (design?.previewFileId) previewFileIds.push(design.previewFileId);
-            } catch (err) {
-              this._logger.warn(
-                `Bulk Create ${job.id}: could not read design ${summary.id} for rollback: ${(err as Error)?.message}`
-              );
-            }
+            const design = await this._designService.getDesign(orgId, summary.id);
+            if (design?.previewFileId) previewFileIds.push(design.previewFileId);
           }
         }
       } catch (err) {
+        // A partial snapshot cannot prove the rollback is complete. Leave the
+        // batch, its artifacts, Redis state, and failure notice untouched so a
+        // later sweep pass can retry once the read recovers.
         this._logger.warn(
-          `Bulk Create ${job.id}: could not load the batch for rollback: ${(err as Error)?.message}`
+          `Bulk Create ${job.id}: could not load the batch snapshot for rollback: ${(err as Error)?.message}`
         );
+        return false;
       }
 
       try {
@@ -1545,6 +1543,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         this._logger.warn(
           `Bulk Create ${job.id}: could not load generated files for rollback: ${(err as Error)?.message}`
         );
+        return false;
       }
 
       const cleanup = parseCleanupManifest(job.inputJson);

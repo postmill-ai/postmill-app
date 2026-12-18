@@ -87,4 +87,28 @@ describe('LeaveOrganizationController', () => {
       expect.objectContaining({ maxAge: -1 })
     );
   });
+
+  it.each(['false', '0'])(
+    'keeps hardened cookie options and omits showorg header in development when NOT_SECURED=%s',
+    async (value) => {
+      process.env.NODE_ENV = 'development';
+      process.env.NOT_SECURED = value;
+      mockLeaveOrganization.mockResolvedValue({ nextOrgId: 'org-2' });
+      const res = response();
+
+      await controller.leaveOrganization(org, user, res);
+
+      expect(res.cookie).toHaveBeenCalledWith(
+        'showorg',
+        'org-2',
+        expect.objectContaining({
+          domain: '.example.com',
+          secure: true,
+          httpOnly: true,
+          sameSite: 'none',
+        })
+      );
+      expect(res.header).not.toHaveBeenCalled();
+    }
+  );
 });
