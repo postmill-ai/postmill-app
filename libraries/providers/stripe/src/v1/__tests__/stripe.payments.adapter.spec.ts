@@ -1937,6 +1937,149 @@ describe('discounts, add-ons, charges', () => {
   });
 });
 
+describe('charge ownership lookup failures', () => {
+  const timeoutError = () =>
+    Object.assign(new Error('Request timed out'), {
+      type: 'StripeConnectionError',
+      statusCode: 504,
+    });
+  const notFoundError = () =>
+    Object.assign(new Error('No such resource'), {
+      statusCode: 404,
+      code: 'resource_missing',
+    });
+
+  const lookupCases: Array<{
+    name: string;
+    arrange: (error: Error) => void;
+  }> = [
+    {
+      name: 'invoice retrieval',
+      arrange: (error) => {
+        mockStripe.charges.list.mockResolvedValue({
+          data: [stripeCharge({ id: 'ch_lookup', invoice: 'in_1', payment_intent: null })],
+        });
+        mockStripe.charges.retrieve.mockResolvedValue(
+          stripeCharge({
+            id: 'ch_lookup',
+            customer: 'cus_1',
+            invoice: 'in_1',
+            payment_intent: null,
+          }),
+        );
+        mockStripe.invoices.retrieve.mockRejectedValue(error);
+      },
+    },
+    {
+      name: 'payment intent retrieval',
+      arrange: (error) => {
+        mockStripe.charges.list.mockResolvedValue({
+          data: [stripeCharge({ id: 'ch_lookup', payment_intent: 'pi_lookup' })],
+        });
+        mockStripe.charges.retrieve.mockResolvedValue(
+          stripeCharge({ id: 'ch_lookup', customer: 'cus_1', payment_intent: 'pi_lookup' }),
+        );
+        mockStripe.paymentIntents.retrieve.mockRejectedValue(error);
+      },
+    },
+    {
+      name: 'invoice payment listing',
+      arrange: (error) => {
+        mockStripe.charges.list.mockResolvedValue({
+          data: [stripeCharge({ id: 'ch_lookup', payment_intent: 'pi_lookup' })],
+        });
+        mockStripe.charges.retrieve.mockResolvedValue(
+          stripeCharge({ id: 'ch_lookup', customer: 'cus_1', payment_intent: 'pi_lookup' }),
+        );
+        mockStripe.paymentIntents.retrieve.mockResolvedValue({
+          id: 'pi_lookup',
+          metadata: {},
+        });
+        mockStripe.invoicePayments.list.mockRejectedValue(error);
+      },
+    },
+    {
+      name: 'subscription retrieval',
+      arrange: (error) => {
+        mockStripe.charges.list.mockResolvedValue({
+          data: [stripeCharge({ id: 'ch_lookup', invoice: 'in_1', payment_intent: null })],
+        });
+        mockStripe.charges.retrieve.mockResolvedValue(
+          stripeCharge({
+            id: 'ch_lookup',
+            customer: 'cus_1',
+            invoice: 'in_1',
+            payment_intent: null,
+          }),
+        );
+        mockStripe.invoices.retrieve.mockResolvedValue({
+          id: 'in_1',
+          parent: { subscription_details: { subscription: 'sub_lookup', metadata: {} } },
+        });
+        mockStripe.subscriptions.retrieve.mockRejectedValue(error);
+      },
+    },
+  ];
+
+  it.each(lookupCases)(
+    'listCharges propagates a transient $name failure',
+    async ({ arrange }) => {
+      arrange(timeoutError());
+      await expect(adapter.listCharges('cus_1')).rejects.toThrow('Request timed out');
+    },
+  );
+
+  it.each(lookupCases)(
+    'checkDiscount propagates a transient $name failure',
+    async ({ arrange }) => {
+      process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
+      arrange(timeoutError());
+      await expect(adapter.checkDiscount('cus_1')).rejects.toThrow('Request timed out');
+    },
+  );
+
+  it.each(lookupCases)(
+    'listCharges omits a charge when $name proves the resource missing',
+    async ({ arrange }) => {
+      arrange(notFoundError());
+      await expect(adapter.listCharges('cus_1')).resolves.toEqual([]);
+    },
+  );
+
+  it.each(lookupCases)(
+    'checkDiscount does not count a charge when $name proves the resource missing',
+    async ({ arrange }) => {
+      process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
+      arrange(notFoundError());
+      await expect(adapter.checkDiscount('cus_1')).resolves.toBe(false);
+    },
+  );
+
+  it.each(lookupCases)(
+    'refund fails closed on a transient $name failure',
+    async ({ arrange }) => {
+      arrange(timeoutError());
+      await expect(adapter.refund('cus_1', ['ch_lookup'])).resolves.toEqual({
+        refunded: [],
+        failed: ['ch_lookup'],
+      });
+      expect(mockStripe.refunds.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(lookupCases)(
+    'refund fails closed when $name proves the resource missing',
+    async ({ arrange }) => {
+      arrange(notFoundError());
+      await expect(adapter.refund('cus_1', ['ch_lookup'])).resolves.toEqual({
+        refunded: [],
+        failed: ['ch_lookup'],
+      });
+      expect(mockStripe.refunds.create).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('orchestrator hooks', () => {
   it('finishTrial ends a trialing subscription and no-ops when there is none', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({

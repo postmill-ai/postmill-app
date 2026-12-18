@@ -35,7 +35,7 @@ import { stripBearerScheme } from '@postmill-ai/helpers/utils/bearer.scheme';
 // 1. Custom middleware resolves pos_/api-key tokens (backward compatible)
 // 2. @reaatech/a2a-reference-auth AuthStrategy enforces scopes on the resolved identity
 //
-// @reaatech/agent-auth-proxy-server (Fastify plugin, ESM-only @ v2.0.0):
+// @reaatech/agent-auth-proxy-server (Fastify plugin, ESM-only @ v3.0.0):
 // Future enhancement — run as a separate Fastify proxy in front of MCP for
 // API-key/JWT/OAuth2 auth with built-in rate limiting and scope enforcement.
 // Currently deferred because it's ESM+Fastify and this app is Express/NestJS.
