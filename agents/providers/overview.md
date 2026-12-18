@@ -265,7 +265,7 @@ generator script exists in-repo — maintain it by hand:
 | shortlink, vpn, contentpack, storage | No | Catalog-driven settings kits render from manifest `credentialFields`. |
 | email | No | Env-only credentials (e.g. `resend` reads `process.env.EMAIL_API_KEY`); no per-org config UI. |
 | payments | No (usually) | Env-only. The billing pages read `GET /billing/config` and the layout-injected `useVariables().payments` to pick the checkout flow (`embedded` = Stripe.js, `hosted` = redirect, `native` = app-store copy); a new hosted provider needs no UI work. |
-| auth | No | Managed by the separate administration app; this repo only reads `AuthProviderConfig`. |
+| auth | **Yes** | Add the provider's button to `providerComponents` in `apps/frontend/src/components/auth/login.tsx` — advertised providers without an entry are filtered out of the login page's "Continue With" row. Add its callback path to `callbackProvider` in `apps/frontend/src/proxy.ts` only when its OAuth callback lands outside `/auth`. See `agents/providers/auth.md` § Frontend registration. Credentials are managed by the separate administration app; this repo only reads `AuthProviderConfig`. |
 
 ## Checklist
 
