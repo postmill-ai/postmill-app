@@ -323,6 +323,24 @@ test('allows DROP NOT NULL and DROP DEFAULT after unquoted non-ASCII column name
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('allows DROP NOT NULL and DROP DEFAULT after symbol, emoji and combining-mark columns', () => {
+  // PostgreSQL accepts any non-ASCII code point in an unquoted identifier, so
+  // wordBeforeText must walk the whole name or the subaction is mistaken for a
+  // table-level DROP COLUMN (KAN-2656).
+  const sql =
+    'ALTER TABLE "X" ALTER ©col DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER 😀col DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER col© DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER e\u0301col DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ALTER "©col" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER x DROP NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('allows ALTER COLUMN DROP NOT NULL', () => {
   const result = runGuard('ALTER TABLE "X" ALTER COLUMN "b" DROP NOT NULL;');
 
