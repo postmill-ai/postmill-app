@@ -119,4 +119,77 @@ describe('EmailLogService webhook concurrency (integration)', () => {
     });
     expect(row?.status).toBe('opened');
   });
+
+  it('creates a single row when two first webhooks race for an unknown message id', async () => {
+    const messageId = `missing-race-${Date.now()}`;
+    const originalFind = repository.findByMessageId.bind(repository);
+    let initialLookups = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+
+    // Hold both requests at the initial lookup so both observe no row before
+    // either attempts the insert, reproducing the missing-row race.
+    vi.spyOn(repository, 'findByMessageId').mockImplementation(async (...args) => {
+      if (initialLookups < 2) {
+        initialLookups++;
+        if (initialLookups === 2) releaseBarrier();
+        await barrier;
+        return null;
+      }
+      return originalFind(...args);
+    });
+
+    await Promise.all([
+      service.applyWebhookEvent(provider, {
+        providerMessageId: messageId,
+        recipient: 'race@example.com',
+        status: 'delivered',
+        occurredAt: new Date('2024-06-15T10:00:00Z'),
+      }),
+      service.applyWebhookEvent(provider, {
+        providerMessageId: messageId,
+        recipient: 'race@example.com',
+        status: 'opened',
+        occurredAt: new Date('2024-06-15T10:00:01Z'),
+      }),
+    ]);
+
+    const rows = await prisma.emailLog.findMany({
+      where: { provider, providerMessageId: messageId },
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('opened');
+    expect(rows[0].toAddress).toBe('race@example.com');
+  });
+
+  it('keeps rows for different recipients sharing a provider message id distinct', async () => {
+    const messageId = `shared-recipient-${Date.now()}`;
+
+    await Promise.all([
+      service.applyWebhookEvent(provider, {
+        providerMessageId: messageId,
+        recipient: 'first@example.com',
+        status: 'delivered',
+        occurredAt: new Date('2024-06-15T10:00:00Z'),
+      }),
+      service.applyWebhookEvent(provider, {
+        providerMessageId: messageId,
+        recipient: 'second@example.com',
+        status: 'bounced',
+        occurredAt: new Date('2024-06-15T10:00:01Z'),
+      }),
+    ]);
+
+    const rows = await prisma.emailLog.findMany({
+      where: { provider, providerMessageId: messageId },
+      orderBy: { toAddress: 'asc' },
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => [row.toAddress, row.status])).toEqual([
+      ['first@example.com', 'delivered'],
+      ['second@example.com', 'bounced'],
+    ]);
+  });
 });

@@ -50,10 +50,31 @@ export class EmailLogRepository {
     }
   }
 
-  findByMessageId(provider: string, providerMessageId: string) {
+  findByMessageId(provider: string, providerMessageId: string, toAddress: string) {
     return this._db.model.emailLog.findFirst({
-      where: { provider, providerMessageId },
+      where: { provider, providerMessageId, toAddress },
     });
+  }
+
+  /**
+   * Creates the placeholder row for a webhook event, or returns the row that
+   * won a concurrent insert race on the delivery identity. A P2002 on
+   * (provider, providerMessageId, toAddress) means another webhook inserted
+   * first; reread that row so both events converge on it.
+   */
+  async createWebhookLog(data: EmailLogCreateData & { providerMessageId: string }) {
+    try {
+      return { log: await this.create(data), created: true as const };
+    } catch (error) {
+      if ((error as { code?: string })?.code !== 'P2002') throw error;
+      const log = await this.findByMessageId(
+        data.provider,
+        data.providerMessageId,
+        data.toAddress,
+      );
+      if (!log) throw error;
+      return { log, created: false as const };
+    }
   }
 
   async getTerminalNegativeAddresses() {

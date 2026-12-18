@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const repoMock = {
   create: vi.fn(),
+  createWebhookLog: vi.fn(),
   findByMessageId: vi.fn(),
   updateById: vi.fn(),
   applyStatus: vi.fn(),
@@ -150,7 +151,7 @@ describe('EmailLogService', () => {
       await service.applyWebhookEvent(provider, event as any);
 
       expect(repoMock.findByMessageId).not.toHaveBeenCalled();
-      expect(repoMock.create).not.toHaveBeenCalled();
+      expect(repoMock.createWebhookLog).not.toHaveBeenCalled();
     });
 
     it('creates new row when no existing row found', async () => {
@@ -170,12 +171,12 @@ describe('EmailLogService', () => {
         providerMessageId: 'msg-new',
         status: 'sent',
       };
-      repoMock.create.mockResolvedValue(created);
+      repoMock.createWebhookLog.mockResolvedValue({ log: created, created: true });
 
       await service.applyWebhookEvent(provider, event);
 
-      expect(repoMock.findByMessageId).toHaveBeenCalledWith(provider, 'msg-new');
-      expect(repoMock.create).toHaveBeenCalledWith({
+      expect(repoMock.findByMessageId).toHaveBeenCalledWith(provider, 'msg-new', 'to@example.com');
+      expect(repoMock.createWebhookLog).toHaveBeenCalledWith({
         provider,
         toAddress: 'to@example.com',
         fromAddress: 'unknown',
@@ -193,11 +194,16 @@ describe('EmailLogService', () => {
         status: 'sent' as const,
         occurredAt,
       };
-      repoMock.create.mockResolvedValue({ id: 'log-1' });
+      repoMock.createWebhookLog.mockResolvedValue({ log: { id: 'log-1' }, created: true });
 
       await service.applyWebhookEvent(provider, event);
 
-      expect(repoMock.create).toHaveBeenCalledWith(
+      expect(repoMock.findByMessageId).toHaveBeenCalledWith(
+        provider,
+        'msg-no-recipient',
+        'unknown',
+      );
+      expect(repoMock.createWebhookLog).toHaveBeenCalledWith(
         expect.objectContaining({ toAddress: 'unknown' }),
       );
     });
@@ -210,15 +216,80 @@ describe('EmailLogService', () => {
         status: 'delivered' as const,
         occurredAt,
       };
-      repoMock.create.mockResolvedValue({ id: 'log-1' });
+      repoMock.createWebhookLog.mockResolvedValue({ log: { id: 'log-1' }, created: true });
 
       await service.applyWebhookEvent(provider, event);
 
-      expect(repoMock.create).toHaveBeenCalledWith(
+      expect(repoMock.createWebhookLog).toHaveBeenCalledWith(
         expect.objectContaining({
           status: 'delivered',
           deliveredAt: occurredAt,
         }),
+      );
+    });
+
+    it('applies the event to the row that won a concurrent create race', async () => {
+      repoMock.findByMessageId.mockResolvedValue(null);
+      const winner = { id: 'log-1', status: 'sent', organizationId: 'org-1' };
+      repoMock.createWebhookLog.mockResolvedValue({ log: winner, created: false });
+      const event = {
+        providerMessageId: 'msg-race',
+        recipient: 'to@example.com',
+        status: 'delivered' as const,
+        occurredAt,
+      };
+
+      await service.applyWebhookEvent(provider, event);
+
+      expect(repoMock.applyStatus).toHaveBeenCalledWith(
+        'log-1',
+        'org-1',
+        'delivered',
+        ['delivered', 'opened', 'clicked', 'bounced', 'complained'],
+        occurredAt,
+      );
+    });
+
+    it('does not downgrade the winner of a concurrent create race', async () => {
+      repoMock.findByMessageId.mockResolvedValue(null);
+      repoMock.createWebhookLog.mockResolvedValue({
+        log: { id: 'log-1', status: 'opened', organizationId: null },
+        created: false,
+      });
+      const event = {
+        providerMessageId: 'msg-race',
+        recipient: 'to@example.com',
+        status: 'delivered' as const,
+        occurredAt,
+      };
+
+      await service.applyWebhookEvent(provider, event);
+
+      expect(repoMock.applyStatus).not.toHaveBeenCalled();
+    });
+
+    it('scopes message lookups and creation to the event recipient', async () => {
+      repoMock.findByMessageId.mockResolvedValue(null);
+      repoMock.createWebhookLog.mockResolvedValue({
+        log: { id: 'log-1', status: 'sent' },
+        created: true,
+      });
+      const event = {
+        providerMessageId: 'shared-msg-id',
+        recipient: 'second@example.com',
+        status: 'sent' as const,
+        occurredAt,
+      };
+
+      await service.applyWebhookEvent(provider, event);
+
+      expect(repoMock.findByMessageId).toHaveBeenCalledWith(
+        provider,
+        'shared-msg-id',
+        'second@example.com',
+      );
+      expect(repoMock.createWebhookLog).toHaveBeenCalledWith(
+        expect.objectContaining({ toAddress: 'second@example.com' }),
       );
     });
 
