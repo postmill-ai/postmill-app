@@ -22,10 +22,15 @@ export const FinishTrial: FC<{ close: () => void }> = (props) => {
     let mounted = true;
 
     const checkFinished = async () => {
-      const { finished, paymentFailed } = await (
-        await fetch('/billing/is-trial-finished')
-      ).json();
+      const res = await fetch('/billing/is-trial-finished');
+      if (!res.ok) {
+        throw new Error('Failed to check trial status');
+      }
+      const { finished, paymentFailed } = await res.json();
       if (!mounted) return;
+      if (typeof finished !== 'boolean') {
+        throw new Error('Invalid trial status response');
+      }
       if (!finished) {
         await timer(2000);
         return checkFinished();

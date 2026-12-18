@@ -9,6 +9,7 @@ const mockFetch = vi.fn();
 const mockShow = vi.fn();
 const mockDeleteDialog = vi.fn();
 const mockSwrMutate = vi.fn();
+const mockSwr = vi.fn();
 let searchParams = new URLSearchParams();
 let campaigns: any[] = [];
 let permissions: Record<string, boolean> = {};
@@ -44,7 +45,10 @@ vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
   }),
 }));
 vi.mock('swr', () => ({
-  default: () => ({ data: campaigns, error: undefined, isLoading: false }),
+  default: (...args: any[]) => {
+    mockSwr(...args);
+    return { data: campaigns, error: undefined, isLoading: false };
+  },
   mutate: (...args: any[]) => mockSwrMutate(...args),
 }));
 vi.mock('@postmill-ai/frontend/components/campaigns/index/campaign-filter-bar', () => ({
@@ -241,6 +245,19 @@ describe('CampaignsPage mutation failures', () => {
   });
 });
 
+
+describe('CampaignsPage refresh contract', () => {
+  it('revalidates the campaign list when the tab regains focus', () => {
+    campaigns = [campaign];
+    render(<CampaignsPage />);
+
+    expect(mockSwr).toHaveBeenCalledWith(
+      '/campaigns',
+      expect.any(Function),
+      expect.objectContaining({ revalidateOnFocus: true })
+    );
+  });
+});
 
 describe('CampaignsPage new query', () => {
   it('waits for a denied permission to resolve without opening or stripping the query', async () => {

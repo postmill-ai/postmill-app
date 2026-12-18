@@ -192,7 +192,7 @@ describe('FileService.importFromUrl — TIFF imports', () => {
       metadata: expect.objectContaining({
         dimensions: { width: 37, height: 21 },
       }),
-    }), undefined);
+    }), undefined, expect.objectContaining({ flatKey: false }));
   });
 
   it('rejects an undecodable TIFF with the existing 415 response', async () => {
@@ -245,6 +245,6 @@ describe('FileService.importFromUrl — TIFF imports', () => {
       metadata: expect.objectContaining({
         dimensions: { width: 37, height: 21 },
       }),
-    }), undefined);
+    }), undefined, expect.objectContaining({ flatKey: false }));
   });
 });
