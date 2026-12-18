@@ -122,7 +122,7 @@ function walk(dir, files) {
  */
 function tableKeysFromExpression(
   node,
-  declarations,
+  scopes,
   found = [],
   seen = new Set(),
   depth = 0
@@ -146,19 +146,16 @@ function tableKeysFromExpression(
       return found;
     }
     for (const element of elements) {
-      tableKeysFromExpression(element, declarations, found, seen, depth + 1);
+      tableKeysFromExpression(element, scopes, found, seen, depth + 1);
     }
     return found;
   }
   if (ts.isObjectLiteralExpression(node)) {
     for (const property of node.properties) {
       if (ts.isPropertyAssignment(property)) {
-        tableKeysFromExpression(property.initializer, declarations, found, seen, depth + 1);
+        tableKeysFromExpression(property.initializer, scopes, found, seen, depth + 1);
       } else if (ts.isShorthandPropertyAssignment(property)) {
-        const initializer = declarations.get(property.name.text);
-        if (initializer) {
-          tableKeysFromExpression(initializer, declarations, found, seen, depth + 1);
-        }
+        tableKeysFromExpression(property.name, scopes, found, seen, depth + 1);
       }
     }
     return found;
@@ -173,45 +170,97 @@ function tableKeysFromExpression(
     ts.isAsExpression(node) ||
     (ts.isSatisfiesExpression && ts.isSatisfiesExpression(node))
   ) {
-    return tableKeysFromExpression(node.expression, declarations, found, seen, depth + 1);
+    return tableKeysFromExpression(node.expression, scopes, found, seen, depth + 1);
   }
   if (ts.isConditionalExpression(node)) {
-    tableKeysFromExpression(node.whenTrue, declarations, found, seen, depth + 1);
-    tableKeysFromExpression(node.whenFalse, declarations, found, seen, depth + 1);
+    tableKeysFromExpression(node.whenTrue, scopes, found, seen, depth + 1);
+    tableKeysFromExpression(node.whenFalse, scopes, found, seen, depth + 1);
     return found;
   }
   // `X ?? 'fallback'`: the right side is not a table, but resolving the left is
   // worthwhile (and the right side is just a literal).
   if (ts.isBinaryExpression(node)) {
-    return tableKeysFromExpression(node.left, declarations, found, seen, depth + 1);
+    return tableKeysFromExpression(node.left, scopes, found, seen, depth + 1);
   }
   if (ts.isIdentifier(node)) {
-    if (seen.has(node.text)) return found;
-    seen.add(node.text);
-    const initializer = declarations.get(node.text);
-    if (initializer) {
-      tableKeysFromExpression(initializer, declarations, found, seen, depth + 1);
+    const initializer = resolveDeclaration(node, scopes);
+    if (initializer && !seen.has(initializer)) {
+      seen.add(initializer);
+      tableKeysFromExpression(initializer, scopes, found, seen, depth + 1);
     }
   }
   return found;
 }
 
-/** Collect the file's `const name = <initializer>` bindings, first definition wins. */
+/** Nodes that introduce a lexical scope for `let`/`const` bindings. */
+const isLexicalScope = (node) =>
+  ts.isSourceFile(node) ||
+  ts.isModuleBlock(node) ||
+  ts.isBlock(node) ||
+  ts.isCaseBlock(node) ||
+  ts.isForStatement(node) ||
+  ts.isForInStatement(node) ||
+  ts.isForOfStatement(node);
+
+/** Nodes that introduce a scope for `var` bindings. */
+const isVarScope = (node) =>
+  ts.isSourceFile(node) || ts.isModuleBlock(node) || ts.isFunctionLike(node);
+
+const isDeclarationScope = (node) =>
+  isLexicalScope(node) || isVarScope(node);
+
+/** Find the nearest enclosing scope that owns a variable declaration. */
+function declarationScope(node) {
+  const blockScoped =
+    (ts.getCombinedNodeFlags(node) & ts.NodeFlags.BlockScoped) !== 0;
+  const isScope = blockScoped ? isLexicalScope : isVarScope;
+  for (let scope = node.parent; scope; scope = scope.parent) {
+    if (isScope(scope)) return scope;
+  }
+  return undefined;
+}
+
+/**
+ * Collect the file's `const name = <initializer>` bindings per scope.
+ * Keeping declarations scoped (instead of a single file-wide map) lets
+ * resolution follow shadowing: a function-local table must not resolve to an
+ * outer binding with the same name.
+ */
 function collectDeclarations(source) {
-  const declarations = new Map();
+  const scopes = new Map();
   const visit = (node) => {
     if (
       ts.isVariableDeclaration(node) &&
       ts.isIdentifier(node.name) &&
-      node.initializer &&
-      !declarations.has(node.name.text)
+      node.initializer
     ) {
-      declarations.set(node.name.text, node.initializer);
+      const scope = declarationScope(node);
+      if (scope) {
+        let declarations = scopes.get(scope);
+        if (!declarations) {
+          declarations = new Map();
+          scopes.set(scope, declarations);
+        }
+        if (!declarations.has(node.name.text)) {
+          declarations.set(node.name.text, node.initializer);
+        }
+      }
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return declarations;
+  return scopes;
+}
+
+/** Resolve an identifier to the nearest enclosing declaration in scope. */
+function resolveDeclaration(identifier, scopes) {
+  const name = identifier.text;
+  for (let scope = identifier.parent; scope; scope = scope.parent) {
+    if (!isDeclarationScope(scope)) continue;
+    const initializer = scopes.get(scope)?.get(name);
+    if (initializer) return initializer;
+  }
+  return undefined;
 }
 
 /**
@@ -257,7 +306,7 @@ export function collectUsedI18nKeys({ root = REPO_ROOT, dirs = DEFAULT_SCAN_DIRS
       file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     );
     const aliases = collectTranslationAliases(source);
-    const declarations = collectDeclarations(source);
+    const scopes = collectDeclarations(source);
     const visit = (node) => {
       if (ts.isCallExpression(node)) {
         const callee = node.expression;
@@ -281,7 +330,7 @@ export function collectUsedI18nKeys({ root = REPO_ROOT, dirs = DEFAULT_SCAN_DIRS
           } else {
             for (const entry of tableKeysFromExpression(
               node.arguments[0],
-              declarations
+              scopes
             )) {
               record(entry.key, entry.fallback, file, line);
             }

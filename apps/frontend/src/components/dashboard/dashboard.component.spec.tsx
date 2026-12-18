@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, beforeAll, afterEach } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import i18next from 'i18next';
 import en from '@postmill-ai/react/translation/locales/en/translation.json';
 import ru from '@postmill-ai/react/translation/locales/ru/translation.json';
@@ -130,12 +130,19 @@ vi.mock('./hooks/useAttention', () => ({
   useAttention: () => ({ data: { items: [] }, isLoading: false, retryPost: vi.fn(), dismissAnomaly: vi.fn() }),
 }));
 
+const mockBriefGenerate = vi.hoisted(() => vi.fn());
+const mockBriefData = vi.hoisted(() => ({ value: { cached: false } as any }));
+const mockAiActive = vi.hoisted(() => ({ value: false as boolean | undefined }));
 vi.mock('./hooks/useDailyBrief', () => ({
-  useDailyBrief: () => ({ data: { cached: false }, isLoading: false, generate: vi.fn() }),
+  useDailyBrief: () => ({
+    data: mockBriefData.value,
+    isLoading: false,
+    generate: mockBriefGenerate,
+  }),
 }));
 
 vi.mock('@postmill-ai/frontend/components/layout/use-ai-active', () => ({
-  useAiActive: () => false,
+  useAiActive: () => mockAiActive.value,
 }));
 
 let mockOverview: any = { data: undefined, isLoading: false };
@@ -235,6 +242,9 @@ describe('DashboardComponent shell', () => {
     mockPermissions.hasPermission.mockReturnValue(true);
     mockOverview = { data: undefined, isLoading: false };
     overviewCalls.length = 0;
+    mockAiActive.value = false;
+    mockBriefData.value = { cached: false };
+    mockBriefGenerate.mockReset();
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -283,6 +293,25 @@ describe('DashboardComponent shell', () => {
     expect(screen.getByText('Media queue')).toBeTruthy();
     expect(screen.getByText('Usage & budget')).toBeTruthy();
     expect(screen.getByText('Recommendations')).toBeTruthy();
+  });
+
+  it('generates the Daily Brief when opened from the dashboard header with no cached brief', async () => {
+    mockAiActive.value = true;
+    mockBriefData.value = { cached: false };
+    mockBriefGenerate.mockResolvedValue({
+      brief: 'Generated brief.',
+      generatedAt: '2026-01-01T00:00:00Z',
+    });
+
+    render(<DashboardComponent />);
+
+    expect(mockBriefGenerate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText(/daily brief/i));
+
+    await waitFor(() => expect(mockBriefGenerate).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByText('No brief yet for today. Click above to generate one.')
+    ).toBeTruthy();
   });
 
   it('hides a section when its id is in dashboard_prefs', () => {

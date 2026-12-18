@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import {
+  setSocialFetchPorts,
+  SocialCommentAmbiguousError,
+} from '@postmill-ai/provider-kernel';
 import { HashnodeProvider } from './social.adapter';
 
 const encodeCallback = (payload: Record<string, unknown>) =>
@@ -142,7 +145,7 @@ describe('HashnodeProvider.createComment', () => {
       } as any)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(error.message).toContain('Comment content is required');
     expect(error.message).toContain('Check the post on Hashnode before trying again');
   });
@@ -162,7 +165,7 @@ describe('HashnodeProvider.createComment', () => {
       } as any)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(error.message).toContain('did not return the new comment id');
     expect(error.message).toContain('Check the post on Hashnode before trying again');
   });
@@ -184,7 +187,7 @@ describe('HashnodeProvider.createComment', () => {
       } as any)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(error.message).toContain('did not confirm whether the comment was posted');
     expect(error.message).toContain('Check the post on Hashnode before trying again');
   });
@@ -202,7 +205,7 @@ describe('HashnodeProvider.createComment', () => {
       } as any)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(error.message).toContain('Check the post on Hashnode before trying again');
   });
 
@@ -243,7 +246,7 @@ describe('HashnodeProvider.createComment', () => {
         } as any)
         .catch((err) => err);
 
-      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
       expect(error).not.toBe(upstreamError);
       expect(error.message).toContain('did not confirm whether the comment was posted');
       expect(error.message).toContain('Check the post on Hashnode before trying again');
@@ -276,7 +279,7 @@ describe('HashnodeProvider.createComment', () => {
       } as any)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(error.message).toContain('did not confirm whether the comment was posted');
     expect(error.message).toContain('Check the post on Hashnode before trying again');
     expect(error.status).toBe(502);
@@ -575,7 +578,7 @@ describe('HashnodeProvider reply and root comments', () => {
       .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(error.message).toContain('Comment not found');
     expect(error.message).toContain('Check the comment on Hashnode before trying again');
   });
@@ -592,7 +595,7 @@ describe('HashnodeProvider reply and root comments', () => {
       .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(error.message).toContain('did not return the new reply id');
     expect(error.message).toContain('Check the comment on Hashnode before trying again');
   });
@@ -611,7 +614,7 @@ describe('HashnodeProvider reply and root comments', () => {
       .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(error.message).toContain('did not confirm whether the reply was posted');
     expect(error.message).toContain('Check the comment on Hashnode before trying again');
   });
@@ -626,7 +629,7 @@ describe('HashnodeProvider reply and root comments', () => {
       .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
       .catch((err) => err);
 
-    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
     expect(error.message).toContain('Check the comment on Hashnode before trying again');
   });
 
@@ -641,6 +644,54 @@ describe('HashnodeProvider reply and root comments', () => {
       provider.replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration),
     ).rejects.toBe(refreshError);
   });
+
+  it.each([500, 502, 503, 504])(
+    'converts an ambiguous HTTP %i reply BadBodyError into typed check-before-retrying guidance and preserves status',
+    async (status) => {
+      const provider = new HashnodeProvider();
+      const upstreamError = new TestBadBodyError(
+        'hashnode',
+        '{"error":"upstream"}',
+        '{}',
+        'Unknown Error',
+        status,
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw upstreamError;
+      });
+
+      const error = await provider
+        .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+      expect(error).not.toBe(upstreamError);
+      expect(error.message).toContain('did not confirm whether the reply was posted');
+      expect(error.message).toContain('Check the comment on Hashnode before trying again');
+      expect(error.status).toBe(status);
+    },
+  );
+
+  it.each([400, 403, 422])(
+    'preserves a definitive HTTP %i reply BadBodyError rejection',
+    async (status) => {
+      const provider = new HashnodeProvider();
+      const rejection = new TestBadBodyError(
+        'hashnode',
+        '{"error":"rejected"}',
+        '{}',
+        'Hashnode rejected the reply: not allowed',
+        status,
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw rejection;
+      });
+
+      await expect(
+        provider.replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration),
+      ).rejects.toBe(rejection);
+    },
+  );
 });
 
 describe('HashnodeProvider comment likes capability', () => {
