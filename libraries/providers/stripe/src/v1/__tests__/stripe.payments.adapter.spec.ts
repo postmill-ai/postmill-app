@@ -1542,11 +1542,77 @@ describe('discounts, add-ons, charges', () => {
         items: [{ price: 'price_addon', quantity: 3 }],
         metadata: { service: 'postmill', addon: 'storage' },
       },
-      { idempotencyKey: 'postmill-addon:cus_1:storage:initial:replace:a_incomplete' },
+      { idempotencyKey: 'postmill-addon:cus_1:storage:a_incomplete' },
     );
     expect(mockStripe.subscriptions.cancel.mock.invocationCallOrder[0]).toBeLessThan(
       mockStripe.subscriptions.create.mock.invocationCallOrder[0],
     );
+  });
+
+  it('shares one replacement idempotency key across a lock-expiry retry after cancelling an incomplete add-on', async () => {
+    let incompleteStatus = 'incomplete';
+    mockStripe.subscriptions.list.mockImplementation(async (params: { status?: string }) => {
+      if (params.status !== 'all') return { data: [] };
+      return {
+        data: [
+          {
+            id: 'a_incomplete',
+            status: incompleteStatus,
+            created: 1_700_000_000,
+            metadata: { service: 'postmill', addon: 'storage' },
+            items: { data: [{ id: 'si_inc', quantity: 1 }] },
+          },
+        ],
+      };
+    });
+    mockStripe.subscriptions.cancel.mockImplementation(async () => {
+      incompleteStatus = 'canceled';
+      return {};
+    });
+    const createdByKey = new Map<string, string>();
+    mockStripe.subscriptions.create.mockImplementation(async (_params: any, opts: any) => {
+      const key = opts.idempotencyKey;
+      if (!createdByKey.has(key)) {
+        createdByKey.set(key, `sub_replacement_${createdByKey.size + 1}`);
+      }
+      return { id: createdByKey.get(key) };
+    });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      ],
+    });
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+
+    // Attempt 1 cancels the incomplete row; attempt 2 is a lock-expiry retry
+    // that now sees the row as canceled instead of incomplete.
+    await adapter.upsertAddon('cus_1', addon, 3);
+    expect(incompleteStatus).toBe('canceled');
+    await adapter.upsertAddon('cus_1', addon, 3);
+
+    const keys = mockStripe.subscriptions.create.mock.calls.map(
+      (call: any[]) => call[1].idempotencyKey,
+    );
+    expect(keys).toEqual([
+      'postmill-addon:cus_1:storage:a_incomplete',
+      'postmill-addon:cus_1:storage:a_incomplete',
+    ]);
+    // Stripe dedupes one idempotency key to a single subscription.
+    expect(createdByKey.size).toBe(1);
   });
 
   it('cancelAddon schedules past_due matching subscriptions and cancels incomplete ones', async () => {

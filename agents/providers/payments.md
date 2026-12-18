@@ -200,9 +200,10 @@ env table and `docs/operations-guide/subscriptions.md`.
   that is renewed while the vendor/write-through sequence runs and ownership-checked before side
   effects and immediately before each local write (customer binding and add-on quantities), so a
   stale owner that lost the lock never completes the write-through. Stripe creates
-  carry a purchase-generation idempotency key derived from the latest terminal add-on subscription,
-  so a retry after lock expiry dedupes against the first create while a re-purchase after
-  cancellation gets a fresh key. Duplicate add-on subscriptions left by the pre-serialization race
+  carry a purchase-generation idempotency key derived from the latest terminal or incomplete add-on
+  subscription, so a retry after lock expiry (including replacing an incomplete add-on that the
+  first attempt canceled) dedupes against the first create while a re-purchase after cancellation
+  gets a fresh key. Duplicate add-on subscriptions left by the pre-serialization race
   are never cancelled automatically; an operator reconciles them and any refund.
 - Webhook handlers verify the signature first, and `receiveWebhook` must throw
   `PaymentsWebhookVerificationError` (→ 401) on failure — never return `events: []`.
