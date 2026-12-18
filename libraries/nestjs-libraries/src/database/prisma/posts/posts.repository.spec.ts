@@ -806,6 +806,58 @@ describe('PostsRepository', () => {
       });
     });
 
+    it('returns a detached draft to pending approval when metadata attaches it to a campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        group: 'group-1',
+        campaignId: null,
+        state: 'DRAFT',
+      });
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }]);
+      const updateMany = vi.fn();
+      const transaction = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await repository.updatePostMetadata('org-1', 'post-1', 'campaign-2', undefined);
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
+        data: {
+          campaignId: 'campaign-2',
+          approvalStatus: 'pending',
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+    });
+
+    it('keeps approval state when metadata saves the same campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        group: 'group-1',
+        campaignId: 'campaign-1',
+        state: 'DRAFT',
+      });
+      const findMany = vi.fn().mockResolvedValue([{ id: 'post-1' }]);
+      const updateMany = vi.fn();
+      const transaction = vi.fn().mockResolvedValue([]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, findMany, updateMany } } };
+      (repository as any)._transaction = { model: { $transaction: transaction } };
+
+      await repository.updatePostMetadata('org-1', 'post-1', 'campaign-1', undefined);
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
+        data: { campaignId: 'campaign-1' },
+      });
+    });
+
     it('does not write metadata for a missing or foreign post', async () => {
       const findFirst = vi.fn().mockResolvedValue(null);
       const transaction = vi.fn();
@@ -821,10 +873,62 @@ describe('PostsRepository', () => {
   });
 
   describe('setPostCampaign', () => {
-    it('attaches a post without altering its approval state', async () => {
+    it('attaches a non-draft post without altering its approval state', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        campaignId: null,
+        state: 'PUBLISHED',
+      });
       const updateMany = vi.fn().mockResolvedValue({ count: 1 });
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
-      (repository as any)._post = { model: { post: { updateMany } } };
+      (repository as any)._post = { model: { post: { findFirst, updateMany } } };
+
+      await repository.setPostCampaign('post-1', 'org-1', 'campaign-1');
+
+      expect(findFirst).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        select: { campaignId: true, state: true },
+      });
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: { campaignId: 'campaign-1' },
+      });
+    });
+
+    it('returns a detached draft to pending approval when attaching to a campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        campaignId: null,
+        state: 'DRAFT',
+      });
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, updateMany } } };
+
+      await repository.setPostCampaign('post-1', 'org-1', 'campaign-1');
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'post-1', organizationId: 'org-1' },
+        data: {
+          campaignId: 'campaign-1',
+          approvalStatus: 'pending',
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+    });
+
+    it('keeps approval state when assigning the same campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue({
+        campaignId: 'campaign-1',
+        state: 'DRAFT',
+      });
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findFirst, updateMany } } };
 
       await repository.setPostCampaign('post-1', 'org-1', 'campaign-1');
 

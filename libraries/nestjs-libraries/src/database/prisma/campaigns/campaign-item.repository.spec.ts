@@ -3,22 +3,66 @@ import { CampaignItemRepository } from './campaign-item.repository';
 
 function makeRepo() {
   const item = { model: { campaignItem: {} } };
+  const findFirst = vi.fn().mockResolvedValue({
+    campaignId: null,
+    state: 'PUBLISHED',
+  });
   const post = {
     model: {
       post: {
+        findFirst,
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
     },
   };
   return {
     repo: new CampaignItemRepository(item as any, post as any),
+    findFirst,
     updateMany: post.model.post.updateMany,
   };
 }
 
 describe('CampaignItemRepository.setPostCampaign', () => {
   it('scopes the update to the org and excludes soft-deleted posts', async () => {
-    const { repo, updateMany } = makeRepo();
+    const { repo, findFirst, updateMany } = makeRepo();
+
+    await repo.setPostCampaign('org1', 'p1', 'c1');
+
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: 'p1', organizationId: 'org1', deletedAt: null },
+      select: { campaignId: true, state: true },
+    });
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', organizationId: 'org1', deletedAt: null },
+      data: { campaignId: 'c1' },
+    });
+  });
+
+  it('returns a detached draft to pending approval when tagging it into a campaign', async () => {
+    const { repo, findFirst, updateMany } = makeRepo();
+    findFirst.mockResolvedValue({ campaignId: null, state: 'DRAFT' });
+
+    await repo.setPostCampaign('org1', 'p1', 'c1');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', organizationId: 'org1', deletedAt: null },
+      data: {
+        campaignId: 'c1',
+        approvalStatus: 'pending',
+        approvedById: null,
+        approvedAt: null,
+        clientApprovedBy: null,
+        clientApprovedAt: null,
+        clientChangesRequestedBy: null,
+        clientChangesRequestedAt: null,
+        clientChangeNote: null,
+      },
+    });
+  });
+
+  it('keeps approval state when tagging the same campaign', async () => {
+    const { repo, findFirst, updateMany } = makeRepo();
+    findFirst.mockResolvedValue({ campaignId: 'c1', state: 'DRAFT' });
 
     await repo.setPostCampaign('org1', 'p1', 'c1');
 

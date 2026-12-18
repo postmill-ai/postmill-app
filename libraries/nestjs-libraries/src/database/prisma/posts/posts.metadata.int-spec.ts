@@ -182,4 +182,104 @@ describe('PostsRepository metadata (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('returns a detached draft to pending approval when attaching it to a campaign', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      new PrismaRepository<'tags'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'tagsPosts'>(prisma as unknown as PrismaService),
+      {} as any,
+      {} as any,
+      {} as any,
+      new PrismaTransaction(prisma as unknown as PrismaService)
+    );
+    const approvedAt = new Date('2026-02-01T10:00:00.000Z');
+    const clientApprovedAt = new Date('2026-02-02T10:00:00.000Z');
+    const clientChangesRequestedAt = new Date('2026-02-03T10:00:00.000Z');
+    const detachedDraft = (id: string) => ({
+      id,
+      organizationId: 'metadata-attach-org',
+      campaignId: null,
+      group: `${id}-group`,
+      content: 'Detached draft content',
+      state: 'DRAFT' as const,
+      approvalStatus: 'approved',
+      approvedById: 'user-1',
+      approvedAt,
+      clientApprovedBy: 'Client One',
+      clientApprovedAt,
+      clientChangesRequestedBy: 'Client Two',
+      clientChangesRequestedAt,
+      clientChangeNote: 'Requested changes',
+    });
+
+    try {
+      await prisma.organization.create({
+        data: { id: 'metadata-attach-org', name: 'Metadata attach test org' },
+      });
+      await prisma.campaign.create({
+        data: {
+          id: 'metadata-attach-campaign',
+          organizationId: 'metadata-attach-org',
+          name: 'Destination campaign',
+        },
+      });
+      await prisma.post.createMany({
+        data: [
+          detachedDraft('metadata-attach-draft'),
+          detachedDraft('metadata-attach-set-campaign-draft'),
+        ],
+      });
+
+      await repository.updatePostMetadata(
+        'metadata-attach-org',
+        'metadata-attach-draft',
+        'metadata-attach-campaign'
+      );
+      await repository.setPostCampaign(
+        'metadata-attach-set-campaign-draft',
+        'metadata-attach-org',
+        'metadata-attach-campaign'
+      );
+
+      const attached = await prisma.post.findMany({
+        where: {
+          id: {
+            in: [
+              'metadata-attach-draft',
+              'metadata-attach-set-campaign-draft',
+            ],
+          },
+        },
+      });
+      expect(attached).toHaveLength(2);
+      for (const draft of attached) {
+        expect(draft).toMatchObject({
+          campaignId: 'metadata-attach-campaign',
+          approvalStatus: 'pending',
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        });
+      }
+    } finally {
+      await prisma.post.deleteMany({
+        where: { organizationId: 'metadata-attach-org' },
+      });
+      await prisma.campaign.deleteMany({
+        where: { organizationId: 'metadata-attach-org' },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: 'metadata-attach-org' },
+      });
+      await prisma.$disconnect();
+    }
+  });
 });

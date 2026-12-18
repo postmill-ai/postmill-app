@@ -20,7 +20,7 @@ import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/data
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { redactSecrets } from '@postmill-ai/provider-kernel';
 import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
-import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
+import { campaignAssignmentApprovalReset } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
@@ -2569,7 +2569,7 @@ export class PostsRepository {
         parentPostId: null,
         deletedAt: null,
       },
-      select: { group: true },
+      select: { group: true, campaignId: true, state: true },
     });
     if (!root) {
       return null;
@@ -2593,7 +2593,11 @@ export class PostsRepository {
           where: { organizationId: orgId, group: root.group, deletedAt: null },
           data: {
             campaignId,
-            ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+            ...campaignAssignmentApprovalReset(
+              root.campaignId,
+              campaignId,
+              root.state
+            ),
           },
         })
       );
@@ -2622,11 +2626,22 @@ export class PostsRepository {
   }
 
   async setPostCampaign(id: string, orgId: string, campaignId: string | null) {
+    const current =
+      campaignId === null
+        ? null
+        : await this._post.model.post.findFirst({
+            where: { id, organizationId: orgId },
+            select: { campaignId: true, state: true },
+          });
     return this._post.model.post.updateMany({
       where: { id, organizationId: orgId },
       data: {
         campaignId,
-        ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+        ...campaignAssignmentApprovalReset(
+          current?.campaignId,
+          campaignId,
+          current?.state
+        ),
       },
     });
   }
