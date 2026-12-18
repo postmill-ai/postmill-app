@@ -605,10 +605,12 @@ export class AiSettingsRepository {
   // never reclaimed — `cutoff` is set well beyond the worst-case completeJob duration.
   // §6.2 crash-recovery: completed primary jobs whose extra-artifact fan-out never finished.
   // `extraBatchPending` is true only while a plan is outstanding, so this scan stays bounded
-  // even against a large history of completed jobs.
+  // even against a large history of completed jobs. Only a `completed` primary may resume a
+  // batch: a primary still in `landing` must first be finalized by stale-landing recovery, so
+  // extras are never announced before the primary and a cleared plan cannot be re-seeded.
   getPendingExtraArtifactBatches(limit = 20) {
     return this._aiMediaJob.model.aIMediaJob.findMany({
-      where: { extraBatchPending: true },
+      where: { extraBatchPending: true, status: 'completed' },
       orderBy: { updatedAt: 'asc' },
       take: limit,
     });
@@ -655,10 +657,16 @@ export class AiSettingsRepository {
     id: string,
     from: string[],
     artifactUrl: string,
+    extraPlan?: { extraArtifactsJson: string; extraBatchPending: boolean },
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { id, organizationId, status: { in: from } },
-      data: { status: 'completed', artifactUrl, error: null },
+      data: {
+        status: 'completed',
+        artifactUrl,
+        error: null,
+        ...(extraPlan ?? {}),
+      },
     });
     return res.count;
   }
