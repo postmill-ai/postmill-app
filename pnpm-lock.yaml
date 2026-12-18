@@ -1415,8 +1415,8 @@ importers:
         specifier: ^0.2.0
         version: 0.2.0
       '@reaatech/agent-auth-proxy-server':
-        specifier: ^2.0.0
-        version: 2.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
+        specifier: ^3.0.0
+        version: 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
       '@reaatech/agent-budget-engine':
         specifier: ^0.1.0
         version: 0.1.1
@@ -5342,8 +5342,8 @@ packages:
   '@fastify/busboy@3.2.4':
     resolution: {integrity: sha512-lQS8xcXT54rdJb+wlG/Q7SMSdtkZEpLPHooSDUZyyZm9LJD7X1kONPhVoPaHq+dsPtWUGGLIz9gBNhs9qKbylw==}
 
-  '@fastify/cors@11.2.0':
-    resolution: {integrity: sha512-LbLHBuSAdGdSFZYTLVA3+Ch2t+sA6nq3Ejc6XLAKiQ6ViS2qFnvicpj0htsx03FyYeLs04HfRNBsz/a8SvbcUw==}
+  '@fastify/cors@11.4.3':
+    resolution: {integrity: sha512-6NNFNR1i9t1oG1WlQftwc2ugElFm4cG75ylYyGNiKKiyxlVGueneup9MQ9Nd3eI4lT6kVOJaxV1Jqa727/E4jg==}
 
   '@fastify/error@4.2.0':
     resolution: {integrity: sha512-RSo3sVDXfHskiBZKBPRgnQTtIqpi/7zhJOEmAxCiBcM7d0uwdGdxLlsCaLzGs8v8NnxIRlfG0N51p5yFaOentQ==}
@@ -5354,11 +5354,11 @@ packages:
   '@fastify/forwarded@3.0.1':
     resolution: {integrity: sha512-JqDochHFqXs3C3Ml3gOY58zM7OqO9ENqPo0UqAjAjH8L01fRZqwX9iLeX34//kiJubF7r2ZQHtBRU36vONbLlw==}
 
-  '@fastify/helmet@13.0.2':
-    resolution: {integrity: sha512-tO1QMkOfNeCt9l4sG/FiWErH4QMm+RjHzbMTrgew1DYOQ2vb/6M1G2iNABBrD7Xq6dUk+HLzWW8u+rmmhQHifA==}
+  '@fastify/helmet@13.2.1':
+    resolution: {integrity: sha512-MRrH6nA7Xx89yJqYgycvVfzAnXsfoZtpFVRyqy7Kt+WphRDRsnSKjBTHbzruw9sRVGGwW6CcHRliFL7ycRDeiQ==}
 
-  '@fastify/jwt@10.1.0':
-    resolution: {integrity: sha512-U1y8ZbxoH1Pjon3euzPJmbCkuYBM+hrQlFWLQWvKmJGCNT6mVsAolnVJdEWfXeQOKpgmuRVCIsPll5RLZxj10A==}
+  '@fastify/jwt@10.2.9':
+    resolution: {integrity: sha512-jkjTnL6MVKuSw/cyP9ax1N7gY3/ISNzvKC6hlGF2y4AU5kLN9BuI0VqNxBjnbZa3qZp+jwVFVkxhn7kYrmF//w==}
 
   '@fastify/merge-json-schemas@0.2.1':
     resolution: {integrity: sha512-OA3KGBCy6KtIvLf8DINC5880o5iBlDX4SxzLQS8HorJAbqluzLRn80UXU0bxZn7UOFhFgpRJDasfwn9nG4FG4A==}
@@ -5366,8 +5366,8 @@ packages:
   '@fastify/proxy-addr@5.1.0':
     resolution: {integrity: sha512-INS+6gh91cLUjB+PVHfu1UqcB76Sqtpyp7bnL+FYojhjygvOPA9ctiD/JDKsyD9Xgu4hUhCSJBPig/w7duNajw==}
 
-  '@fastify/rate-limit@10.3.0':
-    resolution: {integrity: sha512-eIGkG9XKQs0nyynatApA3EVrojHOuq4l6fhB4eeCk4PIOeadvOJz9/4w3vGI44Go17uaXOWEcPkaD8kuKm7g6Q==}
+  '@fastify/rate-limit@11.3.0':
+    resolution: {integrity: sha512-n+gmOdTRReRA+UGI/cPAvG4bW4FCDLofInXNkTX42/rkMPy/8ii8LsLWHUU1KC+jJRdBtOD9Zs+Js8168eS/4A==}
 
   '@firebase/app-check-interop-types@0.3.4':
     resolution: {integrity: sha512-zz3i6e13B8BfWiLy8MABtTh8aGIACgKbf9UVnyHcWs+yQzJXgQcl8A46b0zfaiJHdQ+niF0ouAfcpuf+3LMPQg==}
@@ -9348,6 +9348,10 @@ packages:
     peerDependencies:
       '@solana/web3.js': ^1.5.0
 
+  '@prometheus-io/client@0.16.1':
+    resolution: {integrity: sha512-XkFPsGFGoSs/UMg/vh0QLDpanl/tsrOV5PLHdpGe8Ho+ir/Llhytr15j6y8ZwLrpIGzK9gTVVpIalA6C4UjUZw==}
+    engines: {node: ^22 || ^24 || >=26}
+
   '@protobuf-ts/protoc@2.11.1':
     resolution: {integrity: sha512-mUZJaV0daGO6HUX90o/atzQ6A7bbN2RSuHtdwo8SSF2Qoe3zHwa4IHyCN1evftTeHfLmdz+45qo47sL+5P8nyg==}
     hasBin: true
@@ -9985,13 +9989,13 @@ packages:
   '@reaatech/a2a-reference-observability@0.2.0':
     resolution: {integrity: sha512-wznu5xhmjg81X0+DIq457iitOpevudlT6jbjfvrSOvYSQ1oDieS8tyd0Ewa4CfqcLcyqKasfqn74W/3AC1enyQ==}
 
-  '@reaatech/agent-auth-proxy-core@2.0.0':
-    resolution: {integrity: sha512-B9R8xECA2VWSYHbg/sf6TYqXvydnn7I+D2hEQLXKAS3ILF/1pjv91HLjwQ3crTW5Qcf1A57mVn96ddU6qaWjKQ==}
-    engines: {node: '>=22.0.0'}
+  '@reaatech/agent-auth-proxy-core@2.0.1':
+    resolution: {integrity: sha512-q6QdqJDHqlLdOJ8RYto1uPRmUDFwtxWyDtZ9rSkuhNjvNF5cYZl01xsyYCV3jcoDpxOff1EHEqu0RzY7xgSieQ==}
+    engines: {node: '>=22.18.0'}
 
-  '@reaatech/agent-auth-proxy-server@2.0.0':
-    resolution: {integrity: sha512-PgLUEdUdhHDHVbltBhDwXVlTjAlvYmqRIQAEaU8euUrQL36kxdi1M9+O8bYyjSjobXs4uTgkVPJoaaVWYuEebQ==}
-    engines: {node: '>=22.0.0'}
+  '@reaatech/agent-auth-proxy-server@3.0.0':
+    resolution: {integrity: sha512-cw7eg65WGYtJMYXhRpw90as5NcsuR/vaRxkoUxxwkKHfc/6bqvitpF85YSiQzfXu7GRAiTVzwoMTIKUEA+bXYQ==}
+    engines: {node: '>=22.18.0'}
     hasBin: true
 
   '@reaatech/agent-budget-engine@0.1.1':
@@ -14959,8 +14963,8 @@ packages:
   draggabilly@3.0.0:
     resolution: {integrity: sha512-aEs+B6prbMZQMxc9lgTpCBfyCUhRur/VFucHhIOvlvvdARTj7TcDmX/cdOUtqbjJJUh7+agyJXR5Z6IFe1MxwQ==}
 
-  drizzle-orm@0.45.2:
-    resolution: {integrity: sha512-kY0BSaTNYWnoDMVoyY8uxmyHjpJW1geOmBMdSSicKo9CIIWkSxMIj2rkeSR51b8KAPB7m+qysjuHme5nKP+E5Q==}
+  drizzle-orm@0.45.4:
+    resolution: {integrity: sha512-NiM1YZpJ2UxyeE67DpDDZ+Tsw4YLX3trSlkNT7Tm9eKoUNb1LvaAaQzXgYQsWs+AQ9TUmmwMmBOCXuqqxUWKKQ==}
     peerDependencies:
       '@aws-sdk/client-rds-data': '>=3'
       '@cloudflare/workers-types': '>=4'
@@ -14968,6 +14972,7 @@ packages:
       '@libsql/client': '>=0.10.0'
       '@libsql/client-wasm': '>=0.10.0'
       '@neondatabase/serverless': '>=0.10.0'
+      '@netlify/db': '>=0.4.0'
       '@op-engineering/op-sqlite': '>=2'
       '@opentelemetry/api': ^1.4.1
       '@planetscale/database': '>=1.13'
@@ -15003,6 +15008,8 @@ packages:
       '@libsql/client-wasm':
         optional: true
       '@neondatabase/serverless':
+        optional: true
+      '@netlify/db':
         optional: true
       '@op-engineering/op-sqlite':
         optional: true
@@ -15680,8 +15687,8 @@ packages:
     resolution: {integrity: sha512-KH6p+Z8AKPXnmA7+Iz2Lh8ARCMr+8WNPVludm1LGkZoD2MjY6LVnRMtTKhkdzI+jr0RzQWXKzKyBJm1zoHEL4Q==}
     engines: {node: '>=0.10.0'}
 
-  fastify-plugin@5.1.0:
-    resolution: {integrity: sha512-FAIDA8eovSt5qcDgcBvDuX/v0Cjz0ohGhENZ/wpc3y+oZCY2afZ9Baqql3g/lC+OHRnciQol4ww7tuthOb9idw==}
+  fastify-plugin@6.0.1:
+    resolution: {integrity: sha512-4wW4RxSmvPXLrh5mgQEiu43qU3bw44N2ss4FTkTkQIbprUhE+/s43QX0j/ttcztdWK7PEkHqVthdc5GdEGDvjA==}
 
   fastify@5.12.5:
     resolution: {integrity: sha512-OB2k1dlxs5/NAABqeKV2FUHkSD2BbENsCak8yULVcymn3fHIPDVa9TI3SDnJSWYSllZmSYuZXy2gTnsT+Sut1A==}
@@ -19057,6 +19064,10 @@ packages:
     resolution: {integrity: sha512-r34yH/GlQpKZbU1BvFFqOjhISRo1MNx1tWYsYvmj6KIRHSPMT2+yHOEb1SG6NMvRoHRF0a07kCOox/9yakl1vg==}
     hasBin: true
 
+  pino@10.4.0:
+    resolution: {integrity: sha512-bk1ZMTwG/Vymx+zPoa28MhNzucFvXJWp3csrSuxuHPSMeUettaCoQ5Jvg07mtC4JGNpcfTwz41oVCnNgBK9+vA==}
+    hasBin: true
+
   pino@9.14.0:
     resolution: {integrity: sha512-8OEwKp5juEvb/MjpIc4hjqfgCNysrS94RIOMXYvpYCdm/jglrKEiAYmiumbmGhCvs+IcInsphYDFwqrjr7398w==}
     hasBin: true
@@ -19184,9 +19195,9 @@ packages:
     resolution: {integrity: sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==}
     engines: {node: '>=0.10.0'}
 
-  postgres@3.4.9:
-    resolution: {integrity: sha512-GD3qdB0x1z9xgFI6cdRD6xu2Sp2WCOEoe3mtnyB5Ee0XrrL5Pe+e4CCnJrRMnL1zYtRDZmQQVbvOttLnKDLnaw==}
-    engines: {node: '>=12'}
+  postgres@4.3.0:
+    resolution: {integrity: sha512-szNqTXEd4J7oYteLv420B2uDz1dVciUuS15aLjiJUdLma3vRpgxXJgX6cbYiAK8BfLmSwhhdnqe8xgC5Dsuy2w==}
+    engines: {node: '>=18'}
 
   posthog-js@1.407.2:
     resolution: {integrity: sha512-5deTvXopn+NJWEmCUw8Ix/ms3cv2+60WJ73Vgbvu2wSkZY/FIj2uqAgCnq7IewGpGC+tH7CAbPYFzH6hw8eW1w==}
@@ -19294,11 +19305,6 @@ packages:
   progress@2.0.3:
     resolution: {integrity: sha512-7PiHtLll5LdnKIMw100I+8xJXR5gW2QwWYkT6iJva0bXitZKa/XMrSbdmg3r2Xnaidz9Qumd0VPaMrZlF9V9sA==}
     engines: {node: '>=0.4.0'}
-
-  prom-client@15.1.3:
-    resolution: {integrity: sha512-6ZiOBfCywsD4k1BN9IX0uZhF+tJkV8q8llP64G5Hajs4JOeVLPCwpPVcpXy3BwYiUGgyJzsJJQeOIv7+hDSq8g==}
-    engines: {node: ^16 || ^18 || >=20}
-    deprecated: prom-client has been replaced by @prometheus-io/client
 
   promise-queue@2.2.5:
     resolution: {integrity: sha512-p/iXrPSVfnqPft24ZdNNLECw/UrtLTpT3jpAAMzl/o5/rDsGCPo3/CQS2611flL6LkoEJ3oQZw7C8Q80ZISXRQ==}
@@ -19787,6 +19793,9 @@ packages:
   real-require@0.2.0:
     resolution: {integrity: sha512-57frrGM/OCTLqLOAh0mhVA9VBMHd+9U7Zb2THMGdBUoZVOtGbJzjxsYGDJ3A9AYYCP4hn6y1TVbaOfzWtm5GFg==}
     engines: {node: '>= 12.13.0'}
+
+  real-require@1.0.0:
+    resolution: {integrity: sha512-P4nbQYQfePJxRSmY+v/KINxVucm4NF3p3s7pJveMTtom52FR4YGltUQLB8idDXwDDWW+eYrWDFbuzUnjoWHF7g==}
 
   redis-errors@1.2.0:
     resolution: {integrity: sha512-1qny3OExCf0UvUV/5wpYKf2YwPcOqXzkwKKSmKHiE6ZMQs5heeE/c8eXK+PNllPvmjgAbfnsbpkGZWy8cBpn9w==}
@@ -25823,9 +25832,9 @@ snapshots:
 
   '@fastify/busboy@3.2.4': {}
 
-  '@fastify/cors@11.2.0':
+  '@fastify/cors@11.4.3':
     dependencies:
-      fastify-plugin: 5.1.0
+      fastify-plugin: 6.0.1
       toad-cache: 3.7.1
 
   '@fastify/error@4.2.0': {}
@@ -25836,17 +25845,17 @@ snapshots:
 
   '@fastify/forwarded@3.0.1': {}
 
-  '@fastify/helmet@13.0.2':
+  '@fastify/helmet@13.2.1':
     dependencies:
-      fastify-plugin: 5.1.0
+      fastify-plugin: 6.0.1
       helmet: 8.2.0
 
-  '@fastify/jwt@10.1.0':
+  '@fastify/jwt@10.2.9':
     dependencies:
       '@fastify/error': 4.2.0
       '@lukeed/ms': 2.0.2
       fast-jwt: 6.3.4
-      fastify-plugin: 5.1.0
+      fastify-plugin: 6.0.1
       steed: 1.1.3
 
   '@fastify/merge-json-schemas@0.2.1':
@@ -25858,10 +25867,11 @@ snapshots:
       '@fastify/forwarded': 3.0.1
       ipaddr.js: 2.4.0
 
-  '@fastify/rate-limit@10.3.0':
+  '@fastify/rate-limit@11.3.0':
     dependencies:
       '@lukeed/ms': 2.0.2
-      fastify-plugin: 5.1.0
+      fastify-plugin: 6.0.1
+      ip-address: 10.7.4
       toad-cache: 3.7.1
 
   '@firebase/app-check-interop-types@0.3.4': {}
@@ -30009,7 +30019,7 @@ snapshots:
       '@reaatech/a2a-reference-auth': 0.2.0
       '@reaatech/a2a-reference-mcp-bridge': 0.1.2(@cfworker/json-schema@4.1.1)
       '@reaatech/a2a-reference-observability': 0.2.0
-      '@reaatech/agent-auth-proxy-server': 2.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
+      '@reaatech/agent-auth-proxy-server': 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
       '@reaatech/agent-budget-engine': 0.1.1
       '@reaatech/agent-budget-llm-router-plugin': 0.1.1
       '@reaatech/agent-budget-middleware': 0.1.1
@@ -30166,6 +30176,7 @@ snapshots:
       - '@mozilla/readability'
       - '@neondatabase/serverless'
       - '@nestjs/websockets'
+      - '@netlify/db'
       - '@notionhq/client'
       - '@op-engineering/op-sqlite'
       - '@opensearch-project/opensearch'
@@ -30358,7 +30369,7 @@ snapshots:
       '@reaatech/a2a-reference-auth': 0.2.0
       '@reaatech/a2a-reference-mcp-bridge': 0.1.2(@cfworker/json-schema@4.1.1)
       '@reaatech/a2a-reference-observability': 0.2.0
-      '@reaatech/agent-auth-proxy-server': 2.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
+      '@reaatech/agent-auth-proxy-server': 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
       '@reaatech/agent-budget-engine': 0.1.1
       '@reaatech/agent-budget-llm-router-plugin': 0.1.1
       '@reaatech/agent-budget-middleware': 0.1.1
@@ -30515,6 +30526,7 @@ snapshots:
       - '@mozilla/readability'
       - '@neondatabase/serverless'
       - '@nestjs/websockets'
+      - '@netlify/db'
       - '@notionhq/client'
       - '@op-engineering/op-sqlite'
       - '@opensearch-project/opensearch'
@@ -31749,6 +31761,7 @@ snapshots:
       - '@mozilla/readability'
       - '@neondatabase/serverless'
       - '@nestjs/websockets'
+      - '@netlify/db'
       - '@notionhq/client'
       - '@op-engineering/op-sqlite'
       - '@opensearch-project/opensearch'
@@ -31967,6 +31980,7 @@ snapshots:
       - '@mozilla/readability'
       - '@neondatabase/serverless'
       - '@nestjs/websockets'
+      - '@netlify/db'
       - '@notionhq/client'
       - '@op-engineering/op-sqlite'
       - '@opensearch-project/opensearch'
@@ -34433,6 +34447,11 @@ snapshots:
       bs58: 4.0.1
       eventemitter3: 4.0.7
 
+  '@prometheus-io/client@0.16.1':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      tdigest: 0.1.2
+
   '@protobuf-ts/protoc@2.11.1': {}
 
   '@puppeteer/browsers@3.2.1(yauzl@3.4.0)':
@@ -35045,22 +35064,22 @@ snapshots:
       pino: 9.14.0
       pino-pretty: 13.1.3
 
-  '@reaatech/agent-auth-proxy-core@2.0.0':
+  '@reaatech/agent-auth-proxy-core@2.0.1':
     dependencies:
       zod: 4.6.7
 
-  '@reaatech/agent-auth-proxy-server@2.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))':
+  '@reaatech/agent-auth-proxy-server@3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))':
     dependencies:
-      '@fastify/cors': 11.2.0
-      '@fastify/helmet': 13.0.2
-      '@fastify/jwt': 10.1.0
-      '@fastify/rate-limit': 10.3.0
-      '@reaatech/agent-auth-proxy-core': 2.0.0
-      drizzle-orm: 0.45.2(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(postgres@3.4.9)(prisma@6.5.0(typescript@5.9.3))
+      '@fastify/cors': 11.4.3
+      '@fastify/helmet': 13.2.1
+      '@fastify/jwt': 10.2.9
+      '@fastify/rate-limit': 11.3.0
+      '@prometheus-io/client': 0.16.1
+      '@reaatech/agent-auth-proxy-core': 2.0.1
+      drizzle-orm: 0.45.4(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(postgres@4.3.0)(prisma@6.5.0(typescript@5.9.3))
       fastify: 5.12.5
-      pino: 10.3.1
-      postgres: 3.4.9
-      prom-client: 15.1.3
+      pino: 10.4.0
+      postgres: 4.3.0
       zod: 4.6.7
     transitivePeerDependencies:
       - '@aws-sdk/client-rds-data'
@@ -35069,6 +35088,7 @@ snapshots:
       - '@libsql/client'
       - '@libsql/client-wasm'
       - '@neondatabase/serverless'
+      - '@netlify/db'
       - '@op-engineering/op-sqlite'
       - '@opentelemetry/api'
       - '@planetscale/database'
@@ -40994,14 +41014,14 @@ snapshots:
       get-size: 3.0.0
       unidragger: 3.0.1
 
-  drizzle-orm@0.45.2(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(postgres@3.4.9)(prisma@6.5.0(typescript@5.9.3)):
+  drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(postgres@4.3.0)(prisma@6.5.0(typescript@5.9.3)):
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
       '@prisma/client': 6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3)
       '@types/pg': 8.15.6
       '@upstash/redis': 1.36.3
       pg: 8.23.0
-      postgres: 3.4.9
+      postgres: 4.3.0
       prisma: 6.5.0(typescript@5.9.3)
 
   dset@3.1.4: {}
@@ -42007,7 +42027,7 @@ snapshots:
     dependencies:
       reusify: 1.1.0
 
-  fastify-plugin@5.1.0: {}
+  fastify-plugin@6.0.1: {}
 
   fastify@5.12.5:
     dependencies:
@@ -42020,7 +42040,7 @@ snapshots:
       fast-json-stringify: 7.0.1
       find-my-way: 9.9.0
       light-my-request: 6.6.0
-      pino: 10.3.1
+      pino: 10.4.0
       process-warning: 5.1.0
       rfdc: 1.4.1
       secure-json-parse: 4.1.0
@@ -46343,6 +46363,20 @@ snapshots:
       sonic-boom: 4.2.1
       thread-stream: 4.0.0
 
+  pino@10.4.0:
+    dependencies:
+      '@pinojs/redact': 0.4.0
+      atomic-sleep: 1.0.0
+      on-exit-leak-free: 2.1.2
+      pino-abstract-transport: 3.0.0
+      pino-std-serializers: 7.1.0
+      process-warning: 5.1.0
+      quick-format-unescaped: 4.0.4
+      real-require: 1.0.0
+      safe-stable-stringify: 2.5.0
+      sonic-boom: 4.2.1
+      thread-stream: 4.0.0
+
   pino@9.14.0:
     dependencies:
       '@pinojs/redact': 0.4.0
@@ -46513,7 +46547,7 @@ snapshots:
     dependencies:
       xtend: 4.0.2
 
-  postgres@3.4.9: {}
+  postgres@4.3.0: {}
 
   posthog-js@1.407.2:
     dependencies:
@@ -46635,11 +46669,6 @@ snapshots:
   process@0.11.10: {}
 
   progress@2.0.3: {}
-
-  prom-client@15.1.3:
-    dependencies:
-      '@opentelemetry/api': 1.10.0
-      tdigest: 0.1.2
 
   promise-queue@2.2.5: {}
 
@@ -47266,6 +47295,8 @@ snapshots:
   readdirp@5.0.0: {}
 
   real-require@0.2.0: {}
+
+  real-require@1.0.0: {}
 
   redis-errors@1.2.0: {}
 
