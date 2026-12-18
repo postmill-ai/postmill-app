@@ -10,7 +10,7 @@ import {
 const MIGRATION_SQL = readFileSync(
   path.join(
     __dirname,
-    '../migrations/20261218130000_email_log_delivery_identity/migration.sql',
+    '../migrations/20261218140000_email_log_delivery_identity/migration.sql',
   ),
   'utf8',
 );
