@@ -145,6 +145,18 @@ function parseExtraArtifactBatch(raw?: string | null): ExtraArtifactBatchPlan | 
   }
 }
 
+const EXTRA_ARTIFACT_PLAN_METADATA_KEY = 'extraArtifactBatchPlan';
+
+// Recover the batch plan persisted alongside the primary artifact. Writing the plan into the
+// stored File's metadata before the terminal completion update makes the paid extras durable
+// even when every database write after artifact storage fails (terminal update, confirmation
+// read, independent plan write, and retry deferral).
+function extraArtifactBatchPlanFromMetadata(metadata: unknown): ExtraArtifactBatchPlan | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  const raw = (metadata as Record<string, unknown>)[EXTRA_ARTIFACT_PLAN_METADATA_KEY];
+  return typeof raw === 'string' ? parseExtraArtifactBatch(raw) : null;
+}
+
 // Deterministic sibling id: a resume/replay of the same primary must address the SAME row for
 // each extra index, so a crash between creating and completing a sibling can neither duplicate
 // a File row nor orphan a pending job.
@@ -1390,6 +1402,9 @@ export class MediaJobLifecycleService {
   ): Promise<boolean> {
     let stored: StoredArtifact | undefined;
     try {
+      const extraArtifactBatchPlan = options?.extraArtifactUrls?.length
+        ? serializeExtraArtifactBatch(options.extraArtifactUrls, metadata)
+        : undefined;
       stored = await this.storeArtifact({
         organizationId: job.organizationId,
         provider: job.provider,
@@ -1398,6 +1413,7 @@ export class MediaJobLifecycleService {
         artifactUrl,
         metadata,
         folderId,
+        ...(extraArtifactBatchPlan ? { extraArtifactBatchPlan } : {}),
       });
       return await this._finishJobCompletion(job, stored, {
         ...options,
@@ -1448,6 +1464,11 @@ export class MediaJobLifecycleService {
     },
     stored?: StoredArtifact,
   ): Promise<boolean> {
+    // A direct URL caller (studio sync, HeyGen TTS, defaults service) creates the row in
+    // `pending` and never claimed it into `landing`. Park it there conditionally so
+    // stale-landing recovery can finalize the preserved File; a row that already committed
+    // to `completed` is untouched.
+    await this._parkUnknownCompletionForRecovery(job);
     if (options?.extraArtifactUrls?.length) {
       const persisted = await this._persistExtraArtifactPlanForUnknown(
         job,
@@ -1465,6 +1486,29 @@ export class MediaJobLifecycleService {
       return false;
     }
     throw new UnknownCompletionError(err);
+  }
+
+  // Move a still-pending/processing row into the transient `landing` state without
+  // overwriting any committed `completed` row. Best-effort: a database outage here leaves
+  // the row for the next successful recovery attempt, and the stored File is never deleted.
+  private async _parkUnknownCompletionForRecovery(job: AIMediaJob): Promise<void> {
+    try {
+      const parked = await this._aiSettings.claimMediaJobStatus(
+        job.organizationId,
+        job.id,
+        ['pending', 'processing'],
+        'landing',
+      );
+      if (parked === 1) {
+        this._logger.warn(
+          `Parked media job ${job.id} in landing after an unknown completion for stale-landing recovery`,
+        );
+      }
+    } catch (err) {
+      this._logger.warn(
+        `Could not park media job ${job.id} in landing after an unknown completion: ${(err as Error).message}`,
+      );
+    }
   }
 
   // A completion update with extras failed ambiguously before the terminal row
@@ -1519,7 +1563,7 @@ export class MediaJobLifecycleService {
       );
     } catch (err) {
       this._logger.warn(
-        `Could not return media job ${job.id} to the poll retry path: ${(err as Error).message}`,
+        `Could not return media job ${job.id} to the poll retry path; keeping its stored artifact and plan for stale-landing recovery: ${(err as Error).message}`,
       );
     }
   }
@@ -1890,6 +1934,7 @@ export class MediaJobLifecycleService {
     artifactUrl: string;
     metadata?: MediaArtifactMetadata;
     folderId?: string | null;
+    extraArtifactBatchPlan?: string;
   }): Promise<StoredArtifact> {
     const downloaded = await this._download(params.artifactUrl, params.metadata?.mime);
     let buffer = downloaded.buffer;
@@ -1919,6 +1964,7 @@ export class MediaJobLifecycleService {
     mime: string;
     metadata?: MediaArtifactMetadata;
     folderId?: string | null;
+    extraArtifactBatchPlan?: string;
   }): Promise<StoredArtifact> {
     const detected = await fromBuffer(params.buffer).catch(() => undefined);
     const storedMime = detected?.mime || params.mime;
@@ -1932,6 +1978,11 @@ export class MediaJobLifecycleService {
       // Crash-recovery marker: lets a stale `landing` row be finalized from the
       // File its interrupted completion already wrote.
       mediaJobId: params.jobId,
+      // Durable extra-artifact plan: survives a later database outage that loses
+      // the terminal completion update and every post-failure project write.
+      ...(params.extraArtifactBatchPlan
+        ? { [EXTRA_ARTIFACT_PLAN_METADATA_KEY]: params.extraArtifactBatchPlan }
+        : {}),
     };
     return this._writeToTenantStorage({
       organizationId: params.organizationId,
@@ -2087,6 +2138,7 @@ export class MediaJobLifecycleService {
       if (claimed !== 1) return false;
       await this._chargeRecoveredExport(job);
       await this._reconcileRecoveredArtifact(job, artifact);
+      await this._seedRecoveredExtraArtifactPlan(job, artifact.metadata);
       return true;
     }
 
@@ -2361,6 +2413,32 @@ export class MediaJobLifecycleService {
     }
     const mime = res.headers.get('content-type')?.split(';')[0] || mimeHint || 'application/octet-stream';
     return { buffer, mime };
+  }
+
+  // The primary completion may have failed before the extra-artifact plan reached the job
+  // row. Recover it from the stored artifact's metadata and make it durable on the job so
+  // the same sweep's `resumePendingExtraArtifactBatches` lands and notifies every paid extra.
+  private async _seedRecoveredExtraArtifactPlan(
+    job: AIMediaJob,
+    artifactMetadata: unknown,
+  ): Promise<void> {
+    if (parseExtraArtifactBatch(job.extraArtifactsJson)) return;
+    const plan = extraArtifactBatchPlanFromMetadata(artifactMetadata);
+    if (!plan) return;
+    try {
+      await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
+        extraArtifactsJson: JSON.stringify(plan),
+        extraBatchPending: true,
+      });
+      this._logger.warn(
+        `Recovered extra-artifact plan for media job ${job.id} from its stored artifact`,
+      );
+    } catch (err) {
+      this._logger.warn(
+        `Could not persist recovered extra-artifact plan for media job ${job.id}; landing extras directly: ${(err as Error).message}`,
+      );
+      await this.landExtraArtifacts(job, plan.urls, plan.metadata);
+    }
   }
 
   private async _writeToTenantStorage(params: {

@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { BudgetExceeded, CapabilityNotAvailable } from './errors';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
+import { UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { IMAGE_SOURCE_MAX_BYTES } from '@postmill-ai/nestjs-libraries/media/image-source.limits';
 
 const mockImageModelGenerate = vi.fn().mockResolvedValue('https://cdn.example.com/image.png');
@@ -941,6 +942,27 @@ describe('AiMediaService', () => {
         { mime: 'video/mp4' },
       );
       expect(result).toBe('/uploads/stored.mp4');
+    });
+
+    it('returns the job id without failing or falling back when completion state is unknown', async () => {
+      const adapter = makeAdapter('alpha-media', { video: true }, {
+        generateVideo: vi.fn().mockResolvedValue({
+          jobId: 'inline-1',
+          artifactUrl: 'data:video/mp4;base64,AAA',
+          metadata: { mime: 'video/mp4' },
+        }),
+      });
+      const fallback = makeAdapter('zeta-media', { video: true });
+      const { service, lifecycle } = setup([adapter, fallback]);
+      lifecycle.completeJob.mockRejectedValueOnce(
+        new UnknownCompletionError(new Error('database unavailable')),
+      );
+
+      const result = await service.generateVideo('a sunset', { orgId: 'org-1' });
+
+      expect(result).toBe('tracked-job-1');
+      expect(lifecycle.failJob).not.toHaveBeenCalled();
+      expect(fallback.generateVideo).not.toHaveBeenCalled();
     });
 
     it('marks the job failed (without notifying) and tries the next provider', async () => {

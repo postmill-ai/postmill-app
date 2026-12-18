@@ -191,12 +191,12 @@ function makeService() {
   // Model the FileService contract the completion compensation relies on:
   // saveGeneratedMedia creates a row, deleteFile removes the stored object and
   // then the row. Tests can therefore assert both halves of the cleanup.
-  const storedFiles = new Map<string, { id: string; path: string }>();
+  const storedFiles = new Map<string, { id: string; path: string; metadata: Record<string, unknown> }>();
   let mediaSequence = 0;
   const mediaRepository = {
     saveGeneratedMedia: vi.fn().mockImplementation(
-      async (_orgId: string, data: { path: string }) => {
-        const file = { id: `media-${++mediaSequence}`, path: data.path };
+      async (_orgId: string, data: { path: string; metadata?: Record<string, unknown> }) => {
+        const file = { id: `media-${++mediaSequence}`, path: data.path, metadata: data.metadata ?? {} };
         storedFiles.set(file.id, file);
         return file;
       },
@@ -1831,6 +1831,211 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ctx.storedFiles.size).toBe(2);
       expect(ctx.notificationService.notify).toHaveBeenCalledWith(
         expect.objectContaining({ title: 'AI audio batch ready' }),
+      );
+    });
+
+    it('recovers every paid extra from artifact metadata when terminal update, confirmation read, plan write, and deferral claim all fail', async () => {
+      const ctx = audioCompleteWithExtras();
+      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
+      ctx.aiSettings.updateMediaJob
+        .mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
+          const data = args[2] as { status?: string };
+          if (data.status === 'completed') {
+            throw new Error('database unavailable before commit');
+          }
+          return applyUpdate(...args);
+        })
+        .mockRejectedValueOnce(new Error('plan write unavailable'));
+      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+      const applyClaim = ctx.aiSettings.claimMediaJobStatus.getMockImplementation()!;
+      ctx.aiSettings.claimMediaJobStatus.mockImplementation(
+        async (...args: Parameters<typeof applyClaim>) => {
+          const [, , from, to] = args;
+          if (to === 'processing' && from.includes('landing')) {
+            throw new Error('deferral claim unavailable');
+          }
+          return applyClaim(...args);
+        },
+      );
+
+      expect(await ctx.service.processJob('job-1')).toBe('pending');
+      expect(ctx.jobs.get('job-1')!.status).toBe('landing');
+      expect(ctx.jobs.get('job-1')!.extraArtifactsJson).toBeNull();
+      expect(ctx.mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(ctx.storedFiles.size).toBe(1);
+      const stored = [...ctx.storedFiles.values()][0];
+      expect(
+        JSON.parse(String(stored.metadata.extraArtifactBatchPlan)),
+      ).toEqual({
+        urls: ['https://cdn.suno/b.mp3'],
+        total: 1,
+        metadata: { mime: 'audio/mpeg' },
+      });
+
+      // Stale-landing recovery completes the primary from the preserved File and seeds the
+      // plan from its metadata; the batch resume then lands and notifies the paid extra.
+      ctx.jobs.get('job-1')!.updatedAt = new Date(Date.now() - 60 * 60 * 1000);
+      ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([ctx.jobs.get('job-1')!]);
+      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(async (_orgId: string, jobId: string) => {
+        const file = [...ctx.storedFiles.values()].find(
+          (candidate) =>
+            candidate.metadata.mediaJobId === jobId && candidate.metadata.source === 'ai-media',
+        );
+        return file
+          ? { id: file.id, path: file.path, type: 'audio', metadata: file.metadata }
+          : null;
+      });
+
+      await ctx.service.reclaimStaleLandingJobs();
+      await ctx.service.resumePendingExtraArtifactBatches();
+
+      expect(ctx.jobs.get('job-1')!.status).toBe('completed');
+      expect(ctx.jobs.get('job-1-x0')!.status).toBe('completed');
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(2);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'AI audio batch ready' }),
+      );
+    });
+
+    it('parks a direct multi-image unknown completion in landing and recovers its extras after plan-write failure', async () => {
+      const ctx = makeService();
+      ctx.jobs.set(
+        'job-direct',
+        makeJob({
+          id: 'job-direct',
+          provider: 'ideogram',
+          operation: 'image',
+          status: 'pending',
+          artifactUrl: null,
+        }),
+      );
+      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'ideogram-key' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'image/png', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
+      ctx.aiSettings.updateMediaJob
+        .mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
+          const data = args[2] as { status?: string };
+          if (data.status === 'completed') {
+            throw new Error('database unavailable before commit');
+          }
+          return applyUpdate(...args);
+        })
+        .mockRejectedValueOnce(new Error('plan write unavailable'));
+      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+
+      await expect(
+        ctx.service.completeJob(
+          ctx.jobs.get('job-direct')!,
+          'https://cdn.test/primary.png',
+          { mime: 'image/png' },
+          null,
+          { extraArtifactUrls: ['https://cdn.test/extra.png'] },
+        ),
+      ).rejects.toBeInstanceOf(UnknownCompletionError);
+
+      expect(ctx.jobs.get('job-direct')!.status).toBe('landing');
+      expect(ctx.mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(ctx.storedFiles.size).toBe(1);
+
+      ctx.jobs.get('job-direct')!.updatedAt = new Date(Date.now() - 60 * 60 * 1000);
+      ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([ctx.jobs.get('job-direct')!]);
+      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(async (_orgId: string, jobId: string) => {
+        const file = [...ctx.storedFiles.values()].find(
+          (candidate) =>
+            candidate.metadata.mediaJobId === jobId && candidate.metadata.source === 'ai-media',
+        );
+        return file
+          ? { id: file.id, path: file.path, type: 'image', metadata: file.metadata }
+          : null;
+      });
+
+      await ctx.service.reclaimStaleLandingJobs();
+      await ctx.service.resumePendingExtraArtifactBatches();
+
+      expect(ctx.jobs.get('job-direct')!.status).toBe('completed');
+      expect(ctx.jobs.get('job-direct-x0')!.status).toBe('completed');
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(2);
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'AI image batch ready' }),
+      );
+    });
+  });
+
+  describe('direct URL unknown completion recovery', () => {
+    it('parks a pending row in landing so stale recovery finalizes the preserved paid artifact', async () => {
+      const ctx = makeService();
+      ctx.jobs.set(
+        'job-direct',
+        makeJob({
+          id: 'job-direct',
+          provider: 'heygen',
+          operation: 'audio',
+          status: 'pending',
+          artifactUrl: null,
+        }),
+      );
+      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'heygen-key' },
+        storageProviderId: null,
+        storageRootFolderId: null,
+        version: 'v1',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'audio/mpeg', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
+      ctx.aiSettings.updateMediaJob.mockImplementationOnce(
+        async (...args: Parameters<typeof applyUpdate>) => {
+          const data = args[2] as { status?: string };
+          if (data.status === 'completed') {
+            throw new Error('database unavailable before commit');
+          }
+          return applyUpdate(...args);
+        },
+      );
+      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+
+      await expect(
+        ctx.service.completeJob(
+          ctx.jobs.get('job-direct')!,
+          'https://cdn.test/voice.mp3',
+          { provider: 'heygen', mime: 'audio/mpeg' },
+          null,
+        ),
+      ).rejects.toBeInstanceOf(UnknownCompletionError);
+
+      expect(ctx.jobs.get('job-direct')!.status).toBe('landing');
+      expect(ctx.mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(ctx.storedFiles.size).toBe(1);
+
+      ctx.jobs.get('job-direct')!.updatedAt = new Date(Date.now() - 60 * 60 * 1000);
+      ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([ctx.jobs.get('job-direct')!]);
+      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(async (_orgId: string, jobId: string) => {
+        const file = [...ctx.storedFiles.values()].find(
+          (candidate) =>
+            candidate.metadata.mediaJobId === jobId && candidate.metadata.source === 'ai-media',
+        );
+        return file
+          ? { id: file.id, path: file.path, type: 'audio', metadata: file.metadata }
+          : null;
+      });
+
+      await ctx.service.reclaimStaleLandingJobs();
+
+      expect(ctx.jobs.get('job-direct')!.status).toBe('completed');
+      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'AI audio ready' }),
       );
     });
   });
