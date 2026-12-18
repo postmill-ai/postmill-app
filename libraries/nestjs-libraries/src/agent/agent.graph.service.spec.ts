@@ -45,6 +45,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
       name: 'uploaded.png',
       path: '/uploads/uploaded.png',
     });
+    findBySaveAttemptKey = vi.fn().mockResolvedValue(null);
   },
 }));
 
@@ -430,6 +431,7 @@ describe('AgentGraphService', () => {
         undefined,
         undefined,
         12,
+        { saveAttemptKey: expect.stringMatching(/^[0-9a-f-]{36}$/) },
       );
       expect(result.content[0].image).toEqual({
         id: 'uploaded-file-id-123',
@@ -556,6 +558,55 @@ describe('AgentGraphService', () => {
       expect(mockUploadAdapter.removeFile).toHaveBeenCalledWith(
         'https://storage.example.com/uploaded.png',
       );
+    });
+
+    it('keeps the committed row and object when saveFile rejects after commit', async () => {
+      const committed = {
+        id: 'committed-file-id',
+        name: 'uploaded.png',
+        path: '/uploads/uploaded.png',
+      };
+      (fileService.saveFile as any).mockRejectedValueOnce(
+        new Error('response lost after commit'),
+      );
+      (fileService.findBySaveAttemptKey as any).mockResolvedValueOnce(committed);
+      const state = {
+        orgId: 'org-1',
+        userId: 'user-1',
+        content: [{ image: 'https://cdn.example.com/img.png' }],
+      } as any;
+
+      const result = await service.uploadPictures(state);
+
+      const saveAttemptKey = (fileService.saveFile as any).mock.calls[0][6]
+        .saveAttemptKey;
+      expect(fileService.findBySaveAttemptKey).toHaveBeenCalledWith(
+        'org-1',
+        saveAttemptKey,
+      );
+      expect(mockUploadAdapter.removeFile).not.toHaveBeenCalled();
+      expect(result.content[0].image).toEqual(committed);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: { fileIds: ['committed-file-id'], operation: 'generator' },
+        }),
+      );
+    });
+
+    it('keeps the uploaded object when the reconciliation lookup is inconclusive', async () => {
+      (fileService.saveFile as any).mockRejectedValueOnce(new Error('db down'));
+      (fileService.findBySaveAttemptKey as any).mockRejectedValueOnce(
+        new Error('lookup failed'),
+      );
+      const state = {
+        orgId: 'org-1',
+        content: [{ image: 'https://cdn.example.com/img.png' }],
+      } as any;
+
+      const result = await service.uploadPictures(state);
+
+      expect(mockUploadAdapter.removeFile).not.toHaveBeenCalled();
+      expect(result.content[0].image).toBe('https://cdn.example.com/img.png');
     });
 
     it('skips entries without an image', async () => {

@@ -644,6 +644,24 @@ const groupValueClip = (
   keyframes: frames,
 });
 
+const presetBoundaryProps = (
+  group: KeyframeSplitGroup,
+  frames: Keyframe[],
+  relativeMs: number
+): KeyframeProps => {
+  const cycleMs = group.category === 'emphasis' && group.preset?.loop
+    ? Math.max(...frames.map((frame) => frame.tMs))
+    : 0;
+  const sampleMs = cycleMs > 0 && relativeMs > cycleMs ? relativeMs % cycleMs : relativeMs;
+  const raw = interpolateKeyframeGroup(frames, sampleMs);
+  const props: KeyframeProps = {};
+  for (const prop of groupProps(group.frames)) {
+    const value = raw[prop];
+    if (value !== undefined) props[prop] = value;
+  }
+  return props;
+};
+
 const boundaryFrame = (
   clip: KeyframedClip,
   group: KeyframeSplitGroup,
@@ -651,6 +669,17 @@ const boundaryFrame = (
   valueAtMs: number,
   tMs: number
 ): Keyframe => {
+  // A preset frame stores the preset's raw per-group values. Its opacity is a
+  // multiplier on the clip's base opacity at evaluation time, so storing the
+  // already-composed opacity here would apply the base a second time when the
+  // boundary is re-evaluated as the held value on the other half.
+  if (group.preset) {
+    return {
+      tMs,
+      props: presetBoundaryProps(group, frames, valueAtMs),
+      animationPreset: clonePreset(group.preset),
+    };
+  }
   const values = interpolateClipKeyframes(
     groupValueClip(clip, group, frames),
     valueAtMs
@@ -660,17 +689,13 @@ const boundaryFrame = (
     const value = values[prop];
     if (value !== undefined) props[prop] = value;
   }
-  return {
-    tMs,
-    props,
-    ...(group.preset ? { animationPreset: clonePreset(group.preset) } : {}),
-  };
+  return { tMs, props };
 };
 
 /** True when dropping this group's held frame would not change any prop the
- *  group still sets. A preset writes absolute opacity, so a dropped entrance
- *  or exit can otherwise expose the clip's own opacity instead of the value
- *  the original held at the cut. */
+ *  group still sets. A preset opacity is a multiplier on the clip's base
+ *  opacity, so a dropped entrance or exit can otherwise expose a different
+ *  opacity than the original held at the cut. */
 const heldIsNeutral = (
   clip: KeyframedClip,
   group: KeyframeSplitGroup,
@@ -692,10 +717,9 @@ const heldIsNeutral = (
       ) {
         continue;
       }
-      const target = others.some((frame) => frame.props.opacity !== undefined)
-        ? 1
-        : defaults.opacity;
-      if (Math.abs(value - target) > 1e-9) return false;
+      // Dropping a preset group removes its multiplier; it is neutral only
+      // when that multiplier is 1, regardless of the clip's base opacity.
+      if (Math.abs(value - 1) > 1e-9) return false;
     } else if (Math.abs(value - base[prop]) > 1e-9) {
       return false;
     }

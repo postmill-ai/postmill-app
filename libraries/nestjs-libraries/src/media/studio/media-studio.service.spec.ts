@@ -26,6 +26,7 @@ function makeService() {
     failJob: vi.fn().mockResolvedValue(undefined),
     webhookUrlFor: vi.fn().mockReturnValue('https://api.example.com/webhook/job-1'),
     processJob: vi.fn().mockResolvedValue('completed'),
+    getJob: vi.fn().mockResolvedValue(null),
   };
 
   const aiSettings = {
@@ -53,7 +54,7 @@ function makeService() {
     resolveAdapterForFolder: vi.fn(),
     resolveAdapterForFile: vi.fn(),
     getLocalAdapterForOrg: vi.fn(),
-    assertStorageHeadroom: vi.fn().mockResolvedValue(undefined),
+    assertHostedStorageHeadroom: vi.fn().mockResolvedValue(undefined),
   };
 
   const fileService = {
@@ -1005,6 +1006,126 @@ describe('MediaStudioService', () => {
     });
   });
 
+  describe('getJob single-job polling', () => {
+    it('drives a pending job on read and returns the completed file id without a webhook', async () => {
+      const { service, lifecycle, fileService } = makeService();
+      const pending = {
+        id: 'job-1',
+        organizationId: 'org-1',
+        status: 'pending',
+        operation: 'image',
+        model: 'model-a',
+        artifactUrl: 'pending://upstream-1',
+        error: null,
+        createdAt: new Date(),
+      };
+      const completed = {
+        ...pending,
+        status: 'completed',
+        artifactUrl: '/uploads/org-1/generated.png',
+      };
+      lifecycle.getJob
+        .mockResolvedValueOnce(pending)
+        .mockResolvedValueOnce(completed);
+      lifecycle.processJob.mockResolvedValue('completed');
+      fileService.getFilesByPaths.mockResolvedValue([
+        { id: 'file-1', path: '/uploads/org-1/generated.png', type: 'image' },
+      ]);
+
+      const result = await service.getJob('org-1', 'job-1');
+
+      expect(lifecycle.getJob).toHaveBeenNthCalledWith(1, 'job-1', 'org-1');
+      expect(lifecycle.processJob).toHaveBeenCalledWith('job-1');
+      expect(lifecycle.getJob).toHaveBeenNthCalledWith(2, 'job-1', 'org-1');
+      expect(fileService.getFilesByPaths).toHaveBeenCalledWith('org-1', [
+        '/uploads/org-1/generated.png',
+      ]);
+      expect(result).toEqual(
+        expect.objectContaining({
+          id: 'job-1',
+          operation: 'image',
+          status: 'completed',
+          artifactUrl: '/uploads/org-1/generated.png',
+          fileId: 'file-1',
+          fileType: 'image',
+          error: null,
+        }),
+      );
+    });
+
+    it('returns the resolved file id for an already completed job without driving it', async () => {
+      const { service, lifecycle, fileService } = makeService();
+      lifecycle.getJob.mockResolvedValue({
+        id: 'job-2',
+        organizationId: 'org-1',
+        status: 'completed',
+        operation: 'video',
+        model: 'model-v',
+        artifactUrl: '/uploads/org-1/generated.mp4',
+        error: null,
+        createdAt: new Date(),
+      });
+      fileService.getFilesByPaths.mockResolvedValue([
+        { id: 'file-2', path: '/uploads/org-1/generated.mp4', type: 'video' },
+      ]);
+
+      const result = await service.getJob('org-1', 'job-2');
+
+      expect(lifecycle.processJob).not.toHaveBeenCalled();
+      expect(lifecycle.getJob).toHaveBeenCalledTimes(1);
+      expect(result).toEqual(
+        expect.objectContaining({
+          id: 'job-2',
+          status: 'completed',
+          fileId: 'file-2',
+          fileType: 'video',
+        }),
+      );
+    });
+
+    it('returns null for a missing or foreign-org job without driving it', async () => {
+      const { service, lifecycle, fileService } = makeService();
+      lifecycle.getJob.mockResolvedValue(null);
+
+      const result = await service.getJob('org-1', 'job-foreign');
+
+      expect(lifecycle.getJob).toHaveBeenCalledWith('job-foreign', 'org-1');
+      expect(lifecycle.processJob).not.toHaveBeenCalled();
+      expect(fileService.getFilesByPaths).not.toHaveBeenCalled();
+      expect(result).toBeNull();
+    });
+
+    it('still returns the refreshed status when driving a pending job fails transiently', async () => {
+      const { service, lifecycle } = makeService();
+      const processing = {
+        id: 'job-3',
+        organizationId: 'org-1',
+        status: 'processing',
+        operation: 'audio',
+        model: null,
+        artifactUrl: 'pending://upstream-3',
+        error: null,
+        createdAt: new Date(),
+      };
+      lifecycle.getJob
+        .mockResolvedValueOnce(processing)
+        .mockResolvedValueOnce(processing);
+      lifecycle.processJob.mockRejectedValue(new Error('transient poll failure'));
+
+      const result = await service.getJob('org-1', 'job-3');
+
+      expect(lifecycle.processJob).toHaveBeenCalledWith('job-3');
+      expect(result).toEqual(
+        expect.objectContaining({
+          id: 'job-3',
+          status: 'processing',
+          artifactUrl: null,
+          fileId: null,
+        }),
+      );
+    });
+  });
+
   describe('listModels enabled gate (1.7)', () => {
     it('returns [] for a disabled provider without resolving the adapter', async () => {
       const { service, orgSettings, resolution } = makeService();
@@ -1018,12 +1139,23 @@ describe('MediaStudioService', () => {
   });
 
   describe('generate storage admission', () => {
-    it('refuses before the billable provider call when the org has no hosted storage headroom', async () => {
-      const { service, storage, adapter, lifecycle } = makeService();
+    it('refuses a platform/no-binding generation before the billable provider call when the hosted meter is full', async () => {
+      const { service, orgSettings, storage, adapter, lifecycle } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'test-key' },
+        storageProviderId: null,
+        storageRootFolderId: null,
+        version: 'v1',
+      });
       const refusal = new Error(
         'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
       );
-      storage.assertStorageHeadroom.mockRejectedValueOnce(refusal);
+      // Full hosted meter: destination-aware preflight refuses a platform write.
+      storage.assertHostedStorageHeadroom.mockImplementation(
+        async (_orgId: string, configId?: string | null) => {
+          if (!configId) throw refusal;
+        },
+      );
       adapter.generateImage.mockResolvedValue({
         image: 'https://provider.test/out.png',
       });
@@ -1037,9 +1169,63 @@ describe('MediaStudioService', () => {
 
       // The admission check runs before the job ledger row and the provider
       // call: a full org is refused without spending a paid generation.
-      expect(storage.assertStorageHeadroom).toHaveBeenCalledWith('org-1');
+      expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', null);
       expect(lifecycle.createPendingJob).not.toHaveBeenCalled();
       expect(adapter.generateImage).not.toHaveBeenCalled();
+    });
+
+    it('admits a generation bound to an entitled BYO destination when the hosted meter is full', async () => {
+      const { service, orgSettings, storage, adapter, lifecycle } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'test-key' },
+        storageProviderId: 's3-1',
+        storageRootFolderId: null,
+        version: 'v1',
+      });
+      // Full hosted meter: only an entitled BYO destination is waived.
+      storage.assertHostedStorageHeadroom.mockImplementation(
+        async (_orgId: string, configId?: string | null) => {
+          if (!configId) {
+            throw new Error(
+              'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+            );
+          }
+        },
+      );
+      adapter.generateImage.mockResolvedValue({
+        image: 'https://provider.test/out.png',
+      });
+
+      await expect(
+        service.generate('org-1', 'user-1', 'test-provider', {
+          operation: 'image',
+          input: { prompt: 'a cat' },
+        }),
+      ).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', 's3-1');
+      expect(lifecycle.createPendingJob).toHaveBeenCalled();
+      expect(adapter.generateImage).toHaveBeenCalled();
+    });
+
+    it('treats the synthetic virtual-local binding as a platform destination', async () => {
+      const { service, orgSettings, storage, adapter } = makeService();
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'test-key' },
+        storageProviderId: '__virtual_local__',
+        storageRootFolderId: null,
+        version: 'v1',
+      });
+      adapter.generateImage.mockResolvedValue({
+        image: 'https://provider.test/out.png',
+      });
+
+      await service.generate('org-1', 'user-1', 'test-provider', {
+        operation: 'image',
+        input: { prompt: 'a cat' },
+      });
+
+      expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', null);
     });
   });
 

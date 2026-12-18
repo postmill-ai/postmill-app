@@ -643,50 +643,6 @@ describe('AiSettingsRepository', () => {
     });
   });
 
-  describe('completion notification reconciliation (§3.1 crash-recovery)', () => {
-    it('lists completed jobs with an outstanding success notice oldest-first', async () => {
-      mockMediaJob.findMany.mockResolvedValue([{ id: 'job-1' }]);
-
-      const rows = await repository.getPendingCompletionNotifications(10);
-
-      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
-        where: { status: 'completed', completionNotifyPending: true },
-        orderBy: { updatedAt: 'asc' },
-        take: 10,
-      });
-      expect(rows).toEqual([{ id: 'job-1' }]);
-    });
-
-    it('claims the notice atomically only for a completed row with the marker armed', async () => {
-      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
-
-      const count = await repository.claimCompletionNotification('org-1', 'job-1');
-
-      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
-        where: {
-          id: 'job-1',
-          organizationId: 'org-1',
-          status: 'completed',
-          completionNotifyPending: true,
-        },
-        data: { completionNotifyPending: false },
-      });
-      expect(count).toBe(1);
-    });
-
-    it('re-arms the marker after a failed notification while the row is still completed', async () => {
-      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
-
-      const count = await repository.rearmCompletionNotification('org-1', 'job-1');
-
-      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
-        where: { id: 'job-1', organizationId: 'org-1', status: 'completed' },
-        data: { completionNotifyPending: true },
-      });
-      expect(count).toBe(1);
-    });
-  });
-
   describe('claimExtraArtifactBatchState (§6.2 crash-recovery)', () => {
     it('compare-and-swaps the plan only when the expected snapshot still matches', async () => {
       mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
@@ -767,7 +723,7 @@ describe('AiSettingsRepository', () => {
       expect(count).toBe(1);
     });
 
-    it('arms the success-notice marker in the same terminal write when requested', async () => {
+    it('includes a recovered extra-artifact plan when supplied', async () => {
       mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
 
       await repository.completeMediaJobFromArtifact(
@@ -775,8 +731,7 @@ describe('AiSettingsRepository', () => {
         'mj1',
         ['landing'],
         '/uploads/org-1/render.mp4',
-        undefined,
-        true,
+        { extraArtifactsJson: '{"urls":["u2"],"total":2}', extraBatchPending: true },
       );
 
       expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
@@ -785,7 +740,8 @@ describe('AiSettingsRepository', () => {
           status: 'completed',
           artifactUrl: '/uploads/org-1/render.mp4',
           error: null,
-          completionNotifyPending: true,
+          extraArtifactsJson: '{"urls":["u2"],"total":2}',
+          extraBatchPending: true,
         },
       });
     });
@@ -828,7 +784,7 @@ describe('AiSettingsRepository', () => {
   });
 
   describe('getPendingMediaJobs (fair sweep §6.2)', () => {
-    it('ranks the full queue per organization instead of a fixed oldest-first pool', async () => {
+    it('ranks the full queue per organization with reserved slots ahead of overflow', async () => {
       mockMediaJobQueryRaw.mockResolvedValue([{ id: 'b0' }]);
       mockMediaJob.findMany.mockResolvedValue([
         { id: 'b0', organizationId: 'orgB', createdAt: new Date(2) },
@@ -843,43 +799,39 @@ describe('AiSettingsRepository', () => {
       expect(sql.join(' ')).toContain('ROW_NUMBER() OVER');
       expect(sql.join(' ')).toContain('PARTITION BY "organizationId"');
       expect(sql.join(' ')).toContain(`"status" IN ('pending', 'processing')`);
-      // The outer LIMIT bounds the sweep output; the ranking itself is per org over the
-      // whole eligible queue, so one org's backlog can never hide another org's row.
-      expect(sql.join(' ')).toContain('WHERE ranked."rowNumber" <= ');
+      // Rank 1 for every org sorts before rank 2, which sorts before overflow
+      // (rank > cap), so the LIMIT cannot displace an organization's reserved slot.
+      expect(sql.join(' ').replace(/\s+/g, ' ')).toContain(
+        'ORDER BY LEAST(ranked."rowNumber", '
+      );
       expect(mockMediaJob.findMany).toHaveBeenCalledWith({
         where: { id: { in: ['b0'] } },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
     });
 
-    it('caps a flooding org at ceil(limit/5) while admitting every other org', async () => {
-      const capped = Array.from({ length: 4 }, (_, i) => ({ id: `a${i}` }));
-      mockMediaJobQueryRaw.mockResolvedValue(capped);
-      mockMediaJob.findMany
-        .mockResolvedValueOnce(capped.map((job) => ({ ...job, organizationId: 'orgA' })))
-        .mockResolvedValueOnce(
-          Array.from({ length: 16 }, (_, i) => ({ id: `a${i + 4}`, organizationId: 'orgA' }))
-        );
+    it('fills capped levels and oldest overflow in one ranked query', async () => {
+      const selectedIds = Array.from({ length: 20 }, (_, i) => ({ id: `a${i}` }));
+      mockMediaJobQueryRaw.mockResolvedValue(selectedIds);
+      mockMediaJob.findMany.mockResolvedValue(
+        selectedIds.map((job) => ({ ...job, organizationId: 'orgA' }))
+      );
 
       const selected = await repository.getPendingMediaJobs(20);
 
-      // per-org cap = ceil(20/5) = 4 → orgA contributes 4 in the capped pass, then the
-      // leftover pass fills the remaining 16 slots oldest-first from the same org.
       expect(selected).toHaveLength(20);
-      expect(mockMediaJob.findMany).toHaveBeenLastCalledWith({
-        where: {
-          status: { in: ['pending', 'processing'] },
-          id: { notIn: capped.map((job) => job.id) },
-        },
+      expect(mockMediaJobQueryRaw).toHaveBeenCalledTimes(1);
+      expect(mockMediaJob.findMany).toHaveBeenCalledTimes(1);
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { id: { in: selectedIds.map((job) => job.id) } },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        take: 16,
       });
     });
 
-    it('skips the leftover query when the capped pass already fills the sweep', async () => {
-      const capped = Array.from({ length: 5 }, (_, i) => ({ id: `j${i}` }));
-      mockMediaJobQueryRaw.mockResolvedValue(capped);
-      mockMediaJob.findMany.mockResolvedValue(capped.map((job) => ({ ...job })));
+    it('never issues a second leftover query after the ranked sweep', async () => {
+      const selectedIds = Array.from({ length: 5 }, (_, i) => ({ id: `j${i}` }));
+      mockMediaJobQueryRaw.mockResolvedValue(selectedIds);
+      mockMediaJob.findMany.mockResolvedValue(selectedIds.map((job) => ({ ...job })));
 
       const selected = await repository.getPendingMediaJobs(5);
 
@@ -887,7 +839,7 @@ describe('AiSettingsRepository', () => {
       expect(mockMediaJob.findMany).toHaveBeenCalledTimes(1);
     });
 
-    it('returns an empty selection without querying leftovers when the queue is empty', async () => {
+    it('returns an empty selection without fetching rows when the queue is empty', async () => {
       const selected = await repository.getPendingMediaJobs(100);
 
       expect(selected).toEqual([]);

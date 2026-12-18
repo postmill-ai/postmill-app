@@ -10,6 +10,7 @@ import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/st
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults.errors';
 import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 
 function getFfmpegPath(): string {
   try {
@@ -49,6 +50,13 @@ interface TranscriptSegment {
 }
 
 export const MAX_WORDS_PER_SEGMENT = 12;
+
+// Captioning reads the whole source video into heap before handing it to STT,
+// so bound both stored-File and remote-URL inputs to the same 250 MB ceiling as
+// transcription sources (DeepgramService / media controller's speech-to-text).
+export const MAX_CAPTION_SOURCE_BYTES = 250 * 1024 * 1024;
+export const CAPTION_SOURCE_TOO_LARGE_MESSAGE =
+  'Caption source video is too large (max 250 MB)';
 
 export interface CaptionOptions {
   orgId: string;
@@ -148,8 +156,16 @@ export class CaptionService {
     // If videoUrl is a local file path managed by FileService, resolve through storage.
     const file = await this._fileService.getFileByPath(orgId, videoUrl).catch(() => null);
     if (file) {
+      if (file.fileSize && file.fileSize > MAX_CAPTION_SOURCE_BYTES) {
+        throw new Error(CAPTION_SOURCE_TOO_LARGE_MESSAGE);
+      }
       const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
+      // Backstop for a stale/zero fileSize: the actual bytes still cannot
+      // exceed the ceiling.
+      if (buffer.length > MAX_CAPTION_SOURCE_BYTES) {
+        throw new Error(CAPTION_SOURCE_TOO_LARGE_MESSAGE);
+      }
       return { buffer, mimeType: this._mimeForPath(file.path) };
     }
 
@@ -162,7 +178,17 @@ export class CaptionService {
         `Video download failed (${res.status}) from ${redactUrlForTelemetry(videoUrl)}`,
       );
     }
-    const buffer = Buffer.from(await res.arrayBuffer());
+    // content-length is advisory (absent on chunked responses, spoofable), but
+    // when present it lets us reject an oversized source before reading it.
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > MAX_CAPTION_SOURCE_BYTES) {
+      throw new Error(CAPTION_SOURCE_TOO_LARGE_MESSAGE);
+    }
+    const buffer = await readResponseCapped(
+      res,
+      MAX_CAPTION_SOURCE_BYTES,
+      CAPTION_SOURCE_TOO_LARGE_MESSAGE,
+    );
     const mimeType = res.headers.get('content-type')?.split(';')[0] || 'video/mp4';
     return { buffer, mimeType };
   }

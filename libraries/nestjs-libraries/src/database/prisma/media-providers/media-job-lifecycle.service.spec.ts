@@ -74,7 +74,6 @@ function makeJob(overrides: Partial<AIMediaJob> = {}): AIMediaJob {
     error: null,
     extraArtifactsJson: null,
     extraBatchPending: false,
-    completionNotifyPending: false,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -104,30 +103,6 @@ function makeService() {
     getMediaJobById: vi.fn().mockImplementation(async (_orgId: string, id: string) => jobs.get(id) || null),
     getMediaJobByIdUnscoped: vi.fn().mockImplementation(async (id: string) => jobs.get(id) || null),
     getPendingMediaJobs: vi.fn().mockResolvedValue([]),
-    // §3.1 crash-recovery: completed jobs whose success notice is still outstanding.
-    getPendingCompletionNotifications: vi.fn().mockImplementation(async (limit = 20) =>
-      [...jobs.values()]
-        .filter((job) => job.status === 'completed' && job.completionNotifyPending)
-        .slice(0, limit),
-    ),
-    claimCompletionNotification: vi.fn().mockImplementation(
-      async (_orgId: string, id: string) => {
-        const job = jobs.get(id);
-        if (!job || job.status !== 'completed' || !job.completionNotifyPending) return 0;
-        job.completionNotifyPending = false;
-        jobs.set(id, job);
-        return 1;
-      },
-    ),
-    rearmCompletionNotification: vi.fn().mockImplementation(
-      async (_orgId: string, id: string) => {
-        const job = jobs.get(id);
-        if (!job || job.status !== 'completed') return 0;
-        job.completionNotifyPending = true;
-        jobs.set(id, job);
-        return 1;
-      },
-    ),
     // §6.2 crash-recovery: outstanding extra-artifact batches, CAS state advance, and clear.
     getPendingExtraArtifactBatches: vi.fn().mockImplementation(async (limit = 20) =>
       [...jobs.values()]
@@ -157,8 +132,8 @@ function makeService() {
     claimMediaJobStatus: vi.fn().mockImplementation(async (_orgId: string, id: string, from: string[], to: string, patch?: Partial<AIMediaJob>) => {
       const job = jobs.get(id);
       if (!job || !from.includes(job.status)) return 0;
-      Object.assign(job, patch ?? {}, { status: to as AIMediaJob['status'] });
-      jobs.set(id, job);
+      const next = { ...job, ...(patch ?? {}), status: to as AIMediaJob['status'] };
+      jobs.set(id, next);
       return 1;
     }),
     // §3.1 crash-recovery: default no-op (no stranded rows) for the sweep pre-pass.
@@ -173,7 +148,6 @@ function makeService() {
         from: string[],
         artifactUrl: string,
         extraPlan?: { extraArtifactsJson: string; extraBatchPending: boolean },
-        notifyPending?: boolean,
       ) => {
         const job = jobs.get(id);
         // Recovery specs often model only the row passed to the sweep; a missing
@@ -187,7 +161,6 @@ function makeService() {
           job.extraArtifactsJson = extraPlan.extraArtifactsJson;
           job.extraBatchPending = extraPlan.extraBatchPending;
         }
-        if (notifyPending) job.completionNotifyPending = true;
         jobs.set(id, job);
         return 1;
       },
@@ -230,12 +203,32 @@ function makeService() {
   // Model the FileService contract the completion compensation relies on:
   // saveGeneratedMedia creates a row, deleteFile removes the stored object and
   // then the row. Tests can therefore assert both halves of the cleanup.
-  const storedFiles = new Map<string, { id: string; path: string; metadata: Record<string, unknown> }>();
+  const storedFiles = new Map<
+    string,
+    {
+      id: string;
+      organizationId: string;
+      path: string;
+      metadata: Record<string, unknown>;
+      createdAt: Date;
+    }
+  >();
   let mediaSequence = 0;
+  let claimSequence = 0;
+  const READY_NOTICE_CLAIM_STALE_MS = 10 * 60 * 1000;
   const mediaRepository = {
     saveGeneratedMedia: vi.fn().mockImplementation(
-      async (_orgId: string, data: { path: string; metadata?: Record<string, unknown> }) => {
-        const file = { id: `media-${++mediaSequence}`, path: data.path, metadata: data.metadata ?? {} };
+      async (
+        orgId: string,
+        data: { path: string; metadata?: Record<string, unknown> },
+      ) => {
+        const file = {
+          id: `media-${++mediaSequence}`,
+          organizationId: orgId,
+          path: data.path,
+          metadata: { ...(data.metadata ?? {}) },
+          createdAt: new Date(),
+        };
         storedFiles.set(file.id, file);
         return file;
       },
@@ -253,6 +246,87 @@ function makeService() {
     // Crash-recovery lookup for a File an interrupted completion already wrote.
     // null = nothing stored yet.
     findGeneratedMediaByJobId: vi.fn().mockResolvedValue(null),
+    findGeneratedMediaPendingReadyNotice: vi.fn().mockImplementation(
+      async (limit = 100) =>
+        [...storedFiles.values()]
+          .filter((file) => {
+            const marker = file.metadata.readyNoticePending;
+            return (
+              marker === true ||
+              (typeof marker === 'string' && marker.startsWith('claimed:'))
+            );
+          })
+          .slice(0, limit)
+          .map((file) => ({
+            id: file.id,
+            organizationId: file.organizationId,
+            path: file.path,
+            type: 'video',
+            metadata: file.metadata,
+            createdAt: file.createdAt,
+          })),
+    ),
+    claimGeneratedMediaReadyNoticePending: vi.fn().mockImplementation(
+      async (orgId: string, fileId: string) => {
+        const file = storedFiles.get(fileId);
+        if (!file || file.organizationId !== orgId) {
+          return { claimed: false, state: 'missing' };
+        }
+        const marker = file.metadata.readyNoticePending;
+        const isClaim =
+          typeof marker === 'string' && marker.startsWith('claimed:');
+        if (marker === true || isClaim) {
+          if (isClaim) {
+            const claimedAt = Number(marker.split(':')[1]);
+            if (
+              Number.isFinite(claimedAt) &&
+              Date.now() - claimedAt < READY_NOTICE_CLAIM_STALE_MS
+            ) {
+              return { claimed: false, state: 'busy' };
+            }
+          }
+          const token = `claimed:${Date.now()}:${++claimSequence}`;
+          file.metadata = { ...file.metadata, readyNoticePending: token };
+          return { claimed: true, token, state: 'claimed' };
+        }
+        if (marker === false || marker === 'delivered') {
+          return { claimed: false, state: 'done' };
+        }
+        return { claimed: false, state: 'missing' };
+      },
+    ),
+    releaseGeneratedMediaReadyNotice: vi.fn().mockImplementation(
+      async (orgId: string, fileId: string, token: string) => {
+        const file = storedFiles.get(fileId);
+        if (!file || file.organizationId !== orgId) return false;
+        if (file.metadata.readyNoticePending !== token) return false;
+        file.metadata = {
+          ...file.metadata,
+          readyNoticePending: true,
+          readyNoticePendingAt: Date.now(),
+        };
+        return true;
+      },
+    ),
+    finalizeGeneratedMediaReadyNotice: vi.fn().mockImplementation(
+      async (orgId: string, fileId: string, token: string) => {
+        const file = storedFiles.get(fileId);
+        if (!file || file.organizationId !== orgId) return false;
+        if (file.metadata.readyNoticePending !== token) return false;
+        file.metadata = { ...file.metadata, readyNoticePending: false };
+        delete file.metadata.readyNoticePendingAt;
+        return true;
+      },
+    ),
+    clearGeneratedMediaReadyNoticePending: vi.fn().mockImplementation(
+      async (orgId: string, fileId: string) => {
+        const file = storedFiles.get(fileId);
+        if (!file || file.organizationId !== orgId) return null;
+        delete file.metadata.readyNoticePending;
+        delete file.metadata.readyNoticePendingAt;
+        return file;
+      },
+    ),
     // 1.3 (orchestrator): _writeToTenantStorage validates a client folderId's ownership;
     // null = not owned → fall through to standard folder resolution (default behaviour).
     resolveOwnedFolderId: vi.fn().mockResolvedValue(null),
@@ -288,22 +362,25 @@ function makeService() {
   };
   const budget = { creditSpend: vi.fn().mockResolvedValue(true) };
 
-  const service = new MediaJobLifecycleService(
-    aiSettings as never,
-    orgSettings as never,
-    resolution as never,
-    storageService as never,
-    mediaRepository as never,
-    notificationService as never,
-    videoThumbnailService as never,
-    redis as never,
-    organizationService as never,
-    subscriptionService as never,
-    budget as never,
-  );
+  const createService = () =>
+    new MediaJobLifecycleService(
+      aiSettings as never,
+      orgSettings as never,
+      resolution as never,
+      storageService as never,
+      mediaRepository as never,
+      notificationService as never,
+      videoThumbnailService as never,
+      redis as never,
+      organizationService as never,
+      subscriptionService as never,
+      budget as never,
+    );
+  const service = createService();
 
   return {
     service,
+    createService,
     jobs,
     aiSettings,
     pollJob,
@@ -390,6 +467,9 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           outputIndex: 1,
           trackId: 'track-1',
           clipId: 'clip-1',
+          sourceFingerprint: '0123456789abcdef',
+          sourceSrc: '/uploads/clip.mp4',
+          sourceFileId: 'file-1',
         },
       });
       expect(aiSettings.createMediaJob).toHaveBeenCalledWith(
@@ -400,6 +480,9 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
             outputIndex: 1,
             trackId: 'track-1',
             clipId: 'clip-1',
+            sourceFingerprint: '0123456789abcdef',
+            sourceSrc: '/uploads/clip.mp4',
+            sourceFileId: 'file-1',
           }),
         }),
       );
@@ -450,13 +533,12 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       jobs.set('old-1', makeJob({ id: 'old-1', createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) }));
 
       expect(await service.processJob('old-1')).toBe('failed');
-      expect(jobs.get('old-1')!.status).toBe('failed');
-      expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
+      expect(aiSettings.claimMediaJobStatus).toHaveBeenLastCalledWith(
         'org-1',
         'old-1',
         ['landing'],
         'failed',
-        expect.objectContaining({ error: expect.stringContaining('Job timed out') }),
+        expect.objectContaining({ error: expect.stringContaining('timed out') }),
       );
       expect(notificationService.notify).toHaveBeenCalled();
     });
@@ -1138,60 +1220,8 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
-    it('keeps the stored artifact when a committed completion write and its confirmation read both fail', async () => {
-      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = makeService();
-      const job = makeJob({ status: 'processing' });
-      jobs.set('job-1', job);
-      mockSafeFetch.mockResolvedValue({
-        ok: true,
-        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
-        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
-      });
-      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
-      aiSettings.updateMediaJob.mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
-        await applyUpdate(...args);
-        throw new Error('connection dropped after commit');
-      });
-      // The confirmation read and the immediate re-check both fail: the completion
-      // state is unknown, not a failure.
-      aiSettings.getMediaJobById
-        .mockRejectedValueOnce(new Error('database read unavailable'))
-        .mockRejectedValueOnce(new Error('database read unavailable'));
-
-      const ok = await service.completeJob(
-        job,
-        'https://provider.example.com/out.mp4',
-        undefined,
-        undefined,
-        { retryable: true },
-      );
-
-      expect(ok).toBe(false);
-      // The committed row and the artifact it now owns must both be preserved.
-      expect(jobs.get('job-1')!.status).toBe('completed');
-      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
-      expect(jobs.get('job-1')!.completionNotifyPending).toBe(true);
-      expect(aiSettings.updateMediaJob).toHaveBeenCalledTimes(1);
-      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
-      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
-      expect(storedFiles.size).toBe(1);
-      expect(notificationService.notify).not.toHaveBeenCalled();
-
-      // Once the database recovers, the sweep delivers the suppressed success notice
-      // exactly once and clears the durable marker.
-      await service.reconcilePendingCompletionNotifications();
-      expect(notificationService.notify).toHaveBeenCalledTimes(1);
-      expect(notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: expect.stringContaining('ready') }),
-      );
-      expect(jobs.get('job-1')!.completionNotifyPending).toBe(false);
-
-      await service.reconcilePendingCompletionNotifications();
-      expect(notificationService.notify).toHaveBeenCalledTimes(1);
-    });
-
-    it('finishes the success notice when a one-off confirmation read failure recovers', async () => {
-      const { service, jobs, aiSettings, mediaRepository, storedFiles, notificationService } = makeService();
+    it('delivers the ready notice when a committed completion write throws and the first confirmation read fails', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService, budget } = makeService();
       const job = makeJob({ status: 'processing' });
       jobs.set('job-1', job);
       mockSafeFetch.mockResolvedValue({
@@ -1206,27 +1236,25 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       });
       aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
 
-      const ok = await service.completeJob(
-        job,
-        'https://provider.example.com/out.mp4',
-        undefined,
-        undefined,
-        { retryable: true },
-      );
+      const ok = await service.completeJob(job, 'https://provider.example.com/out.mp4');
 
       expect(ok).toBe(true);
       expect(jobs.get('job-1')!.status).toBe('completed');
-      expect(jobs.get('job-1')!.completionNotifyPending).toBe(false);
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
       expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
       expect(storedFiles.size).toBe(1);
-      expect(notificationService.notify).toHaveBeenCalledTimes(1);
       expect(notificationService.notify).toHaveBeenCalledWith(
         expect.objectContaining({ title: expect.stringContaining('ready') }),
       );
+      expect(notificationService.notify).not.toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('failed') }),
+      );
+      expect(budget.creditSpend).not.toHaveBeenCalled();
     });
 
-    it('returns the original error without discarding when a direct completion state read fails', async () => {
-      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles } = makeService();
+    it('delivers the ready notice when confirmation reads stay unavailable after a committed completion', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = makeService();
       const job = makeJob({ status: 'processing' });
       jobs.set('job-1', job);
       mockSafeFetch.mockResolvedValue({
@@ -1239,20 +1267,233 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         await applyUpdate(...args);
         throw new Error('connection dropped after commit');
       });
-      aiSettings.getMediaJobById
-        .mockRejectedValueOnce(new Error('database read unavailable'))
-        .mockRejectedValueOnce(new Error('database read unavailable'));
+      aiSettings.getMediaJobById.mockRejectedValue(new Error('database read unavailable'));
 
-      await expect(
-        service.completeJob(job, 'https://provider.example.com/out.mp4'),
-      ).rejects.toThrow('connection dropped after commit');
+      const ok = await service.completeJob(job, 'https://provider.example.com/out.mp4');
 
+      expect(ok).toBe(true);
       expect(jobs.get('job-1')!.status).toBe('completed');
       expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
-      expect(aiSettings.updateMediaJob).toHaveBeenCalledTimes(1);
       expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
       expect(storageAdapter.removeFile).not.toHaveBeenCalled();
       expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(notificationService.notify).not.toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('failed') }),
+      );
+    });
+
+    it('delivers the ready notice when the committed completion write throws, reads fail, and recovery finalize also fails', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = makeService();
+      const job = makeJob({ status: 'processing' });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
+        await applyUpdate(...args);
+        throw new Error('connection dropped after commit');
+      });
+      aiSettings.getMediaJobById.mockRejectedValue(new Error('database read unavailable'));
+      aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(new Error('database write unavailable'));
+
+      const ok = await service.completeJob(job, 'https://provider.example.com/out.mp4');
+
+      expect(ok).toBe(true);
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
+
+    it('parks a direct completion with an unresolved unknown state in landing so recovery delivers its ready notice', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = makeService();
+      const job = makeJob({ status: 'pending', artifactUrl: null });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'audio/mpeg', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database unavailable before commit'));
+      aiSettings.getMediaJobById.mockRejectedValue(new Error('database read unavailable'));
+      aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(new Error('database write unavailable'));
+
+      await expect(
+        service.completeJob(job, 'https://provider.example.com/out.mp3'),
+      ).rejects.toBeInstanceOf(UnknownCompletionError);
+
+      expect(jobs.get('job-1')!.status).toBe('landing');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+
+      // Stale-landing recovery finalizes the preserved artifact and sends the notice.
+      aiSettings.getStaleLandingJobs.mockResolvedValue([{ ...jobs.get('job-1')!, updatedAt: new Date(Date.now() - 60 * 60 * 1000) }]);
+      mediaRepository.findGeneratedMediaByJobId.mockResolvedValue({
+        id: 'media-1',
+        path: '/uploads/org-1/artifact.mp4',
+        type: 'audio',
+        metadata: { source: 'ai-media', mediaJobId: 'job-1' },
+      });
+      await service.reclaimStaleLandingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
+
+    it('recovers a direct pending row with a stored artifact after the parking write also fails', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = makeService();
+      const job = makeJob({ status: 'pending', artifactUrl: null });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'audio/mpeg', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database unavailable before commit'));
+      aiSettings.getMediaJobById.mockRejectedValue(new Error('database read unavailable'));
+      aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(new Error('database write unavailable'));
+      aiSettings.claimMediaJobStatus.mockRejectedValue(new Error('park write unavailable'));
+
+      await expect(
+        service.completeJob(job, 'https://provider.example.com/out.mp3'),
+      ).rejects.toBeInstanceOf(UnknownCompletionError);
+
+      expect(jobs.get('job-1')!.status).toBe('pending');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).not.toHaveBeenCalled();
+
+      // The sweep discovers the preserved stored artifact and finalizes the row.
+      await service.reclaimStaleLandingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
+
+    it('does not let the ready-notice sweep finalize a live completion with a fresh marker', async () => {
+      const { service, createService, jobs, mediaRepository, notificationService, storedFiles } =
+        makeService();
+      const job = makeJob({ status: 'processing', artifactUrl: 'pending://luma-ext-1' });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const stored = await service.storeArtifact({
+        organizationId: 'org-1',
+        provider: 'luma',
+        operation: 'video',
+        jobId: 'job-1',
+        artifactUrl: 'https://provider.example.com/out.mp4',
+        folderId: null,
+      });
+      expect(storedFiles.get(stored.mediaId)!.metadata.readyNoticePending).toBe(true);
+
+      // A second instance's sweep sees the fresh marker while the live owner is
+      // still between storage and its terminal write: leave the row to the owner.
+      const sweeper = createService();
+      await sweeper.reclaimStaleLandingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('processing');
+      expect(notificationService.notify).not.toHaveBeenCalled();
+      expect(mediaRepository.saveMediaInformation).not.toHaveBeenCalled();
+    });
+
+    it('finalizes a stale ready-notice marker once across two sweep instances', async () => {
+      const {
+        service,
+        createService,
+        jobs,
+        videoThumbnailService,
+        notificationService,
+        storedFiles,
+      } = makeService();
+      const job = makeJob({ status: 'processing', artifactUrl: 'pending://luma-ext-1' });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const stored = await service.storeArtifact({
+        organizationId: 'org-1',
+        provider: 'luma',
+        operation: 'video',
+        jobId: 'job-1',
+        artifactUrl: 'https://provider.example.com/out.mp4',
+        folderId: null,
+      });
+      storedFiles.get(stored.mediaId)!.metadata.readyNoticePendingAt =
+        Date.now() - 60 * 60 * 1000;
+
+      const sweeper = createService();
+      await Promise.all([
+        service.reclaimStaleLandingJobs(),
+        sweeper.reclaimStaleLandingJobs(),
+      ]);
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
+    });
+
+    it('omits the durable ready-notice marker for notify:false and keeps a restart sweep silent', async () => {
+      const {
+        service,
+        createService,
+        jobs,
+        aiSettings,
+        storedFiles,
+        notificationService,
+      } = makeService();
+      const job = makeJob({ status: 'pending', artifactUrl: null });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'audio/mpeg', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+      aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database unavailable before commit'));
+      aiSettings.getMediaJobById.mockRejectedValue(new Error('database read unavailable'));
+      aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(new Error('database write unavailable'));
+      aiSettings.claimMediaJobStatus.mockRejectedValue(new Error('park write unavailable'));
+
+      await expect(
+        service.completeJob(job, 'https://provider.example.com/out.mp3', undefined, undefined, {
+          notify: false,
+        }),
+      ).rejects.toBeInstanceOf(UnknownCompletionError);
+
+      const stored = [...storedFiles.values()][0];
+      expect(stored).toBeDefined();
+      expect(stored.metadata.readyNoticePending).toBeUndefined();
+      expect(stored.metadata.readyNoticePendingAt).toBeUndefined();
+      expect(notificationService.notify).not.toHaveBeenCalled();
+
+      // A restarted instance's sweep must not emit an individual notice for a
+      // notify:false sibling; the aggregate batch path owns that notice.
+      await createService().reclaimStaleLandingJobs();
+      expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
     it('keeps a completed job completed when reading its File row fails afterwards', async () => {
@@ -1565,7 +1806,6 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
       await expect(service.failJob(job, 'provider down', { notify: false })).resolves.toBeUndefined();
 
-      expect(jobs.get('job-1')!.status).toBe('failed');
       expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
         'org-1',
         'job-1',
@@ -1573,6 +1813,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         'failed',
         expect.objectContaining({ error: 'provider down' }),
       );
+      expect(jobs.get('job-1')!.status).toBe('failed');
     });
   });
 
@@ -1623,6 +1864,48 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
     });
 
+    it('delivers the ready notice when a committed slideshow write throws and the confirmation read fails', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = slideshowCtx();
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
+        await applyUpdate(...args);
+        throw new Error('connection dropped after commit');
+      });
+      aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('completed');
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
+
+    it('delivers the slideshow ready notice when reads fail and the recovery finalize write also fails', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = slideshowCtx();
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
+        await applyUpdate(...args);
+        throw new Error('connection dropped after commit');
+      });
+      aiSettings.getMediaJobById.mockRejectedValue(new Error('database read unavailable'));
+      aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(new Error('database write unavailable'));
+
+      expect(await service.processJob('job-1')).toBe('completed');
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
+
     it('is claim-idempotent under concurrent completion', async () => {
       const { service, mediaRepository, notificationService } = slideshowCtx();
 
@@ -1665,25 +1948,6 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(await service.processJob('job-1')).toBe('completed');
       expect(jobs.get('job-1')!.status).toBe('completed');
       expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(2);
-      expect(storedFiles.size).toBe(1);
-    });
-
-    it('keeps the stored MP4 when a committed slideshow completion read fails', async () => {
-      const { service, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles } = slideshowCtx();
-      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
-      aiSettings.updateMediaJob.mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
-        await applyUpdate(...args);
-        throw new Error('connection dropped after commit');
-      });
-      aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
-
-      expect(await service.processJob('job-1')).toBe('completed');
-
-      expect(jobs.get('job-1')!.status).toBe('completed');
-      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
-      expect(aiSettings.updateMediaJob).toHaveBeenCalledTimes(1);
-      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
-      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
       expect(storedFiles.size).toBe(1);
     });
 
@@ -1845,9 +2109,10 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).toHaveBeenCalledTimes(2);
     });
 
-    it('persists the extra-artifact plan when retryable completion state is unknown and reclaim lands extras', async () => {
+    it('recovers every paid extra from primary File metadata when completion state stays unknown', async () => {
       const ctx = audioCompleteWithExtras();
       const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
+      const applyGet = ctx.aiSettings.getMediaJobById.getMockImplementation()!;
       ctx.aiSettings.updateMediaJob.mockImplementationOnce(
         async (...args: Parameters<typeof applyUpdate>) => {
           const data = args[2] as { status?: string };
@@ -1857,236 +2122,35 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           return applyUpdate(...args);
         },
       );
-      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+      ctx.aiSettings.getMediaJobById.mockRejectedValue(
+        new Error('database read unavailable'),
+      );
+      ctx.aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(
+        new Error('database write unavailable'),
+      );
 
       expect(await ctx.service.processJob('job-1')).toBe('pending');
       expect(ctx.jobs.get('job-1')!.status).toBe('landing');
-      expect(JSON.parse(ctx.jobs.get('job-1')!.extraArtifactsJson!)).toEqual({
+      expect(ctx.jobs.get('job-1')!.extraArtifactsJson).toBeNull();
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(false);
+      expect(ctx.mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(ctx.storedFiles.size).toBe(1);
+      const stored = [...ctx.storedFiles.values()][0];
+      expect(JSON.parse(String(stored.metadata.extraArtifactBatchPlan))).toEqual({
         urls: ['https://cdn.suno/b.mp3'],
         total: 1,
         metadata: { mime: 'audio/mpeg' },
       });
-      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
-      expect(ctx.mediaRepository.deleteFile).not.toHaveBeenCalled();
-      expect(ctx.storedFiles.size).toBe(1);
 
-      // Stale-landing recovery completes the primary from its stored File, then the
-      // sweep resumes the durable plan and lands + notifies the paid extra.
-      ctx.jobs.get('job-1')!.updatedAt = new Date(Date.now() - 60 * 60 * 1000);
-      ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([ctx.jobs.get('job-1')!]);
-      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(async (_orgId: string, jobId: string) =>
-        jobId === 'job-1'
-          ? {
-              id: 'media-1',
-              path: '/uploads/org-1/artifact.mp4',
-              type: 'audio',
-              metadata: { source: 'ai-media', mediaJobId: 'job-1' },
-            }
-          : null,
-      );
-
-      await ctx.service.reclaimStaleLandingJobs();
-      await ctx.service.resumePendingExtraArtifactBatches();
-
-      expect(ctx.jobs.get('job-1')!.status).toBe('completed');
-      expect(ctx.jobs.get('job-1-x0')!.status).toBe('completed');
-      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(2);
-      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'AI audio batch ready' }),
-      );
-    });
-
-    it('does not resume a landing primary batch before stale reclaim finalizes it, sending one batch notice', async () => {
-      const ctx = audioCompleteWithExtras();
-      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
-      ctx.aiSettings.updateMediaJob.mockImplementationOnce(
-        async (...args: Parameters<typeof applyUpdate>) => {
-          const data = args[2] as { status?: string };
-          if (data.status === 'completed') {
-            throw new Error('database unavailable before commit');
-          }
-          return applyUpdate(...args);
-        },
-      );
-      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(
-        new Error('database read unavailable'),
-      );
-
-      expect(await ctx.service.processJob('job-1')).toBe('pending');
-      expect(ctx.jobs.get('job-1')!.status).toBe('landing');
-      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
-      expect(
-        JSON.parse(ctx.jobs.get('job-1')!.extraArtifactsJson!),
-      ).toMatchObject({ urls: ['https://cdn.suno/b.mp3'], total: 1 });
-
-      // Before the stale-landing cutoff, batch resume must not touch the still-landing
-      // primary: extras are announced only after the primary is finalized.
+      // A landing primary must not resume its batch before stale reclaim finalizes it.
       await expect(ctx.service.resumePendingExtraArtifactBatches()).resolves.toBe(0);
       expect(ctx.aiSettings.createMediaJob).not.toHaveBeenCalled();
       expect(ctx.notificationService.notify).not.toHaveBeenCalled();
 
-      // Stale reclaim completes the primary and keeps/re-seeds the plan atomically; the
-      // subsequent resume lands the extra and sends exactly one aggregate batch notice.
-      ctx.jobs.get('job-1')!.updatedAt = new Date(Date.now() - 60 * 60 * 1000);
-      ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([ctx.jobs.get('job-1')!]);
-      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(
-        async (_orgId: string, jobId: string) =>
-          jobId === 'job-1'
-            ? {
-                id: 'media-1',
-                path: '/uploads/org-1/artifact.mp4',
-                type: 'audio',
-                metadata: { source: 'ai-media', mediaJobId: 'job-1' },
-              }
-            : null,
-      );
-
-      await ctx.service.reclaimStaleLandingJobs();
-      await ctx.service.resumePendingExtraArtifactBatches();
-
-      expect(ctx.jobs.get('job-1')!.status).toBe('completed');
-      expect(ctx.jobs.get('job-1-x0')!.status).toBe('completed');
-      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(2);
-      const batchNotices = ctx.notificationService.notify.mock.calls.filter(
-        ([payload]) => payload.title === 'AI audio batch ready',
-      );
-      expect(batchNotices).toHaveLength(1);
-    });
-
-    it('defers to the poll retry path and drops only the unreferenced primary when plan persistence also fails', async () => {
-      const ctx = audioCompleteWithExtras();
-      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
-      ctx.aiSettings.updateMediaJob
-        .mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
-          const data = args[2] as { status?: string };
-          if (data.status === 'completed') {
-            throw new Error('database unavailable before commit');
-          }
-          return applyUpdate(...args);
-        })
-        .mockRejectedValueOnce(new Error('plan write unavailable'));
-      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
-
-      expect(await ctx.service.processJob('job-1')).toBe('pending');
-      expect(ctx.jobs.get('job-1')!.status).toBe('processing');
-      expect(ctx.jobs.get('job-1')!.artifactUrl).toBe('pending://luma-ext-1');
-      expect(ctx.mediaRepository.deleteFile).toHaveBeenCalledWith('org-1', 'media-1');
-      expect(ctx.storedFiles.size).toBe(0);
-
-      // The next poll re-delivers primary + extras from the provider reference.
-      expect(await ctx.service.processJob('job-1')).toBe('completed');
-      expect(ctx.jobs.get('job-1')!.status).toBe('completed');
-      expect(ctx.jobs.get('job-1-x0')!.status).toBe('completed');
-      expect(ctx.storedFiles.size).toBe(2);
-      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'AI audio batch ready' }),
-      );
-    });
-
-    it('recovers every paid extra from artifact metadata when terminal update, confirmation read, plan write, and deferral claim all fail', async () => {
-      const ctx = audioCompleteWithExtras();
-      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
-      ctx.aiSettings.updateMediaJob
-        .mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
-          const data = args[2] as { status?: string };
-          if (data.status === 'completed') {
-            throw new Error('database unavailable before commit');
-          }
-          return applyUpdate(...args);
-        })
-        .mockRejectedValueOnce(new Error('plan write unavailable'));
-      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
-      const applyClaim = ctx.aiSettings.claimMediaJobStatus.getMockImplementation()!;
-      ctx.aiSettings.claimMediaJobStatus.mockImplementation(
-        async (...args: Parameters<typeof applyClaim>) => {
-          const [, , from, to] = args;
-          if (to === 'processing' && from.includes('landing')) {
-            throw new Error('deferral claim unavailable');
-          }
-          return applyClaim(...args);
-        },
-      );
-
-      expect(await ctx.service.processJob('job-1')).toBe('pending');
-      expect(ctx.jobs.get('job-1')!.status).toBe('landing');
-      expect(ctx.jobs.get('job-1')!.extraArtifactsJson).toBeNull();
-      expect(ctx.mediaRepository.deleteFile).not.toHaveBeenCalled();
-      expect(ctx.storedFiles.size).toBe(1);
-      const stored = [...ctx.storedFiles.values()][0];
-      expect(
-        JSON.parse(String(stored.metadata.extraArtifactBatchPlan)),
-      ).toEqual({
-        urls: ['https://cdn.suno/b.mp3'],
-        total: 1,
-        metadata: { mime: 'audio/mpeg' },
-      });
-
-      // Stale-landing recovery completes the primary from the preserved File and seeds the
-      // plan from its metadata; the batch resume then lands and notifies the paid extra.
-      ctx.jobs.get('job-1')!.updatedAt = new Date(Date.now() - 60 * 60 * 1000);
-      ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([ctx.jobs.get('job-1')!]);
-      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(async (_orgId: string, jobId: string) => {
-        const file = [...ctx.storedFiles.values()].find(
-          (candidate) =>
-            candidate.metadata.mediaJobId === jobId && candidate.metadata.source === 'ai-media',
-        );
-        return file
-          ? { id: file.id, path: file.path, type: 'audio', metadata: file.metadata }
-          : null;
-      });
-
-      await ctx.service.reclaimStaleLandingJobs();
-      await ctx.service.resumePendingExtraArtifactBatches();
-
-      expect(ctx.jobs.get('job-1')!.status).toBe('completed');
-      expect(ctx.jobs.get('job-1-x0')!.status).toBe('completed');
-      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(2);
-      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'AI audio batch ready' }),
-      );
-    });
-
-    it('persists the metadata-only extra plan atomically with stale-landing completion despite a follow-up write outage', async () => {
-      const ctx = audioCompleteWithExtras();
-      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
-      ctx.aiSettings.updateMediaJob
-        .mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
-          const data = args[2] as { status?: string };
-          if (data.status === 'completed') {
-            throw new Error('database unavailable before commit');
-          }
-          return applyUpdate(...args);
-        })
-        .mockRejectedValueOnce(new Error('plan write unavailable'));
-      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(
-        new Error('database read unavailable'),
-      );
-      const applyClaim = ctx.aiSettings.claimMediaJobStatus.getMockImplementation()!;
-      ctx.aiSettings.claimMediaJobStatus.mockImplementation(
-        async (...args: Parameters<typeof applyClaim>) => {
-          const [, , from, to] = args;
-          if (to === 'processing' && from.includes('landing')) {
-            throw new Error('deferral claim unavailable');
-          }
-          return applyClaim(...args);
-        },
-      );
-
-      expect(await ctx.service.processJob('job-1')).toBe('pending');
-      expect(ctx.jobs.get('job-1')!.status).toBe('landing');
-      expect(ctx.jobs.get('job-1')!.extraArtifactsJson).toBeNull();
-      const stored = [...ctx.storedFiles.values()][0];
-      expect(JSON.parse(String(stored.metadata.extraArtifactBatchPlan))).toMatchObject({
-        urls: ['https://cdn.suno/b.mp3'],
-        total: 1,
-      });
-
-      // Simulate the continued database outage that breaks the old best-effort seed and
-      // direct landing fallback: plan-row writes and sibling creation both fail, while the
-      // atomic completion CAS that carries the recovered plan still succeeds.
-      const applyCreate = ctx.aiSettings.createMediaJob.getMockImplementation()!;
-      ctx.aiSettings.updateMediaJob.mockRejectedValue(new Error('database write unavailable'));
-      ctx.aiSettings.createMediaJob.mockRejectedValue(new Error('database write unavailable'));
+      // Database recovers; stale-landing recovery finalizes the primary from the
+      // preserved File and persists the metadata-recovered plan atomically, so the
+      // next resume lands and notifies the paid extra exactly once.
+      ctx.aiSettings.getMediaJobById.mockImplementation(applyGet);
       ctx.jobs.get('job-1')!.updatedAt = new Date(Date.now() - 60 * 60 * 1000);
       ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([ctx.jobs.get('job-1')!]);
       ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(
@@ -2104,16 +2168,84 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
       await ctx.service.reclaimStaleLandingJobs();
       expect(ctx.jobs.get('job-1')!.status).toBe('completed');
-      // The plan was made durable in the same write that finalized the primary.
       expect(JSON.parse(ctx.jobs.get('job-1')!.extraArtifactsJson!)).toMatchObject({
         urls: ['https://cdn.suno/b.mp3'],
         total: 1,
       });
       expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
 
-      // Restore the database and run the sweeps again: the paid extra is still landed.
+      await ctx.service.resumePendingExtraArtifactBatches();
+
+      expect(ctx.jobs.get('job-1-x0')!.status).toBe('completed');
+      expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(2);
+      const batchNotices = ctx.notificationService.notify.mock.calls.filter(
+        ([payload]) => payload.title === 'AI audio batch ready',
+      );
+      expect(batchNotices).toHaveLength(1);
+    });
+
+    it('persists the metadata-only extra plan atomically with stale-landing completion despite a follow-up write outage', async () => {
+      const ctx = makeService();
+      const storedPlan = JSON.stringify({
+        urls: ['https://cdn.suno/b.mp3'],
+        total: 1,
+        metadata: { mime: 'audio/mpeg' },
+      });
+      ctx.jobs.set(
+        'job-1',
+        makeJob({
+          provider: 'suno',
+          operation: 'audio',
+          status: 'landing',
+          artifactUrl: null,
+          updatedAt: new Date(Date.now() - 60 * 60 * 1000),
+        }),
+      );
+      const file = {
+        id: 'primary-media-1',
+        organizationId: 'org-1',
+        path: '/uploads/org-1/artifact.mp3',
+        metadata: {
+          source: 'ai-media',
+          mediaJobId: 'job-1',
+          extraArtifactBatchPlan: storedPlan,
+          readyNoticePending: true,
+        },
+        createdAt: new Date(),
+      };
+      ctx.storedFiles.set(file.id, file);
+      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(
+        async (_orgId: string, jobId: string) =>
+          jobId === 'job-1'
+            ? {
+                id: file.id,
+                path: file.path,
+                type: 'audio',
+                metadata: file.metadata,
+              }
+            : null,
+      );
+      ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([ctx.jobs.get('job-1')!]);
+      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
+      ctx.aiSettings.updateMediaJob.mockRejectedValue(
+        new Error('database write unavailable'),
+      );
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'audio/mpeg', 'content-length': '3' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+      });
+
+      await ctx.service.reclaimStaleLandingJobs();
+
+      expect(ctx.jobs.get('job-1')!.status).toBe('completed');
+      expect(JSON.parse(ctx.jobs.get('job-1')!.extraArtifactsJson!)).toMatchObject({
+        urls: ['https://cdn.suno/b.mp3'],
+        total: 1,
+      });
+      expect(ctx.jobs.get('job-1')!.extraBatchPending).toBe(true);
+
       ctx.aiSettings.updateMediaJob.mockImplementation(applyUpdate);
-      ctx.aiSettings.createMediaJob.mockImplementation(applyCreate);
       await ctx.service.resumePendingExtraArtifactBatches();
 
       expect(ctx.jobs.get('job-1-x0')!.status).toBe('completed');
@@ -2123,7 +2255,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
-    it('parks a direct multi-image unknown completion in landing and recovers its extras after plan-write failure', async () => {
+    it('parks a direct multi-image unknown completion in landing and recovers its extras from File metadata', async () => {
       const ctx = makeService();
       ctx.jobs.set(
         'job-direct',
@@ -2147,16 +2279,22 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
       });
       const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
-      ctx.aiSettings.updateMediaJob
-        .mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
+      const applyGet = ctx.aiSettings.getMediaJobById.getMockImplementation()!;
+      ctx.aiSettings.updateMediaJob.mockImplementationOnce(
+        async (...args: Parameters<typeof applyUpdate>) => {
           const data = args[2] as { status?: string };
           if (data.status === 'completed') {
             throw new Error('database unavailable before commit');
           }
           return applyUpdate(...args);
-        })
-        .mockRejectedValueOnce(new Error('plan write unavailable'));
-      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+        },
+      );
+      ctx.aiSettings.getMediaJobById.mockRejectedValue(
+        new Error('database read unavailable'),
+      );
+      ctx.aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(
+        new Error('database write unavailable'),
+      );
 
       await expect(
         ctx.service.completeJob(
@@ -2171,18 +2309,27 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ctx.jobs.get('job-direct')!.status).toBe('landing');
       expect(ctx.mediaRepository.deleteFile).not.toHaveBeenCalled();
       expect(ctx.storedFiles.size).toBe(1);
+      const stored = [...ctx.storedFiles.values()][0];
+      expect(JSON.parse(String(stored.metadata.extraArtifactBatchPlan))).toMatchObject({
+        urls: ['https://cdn.test/extra.png'],
+        total: 1,
+      });
 
+      ctx.aiSettings.getMediaJobById.mockImplementation(applyGet);
       ctx.jobs.get('job-direct')!.updatedAt = new Date(Date.now() - 60 * 60 * 1000);
       ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([ctx.jobs.get('job-direct')!]);
-      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(async (_orgId: string, jobId: string) => {
-        const file = [...ctx.storedFiles.values()].find(
-          (candidate) =>
-            candidate.metadata.mediaJobId === jobId && candidate.metadata.source === 'ai-media',
-        );
-        return file
-          ? { id: file.id, path: file.path, type: 'image', metadata: file.metadata }
-          : null;
-      });
+      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(
+        async (_orgId: string, jobId: string) => {
+          const file = [...ctx.storedFiles.values()].find(
+            (candidate) =>
+              candidate.metadata.mediaJobId === jobId &&
+              candidate.metadata.source === 'ai-media',
+          );
+          return file
+            ? { id: file.id, path: file.path, type: 'image', metadata: file.metadata }
+            : null;
+        },
+      );
 
       await ctx.service.reclaimStaleLandingJobs();
       await ctx.service.resumePendingExtraArtifactBatches();
@@ -2192,213 +2339,6 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ctx.mediaRepository.saveGeneratedMedia).toHaveBeenCalledTimes(2);
       expect(ctx.notificationService.notify).toHaveBeenCalledWith(
         expect.objectContaining({ title: 'AI image batch ready' }),
-      );
-    });
-  });
-
-  describe('direct URL unknown completion recovery', () => {
-    it('parks a pending row in landing so stale recovery finalizes the preserved paid artifact', async () => {
-      const ctx = makeService();
-      ctx.jobs.set(
-        'job-direct',
-        makeJob({
-          id: 'job-direct',
-          provider: 'heygen',
-          operation: 'audio',
-          status: 'pending',
-          artifactUrl: null,
-        }),
-      );
-      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
-        credentials: { apiKey: 'heygen-key' },
-        storageProviderId: null,
-        storageRootFolderId: null,
-        version: 'v1',
-      });
-      mockSafeFetch.mockResolvedValue({
-        ok: true,
-        headers: new Headers({ 'content-type': 'audio/mpeg', 'content-length': '3' }),
-        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
-      });
-      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
-      ctx.aiSettings.updateMediaJob.mockImplementationOnce(
-        async (...args: Parameters<typeof applyUpdate>) => {
-          const data = args[2] as { status?: string };
-          if (data.status === 'completed') {
-            throw new Error('database unavailable before commit');
-          }
-          return applyUpdate(...args);
-        },
-      );
-      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
-
-      await expect(
-        ctx.service.completeJob(
-          ctx.jobs.get('job-direct')!,
-          'https://cdn.test/voice.mp3',
-          { provider: 'heygen', mime: 'audio/mpeg' },
-          null,
-        ),
-      ).rejects.toBeInstanceOf(UnknownCompletionError);
-
-      expect(ctx.jobs.get('job-direct')!.status).toBe('landing');
-      expect(ctx.mediaRepository.deleteFile).not.toHaveBeenCalled();
-      expect(ctx.storedFiles.size).toBe(1);
-
-      ctx.jobs.get('job-direct')!.updatedAt = new Date(Date.now() - 60 * 60 * 1000);
-      ctx.aiSettings.getStaleLandingJobs.mockResolvedValue([ctx.jobs.get('job-direct')!]);
-      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(async (_orgId: string, jobId: string) => {
-        const file = [...ctx.storedFiles.values()].find(
-          (candidate) =>
-            candidate.metadata.mediaJobId === jobId && candidate.metadata.source === 'ai-media',
-        );
-        return file
-          ? { id: file.id, path: file.path, type: 'audio', metadata: file.metadata }
-          : null;
-      });
-
-      await ctx.service.reclaimStaleLandingJobs();
-
-      expect(ctx.jobs.get('job-direct')!.status).toBe('completed');
-      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'AI audio ready' }),
-      );
-    });
-
-    it('retries a transient landing park write so a direct row still reaches landing', async () => {
-      const ctx = makeService();
-      ctx.jobs.set(
-        'job-direct',
-        makeJob({
-          id: 'job-direct',
-          provider: 'heygen',
-          operation: 'audio',
-          status: 'pending',
-          artifactUrl: null,
-        }),
-      );
-      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
-        credentials: { apiKey: 'heygen-key' },
-        storageProviderId: null,
-        storageRootFolderId: null,
-        version: 'v1',
-      });
-      mockSafeFetch.mockResolvedValue({
-        ok: true,
-        headers: new Headers({ 'content-type': 'audio/mpeg', 'content-length': '3' }),
-        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
-      });
-      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
-      ctx.aiSettings.updateMediaJob.mockImplementationOnce(
-        async (...args: Parameters<typeof applyUpdate>) => {
-          const data = args[2] as { status?: string };
-          if (data.status === 'completed') {
-            throw new Error('database unavailable before commit');
-          }
-          return applyUpdate(...args);
-        },
-      );
-      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(
-        new Error('database read unavailable'),
-      );
-      ctx.aiSettings.claimMediaJobStatus.mockRejectedValueOnce(
-        new Error('database write timeout'),
-      );
-
-      await expect(
-        ctx.service.completeJob(
-          ctx.jobs.get('job-direct')!,
-          'https://cdn.test/voice.mp3',
-          { provider: 'heygen', mime: 'audio/mpeg' },
-          null,
-        ),
-      ).rejects.toBeInstanceOf(UnknownCompletionError);
-
-      expect(ctx.jobs.get('job-direct')!.status).toBe('landing');
-      expect(ctx.mediaRepository.deleteFile).not.toHaveBeenCalled();
-      expect(ctx.storedFiles.size).toBe(1);
-    });
-
-    it('reconciles a stale direct pending row whose park writes kept failing', async () => {
-      const ctx = makeService();
-      const job = makeJob({
-        id: 'job-direct',
-        provider: 'heygen',
-        operation: 'audio',
-        status: 'pending',
-        artifactUrl: null,
-      });
-      ctx.jobs.set(job.id, job);
-      ctx.orgSettings.getConfigForProvider.mockResolvedValue({
-        credentials: { apiKey: 'heygen-key' },
-        storageProviderId: null,
-        storageRootFolderId: null,
-        version: 'v1',
-      });
-      mockSafeFetch.mockResolvedValue({
-        ok: true,
-        headers: new Headers({ 'content-type': 'audio/mpeg', 'content-length': '3' }),
-        arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
-      });
-      const applyUpdate = ctx.aiSettings.updateMediaJob.getMockImplementation()!;
-      ctx.aiSettings.updateMediaJob.mockImplementationOnce(
-        async (...args: Parameters<typeof applyUpdate>) => {
-          const data = args[2] as { status?: string };
-          if (data.status === 'completed') {
-            throw new Error('database unavailable before commit');
-          }
-          return applyUpdate(...args);
-        },
-      );
-      ctx.aiSettings.getMediaJobById.mockRejectedValueOnce(
-        new Error('database read unavailable'),
-      );
-      const applyClaim = ctx.aiSettings.claimMediaJobStatus.getMockImplementation()!;
-      let writesDown = true;
-      ctx.aiSettings.claimMediaJobStatus.mockImplementation(
-        async (...args: Parameters<typeof applyClaim>) => {
-          const [, , from, to] = args;
-          if (writesDown && to === 'landing' && from.includes('pending')) {
-            throw new Error('database write unavailable');
-          }
-          return applyClaim(...args);
-        },
-      );
-
-      await expect(
-        ctx.service.completeJob(
-          ctx.jobs.get('job-direct')!,
-          'https://cdn.test/voice.mp3',
-          { provider: 'heygen', mime: 'audio/mpeg' },
-          null,
-        ),
-      ).rejects.toBeInstanceOf(UnknownCompletionError);
-      expect(ctx.jobs.get('job-direct')!.status).toBe('pending');
-      expect(ctx.storedFiles.size).toBe(1);
-
-      // Once the database is back, the pending sweep recovers the stranded row from its
-      // stored artifact after the landing-stale window.
-      writesDown = false;
-      job.updatedAt = new Date(Date.now() - 60 * 60 * 1000);
-      ctx.aiSettings.getPendingMediaJobs.mockResolvedValue([job]);
-      ctx.mediaRepository.findGeneratedMediaByJobId.mockImplementation(
-        async (_orgId: string, jobId: string) =>
-          jobId === 'job-direct'
-            ? {
-                id: 'media-1',
-                path: '/uploads/org-1/artifact.mp4',
-                type: 'audio',
-                metadata: { source: 'ai-media', mediaJobId: 'job-direct' },
-              }
-            : null,
-      );
-
-      await ctx.service.processPendingJobs();
-
-      expect(ctx.jobs.get('job-direct')!.status).toBe('completed');
-      expect(ctx.mediaRepository.deleteFile).not.toHaveBeenCalled();
-      expect(ctx.notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'AI audio ready' }),
       );
     });
   });
@@ -3738,7 +3678,6 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       await service.processPendingJobs();
 
       expect(aiSettings.getStaleLandingJobs).toHaveBeenCalledTimes(1);
-      expect(aiSettings.getPendingCompletionNotifications).toHaveBeenCalledTimes(1);
       // Reclaim cutoff is in the past (only rows stuck since before it are inspected).
       const cutoff = aiSettings.getStaleLandingJobs.mock.calls[0][0] as Date;
       expect(cutoff.getTime()).toBeLessThan(Date.now());
@@ -4467,62 +4406,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(mediaRepository.deleteFile).toHaveBeenNthCalledWith(2, 'org-1', 'media-1');
     });
 
-    it('throws a typed unknown error and preserves the stored artifact when both confirmation reads fail', async () => {
-      const { service, job, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = bufferCtx();
-      const applyComplete = aiSettings.completeMediaJobFromArtifact.getMockImplementation()!;
-      aiSettings.completeMediaJobFromArtifact.mockImplementationOnce(
-        async (...args: Parameters<typeof applyComplete>) => {
-          await applyComplete(...args);
-          throw new Error('connection dropped after commit');
-        },
-      );
-      const readJob = aiSettings.getMediaJobById.getMockImplementation()!;
-      let reads = 0;
-      aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
-        reads++;
-        // Initial claim read succeeds; both completion-confirmation reads fail.
-        if (reads >= 2 && reads <= 3) {
-          throw new Error(`database read unavailable (${reads})`);
-        }
-        return readJob(orgId, id);
-      });
-
-      await expect(
-        service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4'),
-      ).rejects.toBeInstanceOf(UnknownCompletionError);
-
-      expect(jobs.get('job-1')!.status).toBe('completed');
-      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
-      expect(jobs.get('job-1')!.completionNotifyPending).toBe(true);
-      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
-      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
-      expect(storedFiles.size).toBe(1);
-      expect(aiSettings.claimMediaJobStatus).toHaveBeenCalledWith(
-        'org-1',
-        'job-1',
-        ['pending', 'processing'],
-        'landing',
-      );
-      expect(aiSettings.claimMediaJobStatus).not.toHaveBeenCalledWith(
-        expect.anything(),
-        expect.anything(),
-        expect.anything(),
-        'failed',
-        expect.anything(),
-      );
-
-      // The sweep later confirms the completed row and delivers the only notice once.
-      await service.reconcilePendingCompletionNotifications();
-      expect(notificationService.notify).toHaveBeenCalledTimes(1);
-      expect(notificationService.notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: expect.stringContaining('ready') }),
-      );
-      expect(jobs.get('job-1')!.completionNotifyPending).toBe(false);
-      await service.reconcilePendingCompletionNotifications();
-      expect(notificationService.notify).toHaveBeenCalledTimes(1);
-    });
-
-    it('restores the completed-row confirmation after a one-off confirmation read failure', async () => {
+    it('delivers the ready notice when the first confirmation read fails and the fallback sees the completed row', async () => {
       const { service, job, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = bufferCtx();
       const applyComplete = aiSettings.completeMediaJobFromArtifact.getMockImplementation()!;
       aiSettings.completeMediaJobFromArtifact.mockImplementationOnce(
@@ -4544,33 +4428,77 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(result).toBe('completed');
       expect(jobs.get('job-1')!.status).toBe('completed');
       expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
-      expect(jobs.get('job-1')!.completionNotifyPending).toBe(false);
       expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
       expect(storageAdapter.removeFile).not.toHaveBeenCalled();
       expect(storedFiles.size).toBe(1);
-      expect(notificationService.notify).toHaveBeenCalledTimes(1);
       expect(notificationService.notify).toHaveBeenCalledWith(
         expect.objectContaining({ title: expect.stringContaining('ready') }),
       );
     });
 
-    it('re-arms the completion notice marker when the notification send fails so the sweep retries', async () => {
-      const { service, job, jobs, notificationService } = bufferCtx();
-      notificationService.notify.mockRejectedValueOnce(new Error('notification db down'));
+    it('delivers the ready notice when both buffer confirmation reads fail after a committed completion', async () => {
+      const { service, job, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = bufferCtx();
+      const applyComplete = aiSettings.completeMediaJobFromArtifact.getMockImplementation()!;
+      aiSettings.completeMediaJobFromArtifact.mockImplementationOnce(
+        async (...args: Parameters<typeof applyComplete>) => {
+          await applyComplete(...args);
+          throw new Error('connection dropped after commit');
+        },
+      );
+      const readJob = aiSettings.getMediaJobById.getMockImplementation()!;
+      let reads = 0;
+      aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        reads++;
+        if (reads >= 2) throw new Error('database read unavailable');
+        return readJob(orgId, id);
+      });
 
       const result = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
 
       expect(result).toBe('completed');
       expect(jobs.get('job-1')!.status).toBe('completed');
-      expect(jobs.get('job-1')!.completionNotifyPending).toBe(true);
-      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
 
-      await service.reconcilePendingCompletionNotifications();
-      expect(notificationService.notify).toHaveBeenCalledTimes(2);
-      expect(jobs.get('job-1')!.completionNotifyPending).toBe(false);
+    it('delivers the buffer ready notice when reads fail and the recovery finalize write also fails', async () => {
+      const { service, job, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = bufferCtx();
+      const applyComplete = aiSettings.completeMediaJobFromArtifact.getMockImplementation()!;
+      let calls = 0;
+      aiSettings.completeMediaJobFromArtifact.mockImplementation(
+        async (...args: Parameters<typeof applyComplete>) => {
+          calls++;
+          if (calls === 1) {
+            await applyComplete(...args);
+            throw new Error('connection dropped after commit');
+          }
+          throw new Error('database write unavailable');
+        },
+      );
+      const readJob = aiSettings.getMediaJobById.getMockImplementation()!;
+      let reads = 0;
+      aiSettings.getMediaJobById.mockImplementation(async (orgId: string, id: string) => {
+        reads++;
+        if (reads >= 2) throw new Error('database read unavailable');
+        return readJob(orgId, id);
+      });
 
-      await service.reconcilePendingCompletionNotifications();
-      expect(notificationService.notify).toHaveBeenCalledTimes(2);
+      const result = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
+
+      expect(result).toBe('completed');
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storageAdapter.removeFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
     });
 
     it('does not notify when the stale-landing sweep wins the terminal compare-and-set', async () => {

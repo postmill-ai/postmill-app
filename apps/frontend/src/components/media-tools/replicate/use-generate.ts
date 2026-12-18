@@ -79,6 +79,11 @@ export function useGenerate() {
     const category = store.selectedCategory;
     if (!model || !category) return;
 
+    // A new attempt supersedes the previous result/error, including any
+    // budget-refusal guidance. Clear before client-side validation so an early
+    // return does not leave the old budget link beside a new validation error.
+    store.setBudgetExceeded(false);
+
     const inputSchema = model.inputSchema as { required?: string[] } | undefined;
     const missing = missingRequiredFields(inputSchema, store.formInput);
     if (missing.length > 0) {
@@ -100,7 +105,6 @@ export function useGenerate() {
 
     store.setRunState('running');
     store.setError(null);
-    store.setBudgetExceeded(false);
     store.setResult(null);
     // Unset optional controls ('' / null / undefined) are never sent — a
     // present-but-empty optional field counts as SET server-side (kling's
@@ -164,6 +168,7 @@ export function useGenerate() {
         throw new Error(data.error || t('generation_failed', 'Generation failed'));
       }
     } catch (err: any) {
+      store.setBudgetExceeded(false);
       store.setError(err?.message || t('generation_failed', 'Generation failed'));
       store.setRunState('error');
     }

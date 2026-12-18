@@ -23,7 +23,7 @@ import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiCreatedResponse, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CustomFileValidationPipe } from '@postmill-ai/nestjs-libraries/upload/custom.upload.validation';
 import { TempUploadCleanupInterceptor } from '@postmill-ai/nestjs-libraries/upload/temp-upload-cleanup.interceptor';
@@ -42,7 +42,7 @@ import { RenameMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/rename.m
 import { UpdateMediaTagsDto } from '@postmill-ai/nestjs-libraries/dtos/file/update.media.tags.dto';
 import { UpdateMediaDescriptionDto } from '@postmill-ai/nestjs-libraries/dtos/file/update.media.description.dto';
 import { BulkDeleteMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.delete.media.dto';
-import { BulkMoveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.move.media.dto';
+import { BulkMoveMediaDto, BulkMoveMediaResponseDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.move.media.dto';
 import { BulkSaveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.save.media.dto';
 import { GetFilesByIdsQueryDto, GetFilesQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/get.files.query.dto';
 import { RecordFileUsageDto } from '@postmill-ai/nestjs-libraries/dtos/file/record.file-usage.dto';
@@ -800,12 +800,13 @@ export class FilesController {
   }
 
   @Post('/bulk/move')
+  @ApiCreatedResponse({ type: BulkMoveMediaResponseDto })
   @CheckPolicies([AuthorizationActions.Update, Sections.MEDIA])
   @RequirePermission('media', 'update')
   async bulkMove(
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkMoveMediaDto
-  ) {
+  ): Promise<BulkMoveMediaResponseDto> {
     // 1.2: the repository's bulkMove updateMany is NOT org-scoped, so restrict
     // the id set to files the caller's org actually owns before moving. Foreign
     // ids drop out here → they affect 0 rows.
@@ -1187,8 +1188,12 @@ export class FilesController {
           throw new HttpException(err.message, 402);
         }
         // The org's own storage limits (402 hosted quota, 413 size or BYO
-        // quota) carry fixed messages with nothing from the provider in them.
-        if (err instanceof HttpException && [402, 413].includes(err.getStatus())) {
+        // quota) and a write into an unmounted folder (400) carry fixed
+        // actionable messages with nothing from the provider in them.
+        if (
+          err instanceof HttpException &&
+          [400, 402, 413].includes(err.getStatus())
+        ) {
           throw err;
         }
         if (

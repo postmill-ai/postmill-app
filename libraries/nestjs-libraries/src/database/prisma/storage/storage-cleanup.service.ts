@@ -5,6 +5,7 @@ import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/fi
 import {
   canonicalizeStoredStorageObjectPath,
   generatedPosterUrlFromMetadata,
+  storageObjectCandidateFlatKeyScopes,
   storageObjectIdentityKeys,
   unresolvedStorageIdentityKey,
 } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
@@ -80,6 +81,19 @@ type PendingTask = {
 const BATCH_SIZE = 50;
 /** Bound a single daily sweep at BATCH_SIZE * MAX_BATCHES_PER_RUN objects. */
 const MAX_BATCHES_PER_RUN = 10;
+/**
+ * Page sizes for discovering objects inside the teardown transaction. Each
+ * query is bounded so a large media library is never loaded or inserted in one
+ * unbounded operation (KAN-2489).
+ */
+const FILE_PAGE_SIZE = 200;
+const SUBMISSION_PAGE_SIZE = 100;
+const TASK_INSERT_BATCH_SIZE = 200;
+/**
+ * Cap the provider calls performed synchronously in the deleting request.
+ * Any remaining durable rows stay queued for the bounded retention sweep.
+ */
+const IMMEDIATE_TASK_BATCH_SIZE = BATCH_SIZE;
 const BASE_BACKOFF_SECONDS = 30;
 /**
  * The retention sweep runs once a day, so the backoff cap has to outlast a day
@@ -109,7 +123,6 @@ const snapshotOfTask = (task: PendingTask): StorageObjectSnapshot => ({
 
 export type StorageCleanupQueueResult = {
   queued: number;
-  unreachable: string[];
 };
 
 export type StorageCleanupResult = {
@@ -149,100 +162,33 @@ export class StorageCleanupService {
    * that identify it. Must run inside the caller's transaction, before File /
    * TemplateStoreSubmission / StorageProviderConfig deletes.
    *
-   * A snapshot failure (deleted config, undecryptable credentials) only skips
-   * that target: it is reported back and logged, but it must never abort the
-   * erasure and leave the organization undeletable.
+   * Fail closed: a secondary-owner lookup or snapshot failure (deleted config,
+   * undecryptable credentials, transient lookup error) throws before the caller
+   * deletes the identifying rows. Committing the erasure without a durable
+   * cleanup task for every owned object would leave remote bytes untracked.
    */
   async queueOrganizationObjects(
     tx: Prisma.TransactionClient,
     orgId: string,
   ): Promise<StorageCleanupQueueResult> {
-    const [files, submissions] = await Promise.all([
-      this._repository.findOrganizationFiles(orgId, tx),
-      this._repository.findOrganizationSubmissions(orgId, tx),
-    ]);
-
-    const fileIds = new Set(files.map((file) => file.id));
-    const targets: StorageCleanupTarget[] = files.flatMap((file) =>
-      fileStorageTargets(file),
-    );
-
-    for (const submission of submissions) {
-      if (submission.archivePath) {
-        targets.push({ path: submission.archivePath, base: true });
-      }
-      const renders = Array.isArray(submission.renders)
-        ? (submission.renders as Array<Record<string, unknown>>)
-        : [];
-      for (const render of renders) {
-        const storagePath =
-          typeof render.storagePath === 'string' ? render.storagePath : null;
-        if (!storagePath) continue;
-        const providerId =
-          typeof render.storageProviderId === 'string'
-            ? render.storageProviderId
-            : null;
-        if (providerId) {
-          targets.push({ path: storagePath, providerId });
-        } else if (
-          typeof render.fileId !== 'string' ||
-          !fileIds.has(render.fileId)
-        ) {
-          // A render with no live File row and no recorded provider was written
-          // through the org's base adapter (a live File row is already covered
-          // by its folder-aware target above).
-          targets.push({ path: storagePath, base: true });
-        }
-      }
-    }
-
-    const pathOwnedTargets = targets.filter(
-      (target) => target.resolveProviderByPath
-    );
-    const failedResolution = new Set<StorageCleanupTarget>();
-    if (pathOwnedTargets.length) {
-      const resolver = (this._storage as unknown as {
-        resolveStorageConfigIdsForPaths?: (
-          orgId: string,
-          filePaths: readonly string[]
-        ) => Promise<Map<string, string | null>>;
-      }).resolveStorageConfigIdsForPaths;
-      if (typeof resolver === 'function') {
-        try {
-          const resolved = await resolver.call(
-            this._storage,
-            orgId,
-            [...new Set(pathOwnedTargets.map((target) => target.path))]
-          );
-          for (const target of pathOwnedTargets) {
-            if (!resolved.has(target.path)) continue;
-            const configId = resolved.get(target.path) ?? null;
-            target.providerId = configId;
-            target.base = !configId;
-          }
-        } catch (error) {
-          for (const target of pathOwnedTargets) failedResolution.add(target);
-          this._logger.warn(
-            `Organization ${orgId}: could not resolve storage owners for secondary objects; skipping ${pathOwnedTargets.length} object(s) (${safeError(error)})`
-          );
-        }
-      }
-    }
-
-    const tasks: Prisma.StorageCleanupTaskCreateManyInput[] = [];
-    const unreachable: string[] = [];
-    const seen = new Set<string>();
+    let queued = 0;
+    let pendingTasks: Prisma.StorageCleanupTaskCreateManyInput[] = [];
+    const pendingKeys = new Set<string>();
     // This loop runs inside the teardown transaction, so resolve each folder /
     // provider / base adapter once instead of once per file. Otherwise a large
     // media library repeats the same queries and can exceed the transaction
     // timeout, making the organization undeletable.
     const snapshots = new Map<string, Promise<StorageObjectSnapshot>>();
 
-    for (const target of targets) {
-      if (failedResolution.has(target)) {
-        unreachable.push(target.path);
-        continue;
-      }
+    const flushTasks = async () => {
+      if (!pendingTasks.length) return;
+      const batch = pendingTasks;
+      pendingTasks = [];
+      pendingKeys.clear();
+      queued += await this._repository.createTasks(batch, tx);
+    };
+
+    const enqueueTarget = async (target: StorageCleanupTarget) => {
       let snapshot: StorageObjectSnapshot;
       try {
         const snapshotKey = this._snapshotCacheKey(target);
@@ -253,18 +199,16 @@ export class StorageCleanupService {
         }
         snapshot = await pending;
       } catch (error) {
-        unreachable.push(target.path);
-        this._logger.warn(
-          `Organization ${orgId}${target.fileId ? ` file=${target.fileId}` : ''}: could not resolve the storage adapter for ${storagePathForLog(target.path)}; object was not queued (${safeError(error)})`,
-        );
-        continue;
+        const message = `Organization ${orgId}${target.fileId ? ` file=${target.fileId}` : ''}: could not resolve the storage adapter for ${storagePathForLog(target.path)}; erasure aborted (${safeError(error)})`;
+        this._logger.warn(message);
+        throw new Error(message);
       }
 
       const dedupeKey = this._dedupeKey(snapshot, target.path);
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
+      if (pendingKeys.has(dedupeKey)) return;
+      pendingKeys.add(dedupeKey);
 
-      tasks.push({
+      pendingTasks.push({
         organizationId: snapshot.organizationId,
         dedupeKey,
         path: target.path,
@@ -277,32 +221,179 @@ export class StorageCleanupService {
         endpoint: snapshot.endpoint,
         publicUrl: snapshot.publicUrl,
       });
+      if (pendingTasks.length >= TASK_INSERT_BATCH_SIZE) {
+        await flushTasks();
+      }
+    };
+
+    // Secondary objects (thumbnails, generated posters) resolve their owning
+    // provider from the path itself, because cross-provider moves copy only the
+    // primary path. Resolve one bounded File page at a time so a large media
+    // library never builds an unbounded path list inside the teardown
+    // transaction (KAN-2420 / KAN-2489).
+    const resolvePathOwnedTargets = async (
+      targets: StorageCleanupTarget[],
+    ): Promise<void> => {
+      const pathOwnedTargets = targets.filter(
+        (target) => target.resolveProviderByPath,
+      );
+      if (!pathOwnedTargets.length) return;
+      const resolver = (this._storage as unknown as {
+        resolveStorageConfigIdsForPaths?: (
+          orgId: string,
+          filePaths: readonly string[],
+        ) => Promise<Map<string, string | null>>;
+      }).resolveStorageConfigIdsForPaths;
+      if (typeof resolver !== 'function') return;
+      let resolved: Map<string, string | null>;
+      try {
+        resolved = await resolver.call(
+          this._storage,
+          orgId,
+          [...new Set(pathOwnedTargets.map((target) => target.path))],
+        );
+      } catch (error) {
+        const message = `Organization ${orgId}: could not resolve storage owners for ${pathOwnedTargets.length} secondary object(s); erasure aborted (${safeError(error)})`;
+        this._logger.warn(message);
+        throw new Error(message);
+      }
+      for (const target of pathOwnedTargets) {
+        if (!resolved.has(target.path)) continue;
+        const configId = resolved.get(target.path) ?? null;
+        target.providerId = configId;
+        target.base = !configId;
+      }
+    };
+
+    const enqueuePageTargets = async (targets: StorageCleanupTarget[]) => {
+      await resolvePathOwnedTargets(targets);
+      for (const target of targets) {
+        await enqueueTarget(target);
+      }
+    };
+
+    // Page File rows by id rather than loading the whole media library. The
+    // teardown rows still exist (and are stable inside this transaction), so
+    // keyset pagination walks every row exactly once with bounded memory.
+    let cursor: string | undefined;
+    while (true) {
+      const files = await this._repository.findOrganizationFiles(orgId, tx, {
+        cursor,
+        take: FILE_PAGE_SIZE,
+      });
+      if (!files.length) break;
+      await enqueuePageTargets(files.flatMap((file) => fileStorageTargets(file)));
+      if (files.length < FILE_PAGE_SIZE) break;
+      cursor = files[files.length - 1].id;
     }
 
-    const queued = await this._repository.createTasks(tasks, tx);
+    // Page submissions too. A render with a recorded provider is only queued
+    // when its live File row still exists; resolve live file ids for the
+    // bounded page instead of building a full-organization Set (KAN-2487 /
+    // KAN-2489).
+    cursor = undefined;
+    while (true) {
+      const submissions = await this._repository.findOrganizationSubmissions(
+        orgId,
+        tx,
+        { cursor, take: SUBMISSION_PAGE_SIZE },
+      );
+      if (!submissions.length) break;
+
+      const renderFileIds = new Set<string>();
+      for (const submission of submissions) {
+        const renders = Array.isArray(submission.renders)
+          ? (submission.renders as Array<Record<string, unknown>>)
+          : [];
+        for (const render of renders) {
+          if (render.status === 'deleted') continue;
+          if (typeof render.storagePath !== 'string' || !render.storagePath) {
+            continue;
+          }
+          if (typeof render.fileId === 'string') {
+            renderFileIds.add(render.fileId);
+          }
+        }
+      }
+
+      const existingFileIds = new Set(
+        renderFileIds.size
+          ? await this._repository.findExistingOrganizationFileIds(
+              orgId,
+              [...renderFileIds],
+              tx,
+            )
+          : [],
+      );
+
+      const targets: StorageCleanupTarget[] = [];
+      for (const submission of submissions) {
+        if (submission.archivePath) {
+          targets.push({ path: submission.archivePath, base: true });
+        }
+        const renders = Array.isArray(submission.renders)
+          ? (submission.renders as Array<Record<string, unknown>>)
+          : [];
+        for (const render of renders) {
+          if (render.status === 'deleted') continue;
+          const storagePath =
+            typeof render.storagePath === 'string' ? render.storagePath : null;
+          if (!storagePath) continue;
+          const fileId =
+            typeof render.fileId === 'string' ? render.fileId : null;
+          if (!fileId || !existingFileIds.has(fileId)) {
+            // The render already lost its File row (normally cleanup removed
+            // the bytes before hard-deleting it). Retained path/provider fields
+            // are stale metadata and must not keep the organization
+            // undeletable.
+            continue;
+          }
+          const providerId =
+            typeof render.storageProviderId === 'string'
+              ? render.storageProviderId
+              : null;
+          // A live File row's primary path uses the row's own provenance and
+          // folder-aware targets; the recorded render path can still name the
+          // source provider after a cross-provider move. Platform-stored
+          // renders record a null provider, so queue those base paths too
+          // (dedupeKey collapses them when the primary path is unchanged).
+          targets.push({ path: storagePath, providerId });
+        }
+      }
+
+      await enqueuePageTargets(targets);
+      if (submissions.length < SUBMISSION_PAGE_SIZE) break;
+      cursor = submissions[submissions.length - 1].id;
+    }
+
+    await flushTasks();
     if (queued) {
       this._logger.log(
         `Organization ${orgId}: queued ${queued} storage object(s) for removal`,
       );
     }
-    if (unreachable.length) {
-      this._logger.warn(
-        `Organization ${orgId}: ${unreachable.length} storage object(s) could not be queued because their adapter was unreachable`,
-      );
-    }
-    return { queued, unreachable };
+    return { queued };
   }
 
   /**
    * Remove the objects queued for one organization immediately after its
-   * teardown commits. A removal failure leaves the durable task behind for the
-   * retention sweep; it never rolls the erasure back.
+   * teardown commits, capped at a bounded batch so the deleting request never
+   * performs an unbounded number of provider calls. A removal failure — or any
+   * row beyond the batch — stays in the durable queue for the retention sweep;
+   * it never rolls the erasure back.
    */
-  async processOrganizationTasks(orgId: string): Promise<StorageCleanupResult> {
+  async processOrganizationTasks(
+    orgId: string,
+    limit = IMMEDIATE_TASK_BATCH_SIZE,
+  ): Promise<StorageCleanupResult> {
     const tasks = (await this._repository.findOrganizationTasks(
       orgId,
+      limit,
     )) as PendingTask[];
-    return this._processTasks(tasks);
+    if (!tasks.length) return { removed: 0, pending: 0 };
+    const result = await this._processTasks(tasks);
+    const remaining = await this._repository.countOrganizationTasks(orgId);
+    return { removed: result.removed, pending: remaining };
   }
 
   /**
@@ -397,11 +488,51 @@ export class StorageCleanupService {
    */
   private async _isReferencedByAnotherRow(task: PendingTask): Promise<boolean> {
     const canonicalPath = canonicalizeStoredStorageObjectPath(task.path);
+    // Only org-mounted flat-key adapters (non-base S3-family/R2/MediaLocker)
+    // resolve objects by basename. Platform local/S3 and LOCAL configs keep the
+    // tenant/path-relative key, so a basename from another namespace must never
+    // match. Flat-key candidates are scoped to the concrete bucket/endpoint
+    // from the task snapshot (not the bare origin) so two buckets sharing one
+    // endpoint origin never alias; directory aliases within the same bucket
+    // still match.
+    const usesFlatKey =
+      !task.baseStorage && task.providerType !== StorageProviderType.LOCAL;
+    const candidatePath = canonicalPath ?? task.path;
+    let bucket = task.bucket ?? null;
+    let endpoint = task.endpoint ?? null;
+    let pathOrigin: string | null = null;
+    if (/^https?:\/\//i.test(candidatePath)) {
+      try {
+        const parsed = new URL(candidatePath);
+        pathOrigin = parsed.origin;
+        const segments = parsed.pathname.split('/').filter(Boolean);
+        if (!bucket && segments.length >= 2) {
+          bucket = decodeURIComponent(segments[0]);
+          if (!endpoint && !task.publicUrl && !task.region) {
+            endpoint = pathOrigin;
+          }
+        }
+        if (bucket && !endpoint && !task.publicUrl && !task.region) {
+          endpoint = pathOrigin;
+        }
+      } catch {
+        // Leave the snapshot metadata as provided; canonical identities still
+        // include the exact path.
+      }
+    }
     const identityKeys = new Set<string>([
       ...storageObjectIdentityKeys(task.path, [], task.organizationId, {
-        flatKey: true,
+        flatKey: usesFlatKey,
         resolveDotSegments: true,
-        includeAllSuffixes: true,
+        flatKeyScopes: usesFlatKey
+          ? storageObjectCandidateFlatKeyScopes(candidatePath, null, {
+              type: task.providerType,
+              bucket,
+              endpoint,
+              publicUrl: task.publicUrl,
+              region: task.region,
+            })
+          : undefined,
       }),
       unresolvedStorageIdentityKey(),
     ]);

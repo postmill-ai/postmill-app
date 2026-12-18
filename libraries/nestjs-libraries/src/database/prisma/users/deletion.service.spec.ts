@@ -26,7 +26,7 @@ const makeStorageCleanup = () =>
   ({
     queueOrganizationObjects: vi
       .fn()
-      .mockResolvedValue({ queued: 0, unreachable: [] }),
+      .mockResolvedValue({ queued: 0 }),
     processOrganizationTasks: vi
       .fn()
       .mockResolvedValue({ removed: 0, pending: 0 }),
@@ -97,6 +97,7 @@ describe('DeletionService', () => {
             : {
                 findMany: vi.fn().mockResolvedValue([]),
                 deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+                updateMany: vi.fn().mockResolvedValue({ count: 0 }),
               },
       }
     ) as any;
@@ -767,7 +768,11 @@ describe('DeletionService', () => {
                   deleteMany: jobDelete,
                 };
               }
-              return { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn() };
+              return {
+                findMany: vi.fn().mockResolvedValue([]),
+                deleteMany: vi.fn(),
+                updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+              };
             },
           }
         ) as any;
@@ -853,7 +858,7 @@ describe('DeletionService', () => {
     });
   });
 
-  it('deletes the org receipt but never the permanent lifetime-code tombstone', async () => {
+  it('keeps the legacy-visible org receipt and never deletes the permanent lifetime-code tombstone', async () => {
     const calls: Array<{ op: string; args: any }> = [];
     const tx = new Proxy(
       {},
@@ -886,9 +891,10 @@ describe('DeletionService', () => {
     await service.deleteOrganization('org-1');
 
     expect(calls).toContainEqual({
-      op: 'usedCodes.deleteMany',
-      args: { where: { orgId: 'org-1' } },
+      op: 'usedCodes.updateMany',
+      args: { where: { orgId: 'org-1' }, data: { orgId: null } },
     });
+    expect(calls.filter((c) => c.op === 'usedCodes.deleteMany')).toEqual([]);
     expect(calls.filter((c) => c.op.startsWith('redeemedLifetimeCode.'))).toEqual(
       [],
     );

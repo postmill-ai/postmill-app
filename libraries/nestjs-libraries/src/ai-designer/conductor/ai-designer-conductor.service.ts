@@ -3314,7 +3314,20 @@ export class AiDesignerConductorService {
         // 1.6% was. The centroid is box-independent and the pass keeps its own
         // per-src dedupe and lookup cap, so re-running it over the expanded doc
         // repairs every format from (at most) the same handful of lookups.
-        doc = await this._composer.applySubjectFocalPoints(doc, ctx.orgId);
+        const sessionSignal = this._aborts.get(sessionId)?.signal;
+        try {
+          doc = await this._composer.applySubjectFocalPoints(
+            doc,
+            ctx.orgId,
+            sessionSignal
+          );
+        } catch (err) {
+          if (this._wasCancelled(err) || sessionSignal?.aborted) {
+            throw new PipelineCancelledError();
+          }
+          throw err;
+        }
+        this._throwIfCancelled(sessionId);
 
         // Seeded outputs otherwise get zero geometric QC: run the composer's
         // deterministic sanitizer (text-fit clamp, overlap guard, doc

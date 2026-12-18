@@ -47,4 +47,77 @@ describe('AiRagRepository Brand Kit scoping (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('groups and paginates items in the database, returning only the requested page', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = new AiRagRepository(
+      new PrismaRepository<'aIContentIndex'>(prisma as unknown as PrismaService),
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `rag-org-${suffix}`;
+    const otherOrganizationId = `rag-org-other-${suffix}`;
+    const brandId = `rag-brand-${suffix}`;
+    try {
+      await prisma.organization.createMany({
+        data: [
+          { id: organizationId, name: 'RAG items org' },
+          { id: otherOrganizationId, name: 'RAG other org' },
+        ],
+      });
+      await prisma.aIBrandProfile.create({ data: { id: brandId, organizationId, name: 'Brand' } });
+      await prisma.aIContentIndex.createMany({
+        data: [
+          { organizationId, sourceType: 'text', sourceId: `brand:${brandId}:a`, brandProfileId: brandId, contentHash: 'a1', chunk: 'Hello', chunkIndex: 0, createdAt: new Date('2026-01-01T00:00:00Z') },
+          { organizationId, sourceType: 'text', sourceId: `brand:${brandId}:a`, brandProfileId: brandId, contentHash: 'a2', chunk: 'World!', chunkIndex: 1, createdAt: new Date('2026-01-02T00:00:00Z') },
+          { organizationId, sourceType: 'url', sourceId: `brand:${brandId}:b`, brandProfileId: brandId, contentHash: 'b1', chunk: 'Page', chunkIndex: 0, createdAt: new Date('2026-01-03T00:00:00Z') },
+          { organizationId, sourceType: 'text', sourceId: 'legacy', contentHash: 'l1', chunk: 'Legacy', chunkIndex: 0, createdAt: new Date('2026-01-04T00:00:00Z') },
+          { organizationId: otherOrganizationId, sourceType: 'text', sourceId: 'foreign', contentHash: 'f1', chunk: 'Foreign', chunkIndex: 0, createdAt: new Date('2026-01-05T00:00:00Z') },
+        ],
+      });
+
+      const page = await repository.getOrgContentIndexItemsPage(organizationId, {
+        brandProfileId: brandId,
+        offset: 0,
+        limit: 1,
+      });
+      expect(page).toHaveLength(1);
+      expect(page[0]).toEqual({
+        sourceType: 'url',
+        sourceId: `brand:${brandId}:b`,
+        indexedDate: new Date('2026-01-03T00:00:00Z'),
+        chunkCount: 1,
+        charCount: 4,
+      });
+      expect(await repository.countOrgContentIndexItems(organizationId, { brandProfileId: brandId })).toBe(2);
+
+      const secondPage = await repository.getOrgContentIndexItemsPage(organizationId, {
+        brandProfileId: brandId,
+        offset: 1,
+        limit: 1,
+      });
+      expect(secondPage).toEqual([{
+        sourceType: 'text',
+        sourceId: `brand:${brandId}:a`,
+        indexedDate: new Date('2026-01-02T00:00:00Z'),
+        chunkCount: 2,
+        charCount: 11,
+      }]);
+
+      const filtered = await repository.getOrgContentIndexItemsPage(organizationId, {
+        brandProfileId: brandId,
+        sourceType: 'text',
+        offset: 0,
+        limit: 20,
+      });
+      expect(filtered).toHaveLength(1);
+      expect(filtered[0].sourceId).toBe(`brand:${brandId}:a`);
+      expect(await repository.countOrgContentIndexItems(organizationId, { brandProfileId: brandId, sourceType: 'text' })).toBe(1);
+
+      expect(await repository.countOrgContentIndexItems(organizationId, { unassigned: true })).toBe(1);
+      expect(await repository.countOrgContentIndexItems(organizationId)).toBe(3);
+    } finally {
+      await prisma.organization.deleteMany({ where: { id: { in: [organizationId, otherOrganizationId] } } }).catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
 });

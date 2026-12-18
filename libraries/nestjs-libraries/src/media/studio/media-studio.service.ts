@@ -11,7 +11,10 @@ import { AIMediaJob } from '@prisma/client';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
-import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import {
+  StorageService,
+  VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
+} from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
@@ -190,8 +193,16 @@ export class MediaStudioService {
     // must be refused before the billable provider call. The REST route carries
     // this as a billing policy, but the headless MCP/A2A tool calls this service
     // directly and would otherwise bill the provider only to have the save-time
-    // quota check drop the artifact.
-    await this._storage.assertStorageHeadroom(orgId);
+    // quota check drop the artifact. The preflight is destination-aware: a
+    // provider bound to an entitled BYO destination writes to the org's own
+    // bucket, not hosted storage, so the hosted meter is waived for it. Normalize
+    // the synthetic virtual-local selection to null (platform storage), matching
+    // MediaJobLifecycleService's actual write destination.
+    const boundStorageProviderId =
+      config?.storageProviderId === VIRTUAL_LOCAL_STORAGE_PROVIDER_ID
+        ? null
+        : config?.storageProviderId ?? null;
+    await this._storage.assertHostedStorageHeadroom(orgId, boundStorageProviderId);
 
     const adapter = this._resolution.resolveMedia(provider, {
       version: config.version,
@@ -478,6 +489,25 @@ export class MediaStudioService {
     // then map back to jobs.
     const fileMap = await this._resolveFileMap(orgId, jobs);
     return jobs.map((j) => this._presentJob(j, fileMap));
+  }
+
+  // Org-scoped single-job read for the agent polling path. Like listJobs, it drives
+  // completion on read so polling advances a pending/processing job even where no
+  // public webhook can reach this instance (local dev / private deploys). The
+  // refreshed row is then presented through the same File resolution as the queue,
+  // so a completed job exposes the stored File id rather than a bare status.
+  async getJob(orgId: string, jobId: string) {
+    let job = await this._lifecycle.getJob(jobId, orgId);
+    if (!job) return null;
+    if (job.status === 'pending' || job.status === 'processing') {
+      await singleFlight(`media-job:${job.id}`, () => this._lifecycle.processJob(job.id))
+        .catch(() => undefined);
+      const refreshed = await this._lifecycle.getJob(jobId, orgId);
+      if (!refreshed) return null;
+      job = refreshed;
+    }
+    const fileMap = await this._resolveFileMap(orgId, [job]);
+    return this._presentJob(job, fileMap);
   }
 
   private async _resolveFileMap(
