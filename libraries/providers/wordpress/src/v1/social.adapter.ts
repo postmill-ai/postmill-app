@@ -372,11 +372,20 @@ export class WordpressProvider
       // A definitive provider rejection stays intact. Transport failures after
       // the POST was sent are ambiguous: WordPress may already have created
       // the comment, so retrying automatically could publish a duplicate.
-      if (
-        err instanceof SocialRateLimitError ||
-        isRefreshTokenError(err) ||
-        (err as Error)?.name === 'BadBodyError'
-      ) {
+      if (err instanceof SocialRateLimitError || isRefreshTokenError(err)) {
+        throw err;
+      }
+      if ((err as Error)?.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new BadBody(
+            this.identifier,
+            '{}',
+            '{}',
+            ambiguousOutcomeMessage,
+            status
+          );
+        }
         throw err;
       }
       throw new BadBody(
