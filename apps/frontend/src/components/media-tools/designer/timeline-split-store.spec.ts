@@ -541,6 +541,27 @@ const setupTransitionSequence = () => {
   return { store, trackId };
 };
 
+describe('splitClip beats', () => {
+  it('partitions and rebases clip-local beats across a manual split', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addTrack(0, 'audio');
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const trackId = output.tracks.find((track) => track.type === 'audio')!.id;
+    store.getState().addClip(0, trackId, {
+      id: 'clip', startMs: 1000, endMs: 3000, beats: [0, 250, 1000, 1750],
+    });
+    store.getState().splitClip(0, trackId, 'clip', 1500);
+
+    const audio = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === trackId)!;
+    expect(audio.clips.map((clip) => clip.beats)).toEqual([
+      [0, 250],
+      [500, 1250],
+    ]);
+  });
+});
+
 describe('splitClip transitions', () => {
   it('leaves the internal boundary a plain cut and keeps the external transitions', () => {
     const { store, trackId } = setupTransitionSequence();

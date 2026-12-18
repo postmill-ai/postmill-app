@@ -407,6 +407,12 @@ paths:
           in: path
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NativeOAuthExchangeDto"
       responses:
         "201":
           description: ""
@@ -11911,6 +11917,29 @@ components:
           format: email
       required:
         - email
+    NativeOAuthExchangeDto:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Authorization code returned by the provider callback.
+          maxLength: 2048
+        redirect_uri:
+          type: string
+          description: Redirect URI used when the login was started.
+          maxLength: 2048
+        state:
+          type: string
+          description: OAuth state echoed by the provider callback.
+          maxLength: 512
+        code_verifier:
+          type: string
+          description: PKCE code verifier proving possession of the S256 challenge.
+          minLength: 43
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._~-]{43,128}$
+      required:
+        - code
     RefreshTokenDto:
       type: object
       properties:
@@ -13098,6 +13127,21 @@ components:
           type: string
           minLength: 1
           maxLength: 64
+        sourceFingerprint:
+          type: string
+          description: Fingerprint of the clip source the transform started from.
+          minLength: 1
+          maxLength: 128
+        sourceSrc:
+          type: string
+          description: Originating clip src (short values only) for readable target matching.
+          minLength: 1
+          maxLength: 2048
+        sourceFileId:
+          type: string
+          description: Originating clip fileId when present at request time.
+          minLength: 1
+          maxLength: 200
       required:
         - kind
         - outputIndex

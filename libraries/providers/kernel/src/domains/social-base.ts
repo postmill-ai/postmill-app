@@ -299,6 +299,24 @@ function isRateLimited(status: number, body: string): boolean {
   );
 }
 
+const IDEMPOTENT_METHODS = new Set([
+  'GET',
+  'HEAD',
+  'OPTIONS',
+  'TRACE',
+  'PUT',
+  'DELETE',
+]);
+
+// HTTP 500 is ambiguous: the platform may have already performed the write
+// before failing to send its response. Retrying a non-idempotent mutation
+// (POST/PATCH) can therefore duplicate a post or comment that was in fact
+// created, so surface the failure once and let the caller check before retrying.
+// Methods not on the idempotent list are treated as unsafe.
+function isIdempotentMethod(method: string | undefined): boolean {
+  return IDEMPOTENT_METHODS.has((method || 'GET').toUpperCase());
+}
+
 /**
  * Thrown when a provider keeps throttling after the in-transport retries are
  * exhausted. Unlike `BadBodyError` this is retriable, so Inngest backs off and
@@ -736,7 +754,9 @@ export abstract class SocialAbstract {
 
     if (
       rateLimited ||
-      (request.status === 500 && !handleError) ||
+      (request.status === 500 &&
+        !handleError &&
+        isIdempotentMethod(options.method)) ||
       handleError?.type === 'retry'
     ) {
       if (totalRetries > 2) {

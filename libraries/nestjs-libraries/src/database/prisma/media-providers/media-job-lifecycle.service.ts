@@ -177,6 +177,17 @@ export class TransientArtifactError extends Error {
   }
 }
 
+// A terminal completion write ended in an ambiguous state (the write threw or
+// the fresh confirmation read failed). The row may already own the stored
+// artifact or still be recoverable from it, so direct callers must not run their
+// normal failure path (failJob / status overwrite) on this error.
+export class UnknownCompletionError extends Error {
+  constructor(readonly originalError: unknown) {
+    super(originalError instanceof Error ? originalError.message : String(originalError));
+    this.name = 'UnknownCompletionError';
+  }
+}
+
 function isTransientHttpStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
@@ -302,6 +313,12 @@ function extFromStoredPath(path: string): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
+interface ReadyNoticeClaim {
+  owned: boolean;
+  managed: boolean;
+  token?: string;
+}
+
 export interface StoredArtifact {
   mediaId: string;
   path: string;
@@ -312,6 +329,21 @@ export interface StoredArtifact {
 @Injectable()
 export class MediaJobLifecycleService {
   private readonly _logger = new Logger(MediaJobLifecycleService.name);
+  // Retryable completions whose row state could not be confirmed or finalized.
+  // The post-failure result read reconciles the stored artifact and its ready
+  // notice once the completed row becomes readable.
+  private readonly _uncertainArtifacts = new WeakMap<AIMediaJob, StoredArtifact>();
+  // Completions whose row could not be read/finalized or parked during a
+  // database outage. The sweep retries these in-process entries and the durable
+  // File marker (`readyNoticePending`) covers a process restart.
+  private readonly _unresolvedMediaJobs = new Map<
+    string,
+    { job: AIMediaJob; stored: StoredArtifact; notify?: boolean }
+  >();
+  // A ready notice is idempotent per job/title within this process. This keeps
+  // a fallback notice delivered after an ambiguous completion from being sent
+  // again when sweep recovery later reconciles the same artifact.
+  private readonly _readyNotices = new Set<string>();
 
   constructor(
     private _aiSettings: AiSettingsService,
@@ -1226,6 +1258,15 @@ export class MediaJobLifecycleService {
           provider: metadata?.provider || current.provider,
           mime,
           source: metadata?.source || 'ai-media',
+          // Durable sweep marker: cleared once the persistent ready notice is
+          // delivered. Notify-suppressed artifacts (internal previews/siblings)
+          // never carry it so a restart sweep cannot emit an individual notice.
+          ...(options?.notify === false
+            ? {}
+            : {
+                readyNoticePending: true,
+                readyNoticePendingAt: Date.now(),
+              }),
           // Crash-recovery: the poster choice is decided before the render and
           // must survive a crash between storing this artifact and
           // saveRenderedVideoPoster. `posterTimestamp` also marks that this job
@@ -1299,18 +1340,58 @@ export class MediaJobLifecycleService {
 
       return this._afterBufferCompletion(current, options, stored?.mediaId);
     } catch (err) {
-      // updateMediaJob can commit and still throw (e.g. the connection drops before
-      // the reply arrives). Re-read the row: if it already points at this attempt's
-      // artifact, the completion landed — keep the artifact and do not fail the job.
-      if (stored && (await this._completionLanded(current, stored))) {
-        return this._afterBufferCompletion(current, options, stored?.mediaId);
+      // updateMediaJob / completeMediaJobFromArtifact can commit and still throw
+      // (e.g. the connection drops before the reply arrives). Re-read the row: if
+      // it points at this attempt's artifact, the completion landed — keep the
+      // artifact and deliver the ready notice the completed row is owed.
+      if (stored) {
+        const state = await this._completionState(current, stored);
+        if (state === 'landed') {
+          return this._afterBufferCompletion(current, options, stored.mediaId);
+        }
+        if (state === 'completed_other') {
+          // Another worker completed the row from a different artifact and owns
+          // its notice; this attempt's unreferenced File rows are safe to remove.
+          await this._discardStoredMedia(
+            current.organizationId,
+            current.id,
+            createdMediaIds,
+          );
+          return 'lost';
+        }
+        if (state === 'unknown') {
+          // The confirmation read failed. Retry it once and, if still unreadable,
+          // conditionally finalize from the stored artifact so the completed paid
+          // artifact still gets its persistent ready notice instead of being
+          // reported lost without one.
+          const recovered = await this._recoverUnknownCompletion(current, stored);
+          if (recovered === 'landed') {
+            return this._afterBufferCompletion(current, options, stored.mediaId);
+          }
+          if (recovered === 'completed_other') {
+            await this._discardStoredMedia(
+              current.organizationId,
+              current.id,
+              createdMediaIds,
+            );
+            return 'lost';
+          }
+          if (recovered === 'unresolved') {
+            const disposition = await this._resolveUnresolvedCompletion(current);
+            if (disposition === 'notify') {
+              // The row is not pending/landing: the terminal write committed
+              // before throwing (the fallback read stayed unavailable), so the
+              // stored artifact's ready notice is owed now.
+              return this._afterBufferCompletion(current, options, stored.mediaId);
+            }
+            this._rememberUnresolvedCompletion(current, stored, options);
+            this._logger.warn(
+              `Could not confirm completion state for media job ${current.id} after a buffer completion; preserving its stored artifact for reconciliation: ${(err as Error).message}`,
+            );
+            throw new UnknownCompletionError(err);
+          }
+        }
       }
-      // The sweep may have completed this job from the artifact while the live run
-      // was still saving ancillary state. Never overwrite a completed row with a
-      // failure (or re-notify) in that window. Check this before discarding the
-      // stored media, or the sweep's completed artifact would be deleted.
-      const latest = await this.getJob(current.id, current.organizationId);
-      if (latest?.status === 'completed') return 'lost';
       // Compensation: the job is about to become terminally failed, so the
       // objects and File rows written above have no owning job and must not
       // keep consuming storage or appear in the media library.
@@ -1334,8 +1415,18 @@ export class MediaJobLifecycleService {
     options?: { notify?: boolean },
     fileId?: string,
   ): Promise<BufferCompletionResult> {
-    if (options?.notify !== false) {
-      await this.notifyMediaJob(
+    const shouldNotify = options?.notify !== false;
+    let claim: ReadyNoticeClaim = { owned: true, managed: false };
+    if (shouldNotify && fileId) {
+      claim = await this._claimReadyNotice(job.organizationId, fileId);
+      if (!claim.owned) {
+        // Another instance already owns this artifact's ready notice.
+        return 'completed';
+      }
+    }
+    let notified = true;
+    if (shouldNotify) {
+      notified = await this._notifyMediaJobWithResult(
         job,
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
@@ -1343,6 +1434,11 @@ export class MediaJobLifecycleService {
           ? { link: `/files?highlight=${encodeURIComponent(fileId)}` }
           : undefined,
       );
+    }
+    if (notified) {
+      await this._completeReadyNoticeClaim(job.organizationId, fileId, claim);
+    } else {
+      await this._abandonReadyNoticeClaim(job.organizationId, fileId, claim);
     }
     return 'completed';
   }
@@ -1369,23 +1465,57 @@ export class MediaJobLifecycleService {
         artifactUrl,
         metadata,
         folderId,
+        notify: options?.notify,
       });
       return await this._finishJobCompletion(job, stored, {
         ...options,
         extraArtifactMetadata: metadata,
       });
     } catch (err) {
-      // The update can commit and still throw (e.g. the connection drops before
-      // the reply arrives). If the job row already points at this artifact, the
-      // completion landed: keep the File row/object and finish the success path.
-      if (stored && (await this._completionLanded(job, stored))) {
-        return this._afterJobCompletion(job, stored, options);
-      }
-      // The artifact was written but the terminal completion did not land. A
-      // retry will store the artifact again, so remove this attempt's File row
-      // and storage object before deferring/failing — otherwise the retry
-      // leaves a second, unowned copy in the library and quota.
       if (stored) {
+        const state = await this._completionState(job, stored);
+        // The update can commit and still throw (e.g. the connection drops before
+        // the reply arrives). If the job row already points at this artifact, the
+        // completion landed: keep the File row/object and deliver the ready notice.
+        if (state === 'landed') {
+          return this._afterJobCompletion(job, stored, options);
+        }
+        if (state === 'completed_other') {
+          await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+          return true;
+        }
+        if (state === 'unknown') {
+          // The confirmation read failed. Never delete a possible paid artifact:
+          // retry the read and conditionally finalize from the stored artifact so
+          // its persistent ready notice is delivered rather than lost.
+          const recovered = await this._recoverUnknownCompletion(job, stored);
+          if (recovered === 'landed') {
+            return this._afterJobCompletion(job, stored, options);
+          }
+          if (recovered === 'completed_other') {
+            await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+            return true;
+          }
+          if (recovered === 'unresolved') {
+            const disposition = await this._resolveUnresolvedCompletion(job);
+            if (disposition === 'notify') {
+              return this._afterJobCompletion(job, stored, options);
+            }
+            this._rememberUnresolvedCompletion(job, stored, options);
+            this._uncertainArtifacts.set(job, stored);
+            if (options?.retryable) {
+              this._logger.warn(
+                `Media job ${job.id} completion state unknown; keeping its stored artifact for reconciliation`,
+              );
+              return false;
+            }
+            throw new UnknownCompletionError(err);
+          }
+        }
+        // The artifact was written but the terminal completion did not land. A
+        // retry will store the artifact again, so remove this attempt's File row
+        // and storage object before deferring/failing — otherwise the retry
+        // leaves a second, unowned copy in the library and quota.
         await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
       }
       return this._handleCompletionFailure(job, err, options);
@@ -1475,7 +1605,8 @@ export class MediaJobLifecycleService {
 
   // Map the post-failure row state to processJob's result: a deferred job stays
   // pending, a terminal failure is failed, and another worker may already have
-  // completed it in the meantime.
+  // completed it in the meantime. A completed row reached through an unknown
+  // completion still owes its ready notice, so deliver it here when readable.
   private async _resultAfterFailedCompletion(
     job: AIMediaJob,
   ): Promise<'pending' | 'completed' | 'failed'> {
@@ -1483,7 +1614,21 @@ export class MediaJobLifecycleService {
     if (!latest || (latest.status !== 'failed' && this.providerJobRef(latest))) {
       return 'pending';
     }
-    return latest.status === 'completed' ? 'completed' : 'failed';
+    if (latest.status === 'completed') {
+      this._unresolvedMediaJobs.delete(`${job.organizationId}:${job.id}`);
+      const stored = this._uncertainArtifacts.get(job);
+      if (stored) {
+        this._uncertainArtifacts.delete(job);
+        if (!latest.artifactUrl || latest.artifactUrl === stored.path) {
+          await this._afterJobCompletion(latest, stored);
+        }
+      }
+      return 'completed';
+    }
+    if (latest.status === 'failed') {
+      this._unresolvedMediaJobs.delete(`${job.organizationId}:${job.id}`);
+    }
+    return 'failed';
   }
 
   private async _completeSlideshowJob(
@@ -1510,12 +1655,43 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored);
     } catch (err) {
-      // Same compensation as the URL-artifact path, and the same commit-then-throw
-      // guard: if the row already points at this artifact, completion landed.
-      if (stored && (await this._completionLanded(job, stored))) {
-        return this._afterJobCompletion(job, stored);
-      }
       if (stored) {
+        const state = await this._completionState(job, stored);
+        // Same commit-then-throw guard as the URL-artifact path: if the row
+        // already points at this artifact, completion landed and still owes its
+        // ready notice.
+        if (state === 'landed') {
+          return this._afterJobCompletion(job, stored);
+        }
+        if (state === 'completed_other') {
+          await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+          return true;
+        }
+        if (state === 'unknown') {
+          const recovered = await this._recoverUnknownCompletion(job, stored);
+          if (recovered === 'landed') {
+            return this._afterJobCompletion(job, stored);
+          }
+          if (recovered === 'completed_other') {
+            await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+            return true;
+          }
+          if (recovered === 'unresolved') {
+            const disposition = await this._resolveUnresolvedCompletion(job);
+            if (disposition === 'notify') {
+              return this._afterJobCompletion(job, stored);
+            }
+            this._rememberUnresolvedCompletion(job, stored);
+            this._uncertainArtifacts.set(job, stored);
+            if (options?.retryable) {
+              this._logger.warn(
+                `Media job ${job.id} slideshow completion state unknown; keeping its stored artifact for reconciliation`,
+              );
+              return false;
+            }
+            throw new UnknownCompletionError(err);
+          }
+        }
         await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
       }
       return this._handleCompletionFailure(job, err, options);
@@ -1560,6 +1736,17 @@ export class MediaJobLifecycleService {
     stored: StoredArtifact,
     options?: { notify?: boolean },
   ): Promise<boolean> {
+    const shouldNotify = options?.notify !== false;
+    let claim: ReadyNoticeClaim = { owned: true, managed: false };
+    if (shouldNotify) {
+      claim = await this._claimReadyNotice(job.organizationId, stored.mediaId);
+      if (!claim.owned) {
+        // A sweep/recovery owner already delivered the notice and ancillary
+        // work for this stored artifact.
+        return true;
+      }
+    }
+
     if (stored.mediaType === 'video') {
       try {
         const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
@@ -1580,13 +1767,19 @@ export class MediaJobLifecycleService {
     // the user "ready", and `_landExtraArtifacts` sends one aggregate notice for the saved
     // extras. A sibling that fails between create and complete must not fire a spurious
     // failure notification for a take the user never asked for.
-    if (options?.notify !== false) {
-      await this.notifyMediaJob(
+    let notified = true;
+    if (shouldNotify) {
+      notified = await this._notifyMediaJobWithResult(
         job,
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
         { link: `/files?highlight=${encodeURIComponent(stored.mediaId)}` },
       );
+    }
+    if (notified) {
+      await this._completeReadyNoticeClaim(job.organizationId, stored.mediaId, claim);
+    } else {
+      await this._abandonReadyNoticeClaim(job.organizationId, stored.mediaId, claim);
     }
     return true;
   }
@@ -1711,6 +1904,7 @@ export class MediaJobLifecycleService {
     artifactUrl: string;
     metadata?: MediaArtifactMetadata;
     folderId?: string | null;
+    notify?: boolean;
   }): Promise<StoredArtifact> {
     const downloaded = await this._download(params.artifactUrl, params.metadata?.mime);
     let buffer = downloaded.buffer;
@@ -1740,6 +1934,7 @@ export class MediaJobLifecycleService {
     mime: string;
     metadata?: MediaArtifactMetadata;
     folderId?: string | null;
+    notify?: boolean;
   }): Promise<StoredArtifact> {
     const detected = await fromBuffer(params.buffer).catch(() => undefined);
     const storedMime = detected?.mime || params.mime;
@@ -1753,6 +1948,14 @@ export class MediaJobLifecycleService {
       // Crash-recovery marker: lets a stale `landing` row be finalized from the
       // File its interrupted completion already wrote.
       mediaJobId: params.jobId,
+      // Durable sweep marker: cleared once the persistent ready notice is
+      // delivered. Notify-suppressed artifacts never carry it.
+      ...(params.notify === false
+        ? {}
+        : {
+            readyNoticePending: true,
+            readyNoticePendingAt: Date.now(),
+          }),
     };
     return this._writeToTenantStorage({
       organizationId: params.organizationId,
@@ -1835,6 +2038,12 @@ export class MediaJobLifecycleService {
         new Date(Date.now() - LANDING_STALE_MS),
       );
       let reclaimed = 0;
+      // First retry completions whose row could not be read/finalized or parked
+      // during the request, then reconcile any stored File whose durable ready
+      // notice marker is still pending (covers process restarts and completed
+      // rows the landing sweep can never select).
+      reclaimed += await this._reclaimUnresolvedCompletions();
+      reclaimed += await this._reclaimPendingReadyNotices();
       for (const job of stale) {
         try {
           if (await this._resumeStaleLandingJob(job)) reclaimed++;
@@ -1854,6 +2063,199 @@ export class MediaJobLifecycleService {
       this._logger.warn(`Stale-landing reclaim failed: ${(err as Error).message}`);
       return 0;
     }
+  }
+
+  // Retry unresolved completions remembered from this process. Each entry also
+  // has a durable File marker, so failure here is safe to retry next sweep.
+  private async _reclaimUnresolvedCompletions(): Promise<number> {
+    let reclaimed = 0;
+    for (const [key, entry] of [...this._unresolvedMediaJobs.entries()]) {
+      const { job, stored, notify } = entry;
+      try {
+        const finalized = await this._aiSettings.completeMediaJobFromArtifact(
+          job.organizationId,
+          job.id,
+          ['landing', 'pending', 'processing'],
+          stored.path,
+        );
+        if (finalized === 1) {
+          await this._chargeRecoveredExport(job);
+          const artifact =
+            (await this._fileService
+              .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
+              .catch(() => null)) ?? {
+              id: stored.mediaId,
+              path: stored.path,
+              type: stored.mediaType,
+              metadata: {},
+            };
+          await this._reconcileRecoveredArtifact(job, artifact, { notify });
+          this._unresolvedMediaJobs.delete(key);
+          this._uncertainArtifacts.delete(job);
+          reclaimed++;
+          continue;
+        }
+        const latest = await this.getJob(job.id, job.organizationId).catch(() => null);
+        if (latest?.status === 'completed') {
+          if (!latest.artifactUrl || latest.artifactUrl === stored.path) {
+            const artifact =
+              (await this._fileService
+                .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
+                .catch(() => null)) ?? {
+                id: stored.mediaId,
+                path: stored.path,
+                type: stored.mediaType,
+                metadata: {},
+              };
+            await this._reconcileRecoveredArtifact(latest, artifact, { notify });
+            reclaimed++;
+          }
+          this._unresolvedMediaJobs.delete(key);
+          this._uncertainArtifacts.delete(job);
+        } else if (latest?.status === 'failed') {
+          this._unresolvedMediaJobs.delete(key);
+          this._uncertainArtifacts.delete(job);
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Unresolved completion recovery failed for job ${job.id}: ${(err as Error).message}`,
+        );
+      }
+    }
+    return reclaimed;
+  }
+
+  // Reconcile stored Files whose durable ready-notice marker was not cleared
+  // (notification/DB outage, crash after storage, or a completed row whose
+  // terminal write committed before the connection dropped).
+  //
+  // A non-completed row is owned by its live completion until the marker/row
+  // has been stale for LANDING_STALE_MS; otherwise the minutely sweep could
+  // finalize the row and notify while the live worker is still mid-completion,
+  // producing a duplicate notice. Completed rows are reconciled immediately and
+  // cross-instance ownership is serialized by the marker claim.
+  private async _reclaimPendingReadyNotices(limit = 100): Promise<number> {
+    const findPending = (
+      this._fileService as unknown as {
+        findGeneratedMediaPendingReadyNotice?: (
+          limit?: number,
+        ) => Promise<
+          Array<{
+            id: string;
+            organizationId: string;
+            path: string;
+            type: string;
+            metadata: unknown;
+            createdAt?: Date | string | null;
+          }>
+        >;
+      }
+    ).findGeneratedMediaPendingReadyNotice;
+    if (typeof findPending !== 'function') return 0;
+    let files: Array<{
+      id: string;
+      organizationId: string;
+      path: string;
+      type: string;
+      metadata: unknown;
+      createdAt?: Date | string | null;
+    }>;
+    try {
+      files = await findPending.call(this._fileService, limit);
+    } catch (err) {
+      this._logger.warn(`Pending ready-notice lookup failed: ${(err as Error).message}`);
+      return 0;
+    }
+    let reclaimed = 0;
+    for (const file of files) {
+      const metadata =
+        file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+          ? (file.metadata as Record<string, unknown>)
+          : {};
+      if (metadata.readyNoticePending === false) continue;
+      const jobId = typeof metadata.mediaJobId === 'string' ? metadata.mediaJobId : null;
+      if (!jobId) continue;
+      try {
+        const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
+        if (!job) continue;
+        const key = `${job.organizationId}:${job.id}`;
+        if (this._unresolvedMediaJobs.has(key)) continue;
+        if (job.status === 'completed') {
+          if (!job.artifactUrl || job.artifactUrl === file.path) {
+            await this._reconcileRecoveredArtifact(job, file);
+            reclaimed++;
+          } else {
+            await this._clearReadyNoticePending(job.organizationId, file.id);
+          }
+        } else if (
+          job.status === 'landing' ||
+          job.status === 'pending' ||
+          job.status === 'processing'
+        ) {
+          if (!this._readyNoticeMarkerIsStale(metadata, file.createdAt, job.updatedAt)) {
+            continue;
+          }
+          const finalized = await this._aiSettings
+            .completeMediaJobFromArtifact(job.organizationId, job.id, [job.status], file.path)
+            .catch((err) => {
+              this._logger.warn(
+                `Could not finalize pending-notice job ${job.id}: ${(err as Error).message}`,
+              );
+              return 0;
+            });
+          if (finalized === 1) {
+            await this._chargeRecoveredExport(job);
+            await this._reconcileRecoveredArtifact(job, file);
+            reclaimed++;
+          } else {
+            const latest = await this.getJob(job.id, job.organizationId).catch(() => null);
+            if (
+              latest?.status === 'completed' &&
+              (!latest.artifactUrl || latest.artifactUrl === file.path)
+            ) {
+              await this._reconcileRecoveredArtifact(latest, file);
+              reclaimed++;
+            } else if (latest?.status === 'failed') {
+              await this._clearReadyNoticePending(job.organizationId, file.id);
+            }
+          }
+        } else if (job.status === 'failed') {
+          await this._clearReadyNoticePending(job.organizationId, file.id);
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Ready-notice recovery failed for ${file.path}: ${(err as Error).message}`,
+        );
+      }
+    }
+    return reclaimed;
+  }
+
+  private _readyNoticeMarkerIsStale(
+    metadata: Record<string, unknown>,
+    fileCreatedAt: Date | string | null | undefined,
+    jobUpdatedAt: Date | string | null | undefined,
+  ): boolean {
+    const toMillis = (value: unknown): number | null => {
+      if (value instanceof Date) {
+        const ms = value.getTime();
+        return Number.isFinite(ms) ? ms : null;
+      }
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      if (typeof value === 'string') {
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : null;
+      }
+      return null;
+    };
+    const markerAt =
+      toMillis(metadata.readyNoticePendingAt) ??
+      toMillis(fileCreatedAt) ??
+      toMillis(jobUpdatedAt);
+    // A marker with no persisted timestamp predates the marker fields; treat
+    // it as stale so legacy artifacts still recover.
+    if (markerAt === null) return true;
+    return Date.now() - markerAt >= LANDING_STALE_MS;
   }
 
   /**
@@ -1899,10 +2301,11 @@ export class MediaJobLifecycleService {
       });
 
     if (artifact) {
+      const from = job.status === 'landing' ? ['landing'] : ['landing', 'pending', 'processing'];
       const claimed = await this._aiSettings.completeMediaJobFromArtifact(
         job.organizationId,
         job.id,
-        ['landing'],
+        from,
         artifact.path,
       );
       if (claimed !== 1) return false;
@@ -1910,6 +2313,10 @@ export class MediaJobLifecycleService {
       await this._reconcileRecoveredArtifact(job, artifact);
       return true;
     }
+
+    // Only `landing` rows are re-driven/failed by the generic recovery below;
+    // a pending/processing row without a stored artifact is still live.
+    if (job.status !== 'landing') return false;
 
     if (job.model === 'local/ffmpeg-merge') {
       // A failed lookup is not proof the merge output is gone: the File may exist.
@@ -2040,6 +2447,9 @@ export class MediaJobLifecycleService {
         : {};
     const internal = typeof metadata.internal === 'string' && metadata.internal.length > 0;
 
+    const claim = await this._claimReadyNotice(job.organizationId, artifact.id);
+    if (!claim.owned) return;
+
     if (artifact.type === 'video' && !internal) {
       try {
         const thumbnail = await this._fileService.findGeneratedMediaByJobId(
@@ -2094,11 +2504,165 @@ export class MediaJobLifecycleService {
       }
     }
 
+    let notified = true;
     if (!internal && options?.notify !== false) {
-      await this.notifyMediaJob(
+      notified = await this._notifyMediaJobWithResult(
         job,
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
+      );
+    }
+    if (notified) {
+      await this._completeReadyNoticeClaim(job.organizationId, artifact.id, claim);
+    } else {
+      await this._abandonReadyNoticeClaim(job.organizationId, artifact.id, claim);
+    }
+  }
+
+  // Claim ownership of the durable ready-notice marker before running the
+  // persistent notice + ancillary side effects (thumbnail enqueue, poster
+  // metadata). Only one app instance can own the notice per stored File.
+  private async _claimReadyNotice(
+    organizationId: string,
+    fileId?: string,
+  ): Promise<ReadyNoticeClaim> {
+    if (!fileId) return { owned: true, managed: false };
+    const claimPending = (
+      this._fileService as unknown as {
+        claimGeneratedMediaReadyNoticePending?: (
+          org: string,
+          id: string,
+        ) => Promise<
+          | boolean
+          | { claimed: boolean; token?: string; state?: string }
+        >;
+      }
+    ).claimGeneratedMediaReadyNoticePending;
+    if (typeof claimPending === 'function') {
+      try {
+        const result = await claimPending.call(this._fileService, organizationId, fileId);
+        if (typeof result === 'boolean') return { owned: result, managed: true };
+        if (!result) return { owned: true, managed: true };
+        if (result.claimed) {
+          return { owned: true, token: result.token, managed: true };
+        }
+        if (result.state === 'missing') {
+          // Artifact stored before the durable marker existed: deliver once.
+          return { owned: true, managed: true };
+        }
+        return { owned: false, managed: true };
+      } catch (err) {
+        this._logger.warn(
+          `Failed to claim ready-notice ownership for media ${fileId}: ${(err as Error).message}`,
+        );
+        return { owned: true, managed: false };
+      }
+    }
+    // Compatibility for lightweight FileService doubles that only implement the
+    // original marker lookup/clear pair: if the marker is still pending for
+    // this File, proceed; if it disappeared because another owner cleared it,
+    // skip so the two owners cannot both notify.
+    const findPending = (
+      this._fileService as unknown as {
+        findGeneratedMediaPendingReadyNotice?: (
+          limit?: number,
+        ) => Promise<Array<{ id: string }>>;
+      }
+    ).findGeneratedMediaPendingReadyNotice;
+    if (typeof findPending === 'function') {
+      try {
+        const pending = await findPending.call(this._fileService, 1000);
+        if (Array.isArray(pending)) {
+          return { owned: pending.some((file) => file.id === fileId), managed: false };
+        }
+      } catch (err) {
+        this._logger.warn(
+          `Failed to inspect ready-notice marker for media ${fileId}: ${(err as Error).message}`,
+        );
+      }
+    }
+    return { owned: true, managed: false };
+  }
+
+  private async _completeReadyNoticeClaim(
+    organizationId: string,
+    fileId: string | undefined,
+    claim: ReadyNoticeClaim,
+  ): Promise<void> {
+    if (!fileId) return;
+    if (claim.managed) {
+      if (!claim.token) return;
+      const finalize = (
+        this._fileService as unknown as {
+          finalizeGeneratedMediaReadyNotice?: (
+            org: string,
+            id: string,
+            token: string,
+          ) => Promise<unknown>;
+        }
+      ).finalizeGeneratedMediaReadyNotice;
+      if (typeof finalize === 'function') {
+        try {
+          await finalize.call(this._fileService, organizationId, fileId, claim.token);
+          return;
+        } catch (err) {
+          this._logger.warn(
+            `Failed to clear ready-notice marker on media ${fileId}: ${(err as Error).message}`,
+          );
+          return;
+        }
+      }
+    }
+    await this._clearReadyNoticePending(organizationId, fileId);
+  }
+
+  private async _abandonReadyNoticeClaim(
+    organizationId: string,
+    fileId: string | undefined,
+    claim: ReadyNoticeClaim,
+  ): Promise<void> {
+    if (!fileId || !claim.managed || !claim.token) return;
+    const release = (
+      this._fileService as unknown as {
+        releaseGeneratedMediaReadyNotice?: (
+          org: string,
+          id: string,
+          token: string,
+        ) => Promise<unknown>;
+      }
+    ).releaseGeneratedMediaReadyNotice;
+    if (typeof release !== 'function') return;
+    try {
+      await release.call(this._fileService, organizationId, fileId, claim.token);
+    } catch (err) {
+      this._logger.warn(
+        `Failed to release ready-notice claim on media ${fileId}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  // Clear the durable ready-notice marker on the stored File once the notice
+  // has been delivered (or intentionally suppressed). Best-effort: the sweep
+  // retries any marker left behind after a notification/database failure.
+  private async _clearReadyNoticePending(
+    organizationId: string,
+    fileId?: string,
+  ): Promise<void> {
+    if (!fileId) return;
+    const clear = (
+      this._fileService as unknown as {
+        clearGeneratedMediaReadyNoticePending?: (
+          org: string,
+          id: string,
+        ) => Promise<unknown>;
+      }
+    ).clearGeneratedMediaReadyNoticePending;
+    if (typeof clear !== 'function') return;
+    try {
+      await clear.call(this._fileService, organizationId, fileId);
+    } catch (err) {
+      this._logger.warn(
+        `Failed to clear ready-notice marker on media ${fileId}: ${(err as Error).message}`,
       );
     }
   }
@@ -2301,9 +2865,147 @@ export class MediaJobLifecycleService {
   // Did the terminal `completed` write land? `updateMediaJob` can commit and
   // still throw, so a failed write is not proof the job did not complete. Re-read
   // the row and compare the artifact it points at with this attempt's artifact.
-  private async _completionLanded(job: AIMediaJob, stored: StoredArtifact): Promise<boolean> {
-    const latest = await this._latestJobOrNull(job);
-    return latest?.status === 'completed' && latest.artifactUrl === stored.path;
+  // A failed read is UNKNOWN, not proof of non-completion: callers must preserve
+  // the stored artifact instead of discarding bytes a completed row may own.
+  private async _completionState(
+    job: AIMediaJob,
+    stored: StoredArtifact,
+  ): Promise<'landed' | 'completed_other' | 'not_landed' | 'unknown'> {
+    let latest: AIMediaJob | null;
+    try {
+      latest = await this.getJob(job.id, job.organizationId);
+    } catch (err) {
+      this._logger.warn(
+        `Could not confirm completion state for media job ${job.id}; preserving its stored artifact: ${(err as Error).message}`,
+      );
+      return 'unknown';
+    }
+    if (!latest) return 'unknown';
+    if (latest.status !== 'completed') return 'not_landed';
+    return latest.artifactUrl === stored.path ? 'landed' : 'completed_other';
+  }
+
+  // Recover a completion whose confirmation read failed: retry the read once,
+  // then conditionally finalize the row from the stored artifact so its ready
+  // notice and post-completion side effects still run. Returning `unresolved`
+  // means neither the read nor the conditional write could be confirmed; the
+  // stored artifact is preserved for stale-landing/post-failure reconciliation.
+  private async _recoverUnknownCompletion(
+    job: AIMediaJob,
+    stored: StoredArtifact,
+  ): Promise<'landed' | 'completed_other' | 'not_landed' | 'unresolved'> {
+    const retried = await this._completionState(job, stored);
+    if (retried !== 'unknown') return retried;
+
+    try {
+      const finalized = await this._aiSettings.completeMediaJobFromArtifact(
+        job.organizationId,
+        job.id,
+        ['landing', 'pending', 'processing'],
+        stored.path,
+      );
+      if (finalized === 1) return 'landed';
+      // The row was not in a non-completed state; it may already be the completed
+      // row our terminal write committed before throwing. If it still cannot be
+      // read, treat this attempt's artifact as landed so the user gets the ready
+      // notice instead of discovering the completed row manually.
+      const latest = await this._latestJobOrNull(job);
+      if (!latest) return 'landed';
+      if (latest.status !== 'completed') return 'not_landed';
+      return latest.artifactUrl === stored.path ? 'landed' : 'completed_other';
+    } catch (err) {
+      this._logger.warn(
+        `Could not finalize uncertain media job ${job.id} from its stored artifact: ${(err as Error).message}`,
+      );
+      // The conditional finalize failed. Try a post-failure row read: it may
+      // now see the terminal write that committed before throwing. A readable
+      // non-completed row is still preserved for parking/recovery (never
+      // discarded on a failed recovery write).
+      let latest: AIMediaJob | null | undefined;
+      try {
+        latest = await this.getJob(job.id, job.organizationId);
+      } catch {
+        latest = undefined;
+      }
+      if (latest) {
+        if (latest.status === 'completed') {
+          return latest.artifactUrl === stored.path ? 'landed' : 'completed_other';
+        }
+        if (latest.status === 'failed') return 'not_landed';
+      }
+      return 'unresolved';
+    }
+  }
+
+  // An unresolved completion could not be read or conditionally finalized.
+  // Decide whether it is already durably parked in `landing` (the sweep will
+  // finalize + notify), not pending at all (a committed completed row whose
+  // terminal write threw — deliver its ready notice now), or still unreadable.
+  private async _resolveUnresolvedCompletion(
+    job: AIMediaJob,
+  ): Promise<'landing' | 'notify' | 'unknown'> {
+    let parked: number | null = null;
+    // Retry the conditional park once: a single dropped connection during the
+    // terminal write is the common ambiguous case, and parking makes the
+    // stored artifact durably recoverable by the sweep.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        parked = await this._aiSettings.claimMediaJobStatus(
+          job.organizationId,
+          job.id,
+          ['pending', 'processing'],
+          'landing',
+        );
+        break;
+      } catch (err) {
+        this._logger.warn(
+          `Could not park media job ${job.id} in landing after an unknown completion: ${(err as Error).message}`,
+        );
+        parked = null;
+      }
+    }
+    if (parked === 1) {
+      this._logger.warn(
+        `Parked media job ${job.id} in landing after an unknown completion for stale-landing recovery`,
+      );
+      return 'landing';
+    }
+    if (parked !== 0) return 'unknown';
+
+    // The row is not pending/processing. It may still be sitting in `landing`
+    // (an async completion claimed it before the terminal write), where the
+    // sweep already has a durable recovery marker; otherwise the terminal
+    // `completed` write committed before throwing and the ready notice is owed.
+    try {
+      const landing = await this._aiSettings.claimMediaJobStatus(
+        job.organizationId,
+        job.id,
+        ['landing'],
+        'landing',
+      );
+      if (landing === 1) return 'landing';
+      return 'notify';
+    } catch (err) {
+      this._logger.warn(
+        `Could not probe landing state for media job ${job.id}: ${(err as Error).message}`,
+      );
+      return 'unknown';
+    }
+  }
+
+  // Remember an unresolved completion for the in-process sweep. The stored
+  // File also carries the durable `readyNoticePending` marker, so a restart
+  // cannot lose the notice.
+  private _rememberUnresolvedCompletion(
+    job: AIMediaJob,
+    stored: StoredArtifact,
+    options?: { notify?: boolean },
+  ): void {
+    this._unresolvedMediaJobs.set(`${job.organizationId}:${job.id}`, {
+      job,
+      stored,
+      notify: options?.notify,
+    });
   }
 
   /**
@@ -2347,15 +3049,38 @@ export class MediaJobLifecycleService {
           metadata?: Record<string, unknown>;
         },
   ): Promise<void> {
+    await this._notifyMediaJobWithResult(job, title, message, linkOrExtra);
+  }
+
+  private async _notifyMediaJobWithResult(
+    job: Pick<AIMediaJob, 'id' | 'organizationId' | 'operation'> & {
+      userId?: string | null;
+    },
+    title: string,
+    message: string,
+    linkOrExtra?:
+      | string
+      | {
+          link?: string;
+          targetUserIds?: string[];
+          metadata?: Record<string, unknown>;
+        },
+  ): Promise<boolean> {
     const extra =
       typeof linkOrExtra === 'string' ? { link: linkOrExtra } : linkOrExtra;
-    await this._notify(
+    const readyKey = title.endsWith(' ready')
+      ? `${job.organizationId}:${job.id}:${title}:${message}`
+      : null;
+    if (readyKey && this._readyNotices.has(readyKey)) return true;
+    const delivered = await this._notify(
       job as AIMediaJob,
       'success',
       title,
       message,
       extra,
     );
+    if (readyKey && delivered) this._readyNotices.add(readyKey);
+    return delivered;
   }
 
   private async _notify(

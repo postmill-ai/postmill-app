@@ -8,6 +8,9 @@ const mockDigestQueue = {
   notificationDigestQueue: {
     deleteMany: vi.fn(),
   },
+  notificationDigestDelivery: {
+    deleteMany: vi.fn(),
+  },
 };
 const mockOrganization = {
   organization: {
@@ -23,6 +26,7 @@ const mockOrganization = {
       userOrganization: mockUserOrg.userOrganization,
       appRole: mockAppRole.appRole,
       notificationDigestQueue: mockDigestQueue.notificationDigestQueue,
+      notificationDigestDelivery: mockDigestQueue.notificationDigestDelivery,
       $executeRaw: mockExecuteRaw,
       $queryRaw: mockTxQueryRaw,
       apiKey: mockApiKey.apiKey,
@@ -77,6 +81,7 @@ const userOrgModel = mockUserOrg.userOrganization;
 const userModel = mockUser.user;
 const appRoleModel = mockAppRole.appRole;
 const digestQueueModel = mockDigestQueue.notificationDigestQueue;
+const digestDeliveryModel = mockDigestQueue.notificationDigestDelivery;
 const oauthAuthorizationModel = mockMemberCredentials.oAuthAuthorization;
 const federationGrantModel = mockMemberCredentials.federationGrant;
 const apiKeyModel = mockApiKey.apiKey;
@@ -192,6 +197,9 @@ describe('OrganizationRepository', () => {
       expect(digestQueueModel.deleteMany).toHaveBeenCalledWith({
         where: { userId: 'u-1', organizationId: 'org-1' },
       });
+      expect(digestDeliveryModel.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'u-1', organizationId: 'org-1' },
+      });
       expect(userOrgModel.delete).toHaveBeenCalledWith({
         where: {
           userId_organizationId: { userId: 'u-1', organizationId: 'org-1' },
@@ -215,6 +223,7 @@ describe('OrganizationRepository', () => {
       // #1882 adds a digest-cleanup failure case whose rejected implementation
       // would otherwise survive `vi.clearAllMocks()` into this block.
       digestQueueModel.deleteMany.mockResolvedValue({ count: 0 });
+      digestDeliveryModel.deleteMany.mockResolvedValue({ count: 0 });
     });
 
     it('deletes this organization’s digest rows and the membership in one transaction', async () => {
@@ -230,6 +239,9 @@ describe('OrganizationRepository', () => {
 
       expect(orgModel.$transaction).toHaveBeenCalledTimes(1);
       expect(digestQueueModel.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'u-1', organizationId: 'org-1' },
+      });
+      expect(digestDeliveryModel.deleteMany).toHaveBeenCalledWith({
         where: { userId: 'u-1', organizationId: 'org-1' },
       });
       expect(userOrgModel.delete).toHaveBeenCalledWith({
