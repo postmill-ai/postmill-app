@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { HttpException } from '@nestjs/common';
 import { MediaStudioService, StudioGenerateParams } from './media-studio.service';
+import { UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { ProviderUpstreamError } from '@postmill-ai/provider-kernel';
 
 function makeService() {
@@ -324,6 +325,24 @@ describe('MediaStudioService', () => {
 
       // completeJob already marked the job failed before rethrowing.
       expect(lifecycle.failJob).not.toHaveBeenCalled();
+    });
+
+    it('does not fail a studio job whose completion state is unknown', async () => {
+      const { service, adapter, lifecycle } = makeService();
+      adapter.generateImage.mockResolvedValue({ image: 'https://provider.test/out.png' });
+      lifecycle.completeJob.mockRejectedValueOnce(
+        new UnknownCompletionError(new Error('database read unavailable')),
+      );
+
+      await expect(
+        service.generate('org-1', 'user-1', 'test-provider', {
+          operation: 'image',
+          input: { prompt: 'a cat' },
+        }),
+      ).resolves.toEqual({ jobId: 'job-1' });
+
+      expect(lifecycle.failJob).not.toHaveBeenCalled();
+      expect(lifecycle.landExtraArtifacts).not.toHaveBeenCalled();
     });
 
     it('rejects when the provider is not configured', async () => {

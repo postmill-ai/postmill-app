@@ -6,6 +6,7 @@ import { STORED_ARTIFACT_ALLOWED_MIME } from '@postmill-ai/provider-kernel';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@postmill-ai/nestjs-libraries/dtos/file/save.media.information.dto';
 import { Prisma, StorageProviderType } from '@prisma/client';
+import { randomUUID } from 'crypto';
 import { stat } from 'fs/promises';
 import { extname, resolve, relative, isAbsolute } from 'path';
 import { StorageRepository } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.repository';
@@ -27,6 +28,8 @@ import {
 // resolved path only when it stays inside the root (else null). The containment test is a
 // `path.relative` escape check — the sanitizer shape CodeQL's js/path-injection query
 // recognizes — and callers must feed the RETURNED value into fs sinks, never the raw input.
+const READY_NOTICE_CLAIM_STALE_MS = 10 * 60 * 1000;
+
 const confineToRoot = (root: string, p: string): string | null => {
   const resolved = resolve(p);
   const rel = relative(root, resolved);
@@ -621,6 +624,178 @@ export class FileRepository {
       },
       orderBy: { createdAt: 'asc' },
       select: { id: true, path: true, type: true, metadata: true },
+    });
+  }
+
+  // Durable ready-notice sweep: generated media artifacts are stamped with
+  // `metadata.readyNoticePending: true` when stored and cleared once the
+  // persistent in-app notice is delivered (or intentionally suppressed). Any
+  // marker left behind after a notification/DB outage is retried by the media
+  // job sweep, including when the job row is already `completed`.
+  //
+  // A live completion or sweep claims the marker before delivering the notice
+  // (switching it to a `claimed:<timestamp>:<token>` lease), so two app
+  // instances can never both notify/enqueue ancillary work for the same File.
+  findGeneratedMediaPendingReadyNotice(limit = 100) {
+    return this._file.model.file.findMany({
+      where: {
+        deletedAt: null,
+        OR: [
+          { metadata: { path: ['readyNoticePending'], equals: true } },
+          {
+            metadata: {
+              path: ['readyNoticePending'],
+              string_starts_with: 'claimed:',
+            },
+          },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+      select: {
+        id: true,
+        organizationId: true,
+        path: true,
+        type: true,
+        metadata: true,
+        createdAt: true,
+      },
+    });
+  }
+
+  async claimGeneratedMediaReadyNoticePending(
+    org: string,
+    fileId: string,
+  ): Promise<{
+    claimed: boolean;
+    token?: string;
+    state: 'claimed' | 'busy' | 'done' | 'missing';
+  }> {
+    const file = await this._file.model.file.findUnique({
+      where: { id: fileId, organizationId: org },
+      select: { metadata: true },
+    });
+    if (!file) return { claimed: false, state: 'missing' };
+    const metadata =
+      file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? (file.metadata as Record<string, unknown>)
+        : {};
+    const marker = metadata.readyNoticePending;
+    const isClaim =
+      typeof marker === 'string' && marker.startsWith('claimed:');
+    if (marker === true || isClaim) {
+      if (isClaim) {
+        const claimedAt = Number(marker.split(':')[1]);
+        if (
+          Number.isFinite(claimedAt) &&
+          Date.now() - claimedAt < READY_NOTICE_CLAIM_STALE_MS
+        ) {
+          return { claimed: false, state: 'busy' };
+        }
+      }
+      const token = `claimed:${Date.now()}:${randomUUID()}`;
+      const next = { ...metadata, readyNoticePending: token };
+      const result = await this._file.model.file.updateMany({
+        where: {
+          id: fileId,
+          organizationId: org,
+          metadata: {
+            path: ['readyNoticePending'],
+            equals: marker as Prisma.InputJsonValue,
+          },
+        },
+        data: { metadata: next as Prisma.InputJsonValue },
+      });
+      if (result.count === 1) return { claimed: true, token, state: 'claimed' };
+      return { claimed: false, state: 'busy' };
+    }
+    if (marker === false || marker === 'delivered') {
+      return { claimed: false, state: 'done' };
+    }
+    return { claimed: false, state: 'missing' };
+  }
+
+  async releaseGeneratedMediaReadyNotice(
+    org: string,
+    fileId: string,
+    token: string,
+  ): Promise<boolean> {
+    const file = await this._file.model.file.findUnique({
+      where: { id: fileId, organizationId: org },
+      select: { metadata: true },
+    });
+    if (!file) return false;
+    const metadata =
+      file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? { ...(file.metadata as Record<string, unknown>) }
+        : {};
+    if (metadata.readyNoticePending !== token) return false;
+    metadata.readyNoticePending = true;
+    metadata.readyNoticePendingAt = Date.now();
+    const result = await this._file.model.file.updateMany({
+      where: {
+        id: fileId,
+        organizationId: org,
+        metadata: { path: ['readyNoticePending'], equals: token },
+      },
+      data: { metadata: metadata as Prisma.InputJsonValue },
+    });
+    return result.count === 1;
+  }
+
+  async finalizeGeneratedMediaReadyNotice(
+    org: string,
+    fileId: string,
+    token: string,
+  ): Promise<boolean> {
+    const file = await this._file.model.file.findUnique({
+      where: { id: fileId, organizationId: org },
+      select: { metadata: true },
+    });
+    if (!file) return false;
+    const metadata =
+      file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? { ...(file.metadata as Record<string, unknown>) }
+        : {};
+    if (metadata.readyNoticePending !== token) return false;
+    metadata.readyNoticePending = false;
+    delete metadata.readyNoticePendingAt;
+    const result = await this._file.model.file.updateMany({
+      where: {
+        id: fileId,
+        organizationId: org,
+        metadata: { path: ['readyNoticePending'], equals: token },
+      },
+      data: { metadata: metadata as Prisma.InputJsonValue },
+    });
+    return result.count === 1;
+  }
+
+  async clearGeneratedMediaReadyNoticePending(org: string, fileId: string) {
+    const file = await this._file.model.file.findUnique({
+      where: { id: fileId, organizationId: org },
+      select: { metadata: true },
+    });
+    if (!file) return null;
+    const metadata =
+      file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? { ...(file.metadata as Record<string, unknown>) }
+        : {};
+    const marker = metadata.readyNoticePending;
+    const isClaim = typeof marker === 'string' && marker.startsWith('claimed:');
+    if (marker !== true && !isClaim) return file;
+    delete metadata.readyNoticePending;
+    delete metadata.readyNoticePendingAt;
+    return this._file.model.file.updateMany({
+      where: {
+        id: fileId,
+        organizationId: org,
+        metadata: {
+          path: ['readyNoticePending'],
+          equals: marker as Prisma.InputJsonValue,
+        },
+      },
+      data: { metadata: metadata as Prisma.InputJsonValue },
     });
   }
 
