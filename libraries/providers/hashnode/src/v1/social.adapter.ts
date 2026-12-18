@@ -210,9 +210,21 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
       // unsafe until the post is checked.
       if (
         isRefreshTokenError(err) ||
-        err instanceof SocialRateLimitError ||
-        (err instanceof Error && err.name === 'BadBodyError')
+        err instanceof SocialRateLimitError
       ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          // A 5xx response (or retry-exhausted 500) can arrive after Hashnode
+          // accepted the mutation. Replace the generic failure text with
+          // check-before-retrying guidance, but keep the HTTP status for
+          // diagnostics.
+          throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage, status);
+        }
+        // Definite rejection (4xx) or a pre-dispatch failure with no status:
+        // rethrow unchanged.
         throw err;
       }
       throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);

@@ -220,6 +220,111 @@ describe('HashnodeProvider.createComment', () => {
       } as any),
     ).rejects.toBe(refreshError);
   });
+
+  it.each([500, 502, 503, 504])(
+    'converts an ambiguous HTTP %i BadBodyError into check-before-retrying guidance and preserves status',
+    async (status) => {
+      const provider = new HashnodeProvider();
+      const upstreamError = new TestBadBodyError(
+        'hashnode',
+        '{"error":"upstream"}',
+        '{}',
+        'Unknown Error',
+        status,
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw upstreamError;
+      });
+
+      const error = await provider
+        .createComment('id', 'token', 'post-id', 'hello', {
+          internalId: 'i',
+          name: 'N',
+        } as any)
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBe(upstreamError);
+      expect(error.message).toContain('did not confirm whether the comment was posted');
+      expect(error.message).toContain('Check the post on Hashnode before trying again');
+      expect(error.status).toBe(status);
+    },
+  );
+
+  it('converts an HTTP 502 from the real fetch transport into ambiguous guidance', async () => {
+    const provider = new HashnodeProvider();
+    setSocialFetchPorts({
+      safeFetch: vi.fn() as any,
+      isSafePublicHttpsUrl: async () => true,
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: {},
+      undiciFetch: vi.fn(async () => ({
+        status: 502,
+        text: async () => 'Bad Gateway',
+      })) as any,
+      RefreshTokenError: TestRefreshTokenError,
+      BadBodyError: TestBadBodyError,
+      timer: vi.fn(async () => undefined),
+      sharp: vi.fn(),
+      readOrFetch: vi.fn(),
+    } as any);
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.message).toContain('did not confirm whether the comment was posted');
+    expect(error.message).toContain('Check the post on Hashnode before trying again');
+    expect(error.status).toBe(502);
+  });
+
+  it.each([400, 403, 422])(
+    'preserves a definitive HTTP %i BadBodyError rejection',
+    async (status) => {
+      const provider = new HashnodeProvider();
+      const rejection = new TestBadBodyError(
+        'hashnode',
+        '{"error":"rejected"}',
+        '{}',
+        'Hashnode rejected the comment: not allowed',
+        status,
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw rejection;
+      });
+
+      await expect(
+        provider.createComment('id', 'token', 'post-id', 'hello', {
+          internalId: 'i',
+          name: 'N',
+        } as any),
+      ).rejects.toBe(rejection);
+    },
+  );
+
+  it('preserves a statusless BadBodyError pre-dispatch rejection', async () => {
+    const provider = new HashnodeProvider();
+    const rejection = new TestBadBodyError(
+      'hashnode',
+      '{}',
+      '{}',
+      'Blocked non-public destination over VPN',
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw rejection;
+    });
+
+    await expect(
+      provider.createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any),
+    ).rejects.toBe(rejection);
+  });
 });
 
 describe('HashnodeProvider.fetchComments', () => {
