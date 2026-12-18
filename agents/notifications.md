@@ -311,16 +311,14 @@ in-app only (`email: false`, `push: false`) and addressed to the initiating memb
 `targetUserIds: [job.userId]` and `inAppTargetUserId: job.userId`. Jobs without an initiating user
 skip the notice rather than falling back to an org-wide row. The synchronous `Voiceover ready`
 (`textToSpeechAndSave`) and `Transcript ready` (`storeTranscript`) notices use the same targeting
-for the requesting user and likewise skip when no requester is known. A multi-artifact generation
-keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
-`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
-`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
-`completeJob` returned true; a fan-out that stores nothing sends no notice. Every authenticated
-media/render route (`MediaController` generate/edit/video routes, `DesignController.renderVideo`,
-Deepgram transcript save) captures `@GetUserFromRequest()` and threads that requester id through
-the defaults/media/job services into `createPendingJob`; template-store video renders attribute
-their jobs to `submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated
-previews) intentionally have no requester and therefore stay silent.
+for the requesting user and likewise skip when no requester is known. Multi-artifact generations
+send the single aggregate batch-ready notice described in the media-job lifecycle success notices
+above (with all four metadata fields). Every authenticated media/render route (`MediaController`
+generate/edit/video routes, `DesignController.renderVideo`, Deepgram transcript save) captures
+`@GetUserFromRequest()` and threads that requester id through the defaults/media/job services into
+`createPendingJob`; template-store video renders attribute their jobs to
+`submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated previews)
+intentionally have no requester and therefore stay silent.
 
 ## The 10 categories — three lockstep places
 
@@ -525,9 +523,12 @@ title/message. Queued digest titles/messages are stored raw and escaped by
 `DigestActivity` when they become digest HTML.
 
 In-app rows store the raw `message`; `NotificationRow` renders it as plain text
-after decoding HTML entities, so no markup survives (KAN-1539). User-controlled
-names and post text must render literally, with no elements, links or remote
-images.
+after decoding HTML entities, so no markup survives (KAN-1539). The text
+tokenizer turns only explicit `http://`/`https://` URLs into safe external
+anchors (`target="_blank"`, `rel="noopener noreferrer"`), including message-only
+admin broadcasts; markup and all other URL schemes stay literal (KAN-2626).
+User-controlled names and post text must render literally, with no elements or
+remote images beyond those explicit HTTP(S) links.
 
 ### Transactional cancellation email
 
