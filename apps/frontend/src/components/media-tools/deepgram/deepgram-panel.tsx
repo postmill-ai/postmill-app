@@ -9,8 +9,9 @@ import { openInDesigner } from '@postmill-ai/frontend/components/media-tools/ope
 import {
   AI_BUDGET_EXCEEDED_FALLBACK,
   AI_BUDGET_EXCEEDED_KEY,
-  isBudgetExceededBody,
+  isBudgetExceededResponse,
 } from '@postmill-ai/frontend/components/media-tools/budget-error';
+import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import type { StudioCustomProps } from '@postmill-ai/frontend/components/media-tools/studio-kit/types';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
@@ -120,12 +121,19 @@ export const DeepgramPanel: React.FC<StudioCustomProps> = ({ onGenerated }) => {
         // A budget refusal is a 429 like throttling, so match the body tag.
         // Never hand the raw envelope to the toast; show the localized budget
         // copy with a path to raise the cap instead (KAN-1634).
-        const body = await res.json().catch(() => null);
-        if (res.status === 429 && isBudgetExceededBody(body)) {
+        if (await isBudgetExceededResponse(res)) {
           setBudgetExceeded(true);
           return;
         }
-        toaster.show(t('deepgram_transcription_failed', 'Transcription failed'), 'warning');
+        // Keep actionable non-budget reasons (for example the 250 MB source
+        // limit) without exposing Nest's raw error envelope (KAN-2513).
+        toaster.show(
+          await readErrorMessage(
+            res,
+            t('deepgram_transcription_failed', 'Transcription failed')
+          ),
+          'warning'
+        );
         return;
       }
       const data = (await res.json()) as TranscriptResult;
