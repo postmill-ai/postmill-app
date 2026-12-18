@@ -52,6 +52,27 @@ describe('splitClipAnimation timed text', () => {
   });
 });
 
+describe('splitClipAnimation beats', () => {
+  it('keeps beats before the cut on the first half and rebases the rest', () => {
+    const clip = {
+      id: 'clip',
+      startMs: 1000,
+      endMs: 3000,
+      beats: [0, 250, 500, 1000, 1750],
+    };
+    const { first, second } = splitClipAnimation(clip, 500);
+
+    expect(first.beats).toEqual([0, 250]);
+    expect(second.beats).toEqual([0, 500, 1250]);
+  });
+
+  it('leaves clips without beats without a beats array', () => {
+    const { first, second } = splitClipAnimation({ startMs: 0, endMs: 1000 }, 500);
+    expect(first.beats).toBeUndefined();
+    expect(second.beats).toBeUndefined();
+  });
+});
+
 describe('splitClipTransitions', () => {
   const clip = {
     startMs: 1000,

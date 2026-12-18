@@ -25,9 +25,9 @@ type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore
  * Split a clip that straddles the Freeze Frame cut on another track. The
  * first half keeps its original timing; the second half is delayed by the
  * inserted hold so its content resumes aligned with the edited track. The
- * source mapping, animation, timed text and transitions split through the
- * same helpers as the timeline's Split action, leaving the hold's 2 s window
- * empty on the other track instead of stretching the clip.
+ * source mapping, animation, timed text, beats and transitions split through
+ * the same helpers as the timeline's Split action, leaving the hold's 2 s
+ * window empty on the other track instead of stretching the clip.
  */
 const splitClipAcrossHold = (
   clip: VideoClip,
@@ -50,6 +50,7 @@ const splitClipAcrossHold = (
     textReveal: _textReveal,
     words: _words,
     wordsOffsetMs: _wordsOffsetMs,
+    beats: _beats,
     ...baseClip
   } = clip;
   const first: VideoClip = {
@@ -149,8 +150,6 @@ export const freezeFrameAt = (
   const durationMs = original.endMs - original.startMs;
   const cutOffsetMs = splitPoint - original.startMs;
 
-  (globalThis as any)._clipCounter = ((globalThis as any)._clipCounter || 0) + 1;
-  const counter = (globalThis as any)._clipCounter;
   // Both halves split at the CUT, not at a later resume point: the inserted
   // hold replays no source, so the resumed half continues from the cut and
   // keeps the whole remaining source window.
@@ -179,7 +178,7 @@ export const freezeFrameAt = (
   const first: VideoClip = {
     ...original,
     ...splitTimedText(original, cutOffsetMs).first,
-    id: `el-${Date.now()}-${counter}`,
+    id: genId(),
     endMs: splitPoint,
     keyframes: firstKeyframes,
     motionPath: motionSplit.first,
@@ -201,7 +200,7 @@ export const freezeFrameAt = (
   const freeze: VideoClip = {
     ...original,
     ...splitTimedText(original, cutOffsetMs).second,
-    id: `el-${Date.now()}-${counter + 1}`,
+    id: genId(),
     startMs: splitPoint,
     endMs: splitPoint + freezeDuration,
     ...(frozenAppearance
@@ -229,7 +228,7 @@ export const freezeFrameAt = (
   const resumed: VideoClip = {
     ...original,
     ...splitTimedText(original, cutOffsetMs).second,
-    id: `el-${Date.now()}-${counter + 2}`,
+    id: genId(),
     startMs: splitPoint + freezeDuration,
     endMs: original.endMs + freezeDuration,
     keyframes: resumedKeyframes,
@@ -256,6 +255,9 @@ export const freezeFrameAt = (
   // successor clips stay in sync with the resumed video instead of playing
   // two seconds early.
   const tracks = output.tracks.map((candidate) => {
+    // Locked tracks refuse clip edits (drag, trim, split, delete), so the
+    // ripple skips them entirely rather than splitting or shifting their clips.
+    if (candidate.locked) return candidate;
     const clips = rippleTrackClips(
       candidate.clips,
       splitPoint,
