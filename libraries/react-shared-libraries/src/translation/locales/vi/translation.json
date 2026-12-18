@@ -9095,6 +9095,7 @@
   "designer_blend_lighter_color": "Màu sáng hơn",
   "generator_media_load_failed_title": "Không thể tải nội dung đa phương tiện đã tạo",
   "generator_media_load_failed_description": "Không thể tải ảnh đính kèm trong bài đăng này. Hãy thử lại hoặc tiếp tục mà không có chúng.",
+  "generator_thread_storage_unavailable": "Trình duyệt của bạn đã chặn việc lưu chuỗi bài đăng đã tạo này. Hãy cho phép bộ nhớ trang web cho tab này rồi thử lại.",
   "continue_without_media": "Tiếp tục không có phương tiện",
   "billing_manager_required_title": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể đăng ký",
   "billing_manager_required_description": "Hãy yêu cầu chủ sở hữu hoặc người quản lý thanh toán trong không gian làm việc này thay đổi gói.",

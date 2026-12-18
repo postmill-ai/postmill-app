@@ -9439,6 +9439,7 @@
   "designer_blend_lighter_color": "لون أفتح",
   "generator_media_load_failed_title": "تعذر تحميل الوسائط المنشأة",
   "generator_media_load_failed_description": "تعذر تحميل الصور المرفقة بهذه المنشور. أعد المحاولة أو تابع بدونها.",
+  "generator_thread_storage_unavailable": "حظر متصفحك حفظ سلسلة المنشورات التي تم إنشاؤها. اسمح بتخزين الموقع لهذا التبويب، ثم حاول مرة أخرى.",
   "continue_without_media": "المتابعة بدون وسائط",
   "billing_manager_required_title": "يمكن للمالك أو مدير الفوترة فقط الاشتراك",
   "billing_manager_required_description": "اطلب من المالك أو مدير الفوترة في مساحة العمل هذه تغيير الخطة.",

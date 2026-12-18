@@ -9095,6 +9095,7 @@
   "designer_blend_lighter_color": "Lichtere kleur",
   "generator_media_load_failed_title": "Gegenereerde media konden niet worden geladen",
   "generator_media_load_failed_description": "De afbeeldingen bij dit bericht konden niet worden geladen. Probeer het opnieuw of ga verder zonder afbeeldingen.",
+  "generator_thread_storage_unavailable": "Je browser heeft het opslaan van deze gegenereerde thread geblokkeerd. Sta siteopslag toe voor dit tabblad en probeer het opnieuw.",
   "continue_without_media": "Doorgaan zonder media",
   "billing_manager_required_title": "Alleen een eigenaar of factuurbeheerder kan een abonnement afsluiten",
   "billing_manager_required_description": "Vraag een eigenaar of factuurbeheerder in deze werkruimte om het abonnement te wijzigen.",
