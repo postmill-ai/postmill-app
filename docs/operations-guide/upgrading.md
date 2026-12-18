@@ -296,11 +296,12 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     is persisted before storage objects are deleted.
   - `20261217140200_social_comment_platform_comment_id_idx` builds a concurrent index on
     `SocialComment.platformCommentId` for bot-wide comment queue nested-reply lookups.
-  - `20261218100000_file_storage_identity_keys_v3_idx` builds the concurrent partial index
-    `File_storageIdentityKeys_v3_current_idx` over rows whose `storageIdentityKeys` lack the v3
-    marker, and `20261218100100_drop_file_storage_identity_keys_v2_idx` drops the superseded
-    `File_storageIdentityKeys_current_idx` v2 index. Boot reconciliation rewrites legacy v2
-    unscoped basename/suffix identities to the scoped v3 format.
+  - `20261218100000_file_storage_identity_keys_v4_idx` builds the concurrent partial index
+    `File_storageIdentityKeys_v4_current_idx` over rows whose `storageIdentityKeys` lack the v4
+    marker; `20261218100100_drop_file_storage_identity_keys_legacy_idx` drops the superseded v2
+    `File_storageIdentityKeys_current_idx` index and `20261218100200_drop_file_storage_identity_keys_v3_idx`
+    drops any intermediate v3 index. Boot reconciliation rewrites legacy v2/v3 basename, suffix, and
+    origin-scoped identities to the bucket- and per-object-provider-scoped v4 format.
   - Fourteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus one concurrent
     `DROP INDEX`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
@@ -317,8 +318,8 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `20261217121000_file_storage_identity_keys_current_idx` (`File_storageIdentityKeys_current_idx`),
     `20261217140200_social_comment_platform_comment_id_idx`
     (`SocialComment_platformCommentId_idx`) and
-    `20261218100000_file_storage_identity_keys_v3_idx`
-    (`File_storageIdentityKeys_v3_current_idx`).
+    `20261218100000_file_storage_identity_keys_v4_idx`
+    (`File_storageIdentityKeys_v4_current_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the

@@ -65,7 +65,7 @@ describe('storage-object-path — canonical identities', () => {
     const keysFor = (orgId: string, path: string) =>
       new Set(
         storedFileStorageIdentityKeys(orgId, path, null).filter(
-          (key) => key !== 'storage-identity:v3'
+          (key) => key !== 'storage-identity:v4'
         )
       );
 
@@ -96,7 +96,7 @@ describe('storage-object-path — canonical identities', () => {
         null,
         null,
         { storageProviderId: 'cfg-a' }
-      ).filter((key) => key !== 'storage-identity:v3')
+      ).filter((key) => key !== 'storage-identity:v4')
     );
     expect(
       storedA.has('flat:provider:cfg-a|shared.png')
@@ -122,11 +122,104 @@ describe('storage-object-path — canonical identities', () => {
         null,
         null,
         { storageProviderId: 'cfg-b' }
-      ).filter((key) => key !== 'storage-identity:v3')
+      ).filter((key) => key !== 'storage-identity:v4')
     );
     for (const key of storedA) {
       expect(storedB.has(key)).toBe(false);
     }
+  });
+
+  it('scopes flat-key identities to the concrete bucket so same-origin buckets stay disjoint and bucket aliases still match', () => {
+    const endpoint = 'https://acct.r2.cloudflarestorage.com';
+    const configA = {
+      type: 'S3',
+      bucket: 'bucket-a',
+      endpoint,
+    };
+    const configB = {
+      type: 'S3',
+      bucket: 'bucket-b',
+      endpoint,
+    };
+    const keysA = new Set(
+      storedFileStorageIdentityKeys(
+        'org-a',
+        `${endpoint}/bucket-a/shared.png`,
+        null,
+        null,
+        { storageProviderId: 'cfg-a', storageConfig: configA }
+      ).filter((key) => key.startsWith('flat:'))
+    );
+    const keysAAlias = new Set(
+      storedFileStorageIdentityKeys(
+        'org-a',
+        `${endpoint}/bucket-a/dir/shared.png`,
+        null,
+        null,
+        { storageProviderId: 'cfg-a', storageConfig: configA }
+      ).filter((key) => key.startsWith('flat:'))
+    );
+    const keysB = new Set(
+      storedFileStorageIdentityKeys(
+        'org-b',
+        `${endpoint}/bucket-b/shared.png`,
+        null,
+        null,
+        { storageProviderId: 'cfg-b', storageConfig: configB }
+      ).filter((key) => key.startsWith('flat:'))
+    );
+    expect(keysA.size).toBeGreaterThan(0);
+    for (const key of keysA) {
+      expect(keysB.has(key)).toBe(false);
+    }
+    expect([...keysA].some((key) => keysAAlias.has(key))).toBe(true);
+
+    const candidateA = storageObjectCandidateFlatKeyScopes(
+      `${endpoint}/bucket-a/shared.png`,
+      null,
+      configA
+    );
+    expect(
+      candidateA.some((scope) =>
+        keysA.has(`flat:${scope}|shared.png`)
+      )
+    ).toBe(true);
+    expect(
+      candidateA.some((scope) =>
+        keysB.has(`flat:${scope}|shared.png`)
+      )
+    ).toBe(false);
+    const candidateB = storageObjectCandidateFlatKeyScopes(
+      `${endpoint}/bucket-b/shared.png`,
+      null,
+      configB
+    );
+    expect(
+      candidateB.some((scope) =>
+        keysB.has(`flat:${scope}|shared.png`)
+      )
+    ).toBe(true);
+  });
+
+  it('scopes each secondary object to its own owning provider', () => {
+    const thumbnail = 'https://cdn-q.example.com/dir/thumb.png';
+    const keys = new Set(
+      storedFileStorageIdentityKeys(
+        'org-1',
+        'https://cdn-p.example.com/org-1/video.mp4',
+        thumbnail,
+        null,
+        {
+          storageProviderId: 'P',
+          objectOptions: new Map([
+            [thumbnail, { storageProviderId: 'Q' }],
+          ]),
+        }
+      )
+    );
+    expect(keys.has('flat:provider:P|video.mp4')).toBe(true);
+    expect(keys.has('flat:provider:Q|thumb.png')).toBe(true);
+    expect(keys.has('flat:provider:P|thumb.png')).toBe(false);
   });
 
   it('includes generated poster identities and extracts the poster URL from metadata', () => {
@@ -147,7 +240,7 @@ describe('storage-object-path — canonical identities', () => {
     );
     expect(keys).toEqual(
       expect.arrayContaining([
-        'storage-identity:v3',
+        'storage-identity:v4',
         'path:https://app.example.com/uploads/org-1/video.mp4',
         'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
         'key:org-1:video.mp4',
@@ -165,7 +258,7 @@ describe('storage-object-path — canonical identities', () => {
       ),
     ).toEqual(
       expect.arrayContaining([
-        'storage-identity:v3',
+        'storage-identity:v4',
         'path:https://app.example.com/uploads/org-1/export.png',
       ])
     );
@@ -178,14 +271,14 @@ describe('storage-object-path — canonical identities', () => {
         'https://app.example.com/uploads/org-1/bad%ZZ.png',
         null,
       ),
-    ).toEqual(['storage-identity:v3', 'unresolved']);
+    ).toEqual(['storage-identity:v4', 'unresolved']);
     expect(
       storedFileStorageIdentityKeys(
         'org-2',
         'https://cdn.example.com/../export.png',
         null,
       ),
-    ).toEqual(['storage-identity:v3', 'unresolved']);
+    ).toEqual(['storage-identity:v4', 'unresolved']);
   });
 
   it('keeps RFC 3986 pchar path characters literal in configured prefixes and paths', () => {

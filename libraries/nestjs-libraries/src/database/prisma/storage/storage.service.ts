@@ -19,7 +19,14 @@ import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
-import { canonicalizeStoragePrefix } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
+import {
+  canonicalizeStoragePrefix,
+  generatedPosterUrlFromMetadata,
+  storageProviderTypeUsesFlatKey,
+  type StorageConfigIdentityMetadata,
+  type StoredStorageIdentityOptions,
+  type StoredStorageObjectIdentityOptions,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
 
 // Synthetic id presented for the implicit platform LOCAL provider when the org has no
@@ -1319,13 +1326,109 @@ export class StorageService {
           throw new Error('Target verification failed (size mismatch)');
         }
 
-        await this._storageRepository.updateMediaLocation(
-          orgId,
-          media.id,
-          newPath,
-          targetFolderId,
-          targetStorageProviderId
-        );
+        const poster = generatedPosterUrlFromMetadata(media.metadata);
+        const secondaryPaths = [
+          ...new Set(
+            [media.thumbnail, poster].filter(
+              (path): path is string => typeof path === 'string' && !!path
+            )
+          ),
+        ].filter((path) => path !== media.path && path !== newPath);
+        let identityOptions: StoredStorageIdentityOptions | undefined;
+        if (secondaryPaths.length) {
+          let secondaryOwners = new Map<string, string | null>();
+          try {
+            secondaryOwners = await this.resolveStorageConfigIdsForPaths(
+              orgId,
+              secondaryPaths
+            );
+          } catch {
+            secondaryOwners = new Map();
+          }
+          const ownerIds = [
+            ...new Set(
+              [
+                targetStorageProviderId,
+                media.storageProviderId,
+                ...secondaryPaths.map((path) =>
+                  secondaryOwners.has(path)
+                    ? secondaryOwners.get(path) ?? null
+                    : media.storageProviderId
+                ),
+              ].filter((id): id is string => typeof id === 'string' && !!id)
+            ),
+          ];
+          let identityMetadata = new Map<string, StorageConfigIdentityMetadata>();
+          if (ownerIds.length) {
+            try {
+              identityMetadata =
+                await this.getStorageIdentityMetadataForConfigs(
+                  orgId,
+                  ownerIds
+                );
+            } catch {
+              identityMetadata = new Map();
+            }
+          }
+          const makeIdentityOptions = (
+            providerId: string | null | undefined
+          ): StoredStorageObjectIdentityOptions => {
+            const resolvedProviderId = providerId ?? null;
+            const config = resolvedProviderId
+              ? identityMetadata.get(resolvedProviderId) ?? null
+              : null;
+            return {
+              storageProviderId: resolvedProviderId,
+              storageConfig: config,
+              flatKey: resolvedProviderId
+                ? storageProviderTypeUsesFlatKey(
+                    config?.type,
+                    resolvedProviderId
+                  )
+                : false,
+            };
+          };
+          const objectOptions = new Map<
+            string,
+            StoredStorageObjectIdentityOptions
+          >();
+          objectOptions.set(
+            newPath,
+            makeIdentityOptions(targetStorageProviderId)
+          );
+          for (const path of secondaryPaths) {
+            objectOptions.set(
+              path,
+              makeIdentityOptions(
+                secondaryOwners.has(path)
+                  ? secondaryOwners.get(path) ?? null
+                  : media.storageProviderId
+              )
+            );
+          }
+          identityOptions = {
+            ...makeIdentityOptions(targetStorageProviderId),
+            objectOptions,
+          };
+        }
+        if (identityOptions) {
+          await this._storageRepository.updateMediaLocation(
+            orgId,
+            media.id,
+            newPath,
+            targetFolderId,
+            targetStorageProviderId,
+            identityOptions
+          );
+        } else {
+          await this._storageRepository.updateMediaLocation(
+            orgId,
+            media.id,
+            newPath,
+            targetFolderId,
+            targetStorageProviderId
+          );
+        }
       } catch (err: any) {
         // Any target object written before the row was repointed is untracked;
         // remove it so retries don't accumulate duplicate copies.
@@ -1708,6 +1811,32 @@ export class StorageService {
       const match = this.#matchStoragePathOwner(owners, filePath);
       if (!match) continue;
       resolved.set(filePath, match.config?.id ?? null);
+    }
+    return resolved;
+  }
+
+  /**
+   * Concrete bucket/endpoint metadata for the requested storage configs in an
+   * organization, used to persist and resolve bucket-scoped flat-key
+   * identities without exposing credentials.
+   */
+  async getStorageIdentityMetadataForConfigs(
+    orgId: string,
+    providerIds: readonly string[]
+  ): Promise<Map<string, StorageConfigIdentityMetadata>> {
+    const ids = new Set(providerIds.filter((id) => typeof id === 'string' && !!id));
+    const resolved = new Map<string, StorageConfigIdentityMetadata>();
+    if (!ids.size) return resolved;
+    const configs = await this._storageRepository.findByOrg(orgId);
+    for (const config of configs) {
+      if (!ids.has(config.id)) continue;
+      resolved.set(config.id, {
+        type: config.type,
+        bucket: config.bucket,
+        endpoint: config.endpoint,
+        publicUrl: config.publicUrl,
+        region: config.region,
+      });
     }
     return resolved;
   }

@@ -890,4 +890,101 @@ describe('StorageCleanupService', () => {
     }
   );
 
+  it.each([
+    [
+      'bucket-b',
+      'https://acct.r2.cloudflarestorage.com/bucket-b/shared.png',
+      'org-2',
+      'cfg-b',
+      'bucket-b',
+    ],
+    [
+      'bucket-a',
+      'https://acct.r2.cloudflarestorage.com/bucket-a/dir/shared.png',
+      'org-2',
+      'cfg-a',
+      'bucket-a',
+    ],
+  ])(
+    'organization erasure scopes flat-key references to the concrete bucket (%s)',
+    async (_label, otherPath, otherOrg, otherProviderId, otherBucket) => {
+      const endpoint = 'https://acct.r2.cloudflarestorage.com';
+      const taskPath = `${endpoint}/bucket-a/shared.png`;
+      const row = {
+        id: 'foreign-row',
+        organizationId: otherOrg,
+        path: otherPath,
+        thumbnail: null,
+        metadata: null,
+      };
+      const rowKeys = storedFileStorageIdentityKeys(
+        row.organizationId,
+        row.path,
+        row.thumbnail,
+        row.metadata,
+        {
+          storageProviderId: otherProviderId,
+          storageConfig: {
+            type: StorageProviderType.S3,
+            bucket: otherBucket,
+            endpoint,
+          },
+        }
+      );
+      const model = {
+        file: {
+          findFirst: vi.fn(async (args: any) => {
+            const where = args?.where ?? {};
+            if (where.NOT) return null;
+            if (where.storageIdentityKeys?.has === 'unresolved') return null;
+            if (!where.OR) return null;
+            const keys = new Set<string>();
+            const rawPaths = new Set<string>();
+            for (const clause of where.OR as any[]) {
+              for (const key of clause?.storageIdentityKeys?.hasSome ?? []) {
+                keys.add(key);
+              }
+              for (const value of clause?.path?.in ?? []) rawPaths.add(value);
+              for (const value of clause?.thumbnail?.in ?? []) rawPaths.add(value);
+            }
+            if (rawPaths.has(row.path)) return { id: row.id };
+            if (rowKeys.some((key) => keys.has(key))) return { id: row.id };
+            return null;
+          }),
+        },
+      };
+      const realFileRepository = new FileRepositoryImpl(
+        { model } as any,
+        { model } as any
+      );
+      const repository = makeRepository({
+        findOrganizationTasks: vi.fn().mockResolvedValue([
+          task('t1', taskPath, 0, {
+            baseStorage: false,
+            providerType: StorageProviderType.S3,
+            bucket: 'bucket-a',
+            endpoint,
+          }),
+        ]),
+      });
+      const storage = makeStorage();
+      const service = makeService(repository, storage, realFileRepository);
+
+      const result = await service.processOrganizationTasks('org-1');
+
+      expect(result).toEqual({ removed: 1, pending: 0 });
+      if (otherBucket === 'bucket-a') {
+        // Same concrete bucket + directory alias still protects the shared object.
+        expect(storage.removeObjectForSnapshot).not.toHaveBeenCalled();
+        expect(repository.deleteTask).toHaveBeenCalledWith('t1');
+      } else {
+        // Another bucket on the same endpoint origin must not alias or strand bytes.
+        expect(storage.removeObjectForSnapshot).toHaveBeenCalledWith(
+          expect.anything(),
+          taskPath
+        );
+        expect(repository.deleteTask).toHaveBeenCalledWith('t1');
+      }
+    }
+  );
 });

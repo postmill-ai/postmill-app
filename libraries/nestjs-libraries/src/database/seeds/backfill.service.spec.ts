@@ -3358,11 +3358,11 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
     expect(file.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'legacy-poster-row',
-        NOT: { storageIdentityKeys: { has: 'storage-identity:v3' } },
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
       },
       data: {
         storageIdentityKeys: expect.arrayContaining([
-          'storage-identity:v3',
+          'storage-identity:v4',
           'path:https://app.example.com/uploads/org-1/video.mp4',
           'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
           'key:org-1:2026/01/15/poster.jpg',
@@ -3394,7 +3394,7 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
     expect(file.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          NOT: { storageIdentityKeys: { has: 'storage-identity:v3' } },
+          NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
         },
         orderBy: { id: 'asc' },
       }),
@@ -3403,7 +3403,7 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
       expect.objectContaining({
         data: {
           storageIdentityKeys: expect.arrayContaining([
-            'storage-identity:v3',
+            'storage-identity:v4',
             'path:https://app.example.com/uploads/org-1/empty.png',
           ]),
         },

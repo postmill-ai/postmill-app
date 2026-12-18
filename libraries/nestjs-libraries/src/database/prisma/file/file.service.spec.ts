@@ -106,6 +106,7 @@ type ReferenceRow = {
   path?: string | null;
   thumbnail?: string | null;
   metadata?: unknown;
+  storageProviderId?: string | null;
 };
 
 /**
@@ -155,7 +156,10 @@ function mockStorageReferenceRows(
         row.organizationId ?? 'org-1',
         row.path,
         row.thumbnail,
-        poster
+        poster,
+        row.storageProviderId
+          ? { storageProviderId: row.storageProviderId }
+          : {}
       );
       return keys.some((key) => identityKeys.has(key));
     });
@@ -1826,6 +1830,253 @@ describe('FileService — scoped storage reference identities (KAN-2486)', () =>
       expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
     }
   );
+
+  it.each([
+    [
+      'primary on P, thumbnail on Q',
+      {
+        primaryId: 'P',
+        secondaryId: 'Q',
+        primaryPath: 'https://cdn-p.example.com/org-1/video.mp4',
+        secondaryPath: 'https://cdn-q.example.com/dir/shared-thumb.png',
+        referencePath: 'https://cdn-q.example.com/shared-thumb.png',
+        referenceProviderId: 'Q',
+      },
+    ],
+    [
+      'primary on Q, thumbnail on P',
+      {
+        primaryId: 'Q',
+        secondaryId: 'P',
+        primaryPath: 'https://cdn-q.example.com/org-1/video.mp4',
+        secondaryPath: 'https://cdn-p.example.com/dir/shared-thumb.png',
+        referencePath: 'https://cdn-p.example.com/shared-thumb.png',
+        referenceProviderId: 'P',
+      },
+    ],
+  ])(
+    'permanent delete resolves each secondary object to its owning provider (%s)',
+    async (_label, config) => {
+      const { fileRepo, model } = makeRepo();
+      model.file.findUnique.mockResolvedValue({
+        id: 'file-1',
+        organizationId: 'org-1',
+        folderId: null,
+        path: config.primaryPath,
+        thumbnail: config.secondaryPath,
+        metadata: null,
+        storageProviderId: config.primaryId,
+        deletedAt: new Date('2026-01-01'),
+      });
+      model.file.delete.mockResolvedValue({ id: 'file-1' });
+      mockStorageReferenceRows(model, [
+        {
+          id: 'foreign-q-alias',
+          organizationId: 'org-2',
+          path: config.referencePath,
+          thumbnail: null,
+          metadata: null,
+          storageProviderId: config.referenceProviderId,
+        },
+      ]);
+      const adapters = {
+        P: { type: 'S3', removeFile: vi.fn().mockResolvedValue(undefined) },
+        Q: { type: 'S3', removeFile: vi.fn().mockResolvedValue(undefined) },
+      } as const;
+      const resolveAdapterForFile = vi
+        .fn()
+        .mockImplementation(async (file: { storageProviderId?: string | null }) => {
+          const configId = file.storageProviderId ?? null;
+          return {
+            adapter: configId ? adapters[configId as 'P' | 'Q'] : adapters.P,
+            configId,
+          };
+        });
+      const resolveStorageConfigIdsForPaths = vi.fn().mockResolvedValue(
+        new Map<string, string | null>([[config.secondaryPath, config.secondaryId]])
+      );
+      const service = new FileService(fileRepo, {
+        resolveAdapterForFile,
+        resolveStorageConfigIdsForPaths,
+        isOrgStoragePath: vi.fn().mockResolvedValue(true),
+      } as any);
+
+      await expect(service.deleteFile('org-1', 'file-1')).resolves.toEqual({
+        id: 'file-1',
+      });
+
+      expect(
+        adapters[config.primaryId as 'P' | 'Q'].removeFile
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        adapters[config.primaryId as 'P' | 'Q'].removeFile
+      ).toHaveBeenCalledWith(config.primaryPath);
+      expect(
+        adapters[config.secondaryId as 'P' | 'Q'].removeFile
+      ).not.toHaveBeenCalled();
+      expect(model.file.delete).toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    [
+      'primary on P, thumbnail on Q',
+      {
+        primaryId: 'P',
+        secondaryId: 'Q',
+        primaryPath: 'https://cdn-p.example.com/org-1/video.mp4',
+        secondaryPath: 'https://cdn-q.example.com/dir/shared-thumb.png',
+        referencePath: 'https://cdn-q.example.com/shared-thumb.png',
+        referenceProviderId: 'Q',
+      },
+    ],
+    [
+      'primary on Q, thumbnail on P',
+      {
+        primaryId: 'Q',
+        secondaryId: 'P',
+        primaryPath: 'https://cdn-q.example.com/org-1/video.mp4',
+        secondaryPath: 'https://cdn-p.example.com/dir/shared-thumb.png',
+        referencePath: 'https://cdn-p.example.com/shared-thumb.png',
+        referenceProviderId: 'P',
+      },
+    ],
+  ])(
+    'retention purge resolves each secondary object to its owning provider (%s)',
+    async (_label, config) => {
+      const cutoff = new Date('2026-09-01T00:00:00Z');
+      const { fileRepo, model } = makeRepo();
+      mockStorageReferenceRows(
+        model,
+        [
+          {
+            id: 'foreign-q-alias',
+            organizationId: 'org-2',
+            path: config.referencePath,
+            thumbnail: null,
+            metadata: null,
+            storageProviderId: config.referenceProviderId,
+          },
+        ],
+        async (args: any) => {
+          if (args?.where?.deletedAt) return { id: 'file-1' };
+          return null;
+        }
+      );
+      model.file.findMany
+        .mockResolvedValueOnce([
+          {
+            id: 'file-1',
+            organizationId: 'org-1',
+            folderId: null,
+            storageProviderId: config.primaryId,
+            path: config.primaryPath,
+            thumbnail: config.secondaryPath,
+            metadata: null,
+          },
+        ])
+        .mockResolvedValue([]);
+      model.file.deleteMany.mockResolvedValue({ count: 1 });
+      const adapters = {
+        P: { type: 'S3', removeFile: vi.fn().mockResolvedValue(undefined) },
+        Q: { type: 'S3', removeFile: vi.fn().mockResolvedValue(undefined) },
+      } as const;
+      const resolveAdapterForFile = vi
+        .fn()
+        .mockImplementation(async (file: { storageProviderId?: string | null }) => {
+          const configId = file.storageProviderId ?? null;
+          return {
+            adapter: configId ? adapters[configId as 'P' | 'Q'] : adapters.P,
+            configId,
+          };
+        });
+      const resolveStorageConfigIdsForPaths = vi.fn().mockResolvedValue(
+        new Map<string, string | null>([[config.secondaryPath, config.secondaryId]])
+      );
+      const service = new FileService(fileRepo, {
+        resolveAdapterForFile,
+        resolveStorageConfigIdsForPaths,
+        isOrgStoragePath: vi.fn().mockResolvedValue(true),
+      } as any);
+
+      await expect(service.purgeSoftDeletedFiles(cutoff)).resolves.toBe(1);
+
+      expect(
+        adapters[config.primaryId as 'P' | 'Q'].removeFile
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        adapters[config.primaryId as 'P' | 'Q'].removeFile
+      ).toHaveBeenCalledWith(config.primaryPath);
+      expect(
+        adapters[config.secondaryId as 'P' | 'Q'].removeFile
+      ).not.toHaveBeenCalled();
+      expect(model.file.deleteMany).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('persists secondary object provider scopes across a cross-provider move', async () => {
+    const { fileRepo, model } = makeRepo();
+    const oldPath = 'https://cdn-p.example.com/org-1/video.mp4';
+    const thumbnail = 'https://cdn-q.example.com/thumb.jpg';
+    const poster = 'https://cdn-q.example.com/poster.jpg';
+    const newPath = 'https://cdn-r.example.com/org-1/new-video.mp4';
+    model.file.findUnique.mockResolvedValue({
+      id: 'f-1',
+      folderId: 'src-folder',
+      path: oldPath,
+      thumbnail,
+      metadata: { generatedPosterUrl: poster },
+      storageProviderId: 'P',
+    });
+    model.file.findFirst.mockResolvedValue({
+      path: oldPath,
+      thumbnail,
+      metadata: { generatedPosterUrl: poster },
+      storageProviderId: 'P',
+    });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({ id: 'f-1', path: newPath });
+    const srcAdapter = {
+      readFile: vi.fn().mockResolvedValue(Buffer.from('bytes')),
+      writeBuffer: vi.fn(),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      type: 'S3',
+    };
+    const dstAdapter = {
+      readFile: vi.fn(),
+      writeBuffer: vi.fn().mockResolvedValue(newPath),
+      removeFile: vi.fn().mockResolvedValue(undefined),
+      type: 'S3',
+    };
+    const service = new FileService(fileRepo, {
+      resolveAdapterForFile: vi
+        .fn()
+        .mockResolvedValue({ adapter: srcAdapter, configId: 'P' }),
+      resolveAdapterForFolderWithConfigId: vi
+        .fn()
+        .mockResolvedValue({ adapter: dstAdapter, configId: 'R' }),
+      resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(
+        new Map<string, string | null>([
+          [thumbnail, 'Q'],
+          [poster, 'Q'],
+        ])
+      ),
+      assertWithinProviderQuota: vi.fn().mockResolvedValue(undefined),
+    } as any);
+
+    await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    const data = model.file.update.mock.calls[0][0].data;
+    expect(data.storageIdentityKeys).toEqual(
+      expect.arrayContaining([
+        'flat:provider:R|new-video.mp4',
+        'flat:provider:Q|thumb.jpg',
+        'flat:provider:Q|poster.jpg',
+      ])
+    );
+    expect(data.storageIdentityKeys).not.toContain('flat:provider:R|thumb.jpg');
+    expect(data.storageIdentityKeys).not.toContain('flat:provider:P|video.mp4');
+  });
 });
 
 describe('FileService — org storage namespace', () => {

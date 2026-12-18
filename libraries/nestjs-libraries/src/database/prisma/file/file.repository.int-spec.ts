@@ -485,7 +485,7 @@ describe('FileRepository refusal reference lookup (integration)', () => {
       });
       expect(reconciled?.storageIdentityKeys).toEqual(
         expect.arrayContaining([
-          'storage-identity:v3',
+          'storage-identity:v4',
           `path:${canonicalPoster}`,
           `key:${org}:2026/01/15/poster.jpg`,
         ]),

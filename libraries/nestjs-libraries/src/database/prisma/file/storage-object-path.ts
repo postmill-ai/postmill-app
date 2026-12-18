@@ -403,13 +403,52 @@ export interface StorageObjectIdentityOptions {
   includeAllSuffixes?: boolean;
 }
 
-export interface StoredStorageIdentityOptions {
+/**
+ * Concrete storage configuration fields needed to derive a bucket-scoped
+ * flat-key identity. These are the same metadata persisted on a cleanup task
+ * snapshot, so a stored row and an organization-erasure task resolve to the
+ * same scope for the same bucket and stay distinct for two buckets that share
+ * one endpoint origin.
+ */
+export interface StorageConfigIdentityMetadata {
+  type?: string | null;
+  bucket?: string | null;
+  endpoint?: string | null;
+  publicUrl?: string | null;
+  region?: string | null;
+}
+
+export interface StoredStorageObjectIdentityOptions {
   /**
-   * StorageProviderConfig holding the row's bytes, when known. Scopes this
-   * row's flat-key identities to that concrete provider so equal basenames in
-   * another bucket/organization are not treated as the same object.
+   * StorageProviderConfig holding this object's bytes, when known. Scopes this
+   * object's flat-key and org-alias identities to that concrete provider so
+   * equal basenames in another bucket/organization are not treated as the same
+   * object.
    */
   storageProviderId?: string | null;
+  /**
+   * Concrete provider config metadata for the same object. Adds a
+   * bucket/endpoint-scoped flat-key identity so organization erasure (which
+   * has the task snapshot, not the config id) can still resolve a reference in
+   * the same bucket without matching another bucket on the same origin.
+   */
+  storageConfig?: StorageConfigIdentityMetadata | null;
+  /**
+   * Whether this object's owning adapter maps paths to a flat basename key.
+   * Defaults to the provider type rule (LOCAL and platform S3 are not flat).
+   */
+  flatKey?: boolean;
+}
+
+export interface StoredStorageIdentityOptions extends StoredStorageObjectIdentityOptions {
+  /**
+   * Per-object ownership overrides keyed by the exact candidate path. A File
+   * row's thumbnail or generated poster can remain on the source provider after
+   * a cross-provider move, so it must not inherit the primary provider scope.
+   */
+  objectOptions?:
+    | ReadonlyMap<string, StoredStorageObjectIdentityOptions>
+    | Record<string, StoredStorageObjectIdentityOptions>;
 }
 
 function storagePathname(canonicalPath: string): string {
@@ -449,6 +488,106 @@ function originFlatKeyScope(canonicalPath: string): string {
     : `dir:${canonicalDirectory(canonicalPath)}`;
 }
 
+function normalizeFlatKeyScopeLocation(
+  value: string | null | undefined,
+): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  if (HTTP_URL.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      const pathname = url.pathname.replace(/\/+$/, '');
+      return `${url.origin}${pathname}`;
+    } catch {
+      return trimmed.replace(/\/+$/, '');
+    }
+  }
+  return trimmed.replace(/\/+$/, '').toLowerCase();
+}
+
+/**
+ * Concrete bucket scope for flat-key identities, derived from the owning
+ * config/snapshot rather than only the endpoint origin. Two path-style buckets
+ * sharing one origin (`.../bucket-a` and `.../bucket-b`) therefore never alias
+ * even after the config row is gone at organization-erasure cleanup time.
+ */
+export function bucketFlatKeyScope(
+  metadata: StorageConfigIdentityMetadata,
+): string | null {
+  const bucket = metadata.bucket?.trim();
+  if (!bucket) return null;
+  const type = (metadata.type ?? '').trim().toLowerCase();
+  const location =
+    normalizeFlatKeyScopeLocation(metadata.endpoint) ??
+    normalizeFlatKeyScopeLocation(metadata.publicUrl) ??
+    normalizeFlatKeyScopeLocation(metadata.region) ??
+    '';
+  return `bucket:${encodeURIComponent(type)}:${encodeURIComponent(location)}:${encodeURIComponent(bucket)}`;
+}
+
+/**
+ * Provider-type rule mirroring the adapter behavior: LOCAL and the platform S3
+ * base adapter keep tenant/path-relative keys; org-mounted S3-family, R2 and
+ * MediaLocker adapters reduce a path to its basename. Unknown types stay
+ * conservative (flat) so a tracked object is not unlinked.
+ */
+export function storageProviderTypeUsesFlatKey(
+  providerType: string | null | undefined,
+  storageProviderId: string | null | undefined,
+): boolean {
+  const normalized = (providerType ?? '').trim().toUpperCase();
+  if (normalized === 'LOCAL') return false;
+  if (normalized === 'S3' && !storageProviderId) return false;
+  return true;
+}
+
+function firstPathSegment(canonicalPath: string): string | null {
+  const pathname = storagePathname(canonicalPath);
+  return pathname.split('/').filter(Boolean)[0] ?? null;
+}
+
+function pathStyleBucketScope(
+  canonicalPath: string,
+  bucket: string,
+): string | null {
+  const origin = canonicalOrigin(canonicalPath);
+  if (!origin) return null;
+  const first = firstPathSegment(canonicalPath);
+  if (!first) return null;
+  let decoded = first;
+  try {
+    decoded = decodeURIComponent(first);
+  } catch {
+    // Keep the canonical encoded segment when it cannot be decoded.
+  }
+  if (decoded !== bucket) return null;
+  if (storagePathname(canonicalPath).split('/').filter(Boolean).length < 2) {
+    return null;
+  }
+  return `urlbucket:${origin}/${first}`;
+}
+
+/**
+ * Legacy/path-derived flat scopes used when no bucket metadata is available
+ * (for example test doubles or rows written before config metadata existed).
+ * The first path segment plus origin distinguishes path-style buckets; the
+ * origin fallback preserves alias matching for rows without concrete bucket
+ * metadata. Callers that know bucket metadata never pass the origin fallback.
+ */
+function legacyPathFlatKeyScopes(canonicalPath: string): string[] {
+  const origin = canonicalOrigin(canonicalPath);
+  if (!origin) {
+    return [`dir:${canonicalDirectory(canonicalPath)}`];
+  }
+  const first = firstPathSegment(canonicalPath);
+  const scopes: string[] = [];
+  if (first && storagePathname(canonicalPath).split('/').filter(Boolean).length >= 2) {
+    scopes.push(`urlbucket:${origin}/${first}`);
+  }
+  scopes.push(`url:${origin}`);
+  return scopes;
+}
+
 /**
  * Platform local/S3 upload paths are tenant-partitioned, so their directory is
  * part of the object key even for adapters that otherwise use flat keys. Keep
@@ -465,35 +604,50 @@ function isPlatformUploadPath(canonicalPath: string, orgId?: string): boolean {
 function storedFlatKeyScopes(
   canonicalPath: string,
   orgId: string,
-  storageProviderId?: string | null,
+  options: StoredStorageObjectIdentityOptions,
 ): string[] {
-  if (storageProviderId) {
-    // Keep the concrete provider scope first and the origin scope as a
-    // cleanup-task fallback. Organization erasure tasks carry only the
-    // bucket snapshot (not the config id), so they resolve by origin scope.
-    return [
-      providerFlatKeyScope(storageProviderId),
-      originFlatKeyScope(canonicalPath),
-    ];
-  }
-  if (isPlatformUploadPath(canonicalPath, orgId)) {
+  const storageProviderId = options.storageProviderId ?? null;
+  const config = options.storageConfig ?? null;
+  const flatKey =
+    options.flatKey ??
+    storageProviderTypeUsesFlatKey(config?.type, storageProviderId);
+  if (!flatKey) return [];
+  if (!storageProviderId && !config && isPlatformUploadPath(canonicalPath, orgId)) {
     // Platform local/S3 rows use the tenant/path-relative object key, not a
     // flat basename; omit flat identities entirely for adapters that do not
     // use flat keys.
     return [];
   }
-  return [originFlatKeyScope(canonicalPath)];
+  const scopes = new Set<string>();
+  if (storageProviderId) {
+    scopes.add(providerFlatKeyScope(storageProviderId));
+  }
+  const bucketScope = config ? bucketFlatKeyScope(config) : null;
+  if (bucketScope) {
+    scopes.add(bucketScope);
+    if (config?.bucket) {
+      const pathBucket = pathStyleBucketScope(canonicalPath, config.bucket);
+      if (pathBucket) scopes.add(pathBucket);
+    }
+  } else {
+    for (const scope of legacyPathFlatKeyScopes(canonicalPath)) {
+      scopes.add(scope);
+    }
+  }
+  return [...scopes];
 }
 
 /**
  * Flat-key scopes for a cleanup/reference candidate. When the caller resolved
  * the concrete provider config, query only that provider scope so two buckets
- * on the same origin cannot alias; callers without a config (legacy rows,
- * erasure tasks, test doubles) use the origin/directory scope.
+ * on the same origin cannot alias. Callers without a config (legacy rows,
+ * erasure tasks, test doubles) use the task's bucket/endpoint metadata when
+ * present, otherwise the path-derived bucket/origin scope.
  */
 export function storageObjectCandidateFlatKeyScopes(
   rawPath: string,
   storageProviderId?: string | null,
+  storageConfig?: StorageConfigIdentityMetadata | null,
 ): string[] {
   if (storageProviderId) {
     return [providerFlatKeyScope(storageProviderId)];
@@ -502,7 +656,23 @@ export function storageObjectCandidateFlatKeyScopes(
     canonicalizeStorageObjectPath(rawPath) ??
     canonicalizeStoredStorageObjectPath(rawPath);
   if (!canonicalPath) return [];
-  return [originFlatKeyScope(canonicalPath)];
+  const scopes = new Set<string>();
+  const bucketScope = storageConfig ? bucketFlatKeyScope(storageConfig) : null;
+  if (bucketScope) {
+    scopes.add(bucketScope);
+    if (storageConfig?.bucket) {
+      const pathBucket = pathStyleBucketScope(
+        canonicalPath,
+        storageConfig.bucket,
+      );
+      if (pathBucket) scopes.add(pathBucket);
+    }
+  } else {
+    for (const scope of legacyPathFlatKeyScopes(canonicalPath)) {
+      scopes.add(scope);
+    }
+  }
+  return [...scopes];
 }
 
 function scopedFlatIdentity(scope: string, basename: string): string {
@@ -601,14 +771,15 @@ export function unresolvedStorageIdentityKey(): string {
 
 /**
  * Version marker persisted inside every current File.storageIdentityKeys array.
- * v3 scopes flat-key and org-alias identities to the concrete provider/origin
- * and drops the unscoped basename/every-suffix keys that over-matched unrelated
- * objects (KAN-2486). Rows without it (including v2 rows with unscoped keys
- * written by an older replica during a rolling deploy) fail cleanup closed and
- * the boot reconciliation rewrites them with their complete v3 identities
- * before relying on the GIN index.
+ * v4 scopes flat-key identities to the concrete bucket (not only the endpoint
+ * origin) and scopes each secondary object (thumbnail/poster) to its own
+ * owning provider config, in addition to dropping the unscoped basename and
+ * every-suffix keys (KAN-2486). Rows without it (including v2/v3 rows with
+ * unscoped or origin-only keys written by an older replica during a rolling
+ * deploy) fail cleanup closed and the boot reconciliation rewrites them with
+ * their complete v4 identities before relying on the GIN index.
  */
-export const STORAGE_IDENTITY_KEYS_SCHEMA_KEY = 'storage-identity:v3';
+export const STORAGE_IDENTITY_KEYS_SCHEMA_KEY = 'storage-identity:v4';
 
 /**
  * Identity keys persisted on each File row for its path, thumbnail and
@@ -627,10 +798,34 @@ export function generatedPosterUrlFromMetadata(
   return typeof value === 'string' && value ? value : null;
 }
 
+function objectIdentityOptionsFor(
+  options: StoredStorageIdentityOptions,
+  candidate: string,
+): StoredStorageObjectIdentityOptions {
+  const map = options.objectOptions;
+  if (!map) return options;
+  const entry =
+    map instanceof Map
+      ? map.get(candidate)
+      : (map as Record<string, StoredStorageObjectIdentityOptions>)[candidate];
+  if (!entry) return options;
+  return {
+    storageProviderId:
+      entry.storageProviderId !== undefined
+        ? entry.storageProviderId
+        : options.storageProviderId,
+    storageConfig:
+      entry.storageConfig !== undefined
+        ? entry.storageConfig
+        : options.storageConfig,
+    flatKey: entry.flatKey !== undefined ? entry.flatKey : options.flatKey,
+  };
+}
+
 export function storedStorageIdentityKeys(
   orgId: string,
   rawPath: string | null | undefined,
-  options: StoredStorageIdentityOptions = {},
+  options: StoredStorageObjectIdentityOptions = {},
 ): string[] {
   if (!rawPath) {
     return [];
@@ -643,13 +838,13 @@ export function storedStorageIdentityKeys(
     // instead of deleting its bytes.
     return [unresolvedStorageIdentityKey()];
   }
-  const flatKeyScopes = storedFlatKeyScopes(
-    canonicalPath,
-    orgId,
-    options.storageProviderId,
-  );
+  const config = options.storageConfig ?? null;
+  const flatKeyScopes = storedFlatKeyScopes(canonicalPath, orgId, options);
   const keys = storageObjectIdentityKeys(rawPath, [], orgId, {
-    flatKey: true,
+    flatKey:
+      options.flatKey !== undefined
+        ? options.flatKey
+        : storageProviderTypeUsesFlatKey(config?.type, options.storageProviderId),
     resolveDotSegments: true,
     flatKeyScopes,
     storageProviderId: options.storageProviderId,
@@ -671,7 +866,11 @@ export function storedFileStorageIdentityKeys(
   const keys = new Set<string>([STORAGE_IDENTITY_KEYS_SCHEMA_KEY]);
   for (const candidate of [path, thumbnail, generatedPosterUrl]) {
     if (!candidate) continue;
-    for (const key of storedStorageIdentityKeys(orgId, candidate, options)) {
+    for (const key of storedStorageIdentityKeys(
+      orgId,
+      candidate,
+      objectIdentityOptionsFor(options, candidate),
+    )) {
       keys.add(key);
     }
   }

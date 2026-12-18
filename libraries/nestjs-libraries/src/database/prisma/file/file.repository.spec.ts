@@ -1407,7 +1407,7 @@ describe('FileRepository — design metadata backfill', () => {
     });
     expect(data.storageIdentityKeys).toEqual(
       expect.arrayContaining([
-        'storage-identity:v3',
+        'storage-identity:v4',
         'path:https://cdn.example.com/org-1/2026/01/15/poster.jpg',
         'key:org-1:2026/01/15/poster.jpg',
         'path:https://cdn.example.com/org-1/clip.mp4',

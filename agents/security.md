@@ -978,10 +978,12 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   when any organization's `File` row (live or trashed) references it via `path`, `thumbnail`, or
   `metadata.generatedPosterUrl` under any equivalent owned public base — including a same-basename
   flat-key alias under another directory of the same concrete bucket. Flat-key identities are
-  restricted to adapters that actually use flat keys and scoped to the concrete provider/origin;
-  unscoped basename or every-suffix identities must never be treated as ownership, so equal
-  basenames in different directories, providers, or organizations do not block deletion or strand
-  the deleted object's bytes. Removal always passes the canonical spelling so a raw C0,
+  restricted to adapters that actually use flat keys and scoped to the concrete provider/bucket
+  (not the bare origin); unscoped basename or every-suffix identities must never be treated as
+  ownership, and each secondary object (thumbnail/poster) is scoped to its own owning provider, so
+  equal basenames in different directories, buckets, providers, or organizations do not block
+  deletion or strand the deleted object's bytes. Organization-erasure tasks resolve the same
+  bucket-scoped scope from their snapshot bucket/endpoint metadata. Removal always passes the canonical spelling so a raw C0,
   whitespace, or backslash-dot alias that `importFromPath` accepted still unlinks the object.
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private
