@@ -64,6 +64,19 @@ type PendingTask = {
 const BATCH_SIZE = 50;
 /** Bound a single daily sweep at BATCH_SIZE * MAX_BATCHES_PER_RUN objects. */
 const MAX_BATCHES_PER_RUN = 10;
+/**
+ * Page sizes for discovering objects inside the teardown transaction. Each
+ * query is bounded so a large media library is never loaded or inserted in one
+ * unbounded operation (KAN-2489).
+ */
+const FILE_PAGE_SIZE = 200;
+const SUBMISSION_PAGE_SIZE = 100;
+const TASK_INSERT_BATCH_SIZE = 200;
+/**
+ * Cap the provider calls performed synchronously in the deleting request.
+ * Any remaining durable rows stay queued for the bounded retention sweep.
+ */
+const IMMEDIATE_TASK_BATCH_SIZE = BATCH_SIZE;
 const BASE_BACKOFF_SECONDS = 30;
 /**
  * The retention sweep runs once a day, so the backoff cap has to outlast a day
@@ -141,55 +154,25 @@ export class StorageCleanupService {
     tx: Prisma.TransactionClient,
     orgId: string,
   ): Promise<StorageCleanupQueueResult> {
-    const [files, submissions] = await Promise.all([
-      this._repository.findOrganizationFiles(orgId, tx),
-      this._repository.findOrganizationSubmissions(orgId, tx),
-    ]);
-
-    const fileIds = new Set(files.map((file) => file.id));
-    const targets: StorageCleanupTarget[] = files.flatMap((file) =>
-      fileStorageTargets(file),
-    );
-
-    for (const submission of submissions) {
-      if (submission.archivePath) {
-        targets.push({ path: submission.archivePath, base: true });
-      }
-      const renders = Array.isArray(submission.renders)
-        ? (submission.renders as Array<Record<string, unknown>>)
-        : [];
-      for (const render of renders) {
-        const storagePath =
-          typeof render.storagePath === 'string' ? render.storagePath : null;
-        if (!storagePath) continue;
-        const providerId =
-          typeof render.storageProviderId === 'string'
-            ? render.storageProviderId
-            : null;
-        if (providerId) {
-          targets.push({ path: storagePath, providerId });
-        } else if (
-          typeof render.fileId !== 'string' ||
-          !fileIds.has(render.fileId)
-        ) {
-          // A render with no live File row and no recorded provider was written
-          // through the org's base adapter (a live File row is already covered
-          // by its folder-aware target above).
-          targets.push({ path: storagePath, base: true });
-        }
-      }
-    }
-
-    const tasks: Prisma.StorageCleanupTaskCreateManyInput[] = [];
+    let queued = 0;
     const unreachable: string[] = [];
-    const seen = new Set<string>();
+    let pendingTasks: Prisma.StorageCleanupTaskCreateManyInput[] = [];
+    const pendingKeys = new Set<string>();
     // This loop runs inside the teardown transaction, so resolve each folder /
     // provider / base adapter once instead of once per file. Otherwise a large
     // media library repeats the same queries and can exceed the transaction
     // timeout, making the organization undeletable.
     const snapshots = new Map<string, Promise<StorageObjectSnapshot>>();
 
-    for (const target of targets) {
+    const flushTasks = async () => {
+      if (!pendingTasks.length) return;
+      const batch = pendingTasks;
+      pendingTasks = [];
+      pendingKeys.clear();
+      queued += await this._repository.createTasks(batch, tx);
+    };
+
+    const enqueueTarget = async (target: StorageCleanupTarget) => {
       let snapshot: StorageObjectSnapshot;
       try {
         const snapshotKey = this._snapshotCacheKey(target);
@@ -204,14 +187,14 @@ export class StorageCleanupService {
         this._logger.warn(
           `Organization ${orgId}${target.fileId ? ` file=${target.fileId}` : ''}: could not resolve the storage adapter for ${storagePathForLog(target.path)}; object was not queued (${safeError(error)})`,
         );
-        continue;
+        return;
       }
 
       const dedupeKey = this._dedupeKey(snapshot, target.path);
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
+      if (pendingKeys.has(dedupeKey)) return;
+      pendingKeys.add(dedupeKey);
 
-      tasks.push({
+      pendingTasks.push({
         organizationId: snapshot.organizationId,
         dedupeKey,
         path: target.path,
@@ -224,9 +207,109 @@ export class StorageCleanupService {
         endpoint: snapshot.endpoint,
         publicUrl: snapshot.publicUrl,
       });
+      if (pendingTasks.length >= TASK_INSERT_BATCH_SIZE) {
+        await flushTasks();
+      }
+    };
+
+    // Page File rows by id rather than loading the whole media library. The
+    // teardown rows still exist (and are stable inside this transaction), so
+    // keyset pagination walks every row exactly once with bounded memory.
+    let cursor: string | undefined;
+    while (true) {
+      const files = await this._repository.findOrganizationFiles(orgId, tx, {
+        cursor,
+        take: FILE_PAGE_SIZE,
+      });
+      if (!files.length) break;
+      const targets = files.flatMap((file) => fileStorageTargets(file));
+      for (const target of targets) {
+        await enqueueTarget(target);
+      }
+      if (files.length < FILE_PAGE_SIZE) break;
+      cursor = files[files.length - 1].id;
     }
 
-    const queued = await this._repository.createTasks(tasks, tx);
+    // Page submissions too. A render without a recorded provider is only
+    // queued on the base adapter when its File row is gone; check that against
+    // the bounded page's referenced ids instead of a full-organization Set.
+    cursor = undefined;
+    while (true) {
+      const submissions = await this._repository.findOrganizationSubmissions(
+        orgId,
+        tx,
+        { cursor, take: SUBMISSION_PAGE_SIZE },
+      );
+      if (!submissions.length) break;
+
+      const renderFileIds = new Set<string>();
+      for (const submission of submissions) {
+        const renders = Array.isArray(submission.renders)
+          ? (submission.renders as Array<Record<string, unknown>>)
+          : [];
+        for (const render of renders) {
+          if (
+            typeof render.storagePath !== 'string' ||
+            !render.storagePath ||
+            (typeof render.storageProviderId === 'string' &&
+              render.storageProviderId)
+          ) {
+            continue;
+          }
+          if (typeof render.fileId === 'string') {
+            renderFileIds.add(render.fileId);
+          }
+        }
+      }
+
+      const existingFileIds = new Set(
+        renderFileIds.size
+          ? await this._repository.findExistingOrganizationFileIds(
+              orgId,
+              [...renderFileIds],
+              tx,
+            )
+          : [],
+      );
+
+      const targets: StorageCleanupTarget[] = [];
+      for (const submission of submissions) {
+        if (submission.archivePath) {
+          targets.push({ path: submission.archivePath, base: true });
+        }
+        const renders = Array.isArray(submission.renders)
+          ? (submission.renders as Array<Record<string, unknown>>)
+          : [];
+        for (const render of renders) {
+          const storagePath =
+            typeof render.storagePath === 'string' ? render.storagePath : null;
+          if (!storagePath) continue;
+          const providerId =
+            typeof render.storageProviderId === 'string'
+              ? render.storageProviderId
+              : null;
+          if (providerId) {
+            targets.push({ path: storagePath, providerId });
+          } else if (
+            typeof render.fileId !== 'string' ||
+            !existingFileIds.has(render.fileId)
+          ) {
+            // A render with no live File row and no recorded provider was
+            // written through the org's base adapter (a live File row is
+            // already covered by its folder-aware target above).
+            targets.push({ path: storagePath, base: true });
+          }
+        }
+      }
+
+      for (const target of targets) {
+        await enqueueTarget(target);
+      }
+      if (submissions.length < SUBMISSION_PAGE_SIZE) break;
+      cursor = submissions[submissions.length - 1].id;
+    }
+
+    await flushTasks();
     if (queued) {
       this._logger.log(
         `Organization ${orgId}: queued ${queued} storage object(s) for removal`,
@@ -242,14 +325,23 @@ export class StorageCleanupService {
 
   /**
    * Remove the objects queued for one organization immediately after its
-   * teardown commits. A removal failure leaves the durable task behind for the
-   * retention sweep; it never rolls the erasure back.
+   * teardown commits, capped at a bounded batch so the deleting request never
+   * performs an unbounded number of provider calls. A removal failure — or any
+   * row beyond the batch — stays in the durable queue for the retention sweep;
+   * it never rolls the erasure back.
    */
-  async processOrganizationTasks(orgId: string): Promise<StorageCleanupResult> {
+  async processOrganizationTasks(
+    orgId: string,
+    limit = IMMEDIATE_TASK_BATCH_SIZE,
+  ): Promise<StorageCleanupResult> {
     const tasks = (await this._repository.findOrganizationTasks(
       orgId,
+      limit,
     )) as PendingTask[];
-    return this._processTasks(tasks);
+    if (!tasks.length) return { removed: 0, pending: 0 };
+    const result = await this._processTasks(tasks);
+    const remaining = await this._repository.countOrganizationTasks(orgId);
+    return { removed: result.removed, pending: remaining };
   }
 
   /**
