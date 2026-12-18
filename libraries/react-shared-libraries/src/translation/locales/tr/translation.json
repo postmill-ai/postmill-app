@@ -9100,6 +9100,7 @@
   "designer_blend_lighter_color": "Daha Açık Renk",
   "generator_media_load_failed_title": "Oluşturulan medya yüklenemedi",
   "generator_media_load_failed_description": "Bu gönderiye eklenen görseller yüklenemedi. Yeniden deneyin veya onlar olmadan devam edin.",
+  "generator_thread_storage_unavailable": "Tarayıcınız bu oluşturulan ileti dizisinin kaydedilmesini engelledi. Bu sekme için site depolamasına izin verip tekrar deneyin.",
   "continue_without_media": "Medyasız devam et",
   "billing_manager_required_title": "Yalnızca bir sahip veya faturalandırma yöneticisi abone olabilir",
   "billing_manager_required_description": "Bu çalışma alanındaki bir sahipten veya faturalandırma yöneticisinden planı değiştirmesini isteyin.",

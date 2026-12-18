@@ -9108,6 +9108,7 @@
   "designer_blend_lighter_color": "Cor mais clara",
   "generator_media_load_failed_title": "Não foi possível carregar as mídias geradas",
   "generator_media_load_failed_description": "Não foi possível carregar as imagens anexadas a esta publicação. Tente novamente ou continue sem elas.",
+  "generator_thread_storage_unavailable": "Seu navegador bloqueou o salvamento deste tópico gerado. Permita o armazenamento do site para esta guia e tente novamente.",
   "continue_without_media": "Continuar sem mídia",
   "billing_manager_required_title": "Apenas um proprietário ou gestor de faturação pode subscrever",
   "billing_manager_required_description": "Peça a um proprietário ou gestor de faturação nesta área de trabalho para alterar o plano.",

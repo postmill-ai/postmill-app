@@ -9108,6 +9108,7 @@
   "designer_blend_lighter_color": "Color más claro",
   "generator_media_load_failed_title": "No se pudieron cargar los medios generados",
   "generator_media_load_failed_description": "No se pudieron cargar las imágenes adjuntas a esta publicación. Vuelve a intentarlo o continúa sin ellas.",
+  "generator_thread_storage_unavailable": "Tu navegador bloqueó el guardado de este hilo generado. Permite el almacenamiento del sitio para esta pestaña y vuelve a intentarlo.",
   "continue_without_media": "Continuar sin medios",
   "billing_manager_required_title": "Solo un propietario o un responsable de facturación puede suscribirse",
   "billing_manager_required_description": "Pide a un propietario o responsable de facturación de este espacio de trabajo que cambie el plan.",

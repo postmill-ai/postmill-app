@@ -253,30 +253,36 @@ export class EmailService {
     // markSent would otherwise re-deliver an email the provider already
     // accepted. Keep the write retryable and record the provider id so a
     // permanently failed update can still be reconciled.
-    await this._markSentWithRetry(
+    // A missing provider message id is stored as NULL rather than a synthetic
+    // sentinel so separate deliveries to the same recipient cannot collide on
+    // the unique delivery identity.
+    const marked = await this._markSentWithRetry(
       log.id,
-      result?.providerMessageId ?? 'no-id',
+      result?.providerMessageId ?? null,
       log.organizationId ?? null,
     );
-    return { status: 'sent', logId: log.id };
+    return { status: 'sent', logId: marked?.id ?? log.id };
   }
 
   private async _markSentWithRetry(
     logId: string,
-    providerMessageId: string,
+    providerMessageId: string | null,
     organizationId: string | null,
-  ): Promise<void> {
+  ): Promise<{ id: string } | undefined> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        await this._emailLogService.markSent(logId, providerMessageId, organizationId);
-        return;
+        return await this._emailLogService.markSent(
+          logId,
+          providerMessageId,
+          organizationId,
+        );
       } catch (err) {
         const errorMsg = (err as Error)?.message || 'Unknown error';
         if (attempt === 2) {
           this._logger.error(
-            `Email ${providerMessageId} was accepted by the provider, but delivery log ${logId} could not be updated after 3 attempts: ${errorMsg}. Do not re-send; reconcile the log from the provider message id.`,
+            `Email ${providerMessageId ?? '(no provider id)'} was accepted by the provider, but delivery log ${logId} could not be updated after 3 attempts: ${errorMsg}. Do not re-send; reconcile the log from the provider message id.`,
           );
-          return;
+          return undefined;
         }
         this._logger.warn(
           `Delivery log ${logId} update failed (attempt ${attempt + 1}/3): ${errorMsg}`,

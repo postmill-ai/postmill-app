@@ -9100,6 +9100,7 @@
   "designer_blend_lighter_color": "Lighter Color",
   "generator_media_load_failed_title": "Couldn't load generated media",
   "generator_media_load_failed_description": "The images attached to this post couldn't be loaded. Retry, or continue without them.",
+  "generator_thread_storage_unavailable": "Your browser blocked saving this generated thread. Allow site storage for this tab, then try again.",
   "continue_without_media": "Continue without media",
   "billing_manager_required_title": "Only an owner or billing manager can subscribe",
   "billing_manager_required_description": "Ask an owner or billing manager in this workspace to change the plan.",
