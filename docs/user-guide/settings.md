@@ -585,7 +585,9 @@ These live outside the Settings page, in the avatar menu:
   currently using the first time they sign in.
 - **Security** (`/user/me/security`) — change your password, and an **Active Sessions** device list (browser,
   IP, last used). Revoke any session individually, or log out all other sessions at once. Logging
-  out signs out only the current device.
+  out revokes all of your sessions. While a super-admin is impersonating another user, logging out
+  revokes only the administrator's current session (all of the administrator's sessions if the
+  current one cannot be identified).
 - **Notifications** (`/user/me/notifications`) — per-category notification preferences across
   email, push, and in-app channels for all ten categories (post published, post failed, channel
   issues, replies, AI budget, media jobs, announcements, streak reminders, agent briefs, analytics

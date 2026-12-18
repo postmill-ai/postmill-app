@@ -249,7 +249,7 @@ export class NoAuthIntegrationsController {
             return res({ ...newAuth, refreshToken: body.refresh });
           } catch (err: any) {
             return res({
-              error: err.message,
+              error: redactError(err?.message || String(err), 500),
               accessToken: '',
               id: '',
               name: '',
@@ -264,7 +264,7 @@ export class NoAuthIntegrationsController {
       } catch (err) {
         if (err instanceof NotEnoughScopes) {
           return res({
-            error: err.message,
+            error: redactError(err.message, 500),
             expectedAuthorizationError: err.expected,
             accessToken: '',
             id: '',
@@ -288,7 +288,8 @@ export class NoAuthIntegrationsController {
           `social-connect authentication failed: provider=${integration} organization=${org.id} providerConfig=${
             providerConfigId || 'platform'
           } expected=${Boolean(providerMessage)} detail=${
-            providerMessage || (err as Error)?.message || String(err)
+            providerMessage ||
+            redactError((err as Error)?.message || String(err), 500)
           }`
         );
 

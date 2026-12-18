@@ -22,6 +22,10 @@ import { RagService, RagSettings, resolveStoredRagSecrets } from '@postmill-ai/n
 import { AiSettingsManager } from '@postmill-ai/nestjs-libraries/ai/ai-settings.manager';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { RagSearchDto } from '@postmill-ai/backend/dtos/rag/rag-search.dto';
+import {
+  SaveRagSettingsBodyDto,
+  TestRagConnectionBodyDto,
+} from '@postmill-ai/backend/dtos/rag/rag-settings.dto';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { SuperAdminGuard } from '@postmill-ai/backend/services/auth/rbac/super-admin.guard';
 
@@ -257,24 +261,7 @@ export class RagController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async saveSettings(
     @GetUserFromRequest() user: User,
-    @Body()
-    body: {
-      enabled?: boolean;
-      vectorStore?: string;
-      qdrantUrl?: string;
-      qdrantApiKey?: string | null;
-      qdrantCollection?: string;
-      distance?: string;
-      pgUrl?: string | null;
-      pgTable?: string;
-      pineconeApiKey?: string | null;
-      pineconeIndex?: string;
-      pineconeHost?: string;
-      embeddingModel?: string;
-      embeddingDimension?: number;
-      chunkSize?: number;
-      chunkOverlap?: number;
-    },
+    @Body() body: SaveRagSettingsBodyDto,
   ) {
     this._assertSuperAdmin(user);
     if (body.vectorStore && !VECTOR_STORES.includes(body.vectorStore)) {
@@ -316,9 +303,10 @@ export class RagController {
     if (body.pineconeIndex !== undefined) rag.pineconeIndex = body.pineconeIndex;
     if (body.pineconeHost !== undefined) rag.pineconeHost = body.pineconeHost;
     if (body.embeddingModel !== undefined) {
-      const trimmed = body.embeddingModel.trim();
-      // An empty value clears the override and falls back to the provider's
-      // catalog default embedding model.
+      const trimmed =
+        typeof body.embeddingModel === 'string' ? body.embeddingModel.trim() : '';
+      // An empty string or null clears the override and falls back to the
+      // provider's catalog default embedding model.
       if (trimmed) rag.embeddingModel = trimmed;
       else delete rag.embeddingModel;
     }
@@ -346,20 +334,7 @@ export class RagController {
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async testConnection(
     @GetUserFromRequest() user: User,
-    @Body()
-    body: {
-      vectorStore: string;
-      qdrantUrl?: string;
-      qdrantApiKey?: string | null;
-      qdrantCollection?: string;
-      distance?: string;
-      pgUrl?: string | null;
-      pgTable?: string;
-      pineconeApiKey?: string | null;
-      pineconeIndex?: string;
-      pineconeHost?: string;
-      embeddingDimension?: number;
-    },
+    @Body() body: TestRagConnectionBodyDto,
   ) {
     this._assertSuperAdmin(user);
     if (!VECTOR_STORES.includes(body.vectorStore)) {

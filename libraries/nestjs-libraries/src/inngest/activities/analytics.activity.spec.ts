@@ -1507,7 +1507,7 @@ describe('AnalyticsActivity', () => {
       expect(analyticsRepository.upsertChannelSnapshots).not.toHaveBeenCalled();
     });
 
-    it('handles generic errors during backfill by logging', async () => {
+    it('logs and rethrows generic errors during backfill so Inngest retries the window', async () => {
       const integration = buildIntegration();
       const provider = stubProvider();
 
@@ -1515,12 +1515,54 @@ describe('AnalyticsActivity', () => {
       (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
       provider.analytics.mockRejectedValue(new Error('Backfill API error'));
 
-      await activity.backfillIntegration({ integrationId, organizationId });
+      await expect(
+        activity.backfillIntegration({ integrationId, organizationId })
+      ).rejects.toThrow('Backfill API error');
 
       expect(Logger.prototype.error).toHaveBeenCalledWith(
         expect.stringContaining('Error backfilling int-1'),
         expect.objectContaining({ error: 'Backfill API error' })
       );
+    });
+
+    it('rethrows a failed windowed batch instead of advancing to the next offset', async () => {
+      const integration = buildIntegration({ providerIdentifier: 'instagram' });
+      const provider = stubProvider({
+        identifier: 'instagram',
+        analyticsMaxWindowDays: 30,
+      });
+      provider.analytics.mockRejectedValue(new Error('Backfill API error'));
+
+      (analyticsRepository.findIntegrationByIdRaw as any).mockResolvedValue(integration);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+
+      await expect(
+        activity.backfillIntegration({ integrationId, organizationId })
+      ).rejects.toThrow('Backfill API error');
+
+      expect(analyticsRepository.upsertChannelSnapshots).not.toHaveBeenCalled();
+    });
+
+    it('rethrows a failed snapshot upsert in a windowed batch instead of advancing', async () => {
+      const integration = buildIntegration({ providerIdentifier: 'instagram' });
+      const provider = stubProvider({
+        identifier: 'instagram',
+        analyticsMaxWindowDays: 30,
+      });
+      provider.analytics.mockResolvedValue([
+        buildAnalyticsEntry('Likes', [{ date: '2024-01-15', total: 5 }]),
+      ]);
+
+      (analyticsRepository.findIntegrationByIdRaw as any).mockResolvedValue(integration);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      (normalizeMetric as any).mockReturnValue('likes');
+      (analyticsRepository.upsertChannelSnapshots as any).mockRejectedValueOnce(
+        new Error('DB write failed')
+      );
+
+      await expect(
+        activity.backfillIntegration({ integrationId, organizationId })
+      ).rejects.toThrow('DB write failed');
     });
 
     it('imports RefreshToken from the real social.abstract module', () => {

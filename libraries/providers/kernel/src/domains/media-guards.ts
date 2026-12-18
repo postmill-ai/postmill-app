@@ -38,7 +38,7 @@ const SIGNED_URL_PARAMS = [
 
 // Truncate a raw provider error body to a bounded length and redact any signed-token or
 // OAuth-credential query params inside URLs it embeds. Used everywhere an adapter persists
-// `await res.text()` or forwards provider error text to logs.
+// `await res.text()` or forwards provider error text to logs/notifications/webhooks.
 export function redactError(body: string, max = 500): string {
   let out = (body || '').slice(0, max);
   // Redact `?param=value` / `&param=value` for sensitive param names (URL-encoded bodies too).

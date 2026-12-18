@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 
 const mockRepo = {
   upsert: vi.fn(),
@@ -552,10 +552,13 @@ describe('OrgAiSettingsService reads/mutations', () => {
   });
 
   describe('setActive', () => {
-    it('throws when the provider is not configured', async () => {
+    it('throws NotFoundException when the provider is not configured', async () => {
       mockKernel.latestActive.mockReturnValue({ manifest: { version: 'v1' } });
       mockRepo.getByIdentifier.mockResolvedValue(null);
-      await expect(service.setActive('org-1', 'openai')).rejects.toThrow('not configured');
+      await expect(service.setActive('org-1', 'openai')).rejects.toThrow(NotFoundException);
+      await expect(service.setActive('org-1', 'openai')).rejects.toThrow(
+        'Provider "openai" not configured for this organization',
+      );
     });
 
     it('throws when the provider adapter is unknown', async () => {
@@ -597,9 +600,12 @@ describe('OrgAiSettingsService reads/mutations', () => {
   });
 
   describe('testConnection', () => {
-    it('throws when not configured', async () => {
+    it('throws NotFoundException when not configured and no inline credentials are supplied', async () => {
       mockRepo.getByIdentifier.mockResolvedValue(null);
-      await expect(service.testConnection('org-1', 'openai')).rejects.toThrow('not configured');
+      await expect(service.testConnection('org-1', 'openai')).rejects.toThrow(NotFoundException);
+      await expect(service.testConnection('org-1', 'openai')).rejects.toThrow(
+        'Provider "openai" not configured for this organization',
+      );
     });
 
     it('throws when adapter unknown', async () => {
