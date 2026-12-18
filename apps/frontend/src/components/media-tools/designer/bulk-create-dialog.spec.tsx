@@ -16,7 +16,8 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     ),
 }));
 
-const response = (body: unknown, ok = true) => ({ ok, json: vi.fn(async () => body) });
+const response = (body: unknown, ok = true, status = ok ? 200 : 400) =>
+  ({ ok, status, json: vi.fn(async () => body) });
 const makeStore = () => {
   const store = createDesignerStore(1080, 1080);
   store.getState().addElement({
@@ -375,6 +376,22 @@ describe('BulkCreateDialog', () => {
 
     fireEvent.click(create);
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === '/media/designs/bulk-create')).toHaveLength(2));
+  });
+
+  it('shows the localized rate-limit notice instead of a throttled start body', async () => {
+    fetchMock.mockResolvedValueOnce(response(
+      { statusCode: 429, message: 'ThrottlerException: Too Many Requests' },
+      false,
+      429
+    ));
+    render(<BulkCreateDialog store={makeStore()} onClose={vi.fn()} />);
+    await upload('headline\nAda\nGrace');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create 2 variations' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Too many requests. Please slow down and try again in a moment.');
+    expect(alert.textContent).not.toContain('ThrottlerException');
   });
 
   it('shows the server row, spreadsheet schema path and remote image error', async () => {

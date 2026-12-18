@@ -1,9 +1,20 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import { AIMediaJob } from '@prisma/client';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
-import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import {
+  StorageService,
+  VIRTUAL_LOCAL_STORAGE_PROVIDER_ID,
+} from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
@@ -18,6 +29,10 @@ import { RedisService } from '@postmill-ai/nestjs-libraries/redis/redis.service'
 import { MEDIA_CATEGORY_OPERATION } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { mapWithConcurrency, singleFlight } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { presentMediaMetadata } from '@postmill-ai/nestjs-libraries/media/video-artifact';
+import { BudgetService } from '@postmill-ai/nestjs-libraries/ai/governance/budget.service';
+import { BudgetExceeded } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
+import { estimateBillableCost } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-cost';
 
 interface StudioJobFile {
   id: string;
@@ -30,6 +45,10 @@ interface StudioJobFile {
 // jobs could run a dozen multi-hundred-MB downloads at once and OOM a 2 GB-heap backend.
 const LISTJOBS_DRIVE_CONCURRENCY = 3;
 
+// Bounded retry for transient spend-ledger failures. If every attempt fails,
+// the admission lease is kept as a backstop instead of being released (KAN-2360).
+const SPEND_RECORD_ATTEMPTS = 3;
+
 export interface StudioGenerateParams {
   operation: 'video' | 'image' | 'audio';
   model?: string;
@@ -38,6 +57,11 @@ export interface StudioGenerateParams {
   folderId?: string | null;
   version?: string;
 }
+
+// The provider accepted the generation but the artifact could not be stored.
+// The provider did the work, so the spend charge is deliberately kept (the
+// lifecycle's own storage-failure path already passed reverseSpend:false).
+class MediaArtifactStorageError extends Error {}
 
 // Provider-agnostic studio backend. Every provider difference lives in its adapter +
 // the frontend descriptor — this service only resolves credentials, creates the job
@@ -56,6 +80,7 @@ export class MediaStudioService {
     private readonly _storage: StorageService,
     private readonly _fileService: FileService,
     private readonly _redis: RedisService,
+    private readonly _budget: BudgetService,
   ) {}
 
   // Runtime model catalog for a modality, feeding the studio's dynamic model dropdown.
@@ -164,6 +189,21 @@ export class MediaStudioService {
       throw new ForbiddenException(`${provider} is not configured. Add credentials in Settings → Media.`);
     }
 
+    // Every generation persists an artifact, so a hosted org at its storage cap
+    // must be refused before the billable provider call. The REST route carries
+    // this as a billing policy, but the headless MCP/A2A tool calls this service
+    // directly and would otherwise bill the provider only to have the save-time
+    // quota check drop the artifact. The preflight is destination-aware: a
+    // provider bound to an entitled BYO destination writes to the org's own
+    // bucket, not hosted storage, so the hosted meter is waived for it. Normalize
+    // the synthetic virtual-local selection to null (platform storage), matching
+    // MediaJobLifecycleService's actual write destination.
+    const boundStorageProviderId =
+      config?.storageProviderId === VIRTUAL_LOCAL_STORAGE_PROVIDER_ID
+        ? null
+        : config?.storageProviderId ?? null;
+    await this._storage.assertHostedStorageHeadroom(orgId, boundStorageProviderId);
+
     const adapter = this._resolution.resolveMedia(provider, {
       version: config.version,
       credentials,
@@ -199,78 +239,237 @@ export class MediaStudioService {
       }
     }
 
-    const job = await this._lifecycle.createPendingJob({
-      organizationId: orgId,
-      userId: userId || undefined,
-      provider,
-      operation: params.operation,
-      model: model ?? provider,
-      version: config.version,
-      folderId: params.folderId,
-      inputJson: JSON.stringify({ operation: params.operation, model, prompt: promptStr, input: rest }),
+    // KAN-1621/KAN-1633: every descriptor studio runs on the org's own key, and
+    // the org's AI budget is a user-set ceiling that applies to every entrance
+    // into that account — not just Replicate. Admit through the same
+    // BudgetService gate as the classic /media/* routes and /media/replicate/run/*,
+    // reserving the estimated cost so concurrent runs cannot overshoot the cap.
+    // Replicate has exact per-model pricing; every other provider uses the media
+    // facade's conservative per-operation estimate.
+    const estimatedUsd =
+      provider === 'replicate'
+        ? estimateBillableCost(
+            model ?? provider,
+            { ...rest, prompt: promptStr },
+            params.operation,
+          )
+        : OPERATION_COST_USD[params.operation];
+    const check = await this._budget.checkBudget('media', orgId, provider, {
+      reservationUsd: estimatedUsd,
     });
+    if (!check.allowed) {
+      throw new BudgetExceeded(check.reason || 'Budget exceeded', 'media', orgId);
+    }
+    const reservationId = check.reservationId;
 
-    const webhookUrl = this._lifecycle.webhookUrlFor(job.id, orgId);
-    const options: MediaGenerateOptions = {
-      credentials,
-      webhookUrl,
-      model,
-      input: rest,
-    };
+    // Set once the provider has delivered an artifact (or the storage failure
+    // already decided to keep the charge). A later failure must not reverse a
+    // charge for work the provider actually completed.
+    let preserveCharge = false;
+    // Set when the provider accepted the run but its spend-log row could not be
+    // written: keep the reservation lease in place as a backstop (KAN-2360).
+    let preserveReservation = false;
 
     try {
-      if (params.operation === 'image') {
-        const result = await adapter.generateImage(promptStr, options);
-        const url = result.image || result.images?.[0];
-        if (!url) throw new Error('Provider returned no image');
-        const ok = await this._lifecycle.completeJob(job, url, result.metadata, job.folderId);
-        if (!ok) throw new Error('Failed to store generated image');
-        // Multi-image generations bill for the whole batch (Higgsfield Soul, Ideogram/Recraft
-        // n>1, OpenAI-compatible hubs, …): land every extra image as its own sibling completed
-        // job — primary-first, exactly like the async poll path's extraArtifactUrls fan-out.
-        if (result.images && result.images.length > 1) {
-          await this._lifecycle.landExtraArtifacts(job, result.images.slice(1), result.metadata);
-        }
-        return { jobId: job.id };
-      }
-
-      const submit =
-        params.operation === 'audio'
-          ? await adapter.generateAudio(promptStr, options)
-          : await adapter.generateVideo(promptStr, options);
-
-      // Sync providers return the finished artifact inline — complete immediately.
-      if (submit.artifactUrl) {
-        const ok = await this._lifecycle.completeJob(job, submit.artifactUrl, submit.metadata, job.folderId);
-        if (!ok) throw new Error('Failed to store generated artifact');
-        return { jobId: job.id };
-      }
-
-      await this._lifecycle.attachProviderJob(job.id, submit.jobId, orgId);
-      return { jobId: job.id };
-    } catch (err) {
-      const original = err as Error;
-      const failure =
-        original instanceof ProviderUpstreamError
-          ? original
-          : classifyUpstream(undefined, original.message) === 'quota'
-            ? upstreamErrorFromBody(
-                {
-                  domain: 'media',
-                  providerId: provider,
-                  providerName: adapter.name || provider,
-                  operation: params.operation,
-                },
-                undefined,
-                original.message,
-              )
-            : original;
-      await this._lifecycle.failJob(job, failure.message, {
-        notify: false,
-        ...(failure instanceof ProviderUpstreamError ? { kind: failure.kind } : {}),
+      const job = await this._lifecycle.createPendingJob({
+        organizationId: orgId,
+        userId: userId || undefined,
+        provider,
+        operation: params.operation,
+        model: model ?? provider,
+        version: config.version,
+        folderId: params.folderId,
+        inputJson: JSON.stringify({ operation: params.operation, model, prompt: promptStr, input: rest }),
       });
-      throw failure;
+
+      const webhookUrl = this._lifecycle.webhookUrlFor(job.id, orgId);
+      const options: MediaGenerateOptions = {
+        credentials,
+        webhookUrl,
+        model,
+        input: rest,
+      };
+
+      // The provider accepted the run — only now charge. The job-keyed charge id
+      // is what MediaJobLifecycleService's reversal path looks up when the job
+      // later fails or times out (KAN-1549), so an accepted-then-failed run nets
+      // to zero while a rejected submission stays uncharged.
+      const chargeAcceptedRun = async () => {
+        const recorded = await this._chargeStudioRun({
+          orgId,
+          userId,
+          jobId: job.id,
+          provider,
+          model: model ?? provider,
+          costUsd: estimatedUsd,
+          reservationId,
+        });
+        if (!recorded) preserveReservation = true;
+      };
+
+      try {
+        if (params.operation === 'image') {
+          const result = await adapter.generateImage(promptStr, options);
+          const url = result.image || result.images?.[0];
+          if (!url) throw new Error('Provider returned no image');
+          preserveCharge = true;
+          await chargeAcceptedRun();
+          // Multi-image generations bill for the whole batch (Higgsfield Soul, Ideogram/Recraft
+          // n>1, OpenAI-compatible hubs, …): land every extra image as its own sibling completed
+          // job — primary-first, exactly like the async poll path's extraArtifactUrls fan-out.
+          // The plan rides on the primary's completion update so a crash between the two (or
+          // mid-fan-out) is resumed by the sweep rather than stranding paid images.
+          const extras =
+            result.images && result.images.length > 1 ? result.images.slice(1) : [];
+          const ok = await this._lifecycle.completeJob(
+            job,
+            url,
+            result.metadata,
+            job.folderId,
+            {
+              rethrowStorageQuota: true,
+              ...(extras.length ? { extraArtifactUrls: extras } : {}),
+            },
+          );
+          if (!ok) throw new Error('Failed to store generated image');
+          if (extras.length) {
+            await this._lifecycle.landExtraArtifacts(job, extras, result.metadata);
+          }
+          return { jobId: job.id };
+        }
+
+        const submit =
+          params.operation === 'audio'
+            ? await adapter.generateAudio(promptStr, options)
+            : await adapter.generateVideo(promptStr, options);
+
+        // Sync providers return the finished artifact inline — complete immediately.
+        if (submit.artifactUrl) {
+          preserveCharge = true;
+          await chargeAcceptedRun();
+          const ok = await this._lifecycle.completeJob(job, submit.artifactUrl, submit.metadata, job.folderId, {
+            rethrowStorageQuota: true,
+          });
+          if (!ok) throw new Error('Failed to store generated artifact');
+          return { jobId: job.id };
+        }
+
+        // Persist the provider reference immediately after acceptance, BEFORE the
+        // charge/cost writes and preserveCharge flag: a later cost-write failure is
+        // non-fatal, and the accepted job must remain pollable under the returned local
+        // id. If this attach write fails, no spend was recorded yet, so failJob's
+        // reverseSpend path is a safe no-op.
+        await this._lifecycle.attachProviderJob(job.id, submit.jobId, orgId);
+        await chargeAcceptedRun();
+        preserveCharge = true;
+        return { jobId: job.id };
+      } catch (err) {
+        if (err instanceof UnknownCompletionError) {
+          // The terminal completion is ambiguous; the row is parked for stale
+          // reconciliation or already completed. Never fail/refund it here.
+          this._logger.warn(
+            `Media studio job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+          );
+          return { jobId: job.id };
+        }
+        const original = err as Error;
+        // completeJob already failed the job before rethrowing the storage 402;
+        // failing it again would only overwrite the same row.
+        const storageQuotaFailure =
+          original instanceof HttpException &&
+          original.getStatus() === HttpStatus.PAYMENT_REQUIRED;
+        const failure = storageQuotaFailure
+          ? original
+          : original instanceof ProviderUpstreamError
+            ? original
+            : classifyUpstream(undefined, original.message) === 'quota'
+              ? upstreamErrorFromBody(
+                  {
+                    domain: 'media',
+                    providerId: provider,
+                    providerName: adapter.name || provider,
+                    operation: params.operation,
+                  },
+                  undefined,
+                  original.message,
+                )
+              : original;
+        if (!storageQuotaFailure) {
+          await this._lifecycle.failJob(job, failure.message, {
+            notify: false,
+            ...(failure instanceof ProviderUpstreamError ? { kind: failure.kind } : {}),
+            // Only a job that has not delivered an artifact is refunded. Storage
+            // failures after provider completion keep the charge, matching the
+            // lifecycle's own storage-failure path.
+            reverseSpend: !preserveCharge,
+          });
+        }
+        throw failure;
+      }
+    } finally {
+      // Settled reservations are gone already; this releases only the pre-call
+      // lease when admission succeeded but the job/provider call did not. A
+      // failed spend-log write keeps the lease as a backstop (KAN-2360).
+      if (reservationId && !preserveReservation) {
+        await this._budget.releaseReservation(reservationId);
+      }
     }
+  }
+
+  // Charge one accepted studio generation. The deterministic, job-keyed id is
+  // also the reversal lookup key; write AIMediaJob.costUsd only after the charge
+  // row exists so a ledger failure cannot be reversed into free headroom the org
+  // never spent (KAN-1549). Returns whether the spend row was recorded.
+  private async _chargeStudioRun(params: {
+    orgId: string;
+    userId: string;
+    jobId: string;
+    provider: string;
+    model: string;
+    costUsd: number;
+    reservationId?: string;
+  }): Promise<boolean> {
+    let recorded = false;
+    for (let attempt = 1; attempt <= SPEND_RECORD_ATTEMPTS; attempt++) {
+      try {
+        await this._budget.recordSpend({
+          id: `media-charge-${params.jobId}`,
+          scope: 'media',
+          organizationId: params.orgId,
+          userId: params.userId || undefined,
+          provider: params.provider,
+          model: params.model,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: params.costUsd,
+          reservationId: params.reservationId,
+        });
+        recorded = true;
+        break;
+      } catch (err) {
+        // The deterministic charge row already exists (e.g. an earlier attempt
+        // committed before returning an error): the spend is recorded.
+        if ((err as { code?: string })?.code === 'P2002') {
+          recorded = true;
+          break;
+        }
+        this._logger.warn(
+          `Studio spend recording failed for org ${params.orgId} (${params.provider}) (attempt ${attempt}/${SPEND_RECORD_ATTEMPTS}): ${(err as Error)?.message}`,
+        );
+      }
+    }
+    if (!recorded) return false;
+
+    try {
+      await this._aiSettings.updateMediaJob(params.orgId, params.jobId, {
+        costUsd: params.costUsd,
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Studio job cost write failed (non-fatal) job=${params.jobId} (${params.provider}): ${(err as Error)?.message}`,
+      );
+    }
+    return true;
   }
 
   // Lists recent jobs for the render queue. Drives completion on read so the queue
@@ -289,6 +488,25 @@ export class MediaStudioService {
     // then map back to jobs.
     const fileMap = await this._resolveFileMap(orgId, jobs);
     return jobs.map((j) => this._presentJob(j, fileMap));
+  }
+
+  // Org-scoped single-job read for the agent polling path. Like listJobs, it drives
+  // completion on read so polling advances a pending/processing job even where no
+  // public webhook can reach this instance (local dev / private deploys). The
+  // refreshed row is then presented through the same File resolution as the queue,
+  // so a completed job exposes the stored File id rather than a bare status.
+  async getJob(orgId: string, jobId: string) {
+    let job = await this._lifecycle.getJob(jobId, orgId);
+    if (!job) return null;
+    if (job.status === 'pending' || job.status === 'processing') {
+      await singleFlight(`media-job:${job.id}`, () => this._lifecycle.processJob(job.id))
+        .catch(() => undefined);
+      const refreshed = await this._lifecycle.getJob(jobId, orgId);
+      if (!refreshed) return null;
+      job = refreshed;
+    }
+    const fileMap = await this._resolveFileMap(orgId, [job]);
+    return this._presentJob(job, fileMap);
   }
 
   private async _resolveFileMap(
@@ -334,9 +552,7 @@ export class MediaStudioService {
       throw new ForbiddenException('File not found');
     }
     if (file.path.startsWith('https://')) return file.path;
-    const adapter = file.folderId
-      ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-      : await this._storage.getLocalAdapterForOrg(orgId, true);
+    const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
     return adapter.getFileUrl(file.path);
   }
 

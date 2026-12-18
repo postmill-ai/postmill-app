@@ -4,6 +4,13 @@ export const ORG_EXPORT_SCHEMAS = new Set<string>([ORG_EXPORT_SCHEMA_V1, ORG_EXP
 export const ORG_PORTABILITY_EXPORT_EVENT = 'org/portability.export';
 export const ORG_PORTABILITY_IMPORT_EVENT = 'org/portability.import';
 export const ORG_PORTABILITY_JOB_TTL_HOURS = 24;
+// A processing claim older than this may be taken over by a retry or the recovery sweep.
+export const ORG_PORTABILITY_CLAIM_STALE_MS = 3_600_000;
+// Renewal cadence for a live export claim: three heartbeats fit in every stale window,
+// leaving margin for a slow database update.
+export const ORG_PORTABILITY_CLAIM_HEARTBEAT_MS = Math.floor(
+  ORG_PORTABILITY_CLAIM_STALE_MS / 3,
+);
 export const ORG_PORTABILITY_BATCH_SIZE = 250;
 export const ORG_PORTABILITY_MAX_ARCHIVE_BYTES = 4n * 1024n * 1024n * 1024n - 1024n * 1024n;
 export const ORG_PORTABILITY_MAX_ASSET_BYTES = 2n * 1024n * 1024n * 1024n - 1n;
@@ -33,18 +40,34 @@ export const ORG_PORTABILITY_EXCLUDED_MODELS = new Set([
   'OAuthApp',
   'OAuthAuthorization',
   'FederationGrant',
+  'TemplateStorePairing',
   'ApiKey',
   'Session',
   'PushToken',
   'NotificationDigestQueue',
+  'NotificationDigestDelivery',
   'MultipartUpload',
   'InngestFunctionRun',
   'MigrationLedger',
   'AIMediaJob',
   'AiDesignerSession',
+  'TemplateStoreSubmission',
   'AuditLog',
   'EmailLog',
   'Errors',
+]);
+
+// Archives exported before a model was excluded still contain a `domains/<Model>.ndjson` entry,
+// written for every organization even when it has no rows. Validation must accept those legacy
+// entries (their hash and count are still verified against the MAC'd manifest), while import only
+// ever reads `orgPortabilityModelNames()` / `orgPortabilityImportOrder()`, so their rows are never
+// inserted. Keep this to runtime-state domains that are safe to ignore entirely.
+// Template Store pairings are OAuth grants encrypted with the source deployment's key: archives
+// written before that exclusion are accepted, but the pairing is left out so the destination asks
+// the owner to reconnect instead of copying undecryptable source ciphertext.
+export const ORG_PORTABILITY_IGNORED_LEGACY_DOMAINS = new Set([
+  'TemplateStoreSubmission',
+  'TemplateStorePairing',
 ]);
 
 export const ORG_PORTABILITY_SECRET_FIELDS: Record<string, string[]> = {
@@ -61,6 +84,7 @@ export const ORG_PORTABILITY_SECRET_FIELDS: Record<string, string[]> = {
 
 export const ORG_PORTABILITY_REGENERATED_TOKEN_FIELDS: Record<string, string[]> = {
   AnalyticsShare: ['token'],
+  CalendarShare: ['token'],
   Campaign: ['shareToken'],
   DesignShare: ['token'],
   CommsProviderConfig: ['webhookToken'],

@@ -12,8 +12,15 @@ import { jsonToGraphQLQuery } from 'json-to-graphql-query';
 import { HashnodeSettingsDto } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
-import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
+import {
+  isRefreshTokenError,
+  makeId,
+  makeOauthState,
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
+import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 
 import { metadata as providerMetadata } from './metadata';
 export class HashnodeProvider extends SocialAbstract implements SocialProvider {
@@ -94,9 +101,11 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
                     username
                     profilePicture
                   }
-                  createdAt
+                  dateAdded
                   totalReactions
-                  replyCount
+                  replies(first: 1) {
+                    totalDocuments
+                  }
                 }
               }
               pageInfo {
@@ -133,10 +142,14 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
           username: node.author?.username,
           picture: node.author?.profilePicture,
         },
-        content: node.content?.html || node.content?.markdown || '',
-        createdAt: node.createdAt,
+        // Hashnode exposes both rendered HTML and markdown; the plain-text inbox
+        // and post thread must not show raw tags, so prefer HTML converted to text.
+        content: node.content?.html
+          ? htmlToText(node.content.html, { preserveAnchorText: true })
+          : node.content?.markdown || '',
+        createdAt: node.dateAdded,
         likeCount: node.totalReactions,
-        replyCount: node.replyCount,
+        replyCount: node.replies?.totalDocuments ?? 0,
         raw: node,
       }));
 
@@ -149,31 +162,33 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
-  async replyToComment(
+  async createComment(
     id: string,
     accessToken: string,
     postId: string,
-    parentCommentId: string,
     message: string,
     integration: Integration
   ): Promise<SocialCommentDTO> {
-    try {
-      const mutation = `
-        mutation AddComment($input: AddCommentInput!) {
-          addComment(input: $input) {
-            comment {
-              id
-              content {
-                html
-                markdown
-              }
-              createdAt
+    const mutation = `
+      mutation AddComment($input: AddCommentInput!) {
+        addComment(input: $input) {
+          comment {
+            id
+            content {
+              html
+              markdown
             }
+            dateAdded
           }
         }
-      `;
+      }
+    `;
 
-      const response = await this.fetch('https://gql.hashnode.com', {
+    const ambiguousMessage =
+      'Hashnode did not confirm whether the comment was posted. Check the post on Hashnode before trying again.';
+    let response: Response;
+    try {
+      response = await this.fetch('https://gql.hashnode.com', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -185,47 +200,197 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
             input: {
               postId,
               contentMarkdown: message,
-              parentId: parentCommentId,
             },
           },
         }),
       });
-      const json = await response.json() as any;
-      const comment = json?.data?.addComment?.comment;
-
-      return {
-        platformCommentId: comment?.id || '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration.internalId,
-          name: integration.name,
-          username: integration.profile,
-          picture: integration.picture,
-        },
-        content: message,
-        createdAt: comment?.createdAt || new Date().toISOString(),
-      };
     } catch (err) {
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: { id: integration?.internalId || '', name: integration?.name || '' },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      // Keep the typed channel outcomes intact; any other transport failure
+      // may have happened after Hashnode accepted the mutation, so retrying is
+      // unsafe until the post is checked.
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          // A 5xx response (or retry-exhausted 500) can arrive after Hashnode
+          // accepted the mutation. Replace the generic failure text with
+          // check-before-retrying guidance, but keep the HTTP status for
+          // diagnostics.
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousMessage,
+            status
+          );
+        }
+        // Definite rejection (4xx) or a pre-dispatch failure with no status:
+        // rethrow unchanged.
+        throw err;
+      }
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousMessage
+      );
     }
+
+    let json: any;
+    try {
+      json = await response.json();
+    } catch {
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousMessage
+      );
+    }
+
+    if (Array.isArray(json?.errors) && json.errors.length > 0) {
+      const detail = json.errors
+        .map((entry: any) => (typeof entry?.message === 'string' ? entry.message : ''))
+        .filter(Boolean)
+        .join('; ');
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        `Hashnode did not confirm whether the comment was posted${detail ? ` (${detail})` : ''}. Check the post on Hashnode before trying again.`
+      );
+    }
+
+    const comment = json?.data?.addComment?.comment;
+    const commentId = typeof comment?.id === 'string' ? comment.id.trim() : '';
+    if (!commentId) {
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        'Hashnode did not return the new comment id. Check the post on Hashnode before trying again.'
+      );
+    }
+
+    return {
+      platformCommentId: commentId,
+      author: {
+        id: integration.internalId,
+        name: integration.name,
+        username: integration.profile,
+        picture: integration.picture,
+      },
+      content: message,
+      createdAt: comment?.dateAdded || new Date().toISOString(),
+    };
   }
 
-  async likeComment(
+  async replyToComment(
     id: string,
     accessToken: string,
     postId: string,
-    commentId: string,
-    like: boolean,
+    parentCommentId: string,
+    message: string,
     integration: Integration
-  ): Promise<{ liked: boolean; likeCount?: number }> {
-    // Platform does not support native comment likes
-    return { liked: like };
+  ): Promise<SocialCommentDTO> {
+    const mutation = `
+      mutation AddReply($input: AddReplyInput!) {
+        addReply(input: $input) {
+          reply {
+            id
+            content {
+              html
+              markdown
+            }
+            dateAdded
+          }
+        }
+      }
+    `;
+
+    const ambiguousMessage =
+      'Hashnode did not confirm whether the reply was posted. Check the comment on Hashnode before trying again.';
+    let response: Response;
+    try {
+      response = await this.fetch('https://gql.hashnode.com', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: accessToken,
+        },
+        body: JSON.stringify({
+          query: mutation,
+          variables: {
+            input: {
+              commentId: parentCommentId,
+              contentMarkdown: message,
+            },
+          },
+        }),
+      });
+    } catch (err) {
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousMessage,
+            status
+          );
+        }
+        throw err;
+      }
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousMessage
+      );
+    }
+
+    let json: any;
+    try {
+      json = await response.json();
+    } catch {
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousMessage
+      );
+    }
+
+    if (Array.isArray(json?.errors) && json.errors.length > 0) {
+      const detail = json.errors
+        .map((entry: any) => (typeof entry?.message === 'string' ? entry.message : ''))
+        .filter(Boolean)
+        .join('; ');
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        `Hashnode did not confirm whether the reply was posted${detail ? ` (${detail})` : ''}. Check the comment on Hashnode before trying again.`
+      );
+    }
+
+    const reply = json?.data?.addReply?.reply;
+    const replyId = typeof reply?.id === 'string' ? reply.id.trim() : '';
+    if (!replyId) {
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        'Hashnode did not return the new reply id. Check the comment on Hashnode before trying again.'
+      );
+    }
+
+    return {
+      platformCommentId: replyId,
+      parentPlatformCommentId: parentCommentId,
+      author: {
+        id: integration.internalId,
+        name: integration.name,
+        username: integration.profile,
+        picture: integration.picture,
+      },
+      content: message,
+      createdAt: reply?.dateAdded || new Date().toISOString(),
+    };
   }
 
   async customFields() {

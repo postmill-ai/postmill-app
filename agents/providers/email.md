@@ -50,7 +50,7 @@ Unlike ai/social/storage providers, email has **no per-org credential rows, no `
 1. `sendEmail()` enqueues Inngest event `email/send` with a deterministic id (`email_<sha256(to:subject:html)>_<minute-bucket>`); skipped when Inngest is disabled.
 2. `createSendEmail` (`apps/backend/src/inngest/functions/send-email.ts`) consumes it with no function-level rate limit, calling `EmailActivity.sendEmail()` → `EmailService.sendEmailSync()`.
 3. `sendEmailSync()` wraps the HTML in the standard template (sender block + preferences link), creates an `EmailLog` row via `EmailLogService.createLog()`, then calls `adapter.send()` with up to 3 attempts (700 ms backoff), marking the log `sent` (with `providerMessageId`, or `'no-id'`) or `failed`.
-4. `hasProvider()` returns true only when the active adapter is not `empty` and `isConfigured()`.
+4. `hasProvider()` (the "email is deliverable" predicate used for activation and notification gating) returns true only when the active adapter is not `empty`, `isConfigured()` is true, `EMAIL_FROM_ADDRESS`/`EMAIL_FROM_NAME` are set, and Inngest is enabled (`USE_INNGEST=true|1`). Otherwise `sendEmail()` returns `{ status: 'skipped', reason }` instead of enqueueing a no-op event.
 
 `EmailSendParams` also supports optional `text` (plain-text alternative) and `idempotencyKey`. Resend forwards the key as the second `emails.send` options argument (`{ idempotencyKey }`); other adapters may ignore these optional fields. Campaign sends use the stable `EmailLog` id as the key.
 
@@ -58,14 +58,22 @@ Unlike ai/social/storage providers, email has **no per-org credential rows, no `
 
 ## Webhooks
 
-One generic endpoint already exists: `POST /webhooks/email` in `EmailWebhooksController` (`apps/backend/src/api/routes/email-webhooks.controller.ts`), throttled 10 req/60 s. It no-ops (`{ ok: true }`) unless the active adapter has `capabilities.webhooks` plus both methods; otherwise `verifyWebhook` failure ⇒ 401, then each parsed event goes to `EmailLogService.applyWebhookEvent()`. **No new controller or route is needed for a new provider.**
+One generic endpoint already exists: `POST /webhooks/email` in `EmailWebhooksController` (`apps/backend/src/api/routes/email-webhooks.controller.ts`), throttle-exempt (`@SkipThrottle()`): signature verification is the access gate, and a per-IP cap would 429 providers that post one event per request from shared egress IPs. It no-ops (`{ ok: true }`) unless the active adapter has `capabilities.webhooks` plus both methods; otherwise `verifyWebhook` failure ⇒ 401, then each parsed event goes to `EmailLogService.applyWebhookEvent()`. **No new controller or route is needed for a new provider.**
 
 Resend's svix pattern (`libraries/providers/resend/src/v1/email.adapter.ts:53-85`):
 
 - `verifyWebhook`: construct `new Webhook(process.env.EMAIL_WEBHOOK_SECRET || '')` (from the `svix` package) and call `wh.verify(rawBody.toString(), { 'svix-id', 'svix-timestamp', 'svix-signature' } from headers)`; any throw ⇒ `false`.
 - `parseWebhook`: `JSON.parse` the raw body, map provider event types to `EmailStatus` (`email.delivered` → `delivered`, `email.bounced` → `bounced`, …), return `[]` for unmapped types, and emit `{ providerMessageId: event.data.email_id, recipient: event.data.to?.[0], status, occurredAt: new Date() }`.
 
-`EmailLogService.applyWebhookEvent()` (`libraries/nestjs-libraries/src/database/prisma/emails/email-log.service.ts:55`) matches on `(provider, providerMessageId)` and applies status precedence (`STATUS_PRECEDENCE`): out-of-order/lower-rank events are dropped, `bounced`/`complained` are terminal, `delivered` sets `deliveredAt`. Unknown message ids create a placeholder row. So your `parseWebhook` only needs accurate mapping — ordering is handled. SES is the exception on secret semantics: its `EMAIL_WEBHOOK_SECRET` is the SNS TopicArn and webhooks fail closed when unset (see `.env.example`).
+Mailgun's body-signature pattern (`libraries/providers/mailgun/src/v1/email.adapter.ts:112-169`):
+
+- The signature is **not** in headers. Mailgun posts a JSON body with a top-level `signature` object `{ timestamp, token, signature }` alongside `event-data`.
+- `verifyWebhook`: fail closed when `EMAIL_WEBHOOK_SECRET` is unset. Reject a `signature.timestamp` outside a **12-hour** freshness window (Mailgun retries for ~8 hours and may reuse the original signature), then compute `hex(HMAC-SHA256(EMAIL_WEBHOOK_SECRET, timestamp + token))` and compare timing-safely. `EMAIL_WEBHOOK_SECRET` is the account's **HTTP webhook signing key** from the Mailgun Control Panel — it is explicitly not `EMAIL_API_KEY`.
+- Replay protection: the HMAC does not cover `event-data`, so after the signature matches `verifyWebhook` claims the token with Redis `SET key 1 EX 86400 NX`. A second post with the same token is rejected even when its `event-data` differs. The claim is shared across backend replicas; there is no in-process fallback.
+- `releaseWebhook`: deletes the token claim when `applyWebhookEvent` throws, so Mailgun's retry of a failed delivery is not rejected. `applyWebhookEvent` is idempotent, so re-applying events that succeeded before the failure is safe.
+- `parseWebhook`: `JSON.parse` the body and map `event-data.event` (`delivered`, `complained`, `opened`, `clicked`; `failed` + `severity: 'permanent'` → `bounced`) to `EmailStatus`.
+
+`EmailLogService.applyWebhookEvent()` (`libraries/nestjs-libraries/src/database/prisma/emails/email-log.service.ts:70`) matches on `(provider, providerMessageId)` and applies status precedence (`STATUS_PRECEDENCE`): out-of-order/lower-rank events are dropped, `bounced`/`complained` are terminal, `delivered` sets `deliveredAt`. The write is an atomic guarded `updateMany` (`status: { notIn: blockedStatuses }`) rather than an unconditional update, so concurrent webhook requests that both read the same stale row cannot downgrade it or overwrite an already-committed bounce/complaint; a guarded write that matches 0 rows is a no-op. Unknown message ids create a placeholder row. So your `parseWebhook` only needs accurate mapping — ordering is handled. SES is the exception on secret semantics: its `EMAIL_WEBHOOK_SECRET` is the SNS TopicArn and webhooks fail closed when unset (see `.env.example`).
 
 ## Database
 
@@ -129,5 +137,5 @@ Operational step unique to email: document the adapter in the `.env.example` ema
 5. [ ] Add `"@postmill-ai/provider-<id>": "workspace:*"` to `apps/backend/package.json` and the import + array spread in `apps/backend/src/providers.generated.ts`; run `pnpm install`.
 6. [ ] Update the `.env.example` email block (provider list in the `EMAIL_PROVIDER` comment, any new `EMAIL_*` keys).
 7. [ ] Write `src/v1/__tests__/<id>.adapter.spec.ts` and `conformance.spec.ts` (copy resend's patterns); run `vitest run --root libraries/providers/<id>`.
-8. [ ] Verify end-to-end selection: `EMAIL_PROVIDER=<id>` + required env set ⇒ `EmailService.hasProvider()` true and sends log to `EmailLog`; unset/unknown ⇒ `empty` fallback, no crash.
+8. [ ] Verify end-to-end selection: `EMAIL_PROVIDER=<id>` + required env set + `USE_INNGEST=true` ⇒ `EmailService.hasProvider()` true and sends log to `EmailLog`; unset/unknown/missing sender/Inngest ⇒ `empty` fallback or `hasProvider() === false`, no crash.
 9. [ ] Do not touch frontend, per-org credential storage, `NotificationService`, or the Prisma schema — none apply to this domain.

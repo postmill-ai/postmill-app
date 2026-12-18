@@ -7,6 +7,11 @@ import { useReplicateStore } from './replicate.store';
 import { sanitizeModelInput } from './sanitize-input';
 import type { InputSchema } from './field-classification';
 import { validateModelInput } from './model-policy';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededBody,
+} from '../budget-error';
 
 // Category → execution routing (mirrors the backend allowlist execution modes).
 const SYNC_CATEGORIES = [
@@ -23,6 +28,7 @@ const ASYNC_CATEGORIES = [
   'image-to-video',
   'video-to-video',
   'video-upscale',
+  'video-background',
   'caption',
   'tts',
   'text-to-music',
@@ -34,6 +40,7 @@ const VIDEO_CATEGORIES = [
   'image-to-video',
   'video-to-video',
   'video-upscale',
+  'video-background',
   'caption',
 ];
 
@@ -71,6 +78,11 @@ export function useGenerate() {
     const model = store.selectedModel;
     const category = store.selectedCategory;
     if (!model || !category) return;
+
+    // A new attempt supersedes the previous result/error, including any
+    // budget-refusal guidance. Clear before client-side validation so an early
+    // return does not leave the old budget link beside a new validation error.
+    store.setBudgetExceeded(false);
 
     const inputSchema = model.inputSchema as { required?: string[] } | undefined;
     const missing = missingRequiredFields(inputSchema, store.formInput);
@@ -126,14 +138,23 @@ export function useGenerate() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           modelId: model.id,
-          versionId: model.versionId || undefined,
           input,
           operation,
           folderId: store.saveFolderId,
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+
+      // An org/provider AI-budget refusal is a 429 but not throttling: show the
+      // translated budget message (the panel adds a Settings → AI link) instead
+      // of the raw `BudgetExceeded` / `org_budget_exceeded` code.
+      if (res.status === 429 && isBudgetExceededBody(data)) {
+        store.setBudgetExceeded(true);
+        store.setError(t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK));
+        store.setRunState('error');
+        return;
+      }
 
       if (data.status === 'succeeded') {
         store.setResult(data);
@@ -147,6 +168,7 @@ export function useGenerate() {
         throw new Error(data.error || t('generation_failed', 'Generation failed'));
       }
     } catch (err: any) {
+      store.setBudgetExceeded(false);
       store.setError(err?.message || t('generation_failed', 'Generation failed'));
       store.setRunState('error');
     }

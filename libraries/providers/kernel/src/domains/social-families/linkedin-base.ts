@@ -1,6 +1,7 @@
 import {
   AuthTokenDetails,
   ClientInformation,
+  DeletePostDetails,
   PollDetails,
   PostDetails,
   PostResponse,
@@ -11,7 +12,10 @@ import { makeId, makeOauthState } from '../social-make-id';
 import sharp from 'sharp';
 import { lookup } from 'mime-types';
 import { readOrFetch } from '@postmill-ai/helpers/utils/read.or.fetch';
-import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
+import {
+  hasExtension,
+  stripUrlQuery,
+} from '@postmill-ai/helpers/utils/has.extension';
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import {
   BadBody,
@@ -25,6 +29,12 @@ import { LinkedinDto } from '../social-dtos';
 import imageToPDF from 'image-to-pdf';
 import { Readable } from 'stream';
 import { Rules } from '../social-rules-decorator';
+import { runSocialDelete } from '../social-delete';
+
+// The Linkedin-Version header for every LinkedIn request. LinkedIn supports
+// each monthly version for one year, then rejects it: 202611 sunsets on
+// 2027-11-16 (learn.microsoft.com/linkedin/marketing/versioning).
+export const LINKEDIN_API_VERSION = '202611';
 
 @Rules(
   'LinkedIn can have maximum one attachment when selecting video, when choosing a carousel on LinkedIn minimum amount of attachment must be two, and only pictures, if uploading a video, LinkedIn can have only one attachment'
@@ -60,14 +70,14 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     if (
       vals?.post_as_images_carousel &&
       ((firstPost?.length ?? 0) < 2 ||
-        firstPost?.some((p) => (p?.path?.indexOf?.('mp4') ?? -1) > -1))
+        firstPost?.some((p) => hasExtension(p?.path, 'mp4')))
     ) {
       return 'Carousel can only be created with 2 or more images and no videos.';
     }
 
     if (
       (firstPost?.length ?? 0) > 1 &&
-      firstPost?.some((p) => (p?.path?.indexOf?.('mp4') ?? -1) > -1)
+      firstPost?.some((p) => hasExtension(p?.path, 'mp4'))
     ) {
       return 'Can have maximum 1 media when selecting a video.';
     }
@@ -242,7 +252,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           headers: {
             'Content-Type': 'application/json',
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${token}`,
           },
         }
@@ -287,7 +297,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           headers: {
             'Content-Type': 'application/json',
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${accessToken}`,
           },
           body: JSON.stringify({
@@ -323,7 +333,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
             method: 'PUT',
             headers: {
               'X-Restli-Protocol-Version': '2.0.0',
-              'LinkedIn-Version': '202601',
+              'LinkedIn-Version': LINKEDIN_API_VERSION,
               Authorization: `Bearer ${accessToken}`,
               'Content-Type': 'application/octet-stream',
             },
@@ -347,7 +357,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           method: 'PUT',
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${accessToken}`,
             ...(isPdf ? { 'Content-Type': 'application/pdf' } : {}),
           },
@@ -373,7 +383,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           }),
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'Content-Type': 'application/json',
             Authorization: `Bearer ${accessToken}`,
           },
@@ -437,7 +447,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
             method: 'GET',
             headers: {
               'X-Restli-Protocol-Version': '2.0.0',
-              'LinkedIn-Version': '202601',
+              'LinkedIn-Version': LINKEDIN_API_VERSION,
               'Content-Type': 'application/json',
               Authorization: `Bearer ${accessToken}`,
             },
@@ -621,7 +631,9 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
 
   private async prepareMediaBuffer(mediaUrl: string): Promise<Buffer> {
     const isVideo = hasExtension(mediaUrl, 'mp4');
-    const isGif = lookup(mediaUrl) === 'image/gif';
+    // mime-types looks at the extension of the whole string, so a query string
+    // would hide it; strip it the same way hasExtension does.
+    const isGif = lookup(stripUrlQuery(mediaUrl)) === 'image/gif';
 
     if (isVideo || isGif) {
       return Buffer.from(await readOrFetch(mediaUrl));
@@ -727,7 +739,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     const response = await this.fetch(`https://api.linkedin.com/rest/posts`, {
       method: 'POST',
       headers: {
-        'LinkedIn-Version': '202601',
+        'LinkedIn-Version': LINKEDIN_API_VERSION,
         'X-Restli-Protocol-Version': '2.0.0',
         'Content-Type': 'application/json',
         Authorization: `Bearer ${accessToken}`,
@@ -745,26 +757,37 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     accessToken: string,
     post: PostDetails,
     parentPostId: string,
-    type: 'company' | 'personal'
+    type: 'company' | 'personal',
+    parentCommentId?: string
   ): Promise<string> {
     const actor =
       type === 'personal' ? `urn:li:person:${id}` : `urn:li:organization:${id}`;
+    const parentComment = parentCommentId
+      ? await this.threadParentCommentUrn(
+          accessToken,
+          parentPostId,
+          parentCommentId
+        )
+      : undefined;
 
+    // A nested reply posts to the parent comment's URN, with `object` set to
+    // the post and `parentComment` set to the parent comment's URN.
     const response = await this.fetch(
       `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-        parentPostId
+        parentComment ?? parentPostId
       )}/comments`,
       {
         method: 'POST',
         headers: {
-        'LinkedIn-Version': '202306',
-        'X-Restli-Protocol-Version': '2.0.0',
-        'Content-Type': 'application/json',
+          'LinkedIn-Version': LINKEDIN_API_VERSION,
+          'X-Restli-Protocol-Version': '2.0.0',
+          'Content-Type': 'application/json',
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           actor,
           object: parentPostId,
+          ...(parentComment ? { parentComment } : {}),
           message: {
             text: this.fixText(post.message),
           },
@@ -772,8 +795,60 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       }
     );
 
-    const { object } = await response.json();
-    return object;
+    const headerId = response.headers.get('x-restli-id');
+    if (headerId) {
+      return headerId;
+    }
+    const { id: commentId } = await response.json();
+    return commentId || '';
+  }
+
+  // LinkedIn nests replies one level deep, and a comment URN is keyed by the
+  // thread LinkedIn reports (an activity URN), not by the post URN we store.
+  // Read the previous follow-up and reply to its top-level comment: its
+  // `parentComment` when it is itself a reply, otherwise its own `commentUrn`.
+  // A transient or ambiguous lookup failure is propagated so the publish can
+  // retry instead of posting the follow-up as a root comment. Only a
+  // definitive "comment no longer exists" response falls back to the post.
+  private async threadParentCommentUrn(
+    accessToken: string,
+    postId: string,
+    commentId: string
+  ): Promise<string | undefined> {
+    let response: Response;
+    try {
+      response = await this.fetch(
+        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+          postId
+        )}/comments/${encodeURIComponent(commentId)}`,
+        {
+          headers: {
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
+            'X-Restli-Protocol-Version': '2.0.0',
+            Authorization: `Bearer ${accessToken}`,
+          },
+        }
+      );
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 404 || status === 410) {
+        this.logger.warn(
+          'LinkedIn thread follow-up: previous comment no longer exists; commenting on the post'
+        );
+        return undefined;
+      }
+      throw err;
+    }
+
+    const comment = (await response.json()) as any;
+    const parent = comment?.parentComment || comment?.commentUrn;
+    if (typeof parent === 'string' && parent.startsWith('urn:li:comment:')) {
+      return parent;
+    }
+
+    throw new Error(
+      `LinkedIn thread follow-up: previous comment ${commentId} lookup returned no usable comment URN`
+    );
   }
 
   private createPostResponse(
@@ -791,6 +866,35 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       id: originalPostId,
       releaseURL: `${baseUrl}${postId}`,
     };
+  }
+
+  async deletePost(
+    id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    _integration: Integration
+  ) {
+    const actorQuery =
+      postDetails.parentReleaseId && this.isCompanyContext
+        ? `?actor=${encodeURIComponent(this.actorUrn(id))}`
+        : '';
+    const endpoint = (postDetails.parentReleaseId
+      ? `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+          postDetails.rootReleaseId || postDetails.parentReleaseId
+        )}/comments/${encodeURIComponent(postDetails.releaseId)}`
+      : `https://api.linkedin.com/rest/posts/${encodeURIComponent(
+          postDetails.releaseId
+        )}`) + actorQuery;
+    return runSocialDelete(() =>
+      this.fetch(endpoint, {
+        method: 'DELETE',
+        headers: {
+          'LinkedIn-Version': LINKEDIN_API_VERSION,
+          'X-Restli-Protocol-Version': '2.0.0',
+          Authorization: `Bearer ${accessToken}`,
+        },
+      })
+    );
   }
 
   async post(
@@ -858,10 +962,16 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       accessToken,
       commentPost,
       postId,
-      type
+      type,
+      lastCommentId
     );
 
-    return [this.createPostResponse(commentPostId, commentPost.id, false)];
+    return [
+      {
+        ...this.createPostResponse(commentPostId, commentPost.id, false),
+        releaseURL: `https://www.linkedin.com/embed/feed/update/${postId}`,
+      },
+    ];
   }
 
   @PostPlug({
@@ -942,7 +1052,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       headers: {
         'X-Restli-Protocol-Version': '2.0.0',
         'Content-Type': 'application/json',
-        'LinkedIn-Version': '202601',
+        'LinkedIn-Version': LINKEDIN_API_VERSION,
         Authorization: `Bearer ${integration.token}`,
       },
     });
@@ -958,7 +1068,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
             'Content-Type': 'application/json',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${token}`,
           },
         }
@@ -988,8 +1098,151 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       : `urn:li:person:${id}`;
   }
 
+  // LinkedIn keys comments and comment likes by a composite URN built from the
+  // thread URN and the bare comment id, e.g.
+  // urn:li:comment:(urn:li:activity:999,456). Synced rows store only the bare
+  // id, and the thread (a share/activity URN) can differ from the post URN, so
+  // read the comment and use the URN LinkedIn reports for it. Tolerate an
+  // already-composite id so we never double-wrap it.
+  private async resolveCommentUrn(
+    accessToken: string,
+    postId: string,
+    commentId: string
+  ): Promise<string> {
+    if (commentId.startsWith('urn:li:comment:')) {
+      return commentId;
+    }
+
+    try {
+      const response = await this.fetch(
+        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+          postId
+        )}/comments/${encodeURIComponent(commentId)}`,
+        {
+          headers: {
+            'X-Restli-Protocol-Version': '2.0.0',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
+            Authorization: `Bearer ${accessToken}`,
+          },
+        }
+      );
+
+      const comment = (await response.json()) as any;
+      if (typeof comment?.commentUrn === 'string' && comment.commentUrn) {
+        return comment.commentUrn;
+      }
+      if (typeof comment?.object === 'string' && comment.object) {
+        return `urn:li:comment:(${comment.object},${comment.id ?? commentId})`;
+      }
+    } catch (err) {
+      this.logger.warn(
+        `LinkedIn comment URN lookup failed for ${commentId}: ${
+          (err as Error)?.message || String(err)
+        }`
+      );
+    }
+
+    // Last resort: treat the post itself as the thread (ugcPost posts do).
+    return `urn:li:comment:(${postId},${commentId})`;
+  }
+
+  // LinkedIn reports a reply's parent as a composite URN, e.g.
+  // urn:li:comment:(urn:li:activity:999,456), while the comment itself is keyed
+  // by its bare id. The inbox matches children to parents by platform id, so
+  // store the bare id to keep synced replies nested.
+  private bareCommentId(commentIdOrUrn?: string): string | undefined {
+    if (!commentIdOrUrn || !commentIdOrUrn.startsWith('urn:li:comment:')) {
+      return commentIdOrUrn;
+    }
+    const match = commentIdOrUrn.match(/,([^,)]+)\)$/);
+    return match ? match[1] : commentIdOrUrn;
+  }
+
   override get commentsCapabilities() {
     return { read: true, reply: true, like: true };
+  }
+
+  // LinkedIn documents a comment's creation time as `created.time` (epoch ms).
+  // `createdAt` is kept as a fallback for responses that still return it.
+  private commentCreatedAt(comment: any): string {
+    const value = comment?.created?.time ?? comment?.createdAt;
+    return value ? new Date(value).toISOString() : '';
+  }
+
+  // A full sync must return nested replies too: reconciliation soft-deletes
+  // stored comments the provider doesn't return, so app-created LinkedIn replies
+  // vanish from the inbox unless they are fetched from the parent's comment URN.
+  private async fetchCommentPage(
+    target: string,
+    accessToken: string,
+    start: number
+  ): Promise<any[]> {
+    const response = await this.fetch(
+      `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
+        target
+      )}/comments?q=comments&start=${start}&count=50&projection=(elements*(actor~(id,localizedFirstName,localizedLastName,profilePicture~:playableStreams),id,message,created,createdAt,parentComment,commentUrn,object,commentsSummary))`,
+      {
+        headers: {
+          'X-Restli-Protocol-Version': '2.0.0',
+          'LinkedIn-Version': LINKEDIN_API_VERSION,
+          Authorization: `Bearer ${accessToken}`,
+        },
+      }
+    );
+
+    const json = await response.json() as any;
+
+    // An empty list is authoritative for comment reconciliation, so only a
+    // real elements array may produce one. A 2xx error envelope or a body
+    // without `elements` must throw, otherwise the sync treats it as proof
+    // that every stored comment was deleted (agents/providers/social.md §7).
+    if (!Array.isArray(json?.elements)) {
+      const detail =
+        (typeof json?.error?.message === 'string' && json.error.message.trim()) ||
+        (typeof json?.message === 'string' && json.message.trim()) ||
+        undefined;
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify(json),
+        '{}',
+        detail || 'LinkedIn comment fetch returned a malformed response'
+      );
+    }
+
+    return json.elements;
+  }
+
+  private mapComment(el: any, fallbackParentId?: string): SocialCommentDTO {
+    const actorDetails = el?.['actor~'] || {};
+    const firstName = actorDetails?.localizedFirstName || '';
+    const lastName = actorDetails?.localizedLastName || '';
+    const authorName = `${firstName} ${lastName}`.trim() || el.actor?.split(':').pop() || '';
+    const actorPicture = actorDetails?.['profilePicture~']?.elements?.[0]?.identifiers?.[0]?.identifier;
+
+    const actorUrn = el.actor?.replace('urn:li:', '').split(':') || [];
+    const authorType = actorUrn[0] || '';
+    const authorId = actorUrn[1] || el.actor || '';
+
+    return {
+      platformCommentId: el.id,
+      parentPlatformCommentId: el.parentComment
+        ? this.bareCommentId(el.parentComment)
+        : fallbackParentId,
+      author: {
+        id: el.actor || '',
+        name: authorName,
+        username: authorId,
+        picture: actorPicture,
+        profileUrl: authorType === 'person'
+          ? `https://www.linkedin.com/in/${authorId}/`
+          : authorType === 'organization'
+            ? `https://www.linkedin.com/company/${authorId}/`
+            : undefined,
+      },
+      content: el.message?.text || '',
+      createdAt: this.commentCreatedAt(el),
+      raw: el,
+    };
   }
 
   async fetchComments(
@@ -998,63 +1251,121 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     postId: string,
     cursor: string | undefined,
     _integration: Integration
-  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string }> {
+  ): Promise<{ comments: SocialCommentDTO[]; nextCursor?: string; complete?: boolean }> {
     try {
       const start = cursor ? parseInt(cursor, 10) : 0;
+      const pageSize = 50;
+      const MAX_REPLY_CONCURRENCY = 5;
+      // Cap the total vendor requests for one fetchComments call, including
+      // the root page. A 50-root page with replies would otherwise fan out
+      // into 50+ serial requests, and the sync service pages roots up to five
+      // times before larger reply threads are counted.
+      const MAX_REQUESTS_PER_FETCH = 25;
+      let remainingRequests = MAX_REQUESTS_PER_FETCH - 1;
+      let complete = true;
 
-      const response = await this.fetch(
-        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-          postId
-        )}/comments?q=comments&start=${start}&count=50&projection=(elements*(actor~(id,localizedFirstName,localizedLastName,profilePicture~:playableStreams),id,message,createdAt,parentComment))`,
-        {
-          headers: {
-            'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
-            Authorization: `Bearer ${accessToken}`,
-          },
-        }
+      // LinkedIn's post-level comment list holds first-level comments only;
+      // nested replies are fetched from their parent's composite comment URN.
+      const elements = await this.fetchCommentPage(postId, accessToken, start);
+
+      const comments: SocialCommentDTO[] = elements.map((el: any) =>
+        this.mapComment(el)
       );
 
-      const json = await response.json() as any;
-      const elements = json?.elements || [];
+      const replyRoots: Array<{
+        el: any;
+        commentUrn: string;
+        totalReplies: number;
+      }> = [];
+      for (const el of elements) {
+        const summary = el?.commentsSummary || {};
+        const totalReplies = Number(
+          summary.aggregatedTotalComments ?? summary.totalFirstLevelComments ?? 0
+        );
+        if (!(totalReplies > 0)) continue;
 
-      const comments: SocialCommentDTO[] = elements.map((el: any) => {
-        const actorDetails = el?.['actor~'] || {};
-        const firstName = actorDetails?.localizedFirstName || '';
-        const lastName = actorDetails?.localizedLastName || '';
-        const authorName = `${firstName} ${lastName}`.trim() || el.actor?.split(':').pop() || '';
-        const actorPicture = actorDetails?.['profilePicture~']?.elements?.[0]?.identifiers?.[0]?.identifier;
+        const commentUrn =
+          el.commentUrn ||
+          (el.object && el.id ? `urn:li:comment:(${el.object},${el.id})` : undefined);
+        if (!commentUrn) continue;
 
-        const actorUrn = el.actor?.replace('urn:li:', '').split(':') || [];
-        const authorType = actorUrn[0] || '';
-        const authorId = actorUrn[1] || el.actor || '';
+        replyRoots.push({ el, commentUrn, totalReplies });
+      }
 
-        return {
-          platformCommentId: el.id,
-          parentPlatformCommentId: el.parentComment || undefined,
-          author: {
-            id: el.actor || '',
-            name: authorName,
-            username: authorId,
-            picture: actorPicture,
-            profileUrl: authorType === 'person'
-              ? `https://www.linkedin.com/in/${authorId}/`
-              : authorType === 'organization'
-                ? `https://www.linkedin.com/company/${authorId}/`
-                : undefined,
-          },
-          content: el.message?.text || '',
-          createdAt: el.createdAt || el.created?.time
-            ? new Date(el.createdAt || el.created.time).toISOString()
-            : '',
-          raw: el,
-        };
-      });
+      // Fetch independent roots through a small bounded worker pool. Each
+      // reply page reserves one unit from the shared request budget before it
+      // is sent; once the budget runs out, keep the rows already fetched but
+      // return complete:false so deletion reconciliation stays disabled.
+      const repliesByRoot: SocialCommentDTO[][] = replyRoots.map(() => []);
+      let failed = false;
+      if (replyRoots.length) {
+        if (remainingRequests <= 0) {
+          complete = false;
+        } else {
+          let nextRoot = 0;
+          const worker = async () => {
+            for (;;) {
+              if (failed) return;
+              const rootIndex = nextRoot++;
+              if (rootIndex >= replyRoots.length) return;
+              const { el, commentUrn, totalReplies } = replyRoots[rootIndex];
 
-      const nextStart = start + 50;
-      const nextCursor = (elements?.length || 0) >= 50 ? String(nextStart) : undefined;
+              for (let replyStart = 0; ; replyStart += pageSize) {
+                if (failed) return;
+                if (remainingRequests <= 0) {
+                  complete = false;
+                  return;
+                }
+                remainingRequests--;
 
-      return { comments, nextCursor };
+                let replies: any[];
+                try {
+                  replies = await this.fetchCommentPage(
+                    commentUrn,
+                    accessToken,
+                    replyStart
+                  );
+                } catch (err) {
+                  failed = true;
+                  throw err;
+                }
+                for (const reply of replies) {
+                  repliesByRoot[rootIndex].push(this.mapComment(reply, el.id));
+                }
+                if (
+                  replies.length < pageSize ||
+                  replyStart + pageSize >= totalReplies
+                ) {
+                  break;
+                }
+              }
+            }
+          };
+
+          const results = await Promise.allSettled(
+            Array.from(
+              { length: Math.min(MAX_REPLY_CONCURRENCY, replyRoots.length) },
+              () => worker()
+            )
+          );
+          const rejected = results.find(
+            (result): result is PromiseRejectedResult => result.status === 'rejected'
+          );
+          if (rejected) throw rejected.reason;
+        }
+      }
+
+      for (const replies of repliesByRoot) {
+        comments.push(...replies);
+      }
+
+      const nextCursor = elements.length >= pageSize ? String(start + pageSize) : undefined;
+
+      return {
+        comments,
+        nextCursor,
+        ...(complete ? {} : { complete: false }),
+      };
     } catch (err) {
       throw err;
     }
@@ -1069,26 +1380,32 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ) {
     try {
-      const objectUrn = parentCommentId
-        ? `urn:li:comment:(${postId},${parentCommentId})`
-        : postId;
+      // A reply to the post itself arrives with the post's own release id as
+      // the "parent" (SocialCommentsService.replyToPost); treat that as a
+      // top-level comment. Nested replies post to the parent comment's URN,
+      // with `object` set to the post URN and `parentComment` set to the
+      // parent comment's URN, as LinkedIn documents.
+      const isTopLevel = !parentCommentId || parentCommentId === postId;
+      const parentCommentUrn = isTopLevel
+        ? undefined
+        : await this.resolveCommentUrn(accessToken, postId, parentCommentId);
 
       const response = await this.fetch(
         `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-          postId
+          parentCommentUrn ?? postId
         )}/comments`,
         {
           method: 'POST',
           headers: {
-            'LinkedIn-Version': '202306',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
             'Content-Type': 'application/json',
             Authorization: `Bearer ${accessToken}`,
           },
           body: JSON.stringify({
             actor: this.actorUrn(id),
-            object: objectUrn,
-            parentComment: parentCommentId,
+            object: postId,
+            ...(parentCommentUrn ? { parentComment: parentCommentUrn } : {}),
             message: {
               text: this.fixText(message),
             },
@@ -1096,11 +1413,12 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
         }
       );
 
-      const { object } = await response.json() as any;
+      const headerId = response.headers.get('x-restli-id');
+      const commentId = headerId || (await response.json() as any).id || '';
 
       return {
-        platformCommentId: object || '',
-        parentPlatformCommentId: parentCommentId,
+        platformCommentId: commentId,
+        parentPlatformCommentId: this.bareCommentId(parentCommentId),
         author: {
           id: integration.internalId,
           name: integration.name,
@@ -1114,7 +1432,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       this.logger.error(`LinkedIn replyToComment error: ${(err as Error)?.message || String(err)}`);
       return {
         platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
+        parentPlatformCommentId: this.bareCommentId(parentCommentId),
         author: {
           id: integration?.internalId || '',
           name: integration?.name || '',
@@ -1129,7 +1447,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
   async likeComment(
     id: string,
     accessToken: string,
-    _postId: string,
+    postId: string,
     commentId: string,
     like: boolean,
     _integration: Integration
@@ -1137,20 +1455,29 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     const actor = this.actorUrn(id);
 
     try {
+      // Likes target the comment's composite URN, not the bare numeric id.
+      const targetUrn = await this.resolveCommentUrn(
+        accessToken,
+        postId,
+        commentId
+      );
+
       if (like) {
         await this.fetch(
           `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-            commentId
+            targetUrn
           )}/likes`,
           {
             method: 'POST',
             headers: {
               'X-Restli-Protocol-Version': '2.0.0',
-              'LinkedIn-Version': '202601',
+              'LinkedIn-Version': LINKEDIN_API_VERSION,
               'Content-Type': 'application/json',
               Authorization: `Bearer ${accessToken}`,
             },
-            body: JSON.stringify({ actor }),
+            // LinkedIn wants the root post URN in `object` so it can resolve
+            // the reaction's thread alongside the comment URN in the path.
+            body: JSON.stringify({ actor, object: postId }),
           }
         );
 
@@ -1158,13 +1485,15 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
       } else {
         await this.fetch(
           `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
-            commentId
-          )}/likes?actor=${encodeURIComponent(actor)}`,
+            targetUrn
+          )}/likes/${encodeURIComponent(actor)}?actor=${encodeURIComponent(
+            actor
+          )}`,
           {
             method: 'DELETE',
             headers: {
               'X-Restli-Protocol-Version': '2.0.0',
-              'LinkedIn-Version': '202601',
+              'LinkedIn-Version': LINKEDIN_API_VERSION,
               Authorization: `Bearer ${accessToken}`,
             },
           }

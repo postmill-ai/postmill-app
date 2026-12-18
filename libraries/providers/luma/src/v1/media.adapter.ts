@@ -8,6 +8,7 @@ import {
   MediaJobSubmission,
   MediaPollResult,
   resolveApiKey,
+  resolveSourceUrl,
   redactError,
   isTransientStatus,
   SafeFetchPort,
@@ -60,7 +61,10 @@ export class LumaAdapter implements MediaProviderAdapter {
     // Native Luma params (model, resolution, duration, loop, aspect_ratio) ride
     // `options.input` straight into the body. `start_image_url`/`end_image_url` are
     // flattened convenience fields the adapter folds into the nested `keyframes`.
-    const input = (options?.input || {}) as Record<string, unknown>;
+    // A request source (`sourceUrl`) is the current image and wins over a saved input.
+    const input = { ...(options?.input || {}) } as Record<string, unknown>;
+    const source = resolveSourceUrl(options, ['start_image_url']);
+    if (source) input.start_image_url = source;
     const { start_image_url, end_image_url, ...rest } = input;
     const keyframes: Record<string, unknown> = {};
     if (typeof start_image_url === 'string') keyframes.frame0 = { type: 'image', url: start_image_url };
@@ -72,10 +76,11 @@ export class LumaAdapter implements MediaProviderAdapter {
       body: JSON.stringify({
         prompt,
         aspect_ratio: '16:9',
-        ...(options?.aspectRatio ? { aspect_ratio: options.aspectRatio } : {}),
         ...(options?.loop !== undefined ? { loop: options.loop } : {}),
         ...(options?.model ? { model: options.model } : {}),
         ...rest,
+        // A requested orientation must beat a stored `aspect_ratio` default.
+        ...(options?.aspectRatio ? { aspect_ratio: options.aspectRatio } : {}),
         ...(Object.keys(keyframes).length ? { keyframes } : {}),
         ...(options?.webhookUrl ? { callback_url: options.webhookUrl } : {}),
       }),

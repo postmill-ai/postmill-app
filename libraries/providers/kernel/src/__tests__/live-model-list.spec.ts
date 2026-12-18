@@ -3,6 +3,7 @@ import {
   fetchOpenAIStyleModels,
   mergeLiveModels,
   heuristicModelInfo,
+  getModelListSource,
   type LiveModelEntry,
 } from '../domains/ai-helpers';
 import type { AiCapabilities, AiModelInfo } from '../domains/ai';
@@ -98,9 +99,27 @@ describe('mergeLiveModels', () => {
     },
   ];
 
-  it('returns the static catalog unchanged on null/empty live', () => {
-    expect(mergeLiveModels(null, STATIC, TEXT_CAPS)).toBe(STATIC);
-    expect(mergeLiveModels([], STATIC, TEXT_CAPS)).toBe(STATIC);
+  it('returns a tagged copy of the static catalog on null/empty live', () => {
+    const fromNull = mergeLiveModels(null, STATIC, TEXT_CAPS);
+    const fromEmpty = mergeLiveModels([], STATIC, TEXT_CAPS);
+
+    expect(fromNull).toEqual(STATIC);
+    expect(fromEmpty).toEqual(STATIC);
+    // A new array is returned so a fallback marker can never leak onto the
+    // adapter's shared static catalog.
+    expect(fromNull).not.toBe(STATIC);
+    expect(getModelListSource(fromNull)).toBe('fallback');
+    expect(getModelListSource(fromEmpty)).toBe('fallback');
+  });
+
+  it('tags a successfully merged live catalog as live', () => {
+    const merged = mergeLiveModels([{ id: 'deepseek-chat' }], STATIC, TEXT_CAPS);
+    expect(getModelListSource(merged)).toBe('live');
+  });
+
+  it('reports no source for an untagged list', () => {
+    expect(getModelListSource(STATIC)).toBeUndefined();
+    expect(getModelListSource(null)).toBeUndefined();
   });
 
   it('keeps curated metadata for known ids and drops retired static entries', () => {

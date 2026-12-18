@@ -49,12 +49,17 @@ The app resolves both well-known documents at runtime and learns the paired API 
 
 `TEMPLATE_STORE_URL` and `FEDERATION_TRUSTED_REDIRECT_URIS` must agree on the exact store Postmill ID callback. The store must also reach this install’s `/.well-known/postmill-identity` endpoint. `/settings/templates/callback` has an explicit frontend proxy rule: signed-out returns go through local login with a `returnUrl`, never through the GitHub/Generic OAuth callback exchange.
 
+### Selling a design
+
+Once paired, the Designer's Sell Design dialog submits through `POST /template-store/submissions/image` or `/submissions/video` (`media:create`) and polls `GET /template-store/submissions/:id`; each submission is a `TemplateStoreSubmission` row processed by the `template-store-submission` Inngest function. Each row records the pairing's `storeOrigin` and `storeAccountId` at creation. Upload, retry and status enrichment run only while the current pairing still matches that binding; a same-account reconnection may replay the stable idempotency key, but an origin or account change parks retained work as `destination_mismatch` (or returns `destinationMismatch: true` for an accepted listing) and asks the user to reconnect the original account. `GET /template-store/designs/:designId/preflight` reports job readiness, and creation is refused with 503 when Inngest is disabled or unhealthy. `/health` treats `template-store-submission` as a required function (`REQUIRED_INNGEST_FUNCTION_IDS`), so a build without the handler reports Inngest unhealthy and lists it in `missingRequiredFunctions`. A submission that makes no progress for `TEMPLATE_STORE_QUEUED_TIMEOUT_MS` (default 30 minutes) is marked `failed` with `handler_unavailable`: an unconsumed `queued` intent, or a video intent still `rendering` after all its renders finished. A video intent with a render still running stays active. `POST /template-store/submissions/:id/retry` (**Resume submission**) re-queues it with the same id and idempotency key. Resuming a video submission also replaces deleted or missing renders. Allowance is rechecked only for outputs not charged by a completed earlier job, so it can stop at `awaiting_credits`; replacing a completed render does not charge a second video-export credit.
+
 ## Errors
 
 | Status | Body | Meaning |
 |---|---|---|
-| 401 | `{ "error": "invalid_token" }` | Missing/malformed/expired/revoked `posf_` token (tokens live 1 h) |
+| 401 | `{ "error": "invalid_token" }` | Missing/malformed/expired/revoked `posf_` token (tokens live 1 h), or the granting user is deactivated or no longer an enabled member of the granting organization |
 | 403 | `{ "error": "insufficient_scope", … }` | The grant was not consented with `templates:install` — restart the flow with the scope |
+| 403 | `{ "error": "access_denied", … }` | The granting member's current role lacks `media:create`/`media:manage` (also returned at consent, so the install cannot start) |
 | 400 | `{ "message": … }` | Unreadable/foreign/too-new `.pdesign` file, or a schema-invalid document |
 
 The endpoint is throttled to 20 installs/minute per caller.
@@ -67,4 +72,4 @@ card). That path needs no federation at all and works for instances unreachable 
 the store backend. Format v2 bundles are self-contained (media + fonts included), so
 a downloaded file imports cleanly into any org.
 
-> Verified against v1.6.0
+> Verified against v2.0.0

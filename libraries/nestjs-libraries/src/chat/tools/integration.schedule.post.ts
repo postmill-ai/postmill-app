@@ -4,9 +4,6 @@ import { z } from 'zod';
 import { Injectable } from '@nestjs/common';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
-import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { pricing } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
-import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { AllProvidersSettings } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/all.providers.settings';
 import { Integration } from '@prisma/client';
@@ -15,14 +12,13 @@ import {
   guardOutbound,
   parseOrg,
   parseUser,
-  requireWrite,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 import { GuardrailService } from '@postmill-ai/nestjs-libraries/ai/governance/guardrail.service';
 import {
   ValidUrlExtension,
   ValidUrlPath,
 } from '@postmill-ai/helpers/utils/valid.url.path';
-import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 
 const validUrlExtension = new ValidUrlExtension();
 const validUrlPath = new ValidUrlPath();
@@ -43,53 +39,50 @@ export class IntegrationSchedulePostTool implements AgentToolInterface {
   constructor(
     private _postsService: PostsService,
     private _integrationService: IntegrationService,
-    private _guardrailService: GuardrailService,
-    private _subscriptionService: SubscriptionService
+    private _guardrailService: GuardrailService
   ) {}
   name = 'integrationSchedulePostTool';
 
-  // 1.3 — mirror the HTTP `@CheckPolicies([Create, POSTS_PER_MONTH])` gate that
-  // the dashboard/public create routes carry. The MCP entrypoints only check the
-  // AI budget, so without this a capped org can schedule unlimited posts through
-  // the agent. Returns a quota error string (for the model) when over the cap, or
-  // null when the write is allowed.
-  private async _postsBudgetError(
-    organizationId: string,
-    orgCreatedAt: Date | undefined
-  ): Promise<string | null> {
-    // No billing configured (self-hosted / dev) → no cap, same as the guard's
-    // early return when no payment provider is configured.
-    if (!billingEnabled()) {
-      return null;
+  /**
+   * Apply output guardrails without executing the tool. `CommsConfirmationGate`
+   * calls this before it summarizes and parks a scheduled post so the human
+   * approves the exact text that will be published, not the model's raw args.
+   * `execute` skips this pass when the parked action is already prepared.
+   */
+  private async _applyOutputGuardrails(
+    inputData: any,
+    userId: string,
+    organizationId: string
+  ) {
+    if (!Array.isArray(inputData?.socialPost)) return inputData;
+    const socialPost = [];
+    for (const post of inputData.socialPost) {
+      if (!post || !Array.isArray(post.postsAndComments)) {
+        socialPost.push(post);
+        continue;
+      }
+      const postsAndComments = [];
+      for (const item of post.postsAndComments) {
+        if (!item || typeof item.content !== 'string') {
+          postsAndComments.push(item);
+          continue;
+        }
+        postsAndComments.push({
+          ...item,
+          content: await guardOutbound(
+            this._guardrailService,
+            item.content,
+            { userId, orgId: organizationId }
+          ),
+        });
+      }
+      socialPost.push({ ...post, postsAndComments });
     }
-
-    const subscription =
-      await this._subscriptionService.getSubscriptionByOrganizationId(
-        organizationId
-      );
-    const tier = subscription?.subscriptionTier || 'FREE';
-    const limit = pricing[tier]?.posts_per_month ?? 0;
-
-    const createdAt =
-      (await this._subscriptionService.getSubscription(organizationId))
-        ?.createdAt ||
-      orgCreatedAt ||
-      new Date();
-    const totalMonthPast = Math.abs(dayjs(createdAt).diff(dayjs(), 'month'));
-    const checkFrom = dayjs(createdAt).add(totalMonthPast, 'month');
-    const count = await this._postsService.countPostsFromDay(
-      organizationId,
-      checkFrom.toDate()
-    );
-
-    if (count >= limit) {
-      return `Monthly post limit reached for this plan (${limit} posts/month). Upgrade the subscription to schedule more posts.`;
-    }
-    return null;
+    return { ...inputData, socialPost };
   }
 
   run() {
-    return createTool({
+    const tool = createTool({
       id: 'schedulePostTool',
       mcp: {
         annotations: {
@@ -186,35 +179,22 @@ If the tools return errors, you would need to rerun it with the right parameters
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const toolContext = context as any;
-        requireWrite(toolContext);
+        requireToolPermission(toolContext, 'integrationSchedulePostTool', inputData);
         const org = parseOrg(toolContext);
         const organizationId = org.id;
         const userId = parseUser(toolContext).id;
         const finalOutput = [];
 
-        // 1.3 — enforce the POSTS_PER_MONTH cap before creating anything, so the
-        // agent path can't bypass the billing gate the HTTP create routes carry.
-        const quotaError = await this._postsBudgetError(
-          organizationId,
-          org.createdAt ? new Date(org.createdAt) : undefined
-        );
-        if (quotaError) {
-          return { errors: quotaError };
-        }
-
-        // Apply configured output guardrails to all outbound post/comment content.
-        for (const post of inputData.socialPost) {
-          for (const item of post.postsAndComments) {
-            item.content = await guardOutbound(
-              this._guardrailService,
-              item.content,
-              { userId, orgId: organizationId }
-            );
-          }
-        }
+        // Apply configured output guardrails to all outbound post/comment
+        // content. A parked action was already guarded before the approval
+        // summary was shown; do not transform that approved text a second time.
+        const guardedInput =
+          (context as any)?.confirmedAction?.approvalPrepared === true
+            ? inputData
+            : await this._applyOutputGuardrails(inputData, userId, organizationId);
 
         const integrations = {} as Record<string, Integration>;
-        for (const platform of inputData.socialPost) {
+        for (const platform of guardedInput.socialPost) {
           const resolved = await this._integrationService.getIntegrationById(
             organizationId,
             platform.integrationId
@@ -295,7 +275,15 @@ If the tools return errors, you would need to rerun it with the right parameters
           }
         }
 
-        for (const post of inputData.socialPost) {
+        // Check the whole non-draft batch against the monthly quota before
+        // creating anything — a per-post check would queue some of the posts
+        // and then fail, hiding the created ones from the caller.
+        await this._postsService.enforcePostsBudget(
+          organizationId,
+          guardedInput.socialPost.filter((post) => post.type !== 'draft').length
+        );
+
+        for (const post of guardedInput.socialPost) {
           const integration = integrations[post.integrationId];
 
           if (!integration) {
@@ -340,6 +328,13 @@ If the tools return errors, you would need to rerun it with the right parameters
         return {
           output: finalOutput,
         };
+      },
+    });
+    return Object.assign(tool, {
+      prepareApprovalArgs: async (inputData: any, context: any) => {
+        const org = parseOrg(context);
+        const userId = parseUser(context).id;
+        return this._applyOutputGuardrails(inputData, userId, org.id);
       },
     });
   }

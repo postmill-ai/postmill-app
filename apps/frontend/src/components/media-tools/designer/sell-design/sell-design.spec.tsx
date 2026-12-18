@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({ useFetch: () => mocks.fetch }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (key: string, fallback: string, params?: Record<string, unknown>) => {
-    return Object.entries(params || {}).reduce((text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)), fallback);
+    const values = { ...(params || {}), ...((params?.replace as Record<string, unknown>) || {}) };
+    return Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)), fallback);
   },
 }));
 
@@ -108,6 +109,16 @@ describe('SellDesignForm', () => {
       designId: 'design-1', name: 'Summer Sale', description: 'Editable summer promotion', categories: ['coffee'], sellerAgreementVersion: 'a1',
       offers: [{ licenseType: 'non_exclusive', priceCents: 1200 }],
     });
+  });
+
+  it('warns about rights-sensitive content when the only signal is an external host', () => {
+    renderForm({
+      ...preflight,
+      rights: { stock: false, customFonts: false, fontFamilies: [], externalHosts: ['cdn.third-party.example'] },
+    });
+    openReview();
+    expect(screen.getByText('External hosts').nextElementSibling?.textContent).toBe('cdn.third-party.example');
+    expect(screen.getByText(/Review includes rights-sensitive content/)).toBeTruthy();
   });
 
   it('requires a category before advancing', () => {

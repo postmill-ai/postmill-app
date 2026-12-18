@@ -6,6 +6,7 @@ import {
   IsDateString,
   IsDefined,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -14,6 +15,9 @@ import {
   Validate,
   ValidateIf,
   ValidateNested,
+  ValidatorConstraint,
+  ValidatorConstraintInterface,
+  ValidationArguments,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -22,6 +26,21 @@ import { type AllProvidersSettings } from '@postmill-ai/nestjs-libraries/dtos/po
 import { ProviderSettingsConstraint } from '@postmill-ai/nestjs-libraries/dtos/posts/provider.settings.constraint';
 import { ValidContent } from '@postmill-ai/helpers/utils/valid.images';
 import { sanitizePostContent } from '@postmill-ai/helpers/utils/sanitize.post.content';
+
+@ValidatorConstraint({ name: 'integrationRequiredUnlessDraft', async: false })
+export class IntegrationRequiredUnlessDraft implements ValidatorConstraintInterface {
+  validate(posts: Post[], args: ValidationArguments) {
+    const type = (args.object as CreatePostDto).type;
+    return (
+      type === 'draft' ||
+      (Array.isArray(posts) && posts.every((post) => post?.integration?.id))
+    );
+  }
+
+  defaultMessage() {
+    return 'All posts must have an integration id';
+  }
+}
 
 export class Integration {
   @ApiProperty({ description: 'The channel (integration) id to post to.' })
@@ -71,11 +90,11 @@ export class Post {
   @IsString()
   type?: string;
 
-  @ApiProperty({ type: () => Integration })
-  @IsDefined()
+  @ApiPropertyOptional({ type: () => Integration })
+  @IsOptional()
   @Type(() => Integration)
   @ValidateNested()
-  integration: Integration;
+  integration?: Integration;
 
   @ApiProperty({
     type: () => [PostContent],
@@ -101,7 +120,7 @@ export class Post {
   settings: AllProvidersSettings;
 }
 
-class Tags {
+export class Tags {
   @ApiProperty({ description: 'Tag value/slug.' })
   @IsDefined()
   @IsString()
@@ -149,18 +168,23 @@ export class CreatePostDto {
   @IsBoolean()
   shortLink: boolean;
 
-  @ApiPropertyOptional({ description: 'Repeat interval in days, if recurring.' })
+  @ApiPropertyOptional({
+    description: 'Repeat interval in whole days, if recurring. 0 means no repeat.',
+    minimum: 0,
+  })
   @IsOptional()
-  @IsNumber()
+  @IsInt()
+  @Min(0)
   inter?: number;
 
-  @ApiProperty({
-    description: 'Publish date (ISO 8601).',
+  @ApiPropertyOptional({
+    description: 'Publish date (ISO 8601). Optional only for drafts.',
     example: '2026-02-01T12:00:00.000Z',
   })
+  @ValidateIf((o) => o.type !== 'draft' || o.date !== undefined)
   @IsDefined()
   @IsDateString()
-  date: string;
+  date?: string;
 
   @ApiProperty({ type: () => [Tags], description: 'Tags to attach.' })
   @IsArray()
@@ -174,6 +198,7 @@ export class CreatePostDto {
     description: 'One post per target channel.',
   })
   @IsDefined()
+  @Validate(IntegrationRequiredUnlessDraft)
   @Type(() => Post)
   @IsArray()
   @ValidateNested({ each: true })

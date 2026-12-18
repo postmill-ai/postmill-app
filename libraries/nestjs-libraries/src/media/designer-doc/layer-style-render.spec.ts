@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createCanvas } from 'canvas';
 import { blurCanvas, buildStyleGradient, drawOverStyle, drawUnderStyle } from './layer-style-render';
 
@@ -110,6 +110,20 @@ describe('buildStyleGradient', () => {
     ctx.fillRect(0, 0, 100, 100);
     // At angle 0 the ramp runs left to right.
     expect(px(canvas, 5, 50)[0]).toBeLessThan(px(canvas, 95, 50)[0]);
+  });
+
+  it('maps radial focal and center points into a transformed glyph space', () => {
+    const canvas = createCanvas(20, 40);
+    const ctx = canvas.getContext('2d');
+    const createRadialGradient = vi.spyOn(ctx, 'createRadialGradient');
+    buildStyleGradient(
+      ctx,
+      { type: 'radial', stops: [{ offset: 0, color: '#000000' }, { offset: 1, color: '#ffffff' }] },
+      20,
+      40,
+      (point) => ({ x: point.x + 5, y: point.y + 10 })
+    );
+    expect(createRadialGradient).toHaveBeenCalledWith(15, 30, 0, 15, 30, 20);
   });
 
   it('clamps a stop offset outside 0..1 rather than throwing', () => {

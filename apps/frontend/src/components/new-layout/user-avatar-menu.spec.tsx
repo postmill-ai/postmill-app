@@ -1,8 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import React from 'react';
 
 const mockT = vi.fn((_key: string, fallback?: string) => fallback ?? _key);
+const mockReplayTour = vi.fn();
+let mockCanReplay = false;
+
+vi.mock('@postmill-ai/frontend/components/guided-tour/provider', () => ({
+  useGuidedTour: () => ({
+    canReplay: mockCanReplay,
+    replayTour: mockReplayTour,
+  }),
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => mockT,
@@ -29,7 +38,10 @@ let mockUser: any = {
   profile: { name: 'Test User' },
 };
 
-let mockPermissions = {
+let mockPermissions: {
+  isResolved: boolean;
+  hasPermission: (resource: string, action: string) => boolean;
+} = {
   isResolved: true,
   hasPermission: () => true,
 };
@@ -63,13 +75,17 @@ vi.mock('../layout/chrome.extension.component', () => ({
 }));
 
 vi.mock('./sentry.feedback.component', () => ({
-  AttachToFeedbackIcon: () => null,
+  AttachToFeedbackIcon: () => (
+    <button type="button">Help &amp; report a problem</button>
+  ),
 }));
 
 import { UserAvatarMenu } from './user-avatar-menu';
 
 describe('UserAvatarMenu', () => {
   beforeEach(() => {
+    mockCanReplay = false;
+    mockReplayTour.mockClear();
     mockUser = {
       id: 'u1',
       email: 'test@example.com',
@@ -87,12 +103,60 @@ describe('UserAvatarMenu', () => {
     expect(screen.getByText('Profile')).toBeDefined();
     expect(screen.getByText('Settings')).toBeDefined();
     expect(screen.getByText('Logout')).toBeDefined();
+    expect(
+      screen.getByRole('button', { name: 'Help & report a problem' })
+    ).toBeDefined();
   });
 
-  it('hides Settings when the user lacks settings:read', () => {
+  it('shows Settings for an Editor that can manage channels', () => {
+    mockPermissions = {
+      isResolved: true,
+      hasPermission: (resource: string, action: string) =>
+        resource === 'channels' && action === 'manage',
+    };
+    render(<UserAvatarMenu />);
+    fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
+    expect(screen.getByText('Settings')).toBeDefined();
+  });
+
+  it('keeps Settings for members without org permissions (self-scoped Approved Apps)', () => {
     mockPermissions = { isResolved: true, hasPermission: () => false };
     render(<UserAvatarMenu />);
     fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
-    expect(screen.queryByText('Settings')).toBeNull();
+    expect(screen.getByText('Settings')).toBeDefined();
+  });
+
+  it('replays the current page tour from Help', async () => {
+    mockCanReplay = true;
+    render(<UserAvatarMenu />);
+    fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: "Replay this page's tour" })
+    );
+    await waitFor(() => expect(mockReplayTour).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('omits Replay when the current page has no available tour', () => {
+    render(<UserAvatarMenu />);
+    fireEvent.click(screen.getByRole('button', { name: /account menu/i }));
+    expect(screen.queryByText("Replay this page's tour")).toBeNull();
+    expect(screen.getByText('Documentation')).toBeDefined();
+  });
+
+  it('returns focus to the trigger when Escape closes the menu', () => {
+    render(<UserAvatarMenu />);
+    const trigger = screen.getByRole('button', { name: /account menu/i });
+    fireEvent.click(trigger);
+    expect(screen.getByRole('menu')).toBeDefined();
+
+    // Focus a row that unmounts on close; Escape must move focus back to the trigger.
+    const profile = screen.getByRole('menuitem', { name: 'Profile' });
+    profile.focus();
+    expect(document.activeElement).toBe(profile);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 });

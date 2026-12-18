@@ -108,13 +108,16 @@ export const timelineDragDeltaMs = (
   (clientX - startClientX + scrollLeft - startScrollLeft) / Math.max(0.0001, pixelsPerMs);
 
 export const moveClipPreservingDuration = (
-  clip: { startMs: number; endMs: number },
+  clip: { startMs: number; endMs: number; freezeAtMs?: number },
   deltaMs: number,
   durationMs: number
 ): { startMs: number; endMs: number } => {
   const clipDuration = clip.endMs - clip.startMs;
+  // A freeze hold is visible timeline content past endMs; the moved clip must
+  // keep that tail inside the composition, not just its base interval.
+  const visibleDuration = clipDuration + Math.max(0, clip.freezeAtMs ?? 0);
   const startMs = Math.round(
-    Math.max(0, Math.min(durationMs - clipDuration, clip.startMs + deltaMs))
+    Math.max(0, Math.min(durationMs - visibleDuration, clip.startMs + deltaMs))
   );
   return { startMs, endMs: Math.round(startMs + clipDuration) };
 };

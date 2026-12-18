@@ -1,7 +1,19 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
+import { AIMediaJob } from '@prisma/client';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
+import { QuotaExceededException } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.exception';
+import {
+  effectiveQuotaLimit,
+  getBillingMonthStart,
+} from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.limits';
+import { acquireQuotaLock } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/quota.lock';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 
 dayjs.extend(utc);
 
@@ -10,6 +22,50 @@ const ORG_BUDGET_SELECT = {
   aiBudgetDailyCap: true,
   aiBudgetAlertThresholdPct: true,
 } as const;
+
+export interface CreateMediaJobData {
+  id?: string;
+  organizationId: string;
+  userId?: string;
+  provider: string;
+  operation: string;
+  status?: string;
+  artifactUrl?: string;
+  provenance?: string;
+  costUsd?: number;
+  creditType?: string;
+  error?: string;
+  folderId?: string | null;
+  model?: string | null;
+  version?: string | null;
+  inputJson?: string | null;
+  idempotencyKey?: string;
+}
+
+/**
+ * F4 in-flight predicate: video-export jobs that still hold an allowance slot.
+ *
+ * Stale `processing` rows are excluded: a crash between the `processing` claim
+ * and the terminal update strands a local job (the 24h reaper — JOB_TIMEOUT_MS
+ * in media-job-lifecycle.service.ts — only covers the external-provider path),
+ * and without the cutoff such a row would hold an in-flight slot until it ages
+ * out of the billing month (G2 mitigation).
+ */
+export function videoExportInFlightWhere(organizationId: string, from: Date) {
+  const staleProcessingCutoff = dayjs.utc().subtract(24, 'hour').toDate();
+  return {
+    organizationId,
+    creditType: 'video_export',
+    createdAt: { gte: from },
+    OR: [
+      { status: { notIn: ['completed', 'failed', 'processing'] } },
+      {
+        status: 'processing',
+        updatedAt: { gte: staleProcessingCutoff },
+      },
+    ],
+  };
+}
 
 @Injectable()
 export class AiSettingsRepository {
@@ -24,6 +80,7 @@ export class AiSettingsRepository {
     private _aiContentIndex: PrismaRepository<'aIContentIndex'>,
     private _aiOrgProviderConfig: PrismaRepository<'aIOrgProviderConfig'>,
     private _organization: PrismaRepository<'organization'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   // ── Org-wide AI budget ceiling (Organization.aiBudget*) ──
@@ -66,6 +123,7 @@ export class AiSettingsRepository {
 
   // ── AISpendLog ──
   createSpendLog(data: {
+    id?: string;
     organizationId?: string;
     userId?: string;
     provider: string;
@@ -210,7 +268,40 @@ export class AiSettingsRepository {
   }
 
   // ── AIMediaJob ──
-  createMediaJob(data: {
+  createMediaJob(data: CreateMediaJobData) {
+    return this._aiMediaJob.model.aIMediaJob.create({ data });
+  }
+
+  async createMediaJobIdempotently(data: CreateMediaJobData & { idempotencyKey: string }) {
+    try {
+      return await this.createMediaJob(data);
+    } catch (err) {
+      if ((err as { code?: string })?.code !== 'P2002') throw err;
+      const existing = await this.getMediaJobByIdempotencyKey(
+        data.organizationId,
+        data.idempotencyKey,
+      );
+      if (!existing) throw err;
+      return existing;
+    }
+  }
+
+  getMediaJobByIdempotencyKey(organizationId: string, idempotencyKey: string) {
+    return this._aiMediaJob.model.aIMediaJob.findUnique({
+      where: { organizationId_idempotencyKey: { organizationId, idempotencyKey } },
+    });
+  }
+
+  /**
+   * Create a charged video-export job only if the org has a free slot.
+   *
+   * The read-only entitlement gate ran before the controller reached this point,
+   * so two concurrent requests can both pass it. This method takes the per-org
+   * video-export permit, re-reads recorded credits + in-flight jobs, and inserts
+   * the pending `AIMediaJob` inside the same transaction. The pending row is the
+   * reservation: the next admission sees it and is refused.
+   */
+  async createMediaJobWithinVideoExportLimit(data: {
     organizationId: string;
     userId?: string;
     provider: string;
@@ -225,8 +316,82 @@ export class AiSettingsRepository {
     model?: string | null;
     version?: string | null;
     inputJson?: string | null;
+    idempotencyKey?: string;
+    designId?: string | null;
+    designTarget?: string | null;
   }) {
-    return this._aiMediaJob.model.aIMediaJob.create({ data });
+    if (!billingEnabled()) {
+      return data.idempotencyKey
+        ? this.createMediaJobIdempotently({ ...data, idempotencyKey: data.idempotencyKey })
+        : this.createMediaJob(data);
+    }
+
+    try {
+      return await this._transaction.model.$transaction(async (tx) => {
+        await acquireQuotaLock(tx, data.organizationId, 'video_exports');
+
+        // A replayed request owns the job it already created: return it before
+        // admission so a retry at/over the cap cannot be refused with 402.
+        if (data.idempotencyKey) {
+          const existing = await tx.aIMediaJob.findUnique({
+            where: {
+              organizationId_idempotencyKey: {
+                organizationId: data.organizationId,
+                idempotencyKey: data.idempotencyKey,
+              },
+            },
+          });
+          if (existing) return existing;
+        }
+
+        const organization = await tx.organization.findUnique({
+          where: { id: data.organizationId },
+          select: { createdAt: true, subscription: true },
+        });
+        const subscription = organization?.subscription ?? null;
+        const now = new Date();
+        const limit = effectiveQuotaLimit(subscription, 'video_exports', now);
+        // Match the entitlement gate's billing window: any subscription that is
+        // not live (soft-deleted, lapsed dunning grace, or cancelAt past its 24h
+        // slack) falls back to the org's own createdAt, so both gates count the
+        // same credits rows (PermissionsService.calculateVideoExportAllowance).
+        const anchor = isSubscriptionLive(subscription, now)
+          ? subscription
+          : null;
+        const from = getBillingMonthStart(
+          anchor?.createdAt ?? organization?.createdAt ?? now
+        ).toDate();
+
+        const [recorded, inFlight] = await Promise.all([
+          tx.credits.aggregate({
+            _sum: { credits: true },
+            where: {
+              organizationId: data.organizationId,
+              type: 'video_export',
+              createdAt: { gte: from },
+            },
+          }),
+          tx.aIMediaJob.count({
+            where: videoExportInFlightWhere(data.organizationId, from),
+          }),
+        ]);
+
+        const used = recorded._sum.credits ?? 0;
+        if (used + inFlight >= limit) {
+          throw new QuotaExceededException('video_exports');
+        }
+
+        return tx.aIMediaJob.create({ data });
+      });
+    } catch (err) {
+      if ((err as { code?: string })?.code !== 'P2002' || !data.idempotencyKey) throw err;
+      const existing = await this.getMediaJobByIdempotencyKey(
+        data.organizationId,
+        data.idempotencyKey,
+      );
+      if (!existing) throw err;
+      return existing;
+    }
   }
 
   updateMediaJob(
@@ -242,7 +407,10 @@ export class AiSettingsRepository {
       model?: string | null;
       version?: string | null;
       inputJson?: string | null;
+      extraArtifactsJson?: string | null;
+      extraBatchPending?: boolean;
       creditType?: string | null;
+      updatedAt?: Date;
     },
   ) {
     return this._aiMediaJob.model.aIMediaJob.update({
@@ -251,11 +419,42 @@ export class AiSettingsRepository {
     });
   }
 
+  // Flag a pending chargeable render as owing a usage credit. `updateMany` makes
+  // this idempotent and a no-op when the job is no longer pending or is already
+  // flagged by a concurrent invocation.
+  markMediaJobCreditDue(id: string) {
+    return this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, status: 'pending', creditDueAt: null },
+      data: { creditDueAt: new Date() },
+    });
+  }
+
+  // Clear the credit-due flag once the usage credit is durably recorded.
+  clearMediaJobCreditDue(organizationId: string, id: string) {
+    return this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, creditDueAt: { not: null } },
+      data: { creditDueAt: null },
+    });
+  }
+
+  // Completed chargeable renders that still owe a usage credit. Only jobs that
+  // carried `creditDueAt` through a failed post-completion insert are selected;
+  // legacy and non-chargeable jobs never carry the flag. The sweep charges these
+  // idempotently (Credits.jobId is unique per type) and clears the flag, so a
+  // failed insert is repaired without re-rendering or double-charging.
+  getUnmeteredCompletedRenderJobs(limit = 100) {
+    return this._aiMediaJob.model.aIMediaJob.findMany({
+      where: { status: 'completed', creditDueAt: { not: null } },
+      orderBy: { creditDueAt: 'asc' },
+      take: limit,
+    });
+  }
+
   async getMediaJobs(
     organizationId: string,
     limit = 50,
-    opts: { status?: string; provider?: string; cursor?: string } = {}
-  ) {
+    opts: { status?: string; provider?: string; cursor?: string; designId?: string } = {}
+  ): Promise<AIMediaJob[]> {
     // `[organizationId, status, createdAt]` and `[provider, createdAt]` are both
     // indexed, so filtering here stays index-backed.
     //
@@ -268,38 +467,46 @@ export class AiSettingsRepository {
         : opts.status
           ? { status: opts.status }
           : {};
-    const query = {
-      where: {
-        organizationId,
-        ...statusWhere,
-        ...(opts.provider ? { provider: opts.provider } : {}),
-      },
+    const where: Record<string, any> = {
+      organizationId,
+      ...statusWhere,
+      ...(opts.provider ? { provider: opts.provider } : {}),
+      ...(opts.designId ? { designId: opts.designId } : {}),
+    };
+
+    if (opts.cursor) {
+      // Page with a keyset, not Prisma `cursor` + `skip`. The cursor row is
+      // located by its *filtered* position, so if a worker moves the last job
+      // of the previous page out of the filter (e.g. pending → processing),
+      // `cursor` + `skip: 1` drops one more matching job and can end
+      // pagination early. Resolve the cursor row first and anchor on its
+      // (createdAt, id) tuple instead: it remains a valid boundary even after
+      // its status changes, and a stale/forged/other-tenant id falls back to
+      // the first page.
+      const cursorJob = await this._aiMediaJob.model.aIMediaJob.findUnique({
+        where: { id: opts.cursor, organizationId },
+        select: { createdAt: true },
+      });
+      if (cursorJob) {
+        where.AND = [
+          {
+            OR: [
+              { createdAt: { lt: cursorJob.createdAt } },
+              { createdAt: cursorJob.createdAt, id: { lt: opts.cursor } },
+            ],
+          },
+        ];
+      }
+    }
+
+    return this._aiMediaJob.model.aIMediaJob.findMany({
+      where,
       // createdAt ties are real (a burst of jobs lands in the same ms), and an
       // unstable order makes cursor pagination skip/repeat rows — break them
       // with the id so every row has a fixed position.
       orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
       take: limit,
-      // Skip the cursor row itself so pages don't repeat their boundary job.
-      ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
-    };
-    try {
-      return await this._aiMediaJob.model.aIMediaJob.findMany(query);
-    } catch (err) {
-      // A stale or forged cursor id makes Prisma throw P2025 (the anchor row no
-      // longer exists); serve the first page instead of 500-ing the endpoint.
-      // Any OTHER error is a real failure — retrying it without the cursor
-      // would mask it behind a successful-looking first page.
-      if (
-        opts.cursor &&
-        (err as { code?: string })?.code === 'P2025'
-      ) {
-        return this.getMediaJobs(organizationId, limit, {
-          ...opts,
-          cursor: undefined,
-        });
-      }
-      throw err;
-    }
+    });
   }
 
   async getMediaJobStatusCounts(organizationId: string) {
@@ -341,27 +548,10 @@ export class AiSettingsRepository {
 
   // F4: count video-export jobs still in flight within the billing window so the
   // VIDEO_EXPORTS entitlement gate can't be raced by concurrent renders (the
-  // credit is only recorded after the async render completes). Stale `processing`
-  // rows are excluded: a crash between the `processing` claim and the terminal
-  // update strands a local job (the 24h reaper — JOB_TIMEOUT_MS in
-  // media-job-lifecycle.service.ts — only covers the external-provider path), and
-  // without the cutoff such a row would hold an in-flight slot until it ages out
-  // of the billing month (G2 mitigation).
+  // credit is only recorded after the async render completes).
   countInFlightVideoExports(organizationId: string, from: Date) {
-    const staleProcessingCutoff = dayjs.utc().subtract(24, 'hour').toDate();
     return this._aiMediaJob.model.aIMediaJob.count({
-      where: {
-        organizationId,
-        creditType: 'video_export',
-        createdAt: { gte: from },
-        OR: [
-          { status: { notIn: ['completed', 'failed', 'processing'] } },
-          {
-            status: 'processing',
-            updatedAt: { gte: staleProcessingCutoff },
-          },
-        ],
-      },
+      where: videoExportInFlightWhere(organizationId, from),
     });
   }
 
@@ -383,15 +573,25 @@ export class AiSettingsRepository {
   // drive-on-read listJobs, HeyGenService.getJob); a plain `update` lets two callers
   // both complete one job (double download/File row/notification). Callers proceed
   // only when this returns 1 — the row was still in one of `from` when we flipped it.
+  //
+  // `patch` rides along in the same conditional write, so a terminal transition that
+  // carries the outcome (e.g. `completed` + artifactUrl, `failed` + error) lands
+  // atomically with the status flip. A loser must not write the outcome it never owned.
   async claimMediaJobStatus(
     organizationId: string,
     id: string,
     from: string[],
     to: string,
+    patch?: {
+      artifactUrl?: string | null;
+      error?: string | null;
+      inputJson?: string | null;
+      folderId?: string | null;
+    },
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { id, organizationId, status: { in: from } },
-      data: { status: to },
+      data: { ...(patch ?? {}), status: to, updatedAt: new Date() },
     });
     return res.count;
   }
@@ -399,49 +599,126 @@ export class AiSettingsRepository {
   // §3.1 crash-recovery: `_claimForCompletion` flips a job to the transient `landing`
   // state before downloading/storing; a process crash in that window strands the row in
   // `landing`, which the pending/processing-only sweep never re-selects (so it can't even
-  // reach the 24h timeout). Reset rows stuck in `landing` since before `cutoff` back to
-  // `processing` so the next sweep re-drives them. The `updatedAt < cutoff` guard means a
-  // job legitimately mid-completion (fast path) is never reclaimed — `cutoff` is set well
-  // beyond the worst-case completeJob duration. Returns the number reclaimed.
-  async reclaimStaleLandingJobs(cutoff: Date): Promise<number> {
+  // reach the 24h timeout). List rows stuck in `landing` since before `cutoff`; the
+  // lifecycle service resumes each one according to what it had already persisted. The
+  // `updatedAt < cutoff` guard means a job legitimately mid-completion (fast path) is
+  // never reclaimed — `cutoff` is set well beyond the worst-case completeJob duration.
+  // §6.2 crash-recovery: completed primary jobs whose extra-artifact fan-out never finished.
+  // `extraBatchPending` is true only while a plan is outstanding, so this scan stays bounded
+  // even against a large history of completed jobs.
+  getPendingExtraArtifactBatches(limit = 20) {
+    return this._aiMediaJob.model.aIMediaJob.findMany({
+      where: { extraBatchPending: true },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+    });
+  }
+
+  // Compare-and-swap on the durable batch plan: only the caller whose expected snapshot still
+  // matches may move the batch to its next state, so a live completion racing the sweep can
+  // never both finalize (and notify for) one batch.
+  async claimExtraArtifactBatchState(
+    organizationId: string,
+    id: string,
+    expectedJson: string,
+    nextJson: string,
+  ): Promise<boolean> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, extraBatchPending: true, extraArtifactsJson: expectedJson },
+      data: { extraArtifactsJson: nextJson },
+    });
+    return res.count === 1;
+  }
+
+  // The batch is finalized (or unrecoverable): drop the plan so the sweep stops selecting it.
+  async clearExtraArtifactBatch(organizationId: string, id: string): Promise<number> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, extraBatchPending: true },
+      data: { extraArtifactsJson: null, extraBatchPending: false },
+    });
+    return res.count;
+  }
+
+  async getStaleLandingJobs(cutoff: Date, limit = 100) {
+    return this._aiMediaJob.model.aIMediaJob.findMany({
       where: { status: 'landing', updatedAt: { lt: cutoff } },
-      data: { status: 'processing' },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+    });
+  }
+
+  // §3.1 crash-recovery: atomically finalize a stale `landing` row from an artifact its
+  // interrupted completion already wrote. Returns 1 only for the single caller that
+  // flipped it out of `from`; concurrent sweepers see 0 and leave it alone.
+  async completeMediaJobFromArtifact(
+    organizationId: string,
+    id: string,
+    from: string[],
+    artifactUrl: string,
+  ): Promise<number> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, status: { in: from } },
+      data: { status: 'completed', artifactUrl, error: null },
+    });
+    return res.count;
+  }
+
+  // §3.1 crash-recovery: atomically fail a stale `landing` row that cannot be
+  // resumed (e.g. a local merge whose payload was consumed by GETDEL before the
+  // crash). The error text is written in the same conditional transition, so a
+  // concurrent sweeper that already resumed the row cannot be overwritten.
+  async failMediaJobFromStatuses(
+    organizationId: string,
+    id: string,
+    from: string[],
+    error: string,
+  ): Promise<number> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, status: { in: from } },
+      data: { status: 'failed', error },
     });
     return res.count;
   }
 
   // Pending/processing async jobs across all orgs for the polling sweep (§11.2).
-  // §6.2 sweep-starvation: over-fetch an age-ordered pool and apply a per-org cap so
-  // one org flooding the queue can't monopolize the sweep window; a lightly-loaded
-  // queue is unaffected (the leftover pass fills any remaining slots oldest-first).
-  // Served by the additive (status, createdAt) index.
+  // §6.2 sweep-starvation: apply the per-org cap to the WHOLE eligible queue, not to a
+  // fixed oldest-first candidate window. A `take: limit * 3` candidate pool let a single
+  // org's backlog push every other org out of the sweep entirely — their rows were never
+  // even loaded, so no per-org cap could admit them. The ROW_NUMBER() ranking below is
+  // partitioned per organization, and the outer ordering ranks every organization's
+  // oldest job (rowNumber 1) before any organization's second job, then ranks 2..cap in
+  // round-robin order, with older-org overflow (rowNumber > cap) only after all capped
+  // levels. The LIMIT can therefore never truncate a capped pass before every
+  // organization has a reserved slot, while a queue owned by one org still drains at
+  // full width through the oldest-first overflow. The ranking reads the live queue (which
+  // the sweep drains and the 24 h job timeout bounds); the (status, createdAt) index
+  // serves the filter.
   async getPendingMediaJobs(limit = 100) {
     const perOrgCap = Math.max(1, Math.ceil(limit / 5));
-    const pool = await this._aiMediaJob.model.aIMediaJob.findMany({
-      where: { status: { in: ['pending', 'processing'] } },
-      orderBy: { createdAt: 'asc' },
-      take: limit * 3,
+    const selectedIds = await this._aiMediaJob.$queryRaw<Array<{ id: string }>>`
+      SELECT ranked."id"
+      FROM (
+        SELECT
+          "id",
+          "createdAt",
+          ROW_NUMBER() OVER (
+            PARTITION BY "organizationId" ORDER BY "createdAt" ASC, "id" ASC
+          ) AS "rowNumber"
+        FROM "AIMediaJob"
+        WHERE "status" IN ('pending', 'processing')
+      ) AS ranked
+      ORDER BY
+        LEAST(ranked."rowNumber", ${perOrgCap} + 1) ASC,
+        ranked."createdAt" ASC,
+        ranked."id" ASC
+      LIMIT ${limit}
+    `;
+    const jobIds = selectedIds.map((job) => job.id);
+    if (jobIds.length === 0) return [];
+    return this._aiMediaJob.model.aIMediaJob.findMany({
+      where: { id: { in: jobIds } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-    if (pool.length <= limit) return pool;
-
-    const taken = new Map<string, number>();
-    const selected: typeof pool = [];
-    const leftover: typeof pool = [];
-    for (const job of pool) {
-      const count = taken.get(job.organizationId) ?? 0;
-      if (selected.length < limit && count < perOrgCap) {
-        taken.set(job.organizationId, count + 1);
-        selected.push(job);
-      } else {
-        leftover.push(job);
-      }
-    }
-    for (const job of leftover) {
-      if (selected.length >= limit) break;
-      selected.push(job);
-    }
-    return selected;
   }
 
   // ── AIPromptLibraryItem ──

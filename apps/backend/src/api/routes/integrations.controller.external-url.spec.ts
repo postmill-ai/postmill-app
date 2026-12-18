@@ -24,6 +24,13 @@ describe('IntegrationsController.getIntegrationUrl error mapping', () => {
       ...Array(20).fill({} as any)
     );
 
+  it('maps a missing externalUrl to BadRequestException (400)', async () => {
+    const controller = makeController(vi.fn());
+    await expect(
+      controller.getIntegrationUrl('mastodon', '', '', '', '', '', '', org)
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('maps InvalidExternalUrlError to BadRequestException (400)', async () => {
     const controller = makeController(
       vi.fn().mockRejectedValue(new InvalidExternalUrlError('Instance URL must use https'))
@@ -43,5 +50,23 @@ describe('IntegrationsController.getIntegrationUrl error mapping', () => {
     const controller = makeController(vi.fn().mockResolvedValue({ url: 'https://mastodon.social/oauth/authorize?x=1' }));
     const result = await controller.getIntegrationUrl('mastodon', '', 'https://mastodon.social', '', '', '', '', org);
     expect(result).toEqual({ url: 'https://mastodon.social/oauth/authorize?x=1' });
+  });
+
+  it('rejects array-valued query parameters instead of passing them through', async () => {
+    const generateAuthUrl = vi.fn().mockResolvedValue({ url: 'https://mastodon.social/oauth/authorize?x=1' });
+    const controller = makeController(generateAuthUrl);
+    await expect(
+      controller.getIntegrationUrl(
+        'mastodon',
+        ['refresh-1', 'refresh-2'] as any,
+        ['https://mastodon.social'] as any,
+        ['https://example.com'] as any,
+        ['true', 'false'] as any,
+        ['config-1'] as any,
+        ['campaign-1'] as any,
+        org
+      )
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(generateAuthUrl).not.toHaveBeenCalled();
   });
 });

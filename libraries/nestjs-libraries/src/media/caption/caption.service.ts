@@ -5,10 +5,12 @@ import * as path from 'path';
 import { spawn } from 'child_process';
 import { DefaultsResolutionService } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults-resolution.service';
 import { AiMediaService } from '@postmill-ai/nestjs-libraries/ai/governance/media.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defaults/defaults.errors';
+import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 
 function getFfmpegPath(): string {
   try {
@@ -49,6 +51,13 @@ interface TranscriptSegment {
 
 export const MAX_WORDS_PER_SEGMENT = 12;
 
+// Captioning reads the whole source video into heap before handing it to STT,
+// so bound both stored-File and remote-URL inputs to the same 250 MB ceiling as
+// transcription sources (DeepgramService / media controller's speech-to-text).
+export const MAX_CAPTION_SOURCE_BYTES = 250 * 1024 * 1024;
+export const CAPTION_SOURCE_TOO_LARGE_MESSAGE =
+  'Caption source video is too large (max 250 MB)';
+
 export interface CaptionOptions {
   orgId: string;
   userId?: string;
@@ -84,7 +93,8 @@ export class CaptionService {
       operation: 'caption',
       model: sttDefault.model,
       version: sttDefault.version,
-      inputJson: JSON.stringify({ videoUrl }),
+      // Persisted job metadata must not retain URL userinfo, path, query credentials, or fragment.
+      inputJson: JSON.stringify({ videoUrl: redactUrlForTelemetry(videoUrl) }),
     });
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postmill-caption-'));
@@ -112,17 +122,26 @@ export class CaptionService {
       await this._burnCaptions(sourcePath, subtitlePath, outputPath, style);
 
       const buffer = fs.readFileSync(outputPath);
-      const ok = await this._lifecycle.completeJobWithBuffer(
+      const completion = await this._lifecycle.completeJobWithBuffer(
         job,
         buffer,
         'video/mp4',
         { provider: sttDefault.providerId, model: sttDefault.model, segments },
       );
-      if (!ok) throw new Error('Failed to store captioned video');
+      if (completion === 'failed') throw new Error('Failed to store captioned video');
 
       const finished = await this._lifecycle.getJob(job.id, orgId);
       return finished?.artifactUrl || job.id;
     } catch (err) {
+      if (err instanceof UnknownCompletionError) {
+        // Completion is ambiguous; the stored artifact is preserved for
+        // reconciliation. Never overwrite a possible success with failed.
+        this._logger.warn(
+          `Caption job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+        );
+        const finished = await this._lifecycle.getJob(job.id, orgId).catch(() => null);
+        return finished?.artifactUrl || job.id;
+      }
       await this._lifecycle.failJob(job, (err as Error).message);
       throw err;
     } finally {
@@ -136,10 +155,16 @@ export class CaptionService {
     // If videoUrl is a local file path managed by FileService, resolve through storage.
     const file = await this._fileService.getFileByPath(orgId, videoUrl).catch(() => null);
     if (file) {
-      const adapter = file.folderId
-        ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-        : await this._storage.getLocalAdapterForOrg(orgId, true);
+      if (file.fileSize && file.fileSize > MAX_CAPTION_SOURCE_BYTES) {
+        throw new Error(CAPTION_SOURCE_TOO_LARGE_MESSAGE);
+      }
+      const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
+      // Backstop for a stale/zero fileSize: the actual bytes still cannot
+      // exceed the ceiling.
+      if (buffer.length > MAX_CAPTION_SOURCE_BYTES) {
+        throw new Error(CAPTION_SOURCE_TOO_LARGE_MESSAGE);
+      }
       return { buffer, mimeType: this._mimeForPath(file.path) };
     }
 
@@ -147,8 +172,22 @@ export class CaptionService {
     // Relative specifier for the same reason as slide.service's _downloadImage.
     const { safeFetch } = await import('../../dtos/webhooks/safe.fetch');
     const res = await safeFetch(videoUrl);
-    if (!res.ok) throw new Error(`Video download failed (${res.status}): ${videoUrl}`);
-    const buffer = Buffer.from(await res.arrayBuffer());
+    if (!res.ok) {
+      throw new Error(
+        `Video download failed (${res.status}) from ${redactUrlForTelemetry(videoUrl)}`,
+      );
+    }
+    // content-length is advisory (absent on chunked responses, spoofable), but
+    // when present it lets us reject an oversized source before reading it.
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > MAX_CAPTION_SOURCE_BYTES) {
+      throw new Error(CAPTION_SOURCE_TOO_LARGE_MESSAGE);
+    }
+    const buffer = await readResponseCapped(
+      res,
+      MAX_CAPTION_SOURCE_BYTES,
+      CAPTION_SOURCE_TOO_LARGE_MESSAGE,
+    );
     const mimeType = res.headers.get('content-type')?.split(';')[0] || 'video/mp4';
     return { buffer, mimeType };
   }

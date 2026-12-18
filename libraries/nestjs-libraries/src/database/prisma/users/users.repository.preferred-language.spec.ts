@@ -12,7 +12,8 @@ describe('UsersRepository preferred language and owner selection', () => {
       { model: { user: {} } } as any,
       { model: { session: {} } } as any,
       { model: { userProfile: { upsert } } } as any,
-      { model: { userOrganization: { findMany } } } as any
+      { model: { userOrganization: { findMany } } } as any,
+      {} as any
     );
   });
 
@@ -32,7 +33,7 @@ describe('UsersRepository preferred language and owner selection', () => {
       expect.objectContaining({
         where: {
           disabled: false,
-          roleRef: { key: 'owner' },
+          roleRef: { key: 'owner', isSystem: true },
           user: { activated: true },
         },
       })

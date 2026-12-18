@@ -10,10 +10,12 @@ import base from './playwright.config';
  *   npx playwright test --config playwright.audit.config.ts --project=admin # one persona
  *
  * workers:1 (inherited) avoids the 429 throttle the crawler flags. Each persona reuses the
- * storageState saved by auth.setup.ts. Only the audit specs run here (40/46/92); the older
- * numbered specs are left to their own configs.
+ * storageState saved by auth.setup.ts and declares the `setup` project as a dependency, so
+ * even a filtered `--project=<persona>` run authenticates first on a fresh checkout. Only
+ * the cascade/audit specs run here; the older numbered specs are left to their own configs.
  */
 const AUDIT_SPECS = [
+  '**/24-mantine-cascade.spec.ts',
   '**/40-crawl-all-routes.spec.ts',
   '**/46-exercise-interactions.spec.ts',
   '**/92-a11y.spec.ts',
@@ -43,16 +45,19 @@ export default defineConfig({
       name: 'admin',
       testMatch: AUDIT_SPECS,
       use: { ...devices['Desktop Chrome'], storageState: '.auth/admin.json' },
+      dependencies: ['setup'],
     },
     {
       name: 'member',
       testMatch: AUDIT_SPECS,
       use: { ...devices['Desktop Chrome'], storageState: '.auth/member.json' },
+      dependencies: ['setup'],
     },
     {
       name: 'free',
       testMatch: AUDIT_SPECS,
       use: { ...devices['Desktop Chrome'], storageState: '.auth/free.json' },
+      dependencies: ['setup'],
     },
   ],
 });

@@ -37,6 +37,7 @@ import { LogoutComponent } from '@postmill-ai/frontend/components/layout/logout.
 import { DeveloperIconComponent } from '@postmill-ai/frontend/components/developer/developer.icon.component';
 import { Button } from '@postmill-ai/react/form/button';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 
 const ModeComponent = dynamic(
   () => import('@postmill-ai/frontend/components/layout/mode.component'),
@@ -132,6 +133,10 @@ const JoinOver: FC<{ onShowYouTube: () => void }> = ({ onShowYouTube }) => {
 export const FirstBillingComponent = () => {
   const { payments } = useVariables();
   const user = useUser();
+  const permissions = usePermissions();
+  const canManageBilling =
+    !permissions.isResolved || permissions.hasPermission('billing', 'manage');
+  const canChangePlan = !permissions.isError && canManageBilling;
   const dub = useDubClickId();
   // Stripe.js only loads when Stripe is the deployment's web checkout provider.
   const [stripe] = useState<Promise<Stripe | null> | null>(() =>
@@ -225,7 +230,7 @@ export const FirstBillingComponent = () => {
   // Only the embedded flow pre-creates a checkout session on plan change; a
   // hosted provider creates its session when the user clicks through.
   const { data, isLoading } = useSWR(
-    isEmbedded ? `/billing-${tier}-${period}` : null,
+    isEmbedded && permissions.isResolved && canManageBilling ? `/billing-${tier}-${period}` : null,
     loadCheckout,
     {
       revalidateOnFocus: false,
@@ -267,7 +272,42 @@ export const FirstBillingComponent = () => {
           <div className="block tablet:hidden">
             <JoinOver onShowYouTube={showYouTube} />
           </div>
-          {isEmbedded ? (
+          {permissions.isError ? (
+            <div className="flex flex-col gap-[16px] rounded-[12px] border border-newColColor p-[24px]">
+              <div className="text-[18px] font-[600]">
+                {t(
+                  'permissions_load_failed_title',
+                  "We couldn't verify your access"
+                )}
+              </div>
+              <div className="text-[14px] text-textItemBlur">
+                {t(
+                  'permissions_load_failed_description',
+                  'Your permissions could not be loaded. Check your connection and try again.'
+                )}
+              </div>
+              <div>
+                <Button onClick={permissions.refresh}>
+                  {t('retry', 'Retry')}
+                </Button>
+              </div>
+            </div>
+          ) : permissions.isResolved && !canManageBilling ? (
+            <div className="flex flex-col gap-[16px] rounded-[12px] border border-newColColor p-[24px]">
+              <div className="text-[18px] font-[600]">
+                {t(
+                  'billing_manager_required_title',
+                  'Only an owner or billing manager can subscribe'
+                )}
+              </div>
+              <div className="text-[14px] text-textItemBlur">
+                {t(
+                  'billing_manager_required_description',
+                  'Ask an owner or billing manager in this workspace to change the plan.'
+                )}
+              </div>
+            </div>
+          ) : isEmbedded ? (
             !isLoading && data ? (
               <EmbeddedBilling
                 stripe={stripe!}
@@ -327,11 +367,13 @@ export const FirstBillingComponent = () => {
               <div className="h-[44px] px-[6px] mobile:px-0 flex items-center justify-center mobile:justify-start gap-[12px] border border-newColColor rounded-[12px] select-none">
                 <button
                   type="button"
+                  disabled={!canChangePlan}
                   className={clsx(
-                    'm-0 p-0 border-0 bg-transparent h-[32px] mobile:flex-1 rounded-[6px] text-[16px] px-[12px] flex justify-center items-center',
+                    'm-0 p-0 border-0 h-[32px] mobile:flex-1 rounded-[6px] text-[16px] px-[12px] flex justify-center items-center',
                     period === 'MONTHLY'
                       ? 'bg-boxFocused text-textItemFocused'
-                      : 'cursor-pointer'
+                      : 'bg-transparent',
+                    canChangePlan ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
                   )}
                   onClick={() => setPeriod('MONTHLY')}
                 >
@@ -339,11 +381,13 @@ export const FirstBillingComponent = () => {
                 </button>
                 <button
                   type="button"
+                  disabled={!canChangePlan}
                   className={clsx(
-                    'm-0 p-0 border-0 bg-transparent gap-[10px] h-[32px] mobile:flex-1 rounded-[6px] text-[16px] px-[12px] flex justify-center items-center',
+                    'm-0 p-0 border-0 gap-[10px] h-[32px] mobile:flex-1 rounded-[6px] text-[16px] px-[12px] flex justify-center items-center',
                     period === 'YEARLY'
                       ? 'bg-boxFocused text-textItemFocused'
-                      : 'cursor-pointer'
+                      : 'bg-transparent',
+                    canChangePlan ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
                   )}
                   onClick={() => setPeriod('YEARLY')}
                 >
@@ -359,10 +403,12 @@ export const FirstBillingComponent = () => {
                 ([key, value]) => (
                   <button
                     type="button"
+                    disabled={!canChangePlan}
                     onClick={() => setTier(key as PlanInterface['current'])}
                     key={key}
                     className={clsx(
-                      'm-0 p-0 border-0 bg-transparent text-left cursor-pointer select-none w-[266px] h-[138px] tablet:w-full tablet:h-[124px] p-[24px] tablet:p-[15px] rounded-[20px] flex flex-col',
+                      'm-0 p-0 border-0 bg-transparent text-left select-none w-[266px] h-[138px] tablet:w-full tablet:h-[124px] p-[24px] tablet:p-[15px] rounded-[20px] flex flex-col',
+                      canChangePlan ? 'cursor-pointer' : 'cursor-not-allowed opacity-60',
                       key === tier
                         ? 'border-[1.5px] border-[#618DFF]'
                         : 'border-[1.5px] border-newColColor'

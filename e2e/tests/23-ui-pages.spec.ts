@@ -4,7 +4,7 @@ import * as path from 'path';
 
 const ROUTES: [string, string][] = [
   ['Calendar', '/launches'], ['Analytics', '/analytics'], ['Media', '/media'],
-  ['Campaigns', '/campaigns'], ['Comments', '/comments'], ['Replies', '/replies'],
+  ['Campaigns', '/campaigns'], ['Comments', '/comments'], ['Inbox', '/replies'],
   ['Settings', '/settings'], ['Billing', '/billing'],
   ['Agents', '/agents'],
 ];

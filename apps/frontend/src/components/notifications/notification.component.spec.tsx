@@ -1,6 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
+import dayjs from 'dayjs';
+import 'dayjs/locale/de';
+import i18next from 'i18next';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback?: string) => fallback ?? _key,
@@ -56,6 +59,7 @@ vi.mock('@postmill-ai/frontend/components/shared/safe-content', () => ({
 
 import NotificationComponent, {
   NotificationOpenComponent,
+  NotificationRow,
 } from './notification.component';
 
 const throttled = {
@@ -67,6 +71,42 @@ const throttled = {
       message: 'ThrottlerException: Too Many Requests',
     }),
 };
+
+describe('NotificationRow action visibility (KAN-1135)', () => {
+  const unread = {
+    id: 'n1',
+    type: 'post_published',
+    title: 'Published',
+    content: 'Your post went out',
+    createdAt: new Date().toISOString(),
+    readAt: null,
+  };
+
+  it('reveals Read and Delete for keyboard focus and hover-less (touch) devices', () => {
+    render(
+      <NotificationRow
+        notification={unread}
+        onMarkRead={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    const read = screen.getByRole('button', { name: 'Read' });
+    const del = screen.getByRole('button', { name: 'Delete' });
+    const actions = read.parentElement as HTMLElement;
+
+    // The actions stay tabbable, so focus can land on them while the row is not
+    // hovered; the row must reveal them for that focus as well as on touch.
+    read.focus();
+    expect(document.activeElement).toBe(read);
+    expect(actions.className).toContain('group-focus-within:opacity-100');
+    expect(actions.className).toContain('[@media(hover:none)]:opacity-100');
+
+    // A visible focus indicator is required now that the controls are shown.
+    expect(read.className).toContain('focus-visible:ring-2');
+    expect(del.className).toContain('focus-visible:ring-2');
+  });
+});
 
 describe('NotificationComponent unread badge (C4)', () => {
   beforeEach(() => {
@@ -155,5 +195,147 @@ describe('NotificationOpenComponent list (C4)', () => {
     expect(screen.getByText('Notification preferences').getAttribute('href')).toBe(
       '/user/me/notifications'
     );
+  });
+});
+
+describe('NotificationRow full date localization', () => {
+  const originalLanguage = i18next.resolvedLanguage;
+
+  beforeEach(() => {
+    // The component must not depend on the global Dayjs locale, which the app
+    // only sets when the calendar has been visited.
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    dayjs.locale('en');
+    i18next.resolvedLanguage = originalLanguage;
+  });
+
+  it('renders the full date for old notifications in the selected UI language', () => {
+    render(
+      <NotificationRow
+        notification={{
+          id: 'n1',
+          type: 'post_published',
+          content: 'Your post went out',
+          createdAt: '2026-03-07T12:00:00Z',
+        }}
+        onMarkRead={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/7\. März 2026/)).toBeTruthy();
+    expect(screen.queryByText(/Mar 7, 2026/)).toBeNull();
+    expect(dayjs.locale()).toBe('en');
+  });
+});
+
+describe('NotificationRow relative time localization', () => {
+  const originalLanguage = i18next.resolvedLanguage;
+
+  beforeEach(() => {
+    // The component must not depend on the global Dayjs locale, which the app
+    // only sets when the calendar has been visited.
+    dayjs.locale('en');
+    i18next.resolvedLanguage = 'de';
+  });
+
+  afterEach(() => {
+    dayjs.locale('en');
+    i18next.resolvedLanguage = originalLanguage;
+  });
+
+  it('renders relative time in the selected UI language', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-09T12:00:00Z'));
+
+    try {
+      render(
+        <NotificationRow
+          notification={{
+            id: 'n1',
+            type: 'post_published',
+            content: 'Your post went out',
+            createdAt: '2026-03-09T11:55:00Z',
+          }}
+          onMarkRead={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      );
+
+      expect(screen.getByText('vor 5 Minuten')).toBeTruthy();
+      expect(dayjs.locale()).toBe('en');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('NotificationRow content escaping (KAN-1539)', () => {
+  it('renders injected markup as literal text with no elements', () => {
+    const notification = {
+      id: 'n1',
+      type: 'post_published',
+      title: 'Published',
+      content:
+        'Your post on <img src="https://attacker.example/p"> was published. <a href="https://evil.example">Reconnect</a> <strong>Acme<br>',
+      link: null,
+      metadata: null,
+      createdAt: new Date().toISOString(),
+      readAt: null,
+    };
+
+    const { container } = render(
+      <NotificationRow
+        notification={notification}
+        onMarkRead={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.querySelector('strong')).toBeNull();
+    expect(container.querySelector('br')).toBeNull();
+    expect(container.textContent).toContain(
+      '<img src="https://attacker.example/p">'
+    );
+    expect(container.textContent).toContain(
+      '<a href="https://evil.example">Reconnect</a>'
+    );
+    expect(container.textContent).toContain('<strong>Acme<br>');
+  });
+
+  it('decodes stored HTML entities without recreating markup', () => {
+    const notification = {
+      id: 'n2',
+      type: 'analytics_anomaly',
+      title: 'Analytics alert',
+      content: 'likely driven by "Fish &amp; chips&nbsp;day &lt;3"',
+      link: null,
+      metadata: null,
+      createdAt: new Date().toISOString(),
+      readAt: null,
+    };
+
+    const { container } = render(
+      <NotificationRow
+        notification={notification}
+        onMarkRead={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(container.textContent).toContain(
+      'likely driven by "Fish & chips day <3"'
+    );
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('a')).toBeNull();
   });
 });

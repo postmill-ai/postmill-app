@@ -11,8 +11,15 @@ import {
   PlanUsageSection,
   hasPlanUsage,
 } from '@postmill-ai/frontend/components/dashboard/widgets/usage.sections';
-import { EmptyState, TabSkeleton } from '../kit/states';
+import { EmptyState, ErrorState, TabSkeleton } from '../kit/states';
+import { FetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+
+/** Only a real authorization failure should point at billing permissions. */
+const isAuthorizationFailure = (error: unknown): boolean => {
+  const status = (error as FetchError | undefined)?.status;
+  return status === 401 || status === 403;
+};
 
 /**
  * The Usage tab — plan allowance and AI spend in one place.
@@ -28,12 +35,16 @@ import { useT } from '@postmill-ai/react/translation/get.transation.service.clie
  */
 const Panel: FC<{
   title: string;
+  description?: string;
   action?: { href: string; label: string };
   children: React.ReactNode;
-}> = ({ title, action, children }) => (
+}> = ({ title, description, action, children }) => (
   <section className="flex flex-col gap-[14px] rounded-[12px] border border-newTableBorder bg-newBgColorInner p-[20px]">
     <div className="flex items-center justify-between gap-[10px]">
-      <h3 className="text-[13px] font-[600] text-textColor">{title}</h3>
+      <div>
+        <h3 className="text-[13px] font-[600] text-textColor">{title}</h3>
+        {description && <p className="text-[11px] text-newTableText">{description}</p>}
+      </div>
       {action && (
         <Link href={action.href} className="text-[12px] text-btnPrimaryAccent hover:underline">
           {action.label}
@@ -46,8 +57,18 @@ const Panel: FC<{
 
 export const UsageTab: FC = () => {
   const t = useT();
-  const { data: usage, isLoading: usageLoading, error: usageError } = useUsage();
-  const { data: aiUsage, error: aiError, isLoading: aiLoading } = useAiUsage();
+  const {
+    data: usage,
+    isLoading: usageLoading,
+    error: usageError,
+    mutate: retryUsage,
+  } = useUsage();
+  const {
+    data: aiUsage,
+    error: aiError,
+    isLoading: aiLoading,
+    mutate: retryAiUsage,
+  } = useAiUsage();
 
   // `||`, not `&&`: when billing is off (or forbidden) the plan half settles
   // immediately, and `&&` would flash the "unavailable"/"billing access" empty
@@ -58,11 +79,38 @@ export const UsageTab: FC = () => {
   const hasAi = !aiError && !!aiUsage;
 
   if (!hasPlan && !hasAi) {
+    const failures = [usageError, aiError].filter(Boolean);
+    const authorizationOnly =
+      failures.length > 0 && failures.every(isAuthorizationFailure);
+
+    // A failed request is not the same as a forbidden one. Server and network
+    // failures get a load-error panel (with a retry) so users are not told to
+    // chase billing access for an outage.
+    if (failures.length > 0 && !authorizationOnly) {
+      return (
+        <ErrorState
+          title={t('usage_load_failed_title', 'Usage data could not be loaded')}
+          message={t(
+            'usage_load_failed_description',
+            "We couldn't load usage data. Check your connection and try again."
+          )}
+          onRetry={() => {
+            if (usageError && !isAuthorizationFailure(usageError)) {
+              void retryUsage();
+            }
+            if (aiError && !isAuthorizationFailure(aiError)) {
+              void retryAiUsage();
+            }
+          }}
+        />
+      );
+    }
+
     return (
       <EmptyState
         title={t('usage_data_unavailable_title', 'Usage data unavailable')}
         description={
-          usageError || aiError
+          authorizationOnly
             ? t(
                 'usage_tab_forbidden_description',
                 'Plan usage and AI spend need billing access. Ask an admin for it.'
@@ -109,7 +157,10 @@ export const UsageTab: FC = () => {
           </Panel>
 
           {!!aiUsage!.byProvider?.length && (
-            <Panel title={t('spend_by_provider', 'Spend by Provider')}>
+            <Panel
+              title={t('spend_by_provider', 'Spend by Provider')}
+              description={t('month_to_date_and_today', 'Month to date and today (UTC)')}
+            >
               <AiSpendByProvider usage={aiUsage!} />
             </Panel>
           )}

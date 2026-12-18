@@ -9,14 +9,17 @@ import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/st
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
+import { redactUrlForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
+import type { TimelineDesignTarget } from '@postmill-ai/nestjs-libraries/media/timeline-job-context';
 
 // Segment transforms are the expensive part of video-to-video; cap the span so
 // a "regenerate this bit" request cannot turn into a full-length render.
 export const MAX_SEGMENT_SPAN_MS = 30_000;
 
-// Defensive cap when downloading the source video (matches the lifecycle
-// artifact cap — sources are user-media of the same order).
-const MAX_SOURCE_BYTES = 512 * 1024 * 1024;
+// Defensive cap when reading the source video from storage or downloading it
+// (matches the lifecycle artifact cap — sources are user-media of the same order).
+export const MAX_SOURCE_BYTES = 512 * 1024 * 1024;
+const SOURCE_TOO_LARGE_MESSAGE = 'Source video exceeds the size limit';
 
 function getFfmpegPath(): string {
   try {
@@ -72,6 +75,8 @@ export interface VideoSegmentTransformOptions {
   trimStartMs: number;
   trimEndMs: number;
   userId?: string;
+  designId?: string;
+  designTarget?: TimelineDesignTarget;
 }
 
 @Injectable()
@@ -97,7 +102,7 @@ export class VideoSegmentTransformService {
    * stored artifact URL (same contract as AiDefaultsService.videoToVideo).
    */
   async transformSegment(orgId: string, options: VideoSegmentTransformOptions): Promise<string> {
-    const { videoUrl, prompt, userId } = options;
+    const { videoUrl, prompt, userId, designId, designTarget } = options;
     let { trimStartMs, trimEndMs } = options;
 
     if (!Number.isFinite(trimStartMs) || !Number.isFinite(trimEndMs)) {
@@ -130,7 +135,10 @@ export class VideoSegmentTransformService {
         // The window covers the whole source — the trim would be a wasteful
         // re-encode; run the whole-clip flow on the original URL.
         if (trimStartMs === 0 && trimEndMs >= durationMs) {
-          return this._aiDefaults.videoToVideo(orgId, prompt, videoUrl);
+          return this._aiDefaults.videoToVideo(orgId, prompt, videoUrl, {
+            userId,
+            ...(designId || designTarget ? { designId, designTarget } : {}),
+          });
         }
       }
 
@@ -144,7 +152,24 @@ export class VideoSegmentTransformService {
         baseName: `segment-${Date.now()}`,
       });
 
-      return await this._aiDefaults.videoToVideo(orgId, prompt, stored.path);
+      try {
+        return await this._aiDefaults.videoToVideo(orgId, prompt, stored.path, {
+          userId,
+          ...(designId || designTarget ? { designId, designTarget } : {}),
+        });
+      } catch (err) {
+        // The segment is only an intermediate input for the provider. If the
+        // transform never starts, remove both the storage object and its hidden
+        // File row so a failed request leaves no quota-consuming artifact.
+        try {
+          await this._fileService.deleteFile(orgId, stored.mediaId);
+        } catch (cleanupErr) {
+          this._logger.warn(
+            `Failed to clean up segment input artifact ${stored.mediaId}: ${(cleanupErr as Error).message}`,
+          );
+        }
+        throw err;
+      }
     } finally {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -154,22 +179,31 @@ export class VideoSegmentTransformService {
 
   // Storage-first read (the URL usually points at our own tenant storage) with a
   // safeFetch fallback for genuinely external URLs — same shape as
-  // CaptionService._readVideo, plus a streamed byte cap on the fetch path.
+  // CaptionService._readVideo, with the same byte ceiling on both paths.
   private async _readVideo(orgId: string, videoUrl: string): Promise<{ buffer: Buffer; mimeType: string }> {
     const file = await this._fileService.getFileByPath(orgId, videoUrl).catch(() => null);
     if (file) {
-      const adapter = file.folderId
-        ? await this._storage.resolveAdapterForFolder(file.folderId, orgId)
-        : await this._storage.getLocalAdapterForOrg(orgId, true);
+      if (file.fileSize && file.fileSize > MAX_SOURCE_BYTES) {
+        throw new Error(SOURCE_TOO_LARGE_MESSAGE);
+      }
+      const { adapter } = await this._storage.resolveAdapterForFile(file, orgId);
       const buffer = await adapter.readFile(file.path);
+      // Backstop for stale/zero metadata: the real bytes still cannot exceed the ceiling.
+      if (buffer.length > MAX_SOURCE_BYTES) {
+        throw new Error(SOURCE_TOO_LARGE_MESSAGE);
+      }
       return { buffer, mimeType: this._mimeForPath(file.path) };
     }
 
     const res = await safeFetch(videoUrl);
-    if (!res.ok) throw new Error(`Video download failed (${res.status}): ${videoUrl}`);
+    if (!res.ok) {
+      throw new Error(
+        `Video download failed (${res.status}) from ${redactUrlForTelemetry(videoUrl)}`,
+      );
+    }
     const contentLength = Number(res.headers.get('content-length') || 0);
-    if (contentLength > MAX_SOURCE_BYTES) throw new Error('Source video exceeds the size limit');
-    const buffer = await readResponseCapped(res, MAX_SOURCE_BYTES, 'Source video exceeds the size limit');
+    if (contentLength > MAX_SOURCE_BYTES) throw new Error(SOURCE_TOO_LARGE_MESSAGE);
+    const buffer = await readResponseCapped(res, MAX_SOURCE_BYTES, SOURCE_TOO_LARGE_MESSAGE);
     const mimeType = res.headers.get('content-type')?.split(';')[0] || 'video/mp4';
     return { buffer, mimeType };
   }

@@ -287,7 +287,7 @@ export const applyAiOutpaint = ({
     naturalWidth: candidate.resultNatural.width,
     naturalHeight: candidate.resultNatural.height,
   });
-  store.getState().pushHistory('Expand image');
+  store.getState().pushHistory('expand_image');
   return true;
 };
 
@@ -497,6 +497,6 @@ export const applyWholePageOutpaint = ({
     children,
   };
   state.setDoc({ ...state.doc, outputs });
-  store.getState().pushHistory('Expand page');
+  store.getState().pushHistory('expand_page');
   return true;
 };
