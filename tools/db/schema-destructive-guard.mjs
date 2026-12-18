@@ -843,6 +843,95 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
   return { code, map, end: i };
 }
 
+// The previous significant token before `index` in the already masked code
+// body. Quoted identifiers are returned whole; words are upper-cased.
+function previousRenameToken(chars, index) {
+  let end = index;
+  while (end > 0 && /\s/.test(chars[end - 1])) end--;
+  if (end === 0) return null;
+  if (chars[end - 1] === '"') {
+    let start = end - 1;
+    while (start > 0) {
+      start--;
+      if (chars[start] === '"') {
+        if (start > 0 && chars[start - 1] === '"') start--;
+        else break;
+      }
+    }
+    return { kind: 'quoted', token: '"', start, end };
+  }
+  let start = end;
+  while (start > 0 && IDENTIFIER_CHAR.test(chars[start - 1])) start--;
+  if (start < end) {
+    return {
+      kind: 'word',
+      token: chars.slice(start, end).join('').toUpperCase(),
+      start,
+      end,
+    };
+  }
+  return { kind: 'punct', token: chars[end - 1], start: end - 1, end };
+}
+
+// True when the unquoted word `execute` at `index` is an identifier in a SQL
+// CASE result position (`CASE WHEN ... THEN execute ELSE ... END`) rather than
+// a plpgsql dynamic EXECUTE statement. THEN/ELSE are statement boundaries only
+// for plpgsql IF/CASE statements; a SQL CASE expression closes with plain END,
+// while a plpgsql CASE statement closes with END CASE. Statement branches are
+// separated by semicolons, which cannot appear at the top level of a SQL CASE
+// expression, so seeing one before END rules out an expression result.
+function isSqlCaseResultIdentifier(chars, sql, index, wordLength) {
+  const previous = previousRenameToken(chars, index);
+  if (
+    !previous ||
+    previous.kind !== 'word' ||
+    (previous.token !== 'THEN' && previous.token !== 'ELSE')
+  ) {
+    return false;
+  }
+
+  let depth = 1;
+  let i = index + wordLength;
+  while (i < sql.length) {
+    const skip = skipQuotedOrComment(sql, i);
+    if (skip !== -1) {
+      i = skip;
+      continue;
+    }
+    const char = sql[i];
+    if (char === ';') return false;
+    if (/[\p{L}_]/u.test(char) && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')) {
+      const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
+      if (word) {
+        const upper = word[0].toUpperCase();
+        if (upper === 'CASE') {
+          depth++;
+        } else if (upper === 'END') {
+          const afterEnd = skipWhitespaceAndComments(sql, i + word[0].length);
+          const nextWord = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(afterEnd, afterEnd + 64));
+          const afterUpper = nextWord ? nextWord[0].toUpperCase() : '';
+          if (afterUpper === 'CASE') {
+            depth--;
+            if (depth === 0) return false;
+            i = afterEnd + nextWord[0].length;
+            continue;
+          }
+          if (['IF', 'LOOP', 'WHILE', 'REPEAT', 'FOR'].includes(afterUpper)) {
+            i = afterEnd + (nextWord ? nextWord[0].length : 0);
+            continue;
+          }
+          depth--;
+          if (depth === 0) return true;
+        }
+        i += word[0].length;
+        continue;
+      }
+    }
+    i++;
+  }
+  return false;
+}
+
 // Mask comments and quoted literals for rename parsing. Unlike
 // maskCommentsAndQuotes, quoted identifiers stay visible because their
 // punctuation (a hyphen, say) must not split a statement or action, and only
@@ -862,7 +951,11 @@ function maskForRenameScan(sql, inCodeBody = false) {
     // concatenation are flattened before the literals are masked.
     if (inCodeBody && /[\p{L}_]/u.test(char) && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
-      if (word && word[0].toUpperCase() === 'EXECUTE') {
+      if (
+        word &&
+        word[0].toUpperCase() === 'EXECUTE' &&
+        !isSqlCaseResultIdentifier(chars, sql, i, word[0].length)
+      ) {
         const expression = readExecuteExpression(sql, i + word[0].length);
         if (expression.code.trim()) bodies.push({ synthetic: true, ...expression });
         for (let j = i + word[0].length; j < expression.end; j++) {

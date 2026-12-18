@@ -856,6 +856,53 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('treats execute as an identifier in SQL CASE THEN and ELSE results', () => {
+  // Regression for KAN-2665: THEN/ELSE inside a SQL CASE expression are not
+  // plpgsql statement boundaries. A column named execute is an identifier, so
+  // the query's string literal is data and a FOR loop body rename stays
+  // visible.
+  const perform =
+    "DO $$ BEGIN PERFORM CASE WHEN x THEN execute ELSE 'ALTER TABLE x RENAME TO y' END FROM t; END $$;";
+  const performResult = runGuard(perform);
+  assert.equal(performResult.status, 0, performResult.stderr);
+
+  const loop =
+    'DO $$\n' +
+    'BEGIN\n' +
+    '  FOR r IN SELECT CASE WHEN x THEN execute ELSE 0 END FROM t LOOP\n' +
+    '    ALTER TABLE victim RENAME TO renamed;\n' +
+    '  END LOOP;\n' +
+    'END $$;';
+  const loopResult = runGuard(loop);
+  assert.equal(loopResult.status, 1, loopResult.stderr);
+  assert.match(loopResult.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.doesNotMatch(loopResult.stderr, /\(line 3\)/);
+
+  const elseBranch =
+    "DO $$ BEGIN PERFORM CASE WHEN x THEN 0 ELSE execute END FROM t WHERE b = 'ALTER TABLE x RENAME TO y'; END $$;";
+  const elseResult = runGuard(elseBranch);
+  assert.equal(elseResult.status, 0, elseResult.stderr);
+
+  const nested =
+    'DO $$ BEGIN PERFORM CASE WHEN x THEN CASE WHEN y THEN execute ELSE 0 END ELSE 1 END FROM t; END $$;';
+  const nestedResult = runGuard(nested);
+  assert.equal(nestedResult.status, 0, nestedResult.stderr);
+});
+
+test('keeps detecting dynamic EXECUTE in plpgsql IF and CASE statement branches', () => {
+  const sql =
+    "DO $$ BEGIN IF x THEN EXECUTE 'ALTER TABLE a RENAME TO b'; END IF; END $$;\n" +
+    "DO $$ BEGIN IF x THEN NULL; ELSE EXECUTE 'ALTER TABLE c RENAME TO d'; END IF; END $$;\n" +
+    "DO $$ BEGIN CASE WHEN x THEN EXECUTE 'ALTER TABLE e RENAME TO f'; ELSE NULL; END CASE; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+});
+
 test('flags renames whose table name comes from a function call or subquery', () => {
   // A function call or scalar subquery supplies the relation name at run time.
   // Its arguments are values, so the call must flatten to one identifier token
