@@ -843,11 +843,12 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
   return { code, map, end: i };
 }
 
-// Mask comments and quoted literals for rename parsing. Unlike
-// maskCommentsAndQuotes, quoted identifiers stay visible because their
-// punctuation (a hyphen, say) must not split a statement or action, and only
-// executable bodies are collected. Comments and non-executed strings inside a
-// DO block are data; the body itself and its EXECUTE command strings are code.
+// Mask comments and quoted literals for executable-code scanning (renames and
+// required-column clauses). Unlike maskCommentsAndQuotes, quoted identifiers
+// stay visible because their punctuation (a hyphen, say) must not split a
+// statement or action, and only executable bodies are collected. Comments and
+// non-executed strings inside a DO block are data; the body itself and its
+// EXECUTE command strings are code.
 function maskForRenameScan(sql, inCodeBody = false) {
   const chars = sql.split('');
   const bodies = [];
@@ -1276,11 +1277,16 @@ function findDestructive(sql) {
 // splitting also prevents an E-string's backslash-escaped quote or a quote
 // inside a dollar-quoted body from swallowing the clauses after it. The mask
 // preserves offsets, so findings still quote the original SQL.
-function findClauseFindings(sql, findings) {
-  const bodies = [];
-  const maskedSql = maskCommentsAndQuotes(sql, { maskDollarQuoted: true, bodies });
-  for (const stmtSpan of splitTopLevelSpans(maskedSql, ';')) {
-    const stmt = maskedSql.slice(stmtSpan.start, stmtSpan.end);
+function findClauseFindings(sql, findings, inCodeBody = false) {
+  // Only executable code is scanned: top-level statements, code bodies (DO /
+  // function bodies), and EXECUTE command expressions flattened as one string.
+  // Comments and non-executed string literals stay data, while quoted
+  // identifiers are blanked in the keyword copy so their punctuation or names
+  // cannot start a statement or look like NOT NULL.
+  const { masked, bodies } = maskForRenameScan(sql, inCodeBody);
+  const scan = maskQuotedIdentifiers(masked);
+  for (const stmtSpan of splitTopLevelSpans(scan, ';')) {
+    const stmt = scan.slice(stmtSpan.start, stmtSpan.end);
     const inAlterTable = isAlterTableStatement(stmt);
 
     for (const clauseSpan of splitTopLevelSpans(stmt, ',')) {
@@ -1318,18 +1324,25 @@ function findClauseFindings(sql, findings) {
     }
   }
 
-  // A DO block, function body or EXECUTE string runs its statements at
-  // migration time, so scan each dollar-quoted body and string literal on its
-  // own. A dollar-quoted body is already the literal code; a single-quoted
-  // literal needs its quote escapes undone first.
+  // Executable bodies are separate SQL scopes: scan each on its own so comments
+  // and non-executed strings inside it stay data. A flattened EXECUTE expression
+  // is already SQL text; a dollar-quoted body is literal code and a
+  // single-quoted body needs its quote escapes undone first.
   for (const body of bodies) {
+    if (body.synthetic) {
+      if (body.code.trim().length === 0) continue;
+      findClauseFindings(body.code, findings, true);
+      continue;
+    }
+
     const text = sql.slice(body.start, body.end);
     const code = body.stringLiteral
       ? body.escapes
         ? unescapeE(text)
         : text.replaceAll("''", "'")
       : text;
-    findClauseFindings(code, findings);
+    if (code.length === 0) continue;
+    findClauseFindings(code, findings, true);
   }
 }
 

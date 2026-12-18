@@ -261,6 +261,48 @@ test('still blocks NOT NULL changes run from a string literal', () => {
   assert.match(result.stderr, /"c" SET NOT NULL/);
 });
 
+test('blocks NOT NULL clauses split across an EXECUTE expression', () => {
+  // Regression for KAN-2627: each literal is scanned on its own, so the
+  // required-column clause split across `||` concatenation used to pass.
+  const sql =
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "X" ADD COLUMN "c" TEXT NOT ' || 'NULL'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "Y" ALTER COLUMN "c" SET NOT ' || 'NULL'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[ADD COLUMN NOT NULL \(no DEFAULT\)\] \(statement\): ADD COLUMN "c" TEXT NOT NULL/);
+  assert.match(result.stderr, /\[ALTER COLUMN SET NOT NULL\] \(statement\): ALTER COLUMN "c" SET NOT NULL/);
+});
+
+test('blocks NOT NULL clauses built by format() or dollar-quoted EXECUTE', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE format('ALTER TABLE %I ADD COLUMN %I TEXT NOT NULL', 'X', 'c'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('ALTER TABLE %I ALTER COLUMN %I SET NOT NULL', 'Y', 'c'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE $q$ALTER TABLE "Z" ADD COLUMN "c" TEXT NOT NULL$q$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $q$ALTER TABLE "W" ALTER COLUMN "c" SET NOT NULL$q$; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const added = result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? [];
+  const altered = result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? [];
+  assert.equal(added.length, 2, result.stderr);
+  assert.equal(altered.length, 2, result.stderr);
+});
+
+test('keeps non-executed literals as data for required-column checks', () => {
+  const sql =
+    `COMMENT ON TABLE "X" IS 'ALTER TABLE "X" ADD COLUMN "c" TEXT NOT NULL';\n` +
+    `SELECT 'ALTER TABLE "X" ALTER COLUMN "c" SET NOT NULL';\n` +
+    `DO $$ BEGIN RAISE NOTICE 'ALTER TABLE "Y" ADD COLUMN "c" TEXT NOT NULL'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('a doubled quote inside a dollar body does not hide a later unsafe clause', () => {
   // The dollar-quoted body is literal code: its inner `''` must stay a SQL
   // escape, not be decoded before the body is scanned.
