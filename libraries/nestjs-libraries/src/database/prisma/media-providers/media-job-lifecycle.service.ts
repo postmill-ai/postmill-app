@@ -145,16 +145,19 @@ function parseExtraArtifactBatch(raw?: string | null): ExtraArtifactBatchPlan | 
   }
 }
 
-// KAN-2530: durable post-completion reconciliation plan. `notify: false` is used by
-// extra-artifact siblings whose batch notice is delivered separately; `mediaId`/`path`/
-// `mediaType` let a later sweep deliver the ready notice and video-thumbnail enqueue
-// without depending on a successful immediate read. `finalizing` is the CAS tombstone that
-// elects one notifier; it is replayed if the notifier died before clearing the state.
+// KAN-2530: durable post-completion reconciliation plan. `notify: true` means the ready
+// notice is still owed (false for extra-artifact siblings whose batch notice is delivered
+// separately, and after the notice has been sent); `thumbnailDone` records that video
+// thumbnail setup was enqueued or intentionally skipped. `mediaId`/`path`/`mediaType` let
+// a later sweep deliver outstanding side effects without depending on a successful
+// immediate read. `finalizing` is the CAS tombstone that elects one notifier; it is
+// replayed if the notifier died before clearing the state.
 interface PostCompletionPlan {
   notify: boolean;
   mediaId?: string;
   path?: string;
   mediaType?: string;
+  thumbnailDone?: boolean;
   finalizing?: boolean;
 }
 
@@ -164,6 +167,7 @@ function serializePostCompletionPlan(plan: PostCompletionPlan): string {
     ...(plan.mediaId ? { mediaId: plan.mediaId } : {}),
     ...(plan.path ? { path: plan.path } : {}),
     ...(plan.mediaType ? { mediaType: plan.mediaType } : {}),
+    ...(plan.thumbnailDone === true ? { thumbnailDone: true } : {}),
     ...(plan.finalizing === true ? { finalizing: true } : {}),
   };
   return JSON.stringify(ordered);
@@ -183,6 +187,7 @@ function parsePostCompletionPlan(raw?: string | null): PostCompletionPlan | null
       ...(typeof parsed.mediaType === 'string' && parsed.mediaType
         ? { mediaType: parsed.mediaType }
         : {}),
+      ...(parsed.thumbnailDone === true ? { thumbnailDone: true } : {}),
       ...(parsed.finalizing === true ? { finalizing: true } : {}),
     };
   } catch {
@@ -1633,8 +1638,12 @@ export class MediaJobLifecycleService {
       return;
     }
     if (fallbackPlan) {
-      const delivered = await this._runPostCompletionSideEffects(latest, fallbackPlan);
-      if (delivered) await this._clearPostCompletionState(latest);
+      const result = await this._runPostCompletionSideEffects(latest, fallbackPlan);
+      if (result.complete) {
+        await this._clearPostCompletionState(latest);
+      } else {
+        this._uncertainCompletions.set(job.id, { job, plan: result.plan });
+      }
       return;
     }
     try {
@@ -1648,7 +1657,10 @@ export class MediaJobLifecycleService {
           { mediaId: artifact.id, path: artifact.path, mediaType: artifact.type },
           true,
         );
-        await this._runPostCompletionSideEffects(latest, plan);
+        const result = await this._runPostCompletionSideEffects(latest, plan);
+        if (!result.complete) {
+          this._uncertainCompletions.set(job.id, { job, plan: result.plan });
+        }
         return;
       }
     } catch (err) {
@@ -1867,17 +1879,21 @@ export class MediaJobLifecycleService {
   }
 
   // Claim the durable post-completion state, deliver the notice/thumbnail, and clear
-  // it only after delivery. A claim failure (a concurrent sweep owns it) or delivery
-  // failure leaves the state for a later sweep; a crash between send and clear replays
-  // at-least-once instead of losing the notice.
+  // it only after every owed side effect has been delivered (or intentionally skipped).
+  // When one side effect fails transiently, the delivered progress (e.g. notice sent,
+  // thumbnail still pending) is persisted so the next sweep retries only what remains.
+  // A claim failure (a concurrent sweep owns it) leaves the state for that owner; a
+  // crash between send and clear replays at-least-once instead of losing the notice.
   private async _deliverPostCompletion(
     job: AIMediaJob,
     plan: PostCompletionPlan,
     expectedState?: string,
   ): Promise<boolean> {
     const expected = expectedState ?? serializePostCompletionPlan(plan);
-    const next = serializePostCompletionPlan({ ...plan, finalizing: true });
+    const finalizingPlan = plan.finalizing ? plan : { ...plan, finalizing: true };
+    let expectedAfterClaim = expected;
     if (!plan.finalizing && typeof this._aiSettings.claimPostCompletionState === 'function') {
+      const next = serializePostCompletionPlan(finalizingPlan);
       try {
         const claimed = await this._aiSettings.claimPostCompletionState(
           job.organizationId,
@@ -1885,7 +1901,12 @@ export class MediaJobLifecycleService {
           expected,
           next,
         );
-        if (!claimed) return true;
+        if (!claimed) {
+          this._uncertainCompletions.delete(job.id);
+          return true;
+        }
+        this._uncertainCompletions.delete(job.id);
+        expectedAfterClaim = next;
       } catch (err) {
         this._logger.warn(
           `Could not claim post-completion delivery for media job ${job.id}: ${(err as Error).message}`,
@@ -1893,32 +1914,38 @@ export class MediaJobLifecycleService {
         return true;
       }
     }
-    const delivered = await this._runPostCompletionSideEffects(job, plan);
-    if (delivered) {
-      try {
-        await this._aiSettings.clearPostCompletionState?.(job.organizationId, job.id);
-      } catch (err) {
-        this._logger.warn(
-          `Could not clear post-completion state for media job ${job.id}: ${(err as Error).message}`,
-        );
-      }
+    const result = await this._runPostCompletionSideEffects(job, finalizingPlan);
+    if (!result.complete) {
+      await this._persistPostCompletionProgress(job, expectedAfterClaim, result.plan);
+      return false;
     }
-    return delivered;
+    await this._clearPostCompletionState(job);
+    return true;
+  }
+
+  private needsPostCompletionThumbnail(plan: PostCompletionPlan): boolean {
+    return plan.mediaType === 'video' && !!plan.mediaId && plan.thumbnailDone !== true;
+  }
+
+  private needsPostCompletionNotice(plan: PostCompletionPlan): boolean {
+    return plan.notify !== false;
   }
 
   private async _runPostCompletionSideEffects(
     job: AIMediaJob,
     plan: PostCompletionPlan,
-  ): Promise<boolean> {
-    if (plan.mediaType === 'video' && plan.mediaId) {
+  ): Promise<{ plan: PostCompletionPlan; complete: boolean }> {
+    const next: PostCompletionPlan = { ...plan };
+    if (this.needsPostCompletionThumbnail(plan)) {
       try {
-        const file = await this._fileService.getFileById(job.organizationId, plan.mediaId);
+        const file = await this._fileService.getFileById(job.organizationId, plan.mediaId!);
         const metadata = file?.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
           ? file.metadata as Record<string, unknown>
           : {};
         if (metadata.internal !== 'design-submission') {
-          this._videoThumbnailService.enqueueGenerate(job.organizationId, plan.mediaId);
+          this._videoThumbnailService.enqueueGenerate(job.organizationId, plan.mediaId!);
         }
+        next.thumbnailDone = true;
       } catch (err) {
         this._logger.warn(
           `Post-completion thumbnail setup failed for job ${job.id}: ${(err as Error).message}`,
@@ -1930,8 +1957,8 @@ export class MediaJobLifecycleService {
     // the user "ready", and `_landExtraArtifacts` sends one aggregate notice for the saved
     // extras. A sibling that fails between create and complete must not fire a spurious
     // failure notification for a take the user never asked for.
-    if (plan.notify !== false) {
-      return this._notify(
+    if (this.needsPostCompletionNotice(plan)) {
+      const notified = await this._notify(
         job,
         'success',
         `AI ${job.operation} ready`,
@@ -1940,22 +1967,55 @@ export class MediaJobLifecycleService {
           ? { link: `/files?highlight=${encodeURIComponent(plan.mediaId)}` }
           : undefined,
       );
+      if (notified) next.notify = false;
     }
-    return true;
+    const complete =
+      !this.needsPostCompletionThumbnail(next) && !this.needsPostCompletionNotice(next);
+    return { plan: next, complete };
   }
 
-  // Sweep entry: deliver every completed/uncertain job whose durable post-completion
-  // side effects have not been confirmed delivered. Safe across restarts and failed reads.
-  async reconcilePendingPostCompletions(limit = 20): Promise<number> {
-    let jobs: AIMediaJob[] = [];
+  private async _persistPostCompletionProgress(
+    job: AIMediaJob,
+    expectedState: string,
+    plan: PostCompletionPlan,
+  ): Promise<boolean> {
+    if (typeof this._aiSettings.claimPostCompletionState !== 'function') return false;
     try {
-      jobs = (await this._aiSettings.getPendingPostCompletionJobs?.(limit)) ?? [];
+      const nextState = serializePostCompletionPlan(plan);
+      if (nextState === expectedState) return true;
+      const claimed = await this._aiSettings.claimPostCompletionState(
+        job.organizationId,
+        job.id,
+        expectedState,
+        nextState,
+      );
+      return claimed;
     } catch (err) {
-      this._logger.warn(`Post-completion reconciliation lookup failed: ${(err as Error).message}`);
-      jobs = [];
+      this._logger.warn(
+        `Could not persist post-completion progress for media job ${job.id}: ${(err as Error).message}`,
+      );
+      return false;
+    }
+  }
+
+  // Sweep entry: deliver every completed job whose durable post-completion side
+  // effects have not been confirmed delivered. Safe across restarts and failed reads.
+  async reconcilePendingPostCompletions(limit = 20): Promise<number> {
+    const hasDurableLookup =
+      typeof this._aiSettings.getPendingPostCompletionJobs === 'function';
+    let jobs: AIMediaJob[] = [];
+    if (hasDurableLookup) {
+      try {
+        jobs = (await this._aiSettings.getPendingPostCompletionJobs(limit)) ?? [];
+      } catch (err) {
+        this._logger.warn(
+          `Post-completion reconciliation lookup failed: ${(err as Error).message}`,
+        );
+        jobs = [];
+      }
     }
     let reconciled = 0;
-    if (!jobs.length && this._uncertainCompletions.size > 0) {
+    if (!hasDurableLookup && this._uncertainCompletions.size > 0) {
       // Defensive fallback for callers/mocks without the durable lookup: revisit the
       // process-local uncertain jobs and reconcile if their row is now completed.
       for (const [jobId, uncertain] of [...this._uncertainCompletions]) {
@@ -1964,13 +2024,21 @@ export class MediaJobLifecycleService {
           if (latest?.status !== 'completed') continue;
           if (latest.postCompletionState) {
             jobs.push(latest);
+            continue;
+          }
+          const result = await this._runPostCompletionSideEffects(
+            latest,
+            uncertain.plan,
+          );
+          if (result.complete) {
+            await this._clearPostCompletionState(latest);
+            this._uncertainCompletions.delete(jobId);
+            reconciled++;
           } else {
-            const delivered = await this._runPostCompletionSideEffects(latest, uncertain.plan);
-            if (delivered) {
-              await this._clearPostCompletionState(latest);
-              this._uncertainCompletions.delete(jobId);
-              reconciled++;
-            }
+            this._uncertainCompletions.set(jobId, {
+              ...uncertain,
+              plan: result.plan,
+            });
           }
         } catch {
           // DB still unavailable: leave it for the next pass.
@@ -1990,6 +2058,12 @@ export class MediaJobLifecycleService {
   }
 
   private async _reconcileOnePostCompletion(job: AIMediaJob): Promise<boolean> {
+    if (job.status !== 'completed') {
+      // A failed/landing row must never deliver success side effects; drop any stale
+      // durable state that outlived its status transition.
+      await this._clearPostCompletionState(job);
+      return false;
+    }
     const raw = job.postCompletionState;
     const plan = parsePostCompletionPlan(raw);
     if (!plan) {
@@ -1998,6 +2072,7 @@ export class MediaJobLifecycleService {
       return false;
     }
     let claimedPlan = plan;
+    let expectedState = raw!;
     if (!plan.finalizing) {
       const next = serializePostCompletionPlan({ ...plan, finalizing: true });
       if (typeof this._aiSettings.claimPostCompletionState === 'function') {
@@ -2016,15 +2091,18 @@ export class MediaJobLifecycleService {
           return false;
         }
         if (!claimed) return false;
+        this._uncertainCompletions.delete(job.id);
+        expectedState = next;
       }
       claimedPlan = { ...plan, finalizing: true };
     }
-    const delivered = await this._runPostCompletionSideEffects(job, claimedPlan);
-    if (delivered) {
-      await this._clearPostCompletionState(job);
-      this._uncertainCompletions.delete(job.id);
+    const result = await this._runPostCompletionSideEffects(job, claimedPlan);
+    if (!result.complete) {
+      await this._persistPostCompletionProgress(job, expectedState, result.plan);
+      return false;
     }
-    return delivered;
+    await this._clearPostCompletionState(job);
+    return true;
   }
 
   private async _clearPostCompletionState(job: AIMediaJob): Promise<void> {
@@ -2035,6 +2113,7 @@ export class MediaJobLifecycleService {
         `Could not clear post-completion state for media job ${job.id}: ${(err as Error).message}`,
       );
     }
+    this._uncertainCompletions.delete(job.id);
   }
 
   async failJob(
@@ -2059,7 +2138,12 @@ export class MediaJobLifecycleService {
       status: 'failed',
       error: stored.slice(0, 1000),
       ...(this.providerJobRef(job) ? { artifactUrl: null } : {}),
+      // A failed row must not retain outstanding post-completion side effects:
+      // a committed `completed` write can throw before replying and still be
+      // followed by this terminal failure, which discards the stored artifact.
+      postCompletionState: null,
     });
+    this._uncertainCompletions.delete(job.id);
     // An accepted job is charged when the provider takes the submission
     // (KAN-1440). If it then fails or times out, no artifact was delivered, so
     // give the spend back. Storage failures after provider completion pass
@@ -2406,8 +2490,11 @@ export class MediaJobLifecycleService {
       }
       if (delivered) {
         const notifyOk = await this._reconcileRecoveredArtifact(job, artifact);
-        if (patch.postCompletionState && notifyOk) {
-          await this._clearPostCompletionState(job);
+        if (notifyOk) {
+          if (patch.postCompletionState) {
+            await this._clearPostCompletionState(job);
+          }
+          this._uncertainCompletions.delete(job.id);
         }
       }
       if (extraPlan) {
@@ -2835,7 +2922,16 @@ export class MediaJobLifecycleService {
         );
       }
     }
-
+    // The artifact these side effects refer to is gone; never deliver a ready
+    // notice or thumbnail setup for discarded media.
+    try {
+      await this._aiSettings.clearPostCompletionState?.(organizationId, jobId);
+    } catch (err) {
+      this._logger.warn(
+        `Could not clear post-completion state for discarded job ${jobId}: ${(err as Error).message}`,
+      );
+    }
+    this._uncertainCompletions.delete(jobId);
   }
 
   /**

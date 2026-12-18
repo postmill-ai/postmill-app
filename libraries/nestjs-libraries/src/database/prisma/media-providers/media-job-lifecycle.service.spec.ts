@@ -96,7 +96,11 @@ function makeService() {
     createMediaJob: vi.fn(createJob),
     createMediaJobWithinVideoExportLimit: vi.fn(createJob),
     updateMediaJob: vi.fn().mockImplementation(async (_orgId: string, id: string, data: Partial<AIMediaJob>) => {
-      const job = { ...(jobs.get(id) || makeJob({ id })), ...data };
+      const job = {
+        ...(jobs.get(id) || makeJob({ id })),
+        ...data,
+        ...(data.status === 'failed' ? { postCompletionState: null } : {}),
+      };
       jobs.set(id, job as AIMediaJob);
       return job;
     }),
@@ -127,7 +131,7 @@ function makeService() {
     // KAN-2530: durable post-completion side-effect reconciliation.
     getPendingPostCompletionJobs: vi.fn().mockImplementation(async (limit = 20) =>
       [...jobs.values()]
-        .filter((job) => !!job.postCompletionState)
+        .filter((job) => job.status === 'completed' && !!job.postCompletionState)
         .slice(0, limit),
     ),
     claimPostCompletionState: vi.fn().mockImplementation(
@@ -161,6 +165,7 @@ function makeService() {
         if (!job || !from.includes(job.status)) return 0;
         job.status = to as AIMediaJob['status'];
         if (patch) Object.assign(job, patch);
+        if (to === 'failed') job.postCompletionState = null;
         jobs.set(id, job);
         return 1;
       },
@@ -1448,6 +1453,200 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).toHaveBeenCalledWith(
         expect.objectContaining({ title: 'AI image batch ready' }),
       );
+    });
+
+    it('ignores a failed row left with stale post-completion state after a committed non-retryable write throws', async () => {
+      const {
+        service,
+        jobs,
+        aiSettings,
+        mediaRepository,
+        notificationService,
+        videoThumbnailService,
+      } = makeService();
+      const job = makeJob({ status: 'processing' });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(
+        async (...args: Parameters<typeof applyUpdate>) => {
+          await applyUpdate(...args);
+          throw new Error('connection dropped after commit');
+        },
+      );
+      aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+
+      const ok = await service.completeJob(job, 'https://provider.example.com/out.mp4');
+
+      expect(ok).toBe(false);
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+      expect(mediaRepository.deleteFile).toHaveBeenCalledWith('org-1', 'media-1');
+      expect(notificationService.notify).not.toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
+
+      expect(await service.reconcilePendingPostCompletions()).toBe(0);
+      expect(notificationService.notify).not.toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
+    });
+
+    it('drops stale post-completion state on a non-completed row during reconciliation', async () => {
+      const { service, jobs, aiSettings, notificationService, videoThumbnailService } =
+        makeService();
+      const failed = makeJob({
+        status: 'failed',
+        postCompletionState: JSON.stringify({
+          notify: true,
+          mediaId: 'media-1',
+          path: '/uploads/org-1/artifact.mp4',
+          mediaType: 'video',
+        }),
+      });
+      jobs.set('job-1', failed);
+      aiSettings.getPendingPostCompletionJobs.mockResolvedValueOnce([failed]);
+
+      expect(await service.reconcilePendingPostCompletions()).toBe(0);
+      expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+      expect(notificationService.notify).not.toHaveBeenCalled();
+      expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
+    });
+
+    it('keeps post-completion state and does not resend the notice when video thumbnail setup fails transiently', async () => {
+      const { service, jobs, mediaRepository, notificationService, videoThumbnailService } =
+        makeService();
+      jobs.set(
+        'job-1',
+        makeJob({
+          status: 'completed',
+          artifactUrl: '/uploads/org-1/artifact.mp4',
+          postCompletionState: JSON.stringify({
+            notify: true,
+            mediaId: 'media-1',
+            path: '/uploads/org-1/artifact.mp4',
+            mediaType: 'video',
+          }),
+        }),
+      );
+      mediaRepository.getFileById.mockRejectedValueOnce(
+        new Error('database read unavailable'),
+      );
+
+      expect(await service.reconcilePendingPostCompletions()).toBe(0);
+      expect(jobs.get('job-1')!.postCompletionState).not.toBeNull();
+      expect(JSON.parse(jobs.get('job-1')!.postCompletionState!)).toMatchObject({
+        notify: false,
+        finalizing: true,
+      });
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
+
+      expect(await service.reconcilePendingPostCompletions()).toBe(1);
+      expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
+    });
+
+    it('retries video thumbnail enqueue when it throws transiently without resending the notice', async () => {
+      const { service, jobs, notificationService, videoThumbnailService } = makeService();
+      jobs.set(
+        'job-1',
+        makeJob({
+          status: 'completed',
+          artifactUrl: '/uploads/org-1/artifact.mp4',
+          postCompletionState: JSON.stringify({
+            notify: true,
+            mediaId: 'media-1',
+            path: '/uploads/org-1/artifact.mp4',
+            mediaType: 'video',
+          }),
+        }),
+      );
+      videoThumbnailService.enqueueGenerate.mockImplementationOnce(() => {
+        throw new Error('inngest unavailable');
+      });
+
+      expect(await service.reconcilePendingPostCompletions()).toBe(0);
+      expect(jobs.get('job-1')!.postCompletionState).not.toBeNull();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+
+      expect(await service.reconcilePendingPostCompletions()).toBe(1);
+      expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not replay an already-delivered uncertain completion from the process-local fallback', async () => {
+      const {
+        service,
+        jobs,
+        aiSettings,
+        mediaRepository,
+        notificationService,
+        videoThumbnailService,
+        pollJob,
+      } = makeService();
+      const job = makeJob();
+      jobs.set('job-1', job);
+      aiSettings.getPendingMediaJobs.mockResolvedValueOnce([job]);
+      pollJob.mockResolvedValue({
+        status: 'completed',
+        artifactUrl: 'https://provider.example.com/out.mp4',
+      });
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      aiSettings.updateMediaJob.mockRejectedValueOnce(new Error('database write unavailable'));
+      aiSettings.getMediaJobById
+        .mockRejectedValueOnce(new Error('database read unavailable'))
+        .mockRejectedValueOnce(new Error('database read unavailable'));
+      aiSettings.completeMediaJobFromArtifact.mockRejectedValueOnce(
+        new Error('database write unavailable'),
+      );
+
+      await service.processPendingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('landing');
+      expect(notificationService.notify).not.toHaveBeenCalled();
+
+      aiSettings.getStaleLandingJobs.mockResolvedValue([jobs.get('job-1')!]);
+      mediaRepository.findGeneratedMediaByJobId.mockImplementation(
+        async (_org: string, _jobId: string, source: string) =>
+          source === 'ai-media'
+            ? {
+                id: 'media-1',
+                path: '/uploads/org-1/artifact.mp4',
+                type: 'video',
+                metadata: { source: 'ai-media' },
+              }
+            : null,
+      );
+
+      await service.reclaimStaleLandingJobs();
+
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
+
+      aiSettings.getStaleLandingJobs.mockResolvedValue([]);
+      await service.reconcilePendingPostCompletions();
+
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
     });
 
     it('keeps a completed job completed when reading its File row fails afterwards', async () => {

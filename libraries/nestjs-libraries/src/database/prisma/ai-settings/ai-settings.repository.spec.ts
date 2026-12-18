@@ -556,6 +556,24 @@ describe('AiSettingsRepository', () => {
       });
       expect(result).toEqual(updated);
     });
+
+    it('clears outstanding post-completion state when failing a job', async () => {
+      mockMediaJob.update.mockResolvedValue({ id: 'mj1', status: 'failed' });
+
+      await repository.updateMediaJob('org-1', 'mj1', {
+        status: 'failed',
+        error: 'provider failed',
+      });
+
+      expect(mockMediaJob.update).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1' },
+        data: {
+          status: 'failed',
+          error: 'provider failed',
+          postCompletionState: null,
+        },
+      });
+    });
   });
 
   describe('claimMediaJobStatus (§3.1)', () => {
@@ -588,6 +606,7 @@ describe('AiSettingsRepository', () => {
         data: {
           status: 'failed',
           error: 'Bulk Create payload expired — please start the batch again',
+          postCompletionState: null,
           updatedAt: expect.any(Date),
         },
       });
@@ -686,7 +705,7 @@ describe('AiSettingsRepository', () => {
       const rows = await repository.getPendingPostCompletionJobs(15);
 
       expect(mockMediaJob.findMany).toHaveBeenCalledWith({
-        where: { postCompletionState: { not: null } },
+        where: { status: 'completed', postCompletionState: { not: null } },
         orderBy: { updatedAt: 'asc' },
         take: 15,
       });
@@ -837,6 +856,7 @@ describe('AiSettingsRepository', () => {
         data: {
           status: 'failed',
           error: 'The merge was interrupted while saving; run it again.',
+          postCompletionState: null,
         },
       });
       expect(count).toBe(1);

@@ -416,7 +416,11 @@ export class AiSettingsRepository {
   ) {
     return this._aiMediaJob.model.aIMediaJob.update({
       where: { id, organizationId },
-      data,
+      // A failed row must never retain outstanding post-completion side effects (a
+      // terminal `completed` write can commit and still throw before the caller fails
+      // the row; without clearing, the reconciliation sweep could notify for a failed
+      // job whose artifact was discarded).
+      data: data.status === 'failed' ? { ...data, postCompletionState: null } : data,
     });
   }
 
@@ -593,7 +597,12 @@ export class AiSettingsRepository {
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { id, organizationId, status: { in: from } },
-      data: { ...(patch ?? {}), status: to, updatedAt: new Date() },
+      data: {
+        ...(patch ?? {}),
+        ...(to === 'failed' ? { postCompletionState: null } : {}),
+        status: to,
+        updatedAt: new Date(),
+      },
     });
     return res.count;
   }
@@ -641,12 +650,14 @@ export class AiSettingsRepository {
     return res.count;
   }
 
-  // KAN-2530: completed/uncertain jobs whose post-completion side effects (ready notice and
-  // video-thumbnail setup) still owe delivery. `postCompletionState` is non-null only while
-  // work is outstanding, so this scan stays bounded even against a large completed history.
+  // KAN-2530: completed jobs whose post-completion side effects (ready notice and
+  // video-thumbnail setup) still owe delivery. Constrained to `completed` so a failed or
+  // otherwise terminal row with stale state never receives a success notice or thumbnail.
+  // `postCompletionState` is non-null only while work is outstanding, so this scan stays
+  // bounded even against a large completed history.
   getPendingPostCompletionJobs(limit = 20) {
     return this._aiMediaJob.model.aIMediaJob.findMany({
-      where: { postCompletionState: { not: null } },
+      where: { status: 'completed', postCompletionState: { not: null } },
       orderBy: { updatedAt: 'asc' },
       take: limit,
     });
@@ -722,7 +733,7 @@ export class AiSettingsRepository {
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { id, organizationId, status: { in: from } },
-      data: { status: 'failed', error },
+      data: { status: 'failed', error, postCompletionState: null },
     });
     return res.count;
   }
