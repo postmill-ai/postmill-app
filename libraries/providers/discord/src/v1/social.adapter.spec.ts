@@ -797,6 +797,58 @@ describe('DiscordProvider.replyToComment', () => {
   });
 });
 
+describe('DiscordProvider.changeNickname', () => {
+  const integration = { organizationId: 'org-1' } as any;
+  const clientInformation = { token: 'second-bot-token' } as any;
+
+  it('accepts Discord 204 and authenticates with the channel-bound bot token', async () => {
+    const provider = new DiscordProvider();
+    const fetchMock = vi.fn(async () => ({ status: 204 }));
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.changeNickname(
+      'guild-1',
+      'token',
+      'New Name',
+      integration,
+      clientInformation
+    );
+
+    expect(result).toEqual({ name: 'New Name' });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://discord.com/api/guilds/guild-1/members/@me',
+      expect.objectContaining({
+        method: 'PATCH',
+        headers: expect.objectContaining({
+          Authorization: 'Bot second-bot-token',
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({ nick: 'New Name' }),
+      })
+    );
+  });
+
+  it('rejects a JSON 401 response instead of reporting a successful rename', async () => {
+    const provider = new DiscordProvider();
+    const response = {
+      status: 401,
+      json: vi.fn(async () => ({ message: '401: Unauthorized', code: 0 })),
+    };
+    (provider as any).fetch = vi.fn(async () => response);
+
+    await expect(
+      provider.changeNickname(
+        'guild-1',
+        'token',
+        'Local only',
+        integration,
+        { token: '' } as any
+      )
+    ).rejects.toThrow('HTTP 401');
+    expect(response.json).not.toHaveBeenCalled();
+  });
+});
+
 describe('DiscordProvider.likeComment', () => {
   it('authenticates reactions with the bot token', async () => {
     const provider = new DiscordProvider();

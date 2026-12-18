@@ -447,11 +447,13 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       }
     );
 
-    // Discord returns 204 No Content on a successful nickname update. Parsing
-    // the empty body would throw and make a successful rename look like a
-    // failure, leaving the local integration name stale.
+    // Discord returns 204 No Content on a successful nickname update. Anything
+    // else is an unconfirmed rename (e.g. a JSON 401/403); reject it so the
+    // controller does not update the local integration name.
     if (response.status !== 204) {
-      await response.json();
+      throw new Error(
+        `Discord nickname update failed with HTTP ${response.status}`
+      );
     }
 
     return {

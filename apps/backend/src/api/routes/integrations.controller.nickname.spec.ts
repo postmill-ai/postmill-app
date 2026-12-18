@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import 'reflect-metadata';
+import { DiscordProvider } from '@postmill-ai/provider-discord';
 import { IntegrationsController } from './integrations.controller';
 
 describe('IntegrationsController.setNickname', () => {
@@ -77,5 +78,68 @@ describe('IntegrationsController.setNickname', () => {
       name: 'New Name',
       picture: 'https://cdn.example/pic.png',
     });
+  });
+
+  it('propagates a credential lookup failure without updating the local row', async () => {
+    const changeNickname = vi.fn();
+    const manager = {
+      getSocialIntegration: vi.fn().mockResolvedValue({ changeNickname }),
+      requireClientInformation: vi
+        .fn()
+        .mockRejectedValue(new Error('Provider discord is not configured')),
+      invalidateIntegrationListCache: vi.fn(),
+    };
+    const service = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+      updateNameAndUrl: vi.fn(),
+    };
+    const controller = new IntegrationsController(
+      manager as any,
+      service as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+
+    await expect(
+      controller.setNickname(org, 'int-1', { name: 'New Name' })
+    ).rejects.toThrow('Provider discord is not configured');
+
+    expect(changeNickname).not.toHaveBeenCalled();
+    expect(service.updateNameAndUrl).not.toHaveBeenCalled();
+    expect(manager.invalidateIntegrationListCache).not.toHaveBeenCalled();
+  });
+
+  it('does not update the local row when Discord rejects the rename with 401', async () => {
+    const provider = new DiscordProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      status: 401,
+      json: async () => ({ message: '401: Unauthorized', code: 0 }),
+    }));
+    const changeNickname = vi.fn(provider.changeNickname.bind(provider));
+    const manager = {
+      getSocialIntegration: vi.fn().mockResolvedValue({ changeNickname }),
+      requireClientInformation: vi.fn().mockResolvedValue({ token: '' }),
+      invalidateIntegrationListCache: vi.fn(),
+    };
+    const service = {
+      getIntegrationById: vi.fn().mockResolvedValue(integration),
+      updateNameAndUrl: vi.fn(),
+    };
+    const controller = new IntegrationsController(
+      manager as any,
+      service as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+
+    await expect(
+      controller.setNickname(org, 'int-1', { name: 'Local only' })
+    ).rejects.toThrow('HTTP 401');
+
+    expect(changeNickname).toHaveBeenCalled();
+    expect(service.updateNameAndUrl).not.toHaveBeenCalled();
+    expect(manager.invalidateIntegrationListCache).not.toHaveBeenCalled();
   });
 });
