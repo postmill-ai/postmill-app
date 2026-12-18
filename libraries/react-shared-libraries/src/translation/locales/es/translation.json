@@ -5102,6 +5102,9 @@
   "campaign_copy_failed_drafts_many": "{{count}} borradores no se pudieron copiar",
   "campaign_copy_failed_drafts_other": "{{count}} borradores no se pudieron copiar",
   "copy_campaign_unconfirmed": "No pudimos confirmar la copia. Si se completó, puedes encontrarla en tu lista de campañas.",
+  "copy_campaign_unconfirmed_locked": "Esta copia está pendiente de confirmación. Reinténtala con los mismos datos o inicia una nueva copia antes de cambiar las opciones.",
+  "copy_campaign_start_new": "Iniciar nueva copia",
+  "copy_campaign_retry": "Reintentar copia",
   "view_campaigns": "Ver campañas",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -9106,5 +9109,8 @@
   "continue_without_media": "Continuar sin medios",
   "billing_manager_required_title": "Solo un propietario o un responsable de facturación puede suscribirse",
   "billing_manager_required_description": "Pide a un propietario o responsable de facturación de este espacio de trabajo que cambie el plan.",
-  "designer_slot_import_saved": "La imagen con licencia se importó y se guardó en Archivos, pero no se pudo rellenar el espacio."
+  "designer_slot_import_saved": "La imagen con licencia se importó y se guardó en Archivos, pero no se pudo rellenar el espacio.",
+  "comment_inbox.mark_handled_failed": "No se pudo marcar este comentario como gestionado — inténtalo de nuevo",
+  "comment_inbox.status_update_failed": "No se pudo actualizar el estado del comentario — inténtalo de nuevo",
+  "comment_inbox.assign_failed": "No se pudo actualizar la asignación del comentario — inténtalo de nuevo"
 }

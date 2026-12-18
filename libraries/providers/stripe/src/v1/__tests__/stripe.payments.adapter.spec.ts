@@ -1935,6 +1935,43 @@ describe('discounts, add-ons, charges', () => {
     });
     expect(await adapter.checkDiscount('cus_shared')).toBe(true);
   });
+
+  it.each(['failed', 'pending'] as const)(
+    'checkDiscount and applyDiscount refuse the coupon when the only owned charge is %s',
+    async (status) => {
+      process.env.STRIPE_DISCOUNT_ID = 'coupon_1';
+      mockStripe.paymentIntents.retrieve.mockResolvedValue({
+        id: 'pi_own',
+        metadata: { service: 'postmill' },
+      });
+      mockStripe.subscriptions.list.mockResolvedValue({
+        data: [
+          {
+            id: 'sub_1',
+            status: 'active',
+            discounts: [],
+            items: { data: [{ price: { recurring: { interval: 'month' } } }] },
+            metadata: { service: 'postmill' },
+          },
+        ],
+      });
+      mockStripe.charges.list.mockResolvedValue({
+        data: [
+          stripeCharge({
+            id: `ch_${status}`,
+            status,
+            amount: 2900,
+            payment_intent: 'pi_own',
+          }),
+        ],
+      });
+
+      expect(await adapter.checkDiscount('cus_1')).toBe(false);
+      expect(await adapter.applyDiscount('cus_1')).toBe(false);
+      expect(mockStripe.paymentIntents.retrieve).not.toHaveBeenCalled();
+      expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('charge ownership lookup failures', () => {

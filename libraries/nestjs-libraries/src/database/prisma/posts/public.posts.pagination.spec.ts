@@ -2,96 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { BadRequestException } from '@nestjs/common';
 import { PostsRepository } from './posts.repository';
 import {
+  comparePublicPostIds,
+  comparePublicPostsKeys,
   decodePublicPostsCursor,
   encodePublicPostsCursor,
   parseLegacyPublicPostsOffset,
+  publicPostsKey,
+  PublicPostsCursor,
 } from './public.posts.cursor';
 
 type Row = Record<string, any>;
-
-function getField(row: Row, field: string) {
-  return field.split('.').reduce((value, key) => value?.[key], row);
-}
-
-function matchesCondition(row: Row, condition: Row = {}): boolean {
-  if (condition.AND) {
-    if (!condition.AND.every((part: Row) => matchesCondition(row, part))) {
-      return false;
-    }
-  }
-  if (condition.OR) {
-    if (!condition.OR.some((part: Row) => matchesCondition(row, part))) {
-      return false;
-    }
-  }
-  for (const [field, expected] of Object.entries(condition)) {
-    if (field === 'AND' || field === 'OR') continue;
-    if (field === 'deletedAt') {
-      if (expected === null && (row as any).deletedAt != null) return false;
-      continue;
-    }
-    if (field === 'parentPostId') {
-      if (expected === null && (row as any).parentPostId != null) return false;
-      continue;
-    }
-    if (field === 'organizationId') {
-      if ((row as any).organizationId !== expected) return false;
-      continue;
-    }
-    if (field === 'integration') {
-      const integration = (row as any).integration;
-      if ((expected as any).deletedAt === null && integration?.deletedAt != null) {
-        return false;
-      }
-      if (
-        (expected as any).organizationId !== undefined &&
-        integration?.organizationId !== (expected as any).organizationId
-      ) {
-        return false;
-      }
-      continue;
-    }
-    if (field === 'intervalInDays') {
-      const value = (row as any).intervalInDays;
-      const spec = expected as any;
-      if (spec.not === null && value == null) return false;
-      if (spec.gt != null && !(value > spec.gt)) return false;
-      continue;
-    }
-    if (field === 'publishDate' || field === 'id') {
-      const value = getField(row, field);
-      const spec = expected as any;
-      if (spec === null && value != null) return false;
-      if (typeof spec === 'string' && value !== spec) return false;
-      if (typeof spec === 'object' && spec !== null) {
-        if (spec.not === null && value == null) return false;
-        if (spec.gt != null) {
-          const compare =
-            field === 'publishDate'
-              ? new Date(value).getTime() > new Date(spec.gt).getTime()
-              : value > spec.gt;
-          if (!compare) return false;
-        }
-        if (spec.gte != null) {
-          const compare =
-            field === 'publishDate'
-              ? new Date(value).getTime() >= new Date(spec.gte).getTime()
-              : value >= spec.gte;
-          if (!compare) return false;
-        }
-        if (spec.lte != null) {
-          const compare =
-            field === 'publishDate'
-              ? new Date(value).getTime() <= new Date(spec.lte).getTime()
-              : value <= spec.lte;
-          if (!compare) return false;
-        }
-      }
-      continue;
-    }
-  }
-  return true;
-}
 
 function makeRow(overrides: Partial<Row> = {}): Row {
   return {
@@ -112,20 +32,122 @@ function makeRow(overrides: Partial<Row> = {}): Row {
   };
 }
 
+/**
+ * In-memory reference implementation of the SQL candidate query: filter rows
+ * that can contribute an occurrence in the window, compute each row's first
+ * occurrence at/after the cursor/window start, order by (occurrence, id), and
+ * take a page. Mirrors `_queryPublicPostCandidates` so repository pagination
+ * and heap behavior can be tested without a database.
+ */
+function findCandidates(
+  rows: Row[],
+  orgId: string,
+  lowerDate: Date,
+  endDate: Date,
+  cursor: PublicPostsCursor | null,
+  afterFirstKey: PublicPostsCursor | null,
+  take: number
+): Array<{ id: string; firstOccurrence: Date }> {
+  const candidates: Array<{ id: string; firstOccurrence: Date }> = [];
+
+  for (const row of rows) {
+    if (row.deletedAt != null || row.parentPostId != null) continue;
+    if (row.organizationId !== orgId) continue;
+    if (
+      !row.integration ||
+      row.integration.deletedAt != null ||
+      row.integration.organizationId !== orgId
+    ) {
+      continue;
+    }
+
+    const publish = new Date(row.publishDate);
+    if (Number.isNaN(publish.getTime()) || publish > endDate) continue;
+
+    const interval = row.intervalInDays;
+    const recurring = Number.isInteger(interval) && interval > 0;
+    let firstOccurrence: Date;
+
+    if (!recurring) {
+      if (publish < lowerDate) continue;
+      firstOccurrence = publish;
+      if (
+        cursor &&
+        firstOccurrence.getTime() === cursor.publishDateMs &&
+        comparePublicPostIds(row.id, cursor.id) <= 0
+      ) {
+        continue;
+      }
+    } else {
+      const stepMs = interval * 86400000;
+      const diffMs = lowerDate.getTime() - publish.getTime();
+      const steps = diffMs > 0 ? Math.ceil(diffMs / stepMs) : 0;
+      firstOccurrence = new Date(publish.getTime() + steps * stepMs);
+      if (
+        cursor &&
+        firstOccurrence.getTime() === cursor.publishDateMs &&
+        comparePublicPostIds(row.id, cursor.id) <= 0
+      ) {
+        firstOccurrence = new Date(firstOccurrence.getTime() + stepMs);
+      }
+    }
+
+    if (firstOccurrence > endDate) continue;
+    const key = {
+      publishDateMs: firstOccurrence.getTime(),
+      id: row.id,
+    };
+    if (cursor && comparePublicPostsKeys(key, cursor) <= 0) continue;
+    if (afterFirstKey && comparePublicPostsKeys(key, afterFirstKey) <= 0) {
+      continue;
+    }
+    candidates.push({ id: row.id, firstOccurrence });
+  }
+
+  return candidates
+    .sort((a, b) =>
+      comparePublicPostsKeys(
+        publicPostsKey({ publishDate: a.firstOccurrence, id: a.id }),
+        publicPostsKey({ publishDate: b.firstOccurrence, id: b.id })
+      )
+    )
+    .slice(0, take);
+}
+
 function makeRepository(rows: Row[]) {
   const findMany = vi.fn(async (args: any) => {
-    const matched = rows
-      .filter((row) => matchesCondition(row, args.where))
-      .sort((a, b) => {
-        const dateDiff =
-          new Date(a.publishDate).getTime() - new Date(b.publishDate).getTime();
-        return dateDiff !== 0 ? dateDiff : String(a.id).localeCompare(String(b.id));
-      });
-    return args.take ? matched.slice(0, args.take) : matched;
+    const ids: string[] = args.where?.id?.in ?? [];
+    return rows.filter(
+      (row) =>
+        ids.includes(row.id) &&
+        row.organizationId === args.where?.organizationId &&
+        row.deletedAt === args.where?.deletedAt &&
+        row.parentPostId === args.where?.parentPostId
+    );
   });
+  const candidateQuery = vi.fn(
+    async (
+      orgId: string,
+      lowerDate: Date,
+      endDate: Date,
+      cursor: PublicPostsCursor | null,
+      afterFirstKey: PublicPostsCursor | null,
+      take: number
+    ) =>
+      findCandidates(
+        rows,
+        orgId,
+        lowerDate,
+        endDate,
+        cursor,
+        afterFirstKey,
+        take
+      )
+  );
   const repository = Object.create(PostsRepository.prototype) as PostsRepository;
   (repository as any)._post = { model: { post: { findMany } } };
-  return { repository, findMany };
+  (repository as any)._queryPublicPostCandidates = candidateQuery;
+  return { repository, findMany, candidateQuery };
 }
 
 const baseQuery = (extra: Record<string, any> = {}) =>
@@ -136,14 +158,14 @@ const baseQuery = (extra: Record<string, any> = {}) =>
   }) as any;
 
 describe('public posts keyset pagination', () => {
-  it('bounds the base query and returned entries to page + lookahead over a large window', async () => {
+  it('bounds the base rows read and returned entries to page + lookahead over a large window', async () => {
     const rows = Array.from({ length: 5000 }, (_, i) =>
       makeRow({
         id: `post-${String(i).padStart(5, '0')}`,
         publishDate: new Date(Date.UTC(2026, 5, 1, 9, 0, 0) + i * 60_000),
       })
     );
-    const { repository, findMany } = makeRepository(rows);
+    const { repository, findMany, candidateQuery } = makeRepository(rows);
 
     const result = await repository.getPosts(
       'org-1',
@@ -156,14 +178,10 @@ describe('public posts keyset pagination', () => {
     expect(result[0].id).toBe('post-00000');
     expect(result[99].id).toBe('post-00099');
     expect(result[100].id).toBe('post-00100');
+    expect(candidateQuery).toHaveBeenCalledTimes(1);
+    expect(candidateQuery.mock.calls[0][5]).toBe(101);
     expect(findMany).toHaveBeenCalledTimes(1);
-    expect(findMany.mock.calls[0][0].take).toBe(101);
-    expect(findMany.mock.calls[0][0].where.AND).toEqual(
-      expect.arrayContaining([
-        { publishDate: { lte: new Date('2026-06-30T23:59:59.999Z') } },
-        { integration: { deletedAt: null, organizationId: 'org-1' } },
-      ])
-    );
+    expect(findMany.mock.calls[0][0].where.id.in).toHaveLength(101);
   });
 
   it('does not re-read earlier non-recurring rows for deep keyset cursors', async () => {
@@ -173,7 +191,7 @@ describe('public posts keyset pagination', () => {
         publishDate: new Date(Date.UTC(2026, 5, 1, 9, 0, 0) + i * 60_000),
       })
     );
-    const { repository, findMany } = makeRepository(rows);
+    const { repository, findMany, candidateQuery } = makeRepository(rows);
     const cursorPost = rows[3999];
     const cursor = encodePublicPostsCursor(cursorPost);
 
@@ -187,19 +205,121 @@ describe('public posts keyset pagination', () => {
     expect(result).toHaveLength(101);
     expect(result[0].id).toBe('post-04000');
     expect(result[100].id).toBe('post-04100');
+    expect(candidateQuery).toHaveBeenCalledTimes(1);
+    expect(candidateQuery.mock.calls[0][4]).toBeNull();
+    expect(candidateQuery.mock.calls[0][5]).toBe(101);
     expect(findMany).toHaveBeenCalledTimes(1);
-    expect(findMany.mock.calls[0][0].take).toBe(101);
-    expect(findMany.mock.calls[0][0].where.AND).toEqual(
-      expect.arrayContaining([
-        {
-          OR: [
-            { intervalInDays: { not: null } },
-            { publishDate: { gt: new Date(cursorPost.publishDate) } },
-            { publishDate: new Date(cursorPost.publishDate), id: { gt: cursorPost.id } },
-          ],
-        },
-      ])
+    expect(findMany.mock.calls[0][0].where.id.in).toHaveLength(101);
+  });
+
+  it('reads only page + lookahead across a large set of old recurring series', async () => {
+    const rows = Array.from({ length: 500 }, (_, i) =>
+      makeRow({
+        id: `series-${String(i).padStart(3, '0')}`,
+        publishDate: new Date('2026-01-01T09:00:00.000Z'),
+        intervalInDays: 7,
+      })
     );
+    const { repository, findMany, candidateQuery } = makeRepository(rows);
+
+    const firstPage = await repository.getPosts(
+      'org-1',
+      baseQuery({ limit: 100 }),
+      undefined,
+      { complete: true }
+    );
+
+    expect(firstPage).toHaveLength(101);
+    expect(firstPage[0]).toMatchObject({
+      id: 'series-000',
+      publishDate: new Date('2026-06-04T09:00:00.000Z'),
+    });
+    expect(firstPage[100].id).toBe('series-100');
+    expect(candidateQuery).toHaveBeenCalledTimes(1);
+    expect(candidateQuery.mock.calls[0][5]).toBe(101);
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(findMany.mock.calls[0][0].where.id.in).toHaveLength(101);
+
+    findMany.mockClear();
+    candidateQuery.mockClear();
+    const deepCursor = encodePublicPostsCursor({
+      id: 'series-399',
+      publishDate: new Date('2026-06-04T09:00:00.000Z'),
+    });
+    const deepPage = await repository.getPosts(
+      'org-1',
+      baseQuery({ limit: 100, cursor: deepCursor }),
+      undefined,
+      { complete: true }
+    );
+
+    expect(deepPage).toHaveLength(101);
+    expect(deepPage[0]).toMatchObject({
+      id: 'series-400',
+      publishDate: new Date('2026-06-04T09:00:00.000Z'),
+    });
+    expect(deepPage[99].id).toBe('series-499');
+    expect(deepPage[100]).toMatchObject({
+      id: 'series-000',
+      publishDate: new Date('2026-06-11T09:00:00.000Z'),
+    });
+    expect(candidateQuery).toHaveBeenCalledTimes(1);
+    expect(candidateQuery.mock.calls[0][5]).toBe(101);
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(findMany.mock.calls[0][0].where.id.in).toHaveLength(101);
+  });
+
+  it('orders same-timestamp ties by code point across cursor pages (no skips or duplicates)', async () => {
+    const rows = [
+      makeRow({
+        id: 'a_b',
+        publishDate: new Date('2026-05-01T09:00:00.000Z'),
+        intervalInDays: 1,
+      }),
+      makeRow({
+        id: 'a-b',
+        publishDate: new Date('2026-05-01T09:00:00.000Z'),
+        intervalInDays: 1,
+      }),
+    ];
+    // Node's localeCompare orders a_b before a-b, opposite to code-point order.
+    expect('a_b'.localeCompare('a-b')).toBeLessThan(0);
+    expect(comparePublicPostIds('a-b', 'a_b')).toBeLessThan(0);
+
+    const { repository } = makeRepository(rows);
+    const seen: string[] = [];
+    let cursor: string | undefined;
+
+    for (let pages = 0; pages < 20; pages += 1) {
+      const result = await repository.getPosts(
+        'org-1',
+        {
+          startDate: '2026-06-01T00:00:00.000Z',
+          endDate: '2026-06-03T23:59:59.999Z',
+          limit: 1,
+          ...(cursor ? { cursor } : {}),
+        } as any,
+        undefined,
+        { complete: true }
+      );
+      const page = result.slice(0, 1);
+      seen.push(
+        ...page.map(
+          (post: any) => `${post.id}@${post.publishDate.toISOString()}`
+        )
+      );
+      if (result.length <= 1) break;
+      cursor = encodePublicPostsCursor(page[page.length - 1]);
+    }
+
+    expect(seen).toEqual([
+      'a-b@2026-06-01T09:00:00.000Z',
+      'a_b@2026-06-01T09:00:00.000Z',
+      'a-b@2026-06-02T09:00:00.000Z',
+      'a_b@2026-06-02T09:00:00.000Z',
+      'a-b@2026-06-03T09:00:00.000Z',
+      'a_b@2026-06-03T09:00:00.000Z',
+    ]);
   });
 
   it('expands only the page lookahead of a recurring series instead of the whole window', async () => {
@@ -324,7 +444,7 @@ describe('public posts keyset pagination', () => {
   });
 
   it('rejects a malformed opaque cursor with 400', async () => {
-    const { repository, findMany } = makeRepository([]);
+    const { repository, findMany, candidateQuery } = makeRepository([]);
     await expect(
       repository.getPosts(
         'org-1',
@@ -333,10 +453,11 @@ describe('public posts keyset pagination', () => {
         { complete: true }
       )
     ).rejects.toBeInstanceOf(BadRequestException);
+    expect(candidateQuery).not.toHaveBeenCalled();
     expect(findMany).not.toHaveBeenCalled();
   });
 
-  it('round-trips cursor encoding and excludes channel-less drafts from the public query', async () => {
+  it('round-trips cursor encoding and excludes channel-less drafts and out-of-window recurring rows', async () => {
     const rows = [
       makeRow({ id: 'live', publishDate: new Date('2026-06-02T09:00:00.000Z') }),
       makeRow({
@@ -350,8 +471,13 @@ describe('public posts keyset pagination', () => {
         publishDate: new Date('2026-07-15T09:00:00.000Z'),
         intervalInDays: 7,
       }),
+      makeRow({
+        id: 'old-recurring-outside-window',
+        publishDate: new Date('2026-01-01T09:00:00.000Z'),
+        intervalInDays: 400,
+      }),
     ];
-    const { repository } = makeRepository(rows);
+    const { repository, findMany } = makeRepository(rows);
 
     const result = await repository.getPosts(
       'org-1',
@@ -361,6 +487,7 @@ describe('public posts keyset pagination', () => {
     );
 
     expect(result.map((post: any) => post.id)).toEqual(['live']);
+    expect(findMany.mock.calls[0][0].where.id.in).toEqual(['live']);
     const token = encodePublicPostsCursor(result[0]);
     expect(decodePublicPostsCursor(token)).toEqual({
       publishDateMs: new Date('2026-06-02T09:00:00.000Z').getTime(),

@@ -985,7 +985,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const charges = await this.stripe.charges.list({ customer: customerRef, limit: 100 });
     let hasQualifyingOwnedCharge = false;
     for (const charge of charges.data) {
-      if (charge.amount <= 1000) {
+      if (charge.status !== 'succeeded' || charge.amount <= 1000) {
         continue;
       }
       if (await this._chargeIsOwned(charge, true)) {

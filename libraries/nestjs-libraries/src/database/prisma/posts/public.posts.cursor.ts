@@ -26,6 +26,30 @@ export function publicPostsKey(post: {
   return { publishDateMs, id: post.id };
 }
 
+/**
+ * Deterministic id ordering shared by the heap, cursor checks, and SQL
+ * (`COLLATE "C"` / UTF-8 byte order). `localeCompare` depends on the host's
+ * ICU/locale data, so two same-timestamp posts could order differently between
+ * the heap and a cursor predicate and be skipped or duplicated across pages.
+ * Comparing Unicode code points matches PostgreSQL's `C` collation for UTF-8.
+ */
+export function comparePublicPostIds(a: string, b: string): number {
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const aCodePoint = a.codePointAt(i)!;
+    const bCodePoint = b.codePointAt(j)!;
+    if (aCodePoint !== bCodePoint) {
+      return aCodePoint < bCodePoint ? -1 : 1;
+    }
+    i += aCodePoint > 0xffff ? 2 : 1;
+    j += bCodePoint > 0xffff ? 2 : 1;
+  }
+  if (i < a.length) return 1;
+  if (j < b.length) return -1;
+  return 0;
+}
+
 export function comparePublicPostsKeys(
   a: PublicPostsCursor,
   b: PublicPostsCursor
@@ -33,7 +57,7 @@ export function comparePublicPostsKeys(
   if (a.publishDateMs !== b.publishDateMs) {
     return a.publishDateMs - b.publishDateMs;
   }
-  return a.id.localeCompare(b.id);
+  return comparePublicPostIds(a.id, b.id);
 }
 
 export function encodePublicPostsCursor(post: {

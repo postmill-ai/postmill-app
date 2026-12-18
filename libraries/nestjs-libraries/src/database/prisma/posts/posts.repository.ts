@@ -22,6 +22,7 @@ import { redactSecrets } from '@postmill-ai/provider-kernel';
 import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
 import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 import {
+  comparePublicPostIds,
   comparePublicPostsKeys,
   decodePublicPostsCursor,
   parseLegacyPublicPostsOffset,
@@ -73,7 +74,7 @@ interface OccurrenceStream {
 
 function compareOccurrenceStreams(a: OccurrenceStream, b: OccurrenceStream) {
   const diff = a.nextDate.getTime() - b.nextDate.getTime();
-  return diff !== 0 ? diff : a.post.id.localeCompare(b.post.id);
+  return diff !== 0 ? diff : comparePublicPostIds(a.post.id, b.post.id);
 }
 
 // Small binary min-heap ordered by (occurrence publishDate, base post id). It
@@ -143,6 +144,13 @@ class OccurrenceHeap {
     return root;
   }
 }
+
+// KAN-2598: claim at most this many stale PUBLISHING rows per hourly sweep. A
+// large outage backlog is drained across sweeps instead of creating one
+// unbounded burst of durable cancel/notification steps. Rows are processed
+// oldest-first and leave PUBLISHING as they are handled, so later sweeps
+// continue from the remaining backlog without a separate stored cursor.
+export const STALE_PUBLISHING_BATCH_SIZE = 50;
 
 @Injectable()
 export class PostsRepository {
@@ -327,72 +335,157 @@ export class PostsRepository {
     };
   }
 
-  // Lazily yield one base post's expanded occurrences in the window, in
-  // publishDate order. The optional keyset cursor drops occurrences at or
-  // before the previous page's last entry (using id as the tie-breaker).
+  // Lazily yield one base post's occurrences in the window starting from the
+  // SQL-computed first occurrence (already after the keyset cursor).
   private *_iterPostOccurrences(
     post: any,
-    startDate: Date,
-    endDate: Date,
-    after?: PublicPostsCursor
+    firstOccurrence: Date,
+    endDate: Date
   ): Generator<Date> {
-    const publishDate = dayjs.utc(post.publishDate);
-    const start = dayjs.utc(startDate);
     const end = dayjs.utc(endDate);
-    const cursor = after ? dayjs.utc(after.publishDateMs) : null;
+    let current = dayjs.utc(firstOccurrence);
+    const interval = post.intervalInDays;
+    const recurring =
+      interval != null && Number.isInteger(interval) && interval > 0;
 
-    if (
-      post.intervalInDays == null ||
-      !Number.isInteger(post.intervalInDays) ||
-      post.intervalInDays <= 0
-    ) {
-      if (publishDate.isBefore(start) || publishDate.isAfter(end)) {
-        return;
+    if (!recurring) {
+      if (!current.isAfter(end)) {
+        yield current.toDate();
       }
-      if (cursor) {
-        if (publishDate.isBefore(cursor)) {
-          return;
-        }
-        if (publishDate.isSame(cursor) && post.id <= after!.id) {
-          return;
-        }
-      }
-      yield publishDate.toDate();
       return;
     }
 
-    const interval = post.intervalInDays;
-    const daysToStart = start.diff(publishDate, 'day', true);
-    const firstOffset = Math.max(0, Math.ceil(daysToStart / interval));
-    let startingDate = publishDate.add(firstOffset * interval, 'days');
-
-    if (cursor && startingDate.isBefore(cursor)) {
-      const daysToCursor = Math.max(0, cursor.diff(startingDate, 'day', true));
-      const steps = Math.floor(daysToCursor / interval);
-      if (steps > 0) {
-        startingDate = startingDate.add(steps * interval, 'days');
-      }
-    }
-    while (
-      cursor &&
-      (startingDate.isBefore(cursor) ||
-        (startingDate.isSame(cursor) && post.id <= after!.id))
-    ) {
-      startingDate = startingDate.add(interval, 'days');
-    }
-
-    while (!startingDate.isAfter(end)) {
-      yield startingDate.toDate();
-      startingDate = startingDate.add(interval, 'days');
+    while (!current.isAfter(end)) {
+      yield current.toDate();
+      current = current.add(interval, 'days');
     }
   }
 
+  private _sqlUtcTimestamp(date: Date): string {
+    return date.toISOString().replace('T', ' ').replace(/Z$/, '');
+  }
+
+  private _parseOccurrenceDate(value: Date | string): Date {
+    if (value instanceof Date) return value;
+    const iso = value.includes('T') ? value : value.replace(' ', 'T');
+    return new Date(/[zZ]|[+-]\d\d:\d\d$/.test(iso) ? iso : `${iso}Z`);
+  }
+
   /**
-   * Bounded public listing: walks base rows in (publishDate, id) keyset chunks
-   * and merges their recurrence occurrences lazily via a min-heap. It never
-   * loads the whole window or expands rows past the page + one lookahead row.
-   * Returns at most `limit + 1` entries (the extra row lets the controller know
-   * whether a next page exists and build the next keyset cursor).
+   * Return at most `take` base posts that can contribute an occurrence in the
+   * requested window, ordered by their *first occurrence* key rather than the
+   * base row's publishDate. That lets the heap fetch only rows whose next
+   * occurrence can reach the requested page + lookahead, even when thousands
+   * of old recurring series exist.
+   *
+   * Non-recurring rows must fall inside [lowerDate, endDate]. Recurring rows
+   * use SQL date arithmetic to advance their publishDate to the first
+   * occurrence at/after lowerDate; a same-timestamp cursor tie advances a
+   * recurring row by one interval (or excludes a non-recurring row) so the
+   * result key is strictly after the cursor. All id ordering uses COLLATE "C"
+   * to match the JS code-point comparator and avoid database-collation drift.
+   */
+  private _queryPublicPostCandidates(
+    orgId: string,
+    lowerDate: Date,
+    endDate: Date,
+    cursor: PublicPostsCursor | null,
+    afterFirstKey: PublicPostsCursor | null,
+    take: number
+  ): Promise<Array<{ id: string; firstOccurrence: Date | string }>> {
+    const lowerSql = this._sqlUtcTimestamp(lowerDate);
+    const endSql = this._sqlUtcTimestamp(endDate);
+    const cursorDateSql = cursor
+      ? this._sqlUtcTimestamp(new Date(cursor.publishDateMs))
+      : null;
+    const cursorId = cursor?.id ?? null;
+    const afterDateSql = afterFirstKey
+      ? this._sqlUtcTimestamp(new Date(afterFirstKey.publishDateMs))
+      : null;
+    const afterId = afterFirstKey?.id ?? null;
+
+    return this._post.$queryRaw<
+      Array<{ id: string; firstOccurrence: Date | string }>
+    >`
+      WITH base AS (
+        SELECT
+          p."id",
+          p."publishDate",
+          p."intervalInDays",
+          CASE
+            WHEN p."intervalInDays" IS NOT NULL AND p."intervalInDays" > 0 THEN
+              p."publishDate" + make_interval(
+                days => (
+                  CASE
+                    WHEN ${lowerSql}::timestamp <= p."publishDate" THEN 0
+                    ELSE (
+                      (
+                        ROUND(EXTRACT(EPOCH FROM (${lowerSql}::timestamp - p."publishDate")) * 1000)::bigint
+                        + (p."intervalInDays"::bigint * 86400000) - 1
+                      ) / (p."intervalInDays"::bigint * 86400000)
+                    )::int * p."intervalInDays"
+                  END
+                )
+              )
+            ELSE p."publishDate"
+          END AS "nextOccurrence"
+        FROM "Post" p
+        INNER JOIN "Integration" i ON i."id" = p."integrationId"
+        WHERE p."deletedAt" IS NULL
+          AND p."parentPostId" IS NULL
+          AND p."organizationId" = ${orgId}
+          AND p."publishDate" IS NOT NULL
+          AND i."deletedAt" IS NULL
+          AND i."organizationId" = ${orgId}
+          AND p."publishDate" <= ${endSql}::timestamp
+          AND (
+            (p."intervalInDays" IS NOT NULL AND p."intervalInDays" > 0)
+            OR p."publishDate" >= ${lowerSql}::timestamp
+          )
+      ),
+      resolved AS (
+        SELECT
+          b."id",
+          CASE
+            WHEN ${cursorDateSql}::timestamp IS NOT NULL
+              AND b."intervalInDays" IS NOT NULL AND b."intervalInDays" > 0
+              AND b."nextOccurrence" = ${cursorDateSql}::timestamp
+              AND (b."id" COLLATE "C") <= (${cursorId}::text COLLATE "C")
+            THEN b."nextOccurrence" + make_interval(days => b."intervalInDays")
+            ELSE b."nextOccurrence"
+          END AS "firstOccurrence"
+        FROM base b
+      )
+      SELECT r."id", r."firstOccurrence"
+      FROM resolved r
+      WHERE r."firstOccurrence" <= ${endSql}::timestamp
+        AND (
+          ${cursorDateSql}::timestamp IS NULL
+          OR r."firstOccurrence" > ${cursorDateSql}::timestamp
+          OR (
+            r."firstOccurrence" = ${cursorDateSql}::timestamp
+            AND (r."id" COLLATE "C") > (${cursorId}::text COLLATE "C")
+          )
+        )
+        AND (
+          ${afterDateSql}::timestamp IS NULL
+          OR r."firstOccurrence" > ${afterDateSql}::timestamp
+          OR (
+            r."firstOccurrence" = ${afterDateSql}::timestamp
+            AND (r."id" COLLATE "C") > (${afterId}::text COLLATE "C")
+          )
+        )
+      ORDER BY r."firstOccurrence" ASC, (r."id" COLLATE "C") ASC
+      LIMIT ${take}
+    `;
+  }
+
+  /**
+   * Bounded public listing: walks base rows in first-occurrence keyset chunks
+   * and merges their recurrence occurrences lazily via a min-heap. The SQL
+   * query filters old recurring series to ones whose next occurrence at/after
+   * the cursor is inside the window and orders by that occurrence, so app work
+   * is bounded to the requested page + one lookahead entry.
    */
   private async _getPublicPostsPage(
     orgId: string,
@@ -415,34 +508,9 @@ export class PostsRepository {
       afterCursor = decodePublicPostsCursor(String(rawCursor));
     }
 
-    const baseAnd: Prisma.PostWhereInput[] = [
-      { OR: [{ organizationId: orgId }] },
-      {
-        OR: [
-          { publishDate: { gte: startDate, lte: endDate } },
-          { intervalInDays: { not: null } },
-        ],
-      },
-      { publishDate: { not: null } },
-      // A recurring series never produces occurrences before its first
-      // publishDate, so future base rows cannot enter this window.
-      { publishDate: { lte: endDate } },
-      // Public posts always belong to a live channel; calendar-only
-      // channel-less drafts are not part of the public contract.
-      { integration: { deletedAt: null, organizationId: orgId } },
-    ];
-    if (afterCursor) {
-      baseAnd.push({
-        OR: [
-          { intervalInDays: { not: null } },
-          { publishDate: { gt: new Date(afterCursor.publishDateMs) } },
-          {
-            publishDate: new Date(afterCursor.publishDateMs),
-            id: { gt: afterCursor.id },
-          },
-        ],
-      });
-    }
+    const lowerDate = afterCursor
+      ? new Date(Math.max(startDate.getTime(), afterCursor.publishDateMs))
+      : startDate;
 
     const chunkSize = limit + 1;
     const needed = limit + 1;
@@ -453,76 +521,73 @@ export class PostsRepository {
     let skipRemaining = legacyOffset;
 
     while (results.length < needed) {
-      // Only emit the heap minimum once no un-fetched base row can produce an
-      // earlier occurrence. Every occurrence key is >= its base row's key, so
-      // once the last fetched base key reaches the heap minimum we are safe.
-      while (true) {
+      // Only emit the heap minimum once the last fetched base row's first
+      // occurrence key is at/after it: every occurrence from an un-fetched
+      // row has a key >= that row's first occurrence, so nothing can precede
+      // the heap minimum.
+      while (!exhausted) {
         const min = heap.peek();
         if (
           min &&
-          (exhausted ||
-            !lastFetchedKey ||
-            comparePublicPostsKeys(
-              publicPostsKey({ publishDate: min.nextDate, id: min.post.id }),
-              lastFetchedKey
-            ) <= 0)
+          lastFetchedKey &&
+          comparePublicPostsKeys(
+            publicPostsKey({ publishDate: min.nextDate, id: min.post.id }),
+            lastFetchedKey
+          ) <= 0
         ) {
           break;
         }
-        if (exhausted) {
-          break;
-        }
 
-        const and = [...baseAnd];
-        if (lastFetchedKey) {
-          and.push({
-            OR: [
-              { publishDate: { gt: new Date(lastFetchedKey.publishDateMs) } },
-              {
-                publishDate: new Date(lastFetchedKey.publishDateMs),
-                id: { gt: lastFetchedKey.id },
-              },
-            ],
-          });
-        }
-        const rows = await this._post.model.post.findMany({
-          where: { AND: and, deletedAt: null, parentPostId: null },
-          orderBy: [{ publishDate: 'asc' as const }, { id: 'asc' as const }],
-          take: chunkSize,
-          select: postSelect,
-        });
-        if (!rows.length) {
+        const candidates = await this._queryPublicPostCandidates(
+          orgId,
+          lowerDate,
+          endDate,
+          afterCursor,
+          lastFetchedKey,
+          chunkSize
+        );
+        if (!candidates.length) {
           exhausted = true;
           break;
         }
-        for (const post of rows) {
+
+        const ids = candidates.map((candidate) => candidate.id);
+        const posts = await this._post.model.post.findMany({
+          where: {
+            id: { in: ids },
+            organizationId: orgId,
+            deletedAt: null,
+            parentPostId: null,
+          },
+          select: postSelect,
+        });
+        const byId = new Map(posts.map((post) => [post.id, post]));
+
+        for (const candidate of candidates) {
+          const post = byId.get(candidate.id);
+          if (!post) continue;
+          const firstOccurrence = this._parseOccurrenceDate(
+            candidate.firstOccurrence
+          );
           const iterator = this._iterPostOccurrences(
             post,
-            startDate,
-            endDate,
-            afterCursor ?? undefined
+            firstOccurrence,
+            endDate
           );
           const first = iterator.next();
           if (!first.done) {
             heap.push({ post, iterator, nextDate: first.value });
           }
         }
-        const chunkLast = rows[rows.length - 1];
-        const chunkLastKey = publicPostsKey({
-          publishDate: chunkLast.publishDate,
-          id: chunkLast.id,
+
+        const lastCandidate = candidates[candidates.length - 1];
+        lastFetchedKey = publicPostsKey({
+          publishDate: this._parseOccurrenceDate(
+            lastCandidate.firstOccurrence
+          ),
+          id: lastCandidate.id,
         });
-        if (
-          lastFetchedKey &&
-          comparePublicPostsKeys(chunkLastKey, lastFetchedKey) <= 0
-        ) {
-          // Defensive guard against a non-advancing source/mock; production
-          // keyset ordering guarantees strictly increasing base keys.
-          exhausted = true;
-          break;
-        }
-        lastFetchedKey = chunkLastKey;
-        if (rows.length < chunkSize) {
+        if (candidates.length < chunkSize) {
           exhausted = true;
         }
       }
@@ -1501,6 +1566,11 @@ export class PostsRepository {
         publishAttemptedAt: true,
         integration: { select: { name: true } },
       },
+      // KAN-2598: bound each sweep and keep a stable oldest-first order so
+      // remaining backlog rows are picked up by later sweeps as this batch
+      // leaves PUBLISHING.
+      orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
+      take: STALE_PUBLISHING_BATCH_SIZE,
     });
 
     const resetIds: string[] = [];

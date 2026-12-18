@@ -1482,6 +1482,19 @@ export class AIModelProvider {
     }
   }
 
+  private _normalizeEmbeddingUsage(usage: any): any {
+    if (!usage) return usage;
+    if (
+      usage.tokens !== undefined &&
+      usage.inputTokens === undefined &&
+      usage.promptTokens === undefined
+    ) {
+      // AI SDK embedding results report input-only usage as `{ tokens }`.
+      return { inputTokens: usage.tokens, outputTokens: 0 };
+    }
+    return usage;
+  }
+
   private _wrapEmbeddingModelWithBudget(
     raw: any,
     primaryConfig: ResolvedConfig,
@@ -1490,8 +1503,19 @@ export class AIModelProvider {
     orgId: string | undefined,
     embeddingOptions?: { modelId?: string; dimension?: number },
   ): any {
+    // The provider/model that actually served the most recent doEmbed call.
+    // Construction may select the capability fallback for a text-only active
+    // provider, and a deferred fallback may switch providers per call; callers
+    // that persist cost/provenance must attribute spend to this identity rather
+    // than re-resolving the active config.
+    const servedBy = {
+      providerId: primaryConfig.providerId,
+      modelId: primaryConfig.modelId,
+    };
     return new Proxy(raw as object, {
       get: (target, prop) => {
+        if (prop === 'providerId') return servedBy.providerId;
+        if (prop === 'modelId') return servedBy.modelId;
         if (prop === 'doEmbed') {
           return async (opts: any) =>
             this._withDeferredFallback(
@@ -1511,8 +1535,10 @@ export class AIModelProvider {
                     throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
                   }
                   const result = await (model as any).doEmbed(opts);
+                  servedBy.providerId = config.providerId;
+                  servedBy.modelId = config.modelId;
                   const recorded = await this._recordUsage({
-                    usage: result?.usage,
+                    usage: this._normalizeEmbeddingUsage(result?.usage),
                     span,
                     orgId,
                     providerId: config.providerId,
