@@ -537,28 +537,88 @@ describe('LinkedinProvider.comment', () => {
     expect(response.postId).toBe('comment-3');
   });
 
-  it('falls back to a top-level comment when the previous comment cannot be read', async () => {
+  it.each([
+    ['a transport error', new Error('network timeout')],
+    ['a server error', Object.assign(new Error('unavailable'), { status: 500 })],
+    ['a rate limit', Object.assign(new Error('rate limited'), { status: 429 })],
+  ])(
+    'propagates %s from the previous comment lookup without posting a root comment',
+    async (_label, failure) => {
+      const provider = new LinkedinProvider();
+      const fetchMock = vi
+        .spyOn(provider, 'fetch')
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValue(commentResponse('comment-2'));
+
+      await expect(
+        provider.comment(
+          'person-1',
+          postId,
+          'comment-1',
+          'token',
+          post,
+          {} as any,
+        ),
+      ).rejects.toBe(failure);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][0]).toBe(
+        `${commentsUrl(postId)}/comment-1`,
+      );
+    },
+  );
+
+  it('does not post a root comment when the previous comment response has no usable URN', async () => {
     const provider = new LinkedinProvider();
     const fetchMock = vi
       .spyOn(provider, 'fetch')
-      .mockRejectedValueOnce(new Error('not found'))
-      .mockResolvedValueOnce(commentResponse('comment-2'));
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'comment-1' }), { status: 200 }),
+      )
+      .mockResolvedValue(commentResponse('comment-2'));
 
-    const [response] = await provider.comment(
-      'person-1',
-      postId,
-      'comment-1',
-      'token',
-      post,
-      {} as any,
-    );
+    await expect(
+      provider.comment(
+        'person-1',
+        postId,
+        'comment-1',
+        'token',
+        post,
+        {} as any,
+      ),
+    ).rejects.toThrow('no usable comment URN');
 
-    expect(fetchMock.mock.calls[1][0]).toBe(commentsUrl(postId));
-    const body = JSON.parse(fetchMock.mock.calls[1][1].body as string);
-    expect(body.object).toBe(postId);
-    expect(body.parentComment).toBeUndefined();
-    expect(response.postId).toBe('comment-2');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it.each([404, 410])(
+    'falls back to a top-level comment when the previous comment is definitively gone (HTTP %s)',
+    async (status) => {
+      const provider = new LinkedinProvider();
+      const fetchMock = vi
+        .spyOn(provider, 'fetch')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('previous comment gone'), { status }),
+        )
+        .mockResolvedValueOnce(commentResponse('comment-2'));
+
+      const [response] = await provider.comment(
+        'person-1',
+        postId,
+        'comment-1',
+        'token',
+        post,
+        {} as any,
+      );
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1][0]).toBe(commentsUrl(postId));
+      const body = JSON.parse(fetchMock.mock.calls[1][1].body as string);
+      expect(body.object).toBe(postId);
+      expect(body.parentComment).toBeUndefined();
+      expect(response.postId).toBe('comment-2');
+    },
+  );
 });
 
 describe('LinkedinProvider comment creation IDs', () => {
