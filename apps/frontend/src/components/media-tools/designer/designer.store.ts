@@ -366,6 +366,7 @@ export interface DesignerActions {
   setDesignId: (id: string | null) => void;
   setTemplateId: (id: string | null) => void;
   addElement: (element: DesignerElement, beforeId?: string, options?: ElementMutationOptions) => ElementMutationResult;
+  // Returns whether the write landed; an unknown, locked, or frozen target is refused.
   updateElement: (id: string, updates: Partial<DesignerElement>) => boolean;
   updateElements: (ids: string[], updates: Partial<DesignerElement>) => void;
   // Same as updateElements but does NOT commit history — for continuous controls
@@ -437,6 +438,12 @@ export interface DesignerActions {
   // the same discipline `updateElementsSilent` gives element sliders.
   /** Returns false when a frozen output rejected the write. */
   setOutputBackground: (bg: DesignerBackground, commit?: boolean) => boolean;
+  /**
+   * Write a background to one specific output even if the user has switched
+   * formats since the action started. Returns false when that output is
+   * missing or frozen.
+   */
+  setOutputBackgroundAt: (outputIndex: number, bg: DesignerBackground, commit?: boolean) => boolean;
   copySelection: () => void; cutSelection: () => void; paste: (at?: { x: number; y: number }) => void;
   groupSelection: (ids?: string[]) => void; ungroupSelection: (ids?: string[]) => void;
   /** Turn the selection into a reusable symbol, replacing it with an instance. */
@@ -1022,7 +1029,12 @@ export const createDesignerStore = (
         // those two keys are the only writes a locked layer accepts.
         const source = activePageChildren();
         const target = source.find((el) => el.id === id);
-        if (target && isEffectivelyLocked(source, target)) {
+        // A missing target is a refused write, like an unknown clip in
+        // updateClipSilent: async commits that finish after a peer deletes the
+        // layer must not treat the no-op as landed and push peer deletion
+        // into local history.
+        if (!target) return false;
+        if (isEffectivelyLocked(source, target)) {
           const allowed = Object.keys(updates).every(
             (key) => key === 'locked' || key === 'hidden'
           );
@@ -1084,20 +1096,26 @@ export const createDesignerStore = (
         if (target) {
           const out = state.doc.outputs[target.outputIndex] as DesignerOutput | undefined;
           if (!out || !('children' in out) || isOutputFrozen(out)) return false;
-          const idSet = new Set(ids);
+          const children = pageChildren(out, target.pageIndex);
+          // Late async metadata must not write through a locked layer or a
+          // layer whose parent group is locked, matching ordinary edits.
+          const lockedIds = effectivelyLockedIds(children);
+          const idSet = new Set(ids.filter((id) => !lockedIds.has(id)));
+          if (!idSet.size) return false;
+          let changed = false;
+          const nextChildren = children.map((el) => {
+            if (!idSet.has(el.id)) return el;
+            changed = true;
+            return applyElementPatch(el, mediaUpdates);
+          });
+          if (!changed) return false;
           state.clearElementPreview();
           return mutate({
             doc: {
               ...state.doc,
               outputs: state.doc.outputs.map((o, i) =>
                 i === target.outputIndex
-                  ? withPageChildren(
-                      out,
-                      target.pageIndex,
-                      pageChildren(out, target.pageIndex).map((el) =>
-                        idSet.has(el.id) ? applyElementPatch(el, mediaUpdates) : el
-                      )
-                    )
+                  ? withPageChildren(out, target.pageIndex, nextChildren)
                   : o
               ),
             },
@@ -1568,12 +1586,15 @@ export const createDesignerStore = (
       })),
       requestRename: (id) => mutate({ renamingId: id }),
 
-      setOutputBackground: (bg, commit = true) => {
-        const { doc, currentOutput } = get();
+      setOutputBackground: (bg, commit = true) =>
+        get().setOutputBackgroundAt(get().currentOutput, bg, commit),
+
+      setOutputBackgroundAt: (outputIndex, bg, commit = true) => {
+        const { doc } = get();
         const outs = [...doc.outputs];
-        const out = outs[currentOutput];
+        const out = outs[outputIndex];
         if (!out || isOutputFrozen(out)) return false;
-        outs[currentOutput] = doc.mode === 'video'
+        outs[outputIndex] = doc.mode === 'video'
           ? { ...(out as VideoOutput), bg }
           : {
               ...(out as DesignerOutput),
@@ -3173,6 +3194,7 @@ export const createDesignerStore = (
               textReveal: _textReveal,
               words: _words,
               wordsOffsetMs: _wordsOffsetMs,
+              beats: _beats,
               ...baseClip
             } = original;
             const animationSplit = splitClipAnimation(original, cutOffsetMs);

@@ -4,13 +4,13 @@ import { OrgImportRepository } from './org-import.repository';
 import { ORG_PORTABILITY_BATCH_SIZE } from './org-portability.types';
 
 describe('OrgPortabilityRepository export claims', () => {
-  it('atomically claims pending jobs and processing jobs stale for one hour', async () => {
+  it('atomically claims pending jobs and stale processing jobs with an owner token', async () => {
     const updateMany = vi.fn(async () => ({ count: 1 }));
     const repository = new OrgPortabilityRepository({
       orgPortabilityJob: { updateMany },
     } as any);
 
-    await repository.claimExportJob('job-1');
+    await repository.claimExportJob('job-1', 'claim-1');
 
     const input = updateMany.mock.calls[0][0];
     expect(input).toMatchObject({
@@ -19,11 +19,25 @@ describe('OrgPortabilityRepository export claims', () => {
         kind: 'export',
         OR: [{ status: 'pending' }, { status: 'processing' }],
       },
-      data: { status: 'processing', error: null },
+      data: { status: 'processing', error: null, claimToken: 'claim-1', updatedAt: expect.any(Date) },
     });
     const staleBefore = input.where.OR[1].updatedAt.lt as Date;
     expect(staleBefore.getTime()).toBeLessThanOrEqual(Date.now() - 3_600_000);
     expect(staleBefore.getTime()).toBeGreaterThan(Date.now() - 3_601_000);
+  });
+
+  it('renews only the claim owned by its token', async () => {
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { updateMany },
+    } as any);
+
+    await repository.renewExportClaim('job-1', 'claim-1');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'job-1', kind: 'export', status: 'processing', claimToken: 'claim-1' },
+      data: { updatedAt: expect.any(Date) },
+    });
   });
 
   it('finds interrupted processing exports whose claim is stale and still has a key', async () => {
@@ -42,7 +56,7 @@ describe('OrgPortabilityRepository export claims', () => {
         archiveKeyCiphertext: { not: null },
         updatedAt: { lt: staleBefore },
       },
-      select: { id: true, updatedAt: true, expiresAt: true },
+      select: { id: true, updatedAt: true, expiresAt: true, claimToken: true },
       orderBy: { id: 'asc' },
       take: ORG_PORTABILITY_BATCH_SIZE,
     });
@@ -216,13 +230,30 @@ describe('OrgPortabilityRepository expiry', () => {
     const repository = new OrgPortabilityRepository({ orgPortabilityJob: { updateMany } } as any);
     const before = Date.now();
 
-    await repository.completeExportJob('job-1', { spoolPath: '/spool/job-1.zip', archiveSha256: 'sha', progress: {} });
+    await repository.completeExportJob(
+      'job-1',
+      { spoolPath: '/spool/job-1.zip', archiveSha256: 'sha', progress: {} },
+      'claim-1',
+    );
 
     const input = (updateMany.mock.calls[0] as any[])[0];
-    expect(input.where).toEqual({ id: 'job-1', kind: 'export', status: 'processing' });
+    expect(input.where).toEqual({ id: 'job-1', kind: 'export', status: 'processing', claimToken: 'claim-1' });
+    expect(input.data).toMatchObject({ claimToken: null });
     const expiresAt = input.data.expiresAt as Date;
     expect(expiresAt.getTime()).toBeGreaterThanOrEqual(before + 24 * 3_600_000);
     expect(expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 24 * 3_600_000);
+  });
+
+  it('fences failure on the claim token snapshot', async () => {
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const repository = new OrgPortabilityRepository({ orgPortabilityJob: { updateMany } } as any);
+
+    await repository.failExportJob('job-1', 'boom', 'claim-1');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'job-1', status: { in: ['pending', 'processing'] }, claimToken: 'claim-1' },
+      data: { status: 'failed', error: 'boom', archiveKeyCiphertext: null, claimToken: null },
+    });
   });
 
   it('never leaves a row both expired and completed, whichever transition lands first', async () => {
@@ -230,6 +261,7 @@ describe('OrgPortabilityRepository expiry', () => {
       id: 'job-1',
       kind: 'export',
       status: 'processing',
+      claimToken: 'claim-1',
       spoolPath: null as string | null,
       expiresAt: hoursAgo(30),
       updatedAt: hoursAgo(25),
@@ -237,7 +269,8 @@ describe('OrgPortabilityRepository expiry', () => {
     const conditional = (jobs: any[]) => vi.fn(async ({ where, data }: any) => {
       const hits = jobs.filter((job) => (
         where.expiresAt ? matches(job, where) : job.id === where.id && job.status === where.status
-      ) && (!('spoolPath' in where) || job.spoolPath === where.spoolPath));
+      ) && (!('spoolPath' in where) || job.spoolPath === where.spoolPath)
+        && (!('claimToken' in where) || job.claimToken === where.claimToken));
       hits.forEach((job) => Object.assign(job, data, data.expiresAt ? { updatedAt: now } : {}));
       return { count: hits.length };
     });
@@ -252,7 +285,7 @@ describe('OrgPortabilityRepository expiry', () => {
       },
     } as any);
     expect(await a.expireJobs(now)).toHaveLength(1);
-    await expect(a.completeExportJob('job-1', completion)).resolves.toEqual({ count: 0 });
+    await expect(a.completeExportJob('job-1', completion, 'claim-1')).resolves.toEqual({ count: 0 });
     expect(expiredFirst[0]).toMatchObject({ status: 'expired', spoolPath: null });
 
     // Completion lands after the sweep's read: the guarded expire update no longer matches,
@@ -267,7 +300,7 @@ describe('OrgPortabilityRepository expiry', () => {
     const findMany = (b as any)._prisma.orgPortabilityJob.findMany;
     findMany.mockImplementationOnce(async ({ where }: any) => {
       const read = completedFirst.filter((job) => matches(job, where)).map((job) => ({ ...job }));
-      await b.completeExportJob('job-1', completion);
+      await b.completeExportJob('job-1', completion, 'claim-1');
       return read;
     });
     await expect(b.expireJobs(now)).resolves.toEqual([]);

@@ -4060,6 +4060,7 @@
   "designer_label_h": "C",
   "designer_locked": "Đã khóa",
   "designer_layer_locked": "Lớp đã bị khóa",
+  "designer_slot_layer_missing": "Lớp của vị trí này không còn khả dụng.",
   "designer_unlocked": "Đã mở khóa",
   "designer_label_lock": "Khóa",
   "designer_label_flip": "Lật",
@@ -5094,6 +5095,9 @@
   "campaign_copy_failed_drafts_one": "Không thể sao chép {{count}} bản nháp",
   "campaign_copy_failed_drafts_other": "Không thể sao chép {{count}} bản nháp",
   "copy_campaign_unconfirmed": "Chúng tôi không thể xác nhận bản sao. Nếu đã hoàn tất, bạn có thể tìm thấy nó trong danh sách chiến dịch.",
+  "copy_campaign_unconfirmed_locked": "Bản sao này đang chờ xác nhận. Hãy thử lại với cùng thông tin hoặc bắt đầu bản sao mới trước khi thay đổi tùy chọn.",
+  "copy_campaign_start_new": "Bắt đầu bản sao mới",
+  "copy_campaign_retry": "Thử sao chép lại",
   "view_campaigns": "Xem chiến dịch",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -5132,6 +5136,7 @@
   "comment_inbox.no_filtered_results": "Không có kết quả phù hợp với các bộ lọc này",
   "comment_inbox.clear_filters": "Xóa bộ lọc",
   "comment_inbox.load_more": "Tải thêm",
+  "comment_inbox.load_more_failed": "Không thể tải thêm bình luận",
   "comment_inbox.mark_handled": "Đánh dấu đã xử lý",
   "comment_inbox.filter_all": "Tất cả",
   "comment_inbox.filter_needs_reply": "Cần phản hồi",
@@ -9097,5 +9102,9 @@
   "generator_media_load_failed_description": "Không thể tải ảnh đính kèm trong bài đăng này. Hãy thử lại hoặc tiếp tục mà không có chúng.",
   "continue_without_media": "Tiếp tục không có phương tiện",
   "billing_manager_required_title": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể đăng ký",
-  "billing_manager_required_description": "Hãy yêu cầu chủ sở hữu hoặc người quản lý thanh toán trong không gian làm việc này thay đổi gói."
+  "billing_manager_required_description": "Hãy yêu cầu chủ sở hữu hoặc người quản lý thanh toán trong không gian làm việc này thay đổi gói.",
+  "designer_slot_import_saved": "Hình ảnh có giấy phép đã được nhập và lưu vào Tệp, nhưng không thể điền vào ô.",
+  "comment_inbox.mark_handled_failed": "Không thể đánh dấu bình luận này là đã xử lý — vui lòng thử lại",
+  "comment_inbox.status_update_failed": "Không thể cập nhật trạng thái bình luận — vui lòng thử lại",
+  "comment_inbox.assign_failed": "Không thể cập nhật phân công bình luận — vui lòng thử lại"
 }

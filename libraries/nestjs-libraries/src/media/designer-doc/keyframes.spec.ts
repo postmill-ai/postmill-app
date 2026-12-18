@@ -628,6 +628,33 @@ describe('splitKeyframes', () => {
     expectHalfMatches(withExit, 1000, 2000);
   });
 
+  it('keeps split parity when a held preset opacity differs from a reduced clip base', () => {
+    const pop = { name: 'Pop', category: 'entrance' as const, base: presetBase };
+    const exit = { name: 'Fade Out', category: 'exit' as const, base: presetBase };
+    const withPop: SplitClip = {
+      ...presetBase,
+      opacity: 0.6,
+      keyframes: [
+        { tMs: 0, props: { opacity: 0 }, ease: 'easeOut', animationPreset: pop },
+        { tMs: 400, props: { opacity: 0.5 }, ease: 'easeOut', animationPreset: pop },
+      ],
+    };
+    const withExit: SplitClip = {
+      ...presetBase,
+      opacity: 0.6,
+      keyframes: [
+        { tMs: 1500, props: { opacity: 0.5 }, ease: 'easeIn', animationPreset: exit },
+        { tMs: 2000, props: { opacity: 0 }, ease: 'easeIn', animationPreset: exit },
+      ],
+    };
+
+    expectHalfMatches(withPop, 1000, 2000);
+    expectHalfMatches(withPop, 200, 2000);
+    expectHalfMatches(withExit, 1000, 2000);
+    const split = splitKeyframes(withPop, 1000);
+    expect(interpolateClipKeyframes({ ...withPop, keyframes: split.second }, 0).opacity).toBeCloseTo(0.3);
+  });
+
   it('does not give an exit that starts after the cut any frame on the first half', () => {
     const exit = { name: 'Fade Out', category: 'exit' as const, base: presetBase };
     const clip: SplitClip = {

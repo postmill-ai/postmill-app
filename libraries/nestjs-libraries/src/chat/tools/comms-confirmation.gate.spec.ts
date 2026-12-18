@@ -5,6 +5,8 @@ import {
   CommsConfirmationGate,
 } from './comms-confirmation.gate';
 import { requireToolPermission } from './tool.helpers';
+import { IntegrationSchedulePostTool } from './integration.schedule.post';
+import { ToolFirewallService } from '@postmill-ai/nestjs-libraries/ai/governance/tool-firewall.service';
 
 const makeRedis = () => {
   const store = new Map<string, string>();
@@ -65,6 +67,50 @@ const outwardTool = () => ({
   id: 'schedulePostTool',
   mcp: { annotations: { readOnlyHint: false } },
   execute: vi.fn(async (input: any) => ({ output: ['post-1'], echoed: input })),
+});
+
+function makeScheduleTool(checkOutput: (content: string) => Promise<string>) {
+  const postsService = {
+    validatePosts: vi.fn().mockResolvedValue([
+      { name: 'Int One', emptyContent: false, valid: true, errors: true, tooLong: false },
+    ]),
+    createPost: vi.fn().mockResolvedValue([{ postId: 'post-1', integration: 'int-1' }]),
+    enforcePostsBudget: vi.fn().mockResolvedValue(undefined),
+  };
+  const integrationService = {
+    getIntegrationById: vi.fn().mockResolvedValue({
+      id: 'int-1',
+      name: 'Int One',
+      providerIdentifier: 'x',
+      disabled: false,
+      refreshNeeded: false,
+    }),
+  };
+  const guardrailService = { checkOutput: vi.fn(checkOutput) };
+  const rawTool = new IntegrationSchedulePostTool(
+    postsService as any,
+    integrationService as any,
+    guardrailService as any,
+  ).run();
+  const tool = new ToolFirewallService().wrap(
+    'integrationSchedulePostTool',
+    rawTool,
+  );
+  return { tool, postsService, guardrailService };
+}
+
+const scheduleInput = (content: string) => ({
+  socialPost: [
+    {
+      integrationId: 'int-1',
+      isPremium: false,
+      date: '2026-09-15T10:00:00Z',
+      shortLink: false,
+      type: 'schedule',
+      postsAndComments: [{ content, attachments: [] }],
+      settings: [],
+    },
+  ],
 });
 
 describe('CommsConfirmationGate', () => {
@@ -675,5 +721,119 @@ describe('CommsConfirmationGate', () => {
     await expect(
       gate.executeConfirmed({ toolId: 'ghost', args: {} } as any, new RequestContext()),
     ).rejects.toThrow("Confirmation gate: tool 'ghost' not registered");
+  });
+
+  it('summarizes, stores, approves, and publishes the exact guardrailed schedule text', async () => {
+    const checkOutput = vi.fn(async (content: string) =>
+      content.replace('RAW', 'APPROVED'),
+    );
+    const { tool, postsService, guardrailService } = makeScheduleTool(checkOutput);
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
+    const input = scheduleInput('<p>RAW post body</p>');
+    const parked = await wrapped.execute(
+      input,
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+
+    expect(postsService.createPost).not.toHaveBeenCalled();
+    expect(guardrailService.checkOutput).toHaveBeenCalledTimes(1);
+    expect(parked.summary).toContain('APPROVED post body');
+    expect(parked.summary).not.toContain('RAW');
+    const key = `ui:pending:${parked.confirmationId}`;
+    const stored = JSON.parse(redis.store.get(key)!);
+    expect(stored.summary).toBe(parked.summary);
+    expect(stored.approvalPrepared).toBe(true);
+    expect(stored.args.socialPost[0].postsAndComments[0].content).toBe(
+      '<p>APPROVED post body</p>',
+    );
+
+    const pending = await gate.consumeUiPending(parked.confirmationId, 'org-1', 'user-1');
+    const rc = ctx({
+      access: JSON.stringify({ mode: 'user', confirmed: parked.confirmationId }),
+      ui: 'false',
+    }).requestContext;
+    const result = await gate.executeConfirmed(pending!, rc);
+
+    expect(result).toMatchObject({ output: [{ postId: 'post-1', integration: 'int-1' }] });
+    // The approved text is already transformed — confirmation must not apply a
+    // second non-idempotent guardrail pass.
+    expect(guardrailService.checkOutput).toHaveBeenCalledTimes(1);
+    expect(postsService.createPost).toHaveBeenCalledTimes(1);
+    const created = postsService.createPost.mock.calls[0][1];
+    expect(created.posts[0].value[0].content).toBe('<p>APPROVED post body</p>');
+  });
+
+  it('still guardrails a legacy parked schedule action that was not prepared before parking', async () => {
+    const checkOutput = vi.fn(async (content: string) =>
+      content.replace('RAW', 'APPROVED'),
+    );
+    const { tool, postsService, guardrailService } = makeScheduleTool(checkOutput);
+    gate.wrap('integrationSchedulePostTool', tool);
+    const pending = {
+      confirmationId: 'abc123def456',
+      toolId: 'schedulePostTool',
+      args: scheduleInput('<p>RAW legacy body</p>'),
+      orgId: 'org-1',
+      userId: 'user-1',
+      linkId: '',
+      threadId: '',
+      summary: 'old summary',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    };
+    const rc = ctx({
+      access: JSON.stringify({ mode: 'user', confirmed: pending.confirmationId }),
+      ui: 'false',
+    }).requestContext;
+
+    await gate.executeConfirmed(pending, rc);
+
+    expect(guardrailService.checkOutput).toHaveBeenCalledTimes(1);
+    expect(postsService.createPost).toHaveBeenCalledTimes(1);
+    const created = postsService.createPost.mock.calls[0][1];
+    expect(created.posts[0].value[0].content).toBe('<p>APPROVED legacy body</p>');
+  });
+
+  it('prepares comms approval args before summarizing and storing the parked action', async () => {
+    const prepareApprovalArgs = vi.fn(async (input: any) => ({
+      ...input,
+      socialPost: [
+        {
+          ...input.socialPost[0],
+          postsAndComments: [{ content: '<p>SAFE comms body</p>', attachments: [] }],
+        },
+      ],
+    }));
+    const tool = { ...outwardTool(), prepareApprovalArgs };
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
+    const result = await wrapped.execute(scheduleInput('<p>RAW comms body</p>'), ctx());
+
+    expect(prepareApprovalArgs).toHaveBeenCalledTimes(1);
+    expect(result.summary).toContain('SAFE comms body');
+    expect(result.summary).not.toContain('RAW comms body');
+    const stored = JSON.parse(redis.store.get('comms:pending:comms:link-1:D1')!);
+    expect(stored.approvalPrepared).toBe(true);
+    expect(stored.args.socialPost[0].postsAndComments[0].content).toBe(
+      '<p>SAFE comms body</p>',
+    );
+    expect(stored.summary).toBe(result.summary);
+  });
+
+  it('does not park a call when approval preparation rejects it', async () => {
+    const tool = {
+      ...outwardTool(),
+      prepareApprovalArgs: vi.fn(async () => {
+        throw new Error('Content blocked');
+      }),
+    };
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
+    await expect(
+      wrapped.execute(
+        scheduleInput('<p>blocked</p>'),
+        ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+      ),
+    ).rejects.toThrow('Content blocked');
+    expect(tool.execute).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
   });
 });

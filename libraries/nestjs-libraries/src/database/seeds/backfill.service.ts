@@ -15,7 +15,11 @@ import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetc
 import {
   generatedPosterUrlFromMetadata,
   STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
+  storageProviderTypeUsesFlatKey,
   storedFileStorageIdentityKeys,
+  type StorageConfigIdentityMetadata,
+  type StoredStorageIdentityOptions,
+  type StoredStorageObjectIdentityOptions,
 } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import {
   TEMPLATE_STORE_HANDLER_UNAVAILABLE_CODE,
@@ -1405,6 +1409,16 @@ export class BackfillService {
 
     let count = 0;
     try {
+      const identityOptions = await this.storedFileIdentityOptions(
+        row.organizationId,
+        {
+          path: pngPath,
+          thumbnail: row.thumbnail ?? null,
+          metadata: row.metadata,
+          storageProviderId: row.storageProviderId,
+        },
+        storage,
+      );
       const result = await db.file.updateMany({
         where: {
           id: row.id,
@@ -1426,6 +1440,7 @@ export class BackfillService {
             pngPath,
             row.thumbnail ?? null,
             generatedPosterUrlFromMetadata(row.metadata),
+            identityOptions,
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
@@ -1727,6 +1742,16 @@ export class BackfillService {
     const pngHash = createHash('sha256').update(png.data).digest('hex');
     let count = 0;
     try {
+      const identityOptions = await this.storedFileIdentityOptions(
+        row.organizationId,
+        {
+          path: pngPath,
+          thumbnail: row.thumbnail ?? null,
+          metadata: row.metadata,
+          storageProviderId: row.storageProviderId,
+        },
+        storage,
+      );
       const result = await db.file.updateMany({
         where: {
           id: row.id,
@@ -1746,6 +1771,7 @@ export class BackfillService {
             pngPath,
             row.thumbnail ?? null,
             generatedPosterUrlFromMetadata(row.metadata),
+            identityOptions,
           ),
           name: pngName(row.name),
           originalName: pngName(row.originalName),
@@ -2132,6 +2158,113 @@ export class BackfillService {
    * is its own short statement, so partial progress commits and the next boot
    * resumes from the rows still missing the marker.
    */
+  private async storedFileIdentityOptions(
+    orgId: string,
+    row: {
+      path: string | null;
+      thumbnail?: string | null;
+      metadata?: Prisma.JsonValue | null;
+      storageProviderId?: string | null;
+    },
+    storage: StorageService | undefined = this._storage,
+  ): Promise<StoredStorageIdentityOptions> {
+    const primaryProviderId = row.storageProviderId ?? null;
+    const poster = generatedPosterUrlFromMetadata(row.metadata);
+    const secondaryPaths = [
+      ...new Set(
+        [row.thumbnail, poster].filter(
+          (path): path is string => typeof path === 'string' && !!path,
+        ),
+      ),
+    ].filter((path) => path !== row.path);
+    let owners = new Map<string, string | null>();
+    let unresolvedIdentity = false;
+    if (
+      secondaryPaths.length &&
+      typeof storage?.resolveStorageConfigIdsForPaths === 'function'
+    ) {
+      try {
+        owners = await storage.resolveStorageConfigIdsForPaths(
+          orgId,
+          secondaryPaths,
+        );
+      } catch (err) {
+        unresolvedIdentity = true;
+        this._logger?.warn?.(
+          `Could not resolve secondary storage owners in org ${orgId} during identity reconciliation; keeping unresolved guard: ${(err as Error)?.message}`,
+        );
+      }
+    }
+    const entryProvider = (path: string | null | undefined): string | null => {
+      if (!path) return null;
+      if (path === row.path) return primaryProviderId;
+      return owners.has(path) ? owners.get(path) ?? null : primaryProviderId;
+    };
+    const providerIds = [
+      ...new Set(
+        [row.path, row.thumbnail, poster]
+          .filter((path): path is string => typeof path === 'string' && !!path)
+          .map((path) => entryProvider(path))
+          .filter((id): id is string => typeof id === 'string' && !!id),
+      ),
+    ];
+    let metadataMap = new Map<string, StorageConfigIdentityMetadata>();
+    if (
+      !unresolvedIdentity &&
+      providerIds.length &&
+      typeof storage?.getStorageIdentityMetadataForConfigs === 'function'
+    ) {
+      try {
+        metadataMap = await storage.getStorageIdentityMetadataForConfigs(
+          orgId,
+          providerIds,
+        );
+      } catch (err) {
+        unresolvedIdentity = true;
+        this._logger?.warn?.(
+          `Could not resolve storage identity metadata in org ${orgId} during identity reconciliation; keeping unresolved guard: ${(err as Error)?.message}`,
+        );
+      }
+      if (
+        !unresolvedIdentity &&
+        providerIds.some((id) => !metadataMap.has(id))
+      ) {
+        unresolvedIdentity = true;
+      }
+    }
+    if (unresolvedIdentity) {
+      return { unresolved: true };
+    }
+    const makeOptions = (
+      providerId: string | null,
+    ): StoredStorageObjectIdentityOptions => {
+      const config = providerId ? metadataMap.get(providerId) ?? null : null;
+      return {
+        storageProviderId: providerId,
+        storageConfig: config,
+        ...(providerId
+          ? {
+              flatKey: storageProviderTypeUsesFlatKey(
+                config?.type,
+                providerId,
+              ),
+            }
+          : {}),
+      };
+    };
+    const objectOptions = new Map<string, StoredStorageObjectIdentityOptions>();
+    if (row.path && typeof row.path === 'string') {
+      objectOptions.set(row.path, makeOptions(primaryProviderId));
+    }
+    for (const path of secondaryPaths) {
+      objectOptions.set(path, makeOptions(entryProvider(path)));
+    }
+    return {
+      ...makeOptions(primaryProviderId),
+      objectOptions,
+    };
+  }
+
   private async backfillFileStorageIdentityKeys(
     db: Pick<PrismaService, 'file'> &
       Partial<Pick<PrismaService, '$queryRaw'>> = this.prisma,
@@ -2151,9 +2284,10 @@ export class BackfillService {
                 path: string;
                 thumbnail: string | null;
                 metadata: Prisma.JsonValue | null;
+                storageProviderId: string | null;
               }>
             >`
-              SELECT "id", "organizationId", "path", "thumbnail", "metadata"
+              SELECT "id", "organizationId", "path", "thumbnail", "metadata", "storageProviderId"
               FROM "File"
               WHERE NOT ("storageIdentityKeys" @> ${marker})
               ${cursor ? Prisma.sql`AND "id" > ${cursor}` : Prisma.empty}
@@ -2175,10 +2309,15 @@ export class BackfillService {
                 path: true,
                 thumbnail: true,
                 metadata: true,
+                storageProviderId: true,
               },
             });
       if (!rows.length) break;
       for (const row of rows) {
+        const identityOptions = await this.storedFileIdentityOptions(
+          row.organizationId,
+          row,
+        );
         // updateMany: a row deleted between the read and the write must not
         // throw P2025 and roll the whole step back on every boot. The marker
         // predicate keeps the write a compare-and-set if another pass or a
@@ -2196,6 +2335,7 @@ export class BackfillService {
               row.path,
               row.thumbnail,
               generatedPosterUrlFromMetadata(row.metadata),
+              identityOptions,
             ),
           },
         });

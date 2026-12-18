@@ -198,6 +198,105 @@ describe('NotificationPreferenceService', () => {
     });
   });
 
+  describe('ensureDefaultsForUsers', () => {
+    it('returns a concurrent opt-out that won the createMany insert race', async () => {
+      const persisted: any[] = [];
+      const findMany = vi
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockImplementation(async () => [...persisted]);
+      const createMany = vi.fn().mockImplementation(async () => {
+        // Simulate `updatePreferences` committing its custom row while the
+        // defaults backfill is inside `createMany(skipDuplicates)`.
+        persisted.push({
+          userId: 'user-1',
+          masters: { email: false, push: false, inApp: false },
+          categories: {
+            announcements: { email: false, push: false, inApp: false },
+          },
+          digestFrequency: 'weekly',
+        });
+        return { count: 0 };
+      });
+      service = new NotificationPreferenceService(
+        {
+          model: {
+            notificationPreference: { findMany, createMany },
+          },
+        } as any,
+        makeCommsRepo() as any,
+        {} as any
+      );
+
+      const result = await service.ensureDefaultsForUsers(['user-1']);
+
+      expect(createMany).toHaveBeenCalledWith(
+        expect.objectContaining({ skipDuplicates: true })
+      );
+      expect(findMany).toHaveBeenCalledTimes(2);
+      expect(findMany).toHaveBeenNthCalledWith(2, {
+        where: { userId: { in: ['user-1'] } },
+      });
+      expect(result['user-1']).toEqual({
+        masters: { email: false, push: false, inApp: false },
+        categories: expect.objectContaining({
+          announcements: { email: false, push: false, inApp: false },
+        }),
+        digestFrequency: 'weekly',
+      });
+    });
+
+    it('falls back to defaults only for ids still missing after the reread', async () => {
+      const findMany = vi
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            userId: 'existing',
+            masters: { email: true, push: true, inApp: true },
+            categories: {},
+            digestFrequency: 'daily',
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            userId: 'concurrent',
+            masters: { email: false, push: true, inApp: true },
+            categories: {},
+            digestFrequency: 'instant',
+          },
+        ]);
+      const createMany = vi.fn().mockResolvedValue({ count: 1 });
+      service = new NotificationPreferenceService(
+        {
+          model: {
+            notificationPreference: { findMany, createMany },
+          },
+        } as any,
+        makeCommsRepo() as any,
+        {} as any
+      );
+
+      const result = await service.ensureDefaultsForUsers([
+        'existing',
+        'concurrent',
+        'still-missing',
+      ]);
+
+      expect(result.existing.digestFrequency).toBe('daily');
+      expect(result.concurrent.masters.email).toBe(false);
+      expect(result['still-missing'].masters.email).toBe(true);
+      expect(createMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.arrayContaining([
+            expect.objectContaining({ userId: 'concurrent' }),
+            expect.objectContaining({ userId: 'still-missing' }),
+          ]),
+          skipDuplicates: true,
+        })
+      );
+    });
+  });
+
   describe('updatePreferences', () => {
     const row = {
       userId: 'user-1',

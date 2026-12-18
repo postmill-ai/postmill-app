@@ -117,6 +117,20 @@ export const AnalyticsFilterBar: FC<AnalyticsFilterBarProps> = ({
   const [open, setOpen] = useState(false);
   const [win, setWin] = useState<WindowMode>(() => inferWindow(from, to));
   const [customOpen, setCustomOpen] = useState(false);
+  const [syncedRange, setSyncedRange] = useState({ from, to });
+
+  // `from`/`to` are controlled by the parent (URL state, so browser Back and
+  // deep links can change them without touching this component). Keep the
+  // navigation window in sync with the displayed range so Previous/Next shift
+  // by the right unit. Compare only the controlled dates: opening the custom
+  // picker or a partial selection that hasn't emitted a new range must stay
+  // open.
+  if (syncedRange.from !== from || syncedRange.to !== to) {
+    setSyncedRange({ from, to });
+    const inferred = inferWindow(from, to);
+    setWin(inferred);
+    setCustomOpen(inferred === 'custom');
+  }
 
   useEffect(() => {
     if (!open) return;

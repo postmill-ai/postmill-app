@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { repair } from '@reaatech/structured-repair-core';
 import { parseOrRepair } from './parse-or-repair';
 
 describe('parseOrRepair', () => {
@@ -8,9 +9,8 @@ describe('parseOrRepair', () => {
   );
 
   it('returns a valid payload untouched, https:// URLs included', async () => {
-    // The whole point: repair() strips `//…` comments string-unaware BEFORE
-    // any parse, so `https://` inside op JSON gets mangled and can void the
-    // entire array. A valid reply must never reach repair().
+    // Valid JSON takes the cheap parse-first path without entering repair(),
+    // and the https:// URL survives intact.
     const raw = JSON.stringify([
       { op: 'updateElement', src: 'https://cdn.example.com/a.png?w=1&h=2' },
       { op: 'setOutputBackground' },
@@ -61,5 +61,31 @@ describe('parseOrRepair', () => {
     await expect(
       parseOrRepair(OpsSchema, 'I cannot help with that request.')
     ).rejects.toThrow();
+  });
+});
+
+describe('structured-repair-core 2.0 repair()', () => {
+  const SourceSchema = z.object({ src: z.string() });
+
+  it('keeps an https:// URL when repairing a trailing comma', async () => {
+    const raw = '{"src":"https://cdn.example.com/a.png?w=1&h=2",}';
+
+    await expect(repair(SourceSchema, raw)).resolves.toEqual({
+      src: 'https://cdn.example.com/a.png?w=1&h=2',
+    });
+  });
+
+  it('keeps an https:// URL when stripping a real // comment', async () => {
+    const raw = '{"src":"https://cdn.example.com/a.png"} // real comment';
+
+    await expect(repair(SourceSchema, raw)).resolves.toEqual({
+      src: 'https://cdn.example.com/a.png',
+    });
+  });
+
+  it('still exposes UnrepairableError for unsalvageable input', async () => {
+    await expect(
+      repair(SourceSchema, 'I cannot help with that request.')
+    ).rejects.toMatchObject({ name: 'UnrepairableError' });
   });
 });

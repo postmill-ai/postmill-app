@@ -4070,6 +4070,7 @@
   "designer_label_h": "В",
   "designer_locked": "Заблокировано",
   "designer_layer_locked": "Слой заблокирован",
+  "designer_slot_layer_missing": "Слой этого слота больше недоступен.",
   "designer_unlocked": "Разблокировано",
   "designer_label_lock": "Блокировка",
   "designer_label_flip": "Отражение",
@@ -5142,6 +5143,9 @@
   "campaign_copy_failed_drafts_many": "Не удалось скопировать {{count}} черновиков",
   "campaign_copy_failed_drafts_other": "Не удалось скопировать {{count}} черновика",
   "copy_campaign_unconfirmed": "Не удалось подтвердить копирование. Если оно завершилось, копию можно найти в списке кампаний.",
+  "copy_campaign_unconfirmed_locked": "Эта копия ожидает подтверждения. Повторите попытку с теми же данными или начните новую копию, прежде чем изменять параметры.",
+  "copy_campaign_start_new": "Начать новую копию",
+  "copy_campaign_retry": "Повторить копирование",
   "view_campaigns": "Просмотреть кампании",
   "ai_org_budget_title": "Organization budget",
   "ai_org_budget_help": "A hard ceiling on total AI spend across all providers. Calls are refused once it is reached, regardless of per-provider caps.",
@@ -5180,6 +5184,7 @@
   "comment_inbox.no_filtered_results": "Ничего не соответствует этим фильтрам",
   "comment_inbox.clear_filters": "Очистить фильтры",
   "comment_inbox.load_more": "Загрузить ещё",
+  "comment_inbox.load_more_failed": "Не удалось загрузить дополнительные комментарии",
   "comment_inbox.mark_handled": "Отметить как обработанное",
   "comment_inbox.filter_all": "Все",
   "comment_inbox.filter_needs_reply": "Требуется ответ",
@@ -9269,5 +9274,9 @@
   "generator_media_load_failed_description": "Не удалось загрузить изображения, прикреплённые к этой публикации. Повторите попытку или продолжите без них.",
   "continue_without_media": "Продолжить без медиа",
   "billing_manager_required_title": "Оформить подписку может только владелец или менеджер по выставлению счетов",
-  "billing_manager_required_description": "Попросите владельца или менеджера по выставлению счетов в этом рабочем пространстве изменить тарифный план."
+  "billing_manager_required_description": "Попросите владельца или менеджера по выставлению счетов в этом рабочем пространстве изменить тарифный план.",
+  "designer_slot_import_saved": "Лицензированное изображение импортировано и сохранено в Файлах, но заполнить слот не удалось.",
+  "comment_inbox.mark_handled_failed": "Не удалось отметить этот комментарий как обработанный — попробуйте ещё раз",
+  "comment_inbox.status_update_failed": "Не удалось обновить статус комментария — попробуйте ещё раз",
+  "comment_inbox.assign_failed": "Не удалось обновить назначение комментария — попробуйте ещё раз"
 }

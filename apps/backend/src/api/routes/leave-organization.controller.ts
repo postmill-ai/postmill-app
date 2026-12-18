@@ -3,6 +3,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
 import { Organization, User } from '@prisma/client';
 import { getCookieUrlFromDomain } from '@postmill-ai/helpers/subdomain/subdomain.management';
+import { isNotSecuredDev } from '@postmill-ai/helpers/utils/not.secured';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
@@ -34,7 +35,7 @@ export class LeaveOrganizationController {
     // that no longer exists.
     const cookieOptions = {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-      ...(!process.env.NOT_SECURED || process.env.NODE_ENV !== 'development'
+      ...(!isNotSecuredDev(process.env)
         ? {
             secure: true,
             httpOnly: true,
@@ -56,7 +57,7 @@ export class LeaveOrganizationController {
       });
     }
 
-    if (process.env.NODE_ENV === 'development' && process.env.NOT_SECURED) {
+    if (isNotSecuredDev(process.env)) {
       response.header('showorg', result.nextOrgId ?? '');
     }
 

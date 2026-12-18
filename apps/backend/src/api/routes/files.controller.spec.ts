@@ -14,6 +14,7 @@ const mockDiscardUntrackedStorageObject = vi.fn();
 const mockSaveFile = vi.fn();
 const mockFindBySaveAttemptKey = vi.fn();
 const mockBulkSave = vi.fn();
+const mockBulkSaveWithOutcomes = vi.fn();
 const mockGetByIds = vi.fn();
 const mockGetFolder = vi.fn();
 const mockGetFolderContents = vi.fn();
@@ -125,12 +126,14 @@ vi.mock('@postmill-ai/nestjs-libraries/media/video-thumbnail.service', () => ({
 }));
 
 const mockNotifyMediaSaveFailed = vi.fn();
+const mockNotifyMediaBulkSaveFailed = vi.fn();
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service',
   () => ({
     NotificationService: class {
       notifyMediaSaveFailed = mockNotifyMediaSaveFailed;
+      notifyMediaBulkSaveFailed = mockNotifyMediaBulkSaveFailed;
     },
   })
 );
@@ -531,6 +534,83 @@ describe('FilesController', () => {
       expect(mockNotifyMediaSaveFailed).not.toHaveBeenCalled();
     });
 
+    it('reports the winning row but records a persistent duplicate-copy notice when P2002 cleanup fails', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(false);
+      const copiedPath = 'https://byo.example.com/copies/asset-duplicate.png';
+      mockFindBySaveAttemptKey
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'file-win',
+          path: 'https://byo.example.com/copies/asset.png',
+        });
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: copiedPath,
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue({ code: 'P2002' });
+
+      const result = await controller.saveMedia(org, user, {
+        name: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        saveAttemptKey: 'attempt-1',
+      } as any);
+
+      expect(result).toEqual({
+        id: 'file-win',
+        path: 'https://byo.example.com/copies/asset.png',
+      });
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(mockDiscardUntrackedStorageObject).not.toHaveBeenCalled();
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: copiedPath,
+        duplicateCopy: true,
+        remainingPaths: [copiedPath],
+      });
+    });
+
+    it('surfaces a duplicate-copy cleanup throw without failing the winning P2002 save', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockRejectedValue(new Error('provider down'));
+      const copiedPath = 'https://byo.example.com/copies/asset-duplicate.png';
+      mockFindBySaveAttemptKey
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'file-win',
+          path: 'https://byo.example.com/copies/asset.png',
+        });
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: copiedPath,
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue({ code: 'P2002' });
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          saveAttemptKey: 'attempt-1',
+        } as any),
+      ).resolves.toEqual({
+        id: 'file-win',
+        path: 'https://byo.example.com/copies/asset.png',
+      });
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          duplicateCopy: true,
+          path: copiedPath,
+          remainingPaths: [copiedPath],
+        }),
+      );
+    });
+
     it('persists the canonical path returned by importFromPath for an alias request', async () => {
       const controller = makeController();
       const canonical = 'https://cdn.example.com/uploads/org-1/asset.png';
@@ -774,6 +854,105 @@ describe('FilesController', () => {
       );
       expect(cleanup).toHaveBeenCalledTimes(1);
     });
+
+    it('reports a remaining cross-provider copy when destination cleanup fails', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(false);
+      const copiedPath = 'https://byo.example.com/copied.png';
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: copiedPath,
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+      mockDiscardUntrackedStorageObject.mockResolvedValueOnce(true);
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          folderId: 'folder-1',
+        } as any),
+      ).rejects.toMatchObject({ status: 402 });
+
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
+        'org-1',
+        'https://cdn.example.com/uploads/asset.png',
+        'folder-1',
+      );
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        status: 402,
+        detail: 'Hosted storage limit reached',
+        sourcePathRemoved: true,
+        remainingPaths: [copiedPath],
+      });
+      expect(mockNotifyMediaSaveFailed.mock.calls[0][0]).not.toHaveProperty(
+        'removed'
+      );
+    });
+
+    it('does not report a remaining copy when destination cleanup succeeds', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(true);
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: 'https://byo.example.com/copied.png',
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+      mockDiscardUntrackedStorageObject.mockResolvedValueOnce(true);
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+        } as any),
+      ).rejects.toMatchObject({ status: 402 });
+
+      const notice = mockNotifyMediaSaveFailed.mock.calls[0][0];
+      expect(notice).toEqual(
+        expect.objectContaining({ path: 'https://cdn.example.com/uploads/asset.png', removed: true })
+      );
+      expect(notice).not.toHaveProperty('remainingPaths');
+    });
+
+    it('reports the remaining copy and still rethrows when destination cleanup throws', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockRejectedValue(new Error('provider down'));
+      const copiedPath = 'https://byo.example.com/copied.png';
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: copiedPath,
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue(new HttpException('Hosted storage limit reached', 402));
+      mockDiscardUntrackedStorageObject.mockResolvedValueOnce(true);
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+        } as any),
+      ).rejects.toMatchObject({ status: 402 });
+
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          remainingPaths: [copiedPath],
+          sourcePathRemoved: true,
+        })
+      );
+      expect(mockNotifyMediaSaveFailed.mock.calls[0][0]).not.toHaveProperty(
+        'removed'
+      );
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -995,6 +1174,320 @@ describe('FilesController', () => {
             items: [{ name: 'a.png', path: 'https://cdn.example.com/a.png' }],
           } as any),
         ).rejects.toMatchObject({ status: 402 });
+      });
+    });
+
+    describe('persistent outcome notice (KAN-2453)', () => {
+      function enableOutcomes(controller: any) {
+        controller._fileService.bulkSaveWithOutcomes = mockBulkSaveWithOutcomes;
+      }
+
+      it('names saved rows and refused exports with cleanup status on a partial save', async () => {
+        const controller = makeController();
+        enableOutcomes(controller);
+        mockImportFromPath.mockResolvedValue({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+        });
+        mockBulkSaveWithOutcomes.mockResolvedValue({
+          saved: [{ id: 'file-1', name: 'a.png' }],
+          failed: [
+            {
+              index: 1,
+              error: new HttpException('Hosted storage limit reached', 402),
+            },
+          ],
+          error: new HttpException('Hosted storage limit reached', 402),
+        });
+        mockDiscardUntrackedStorageObject.mockResolvedValue(true);
+
+        await expect(
+          controller.bulkSaveFiles(org, user, {
+            items: [
+              { name: 'a.png', path: 'https://cdn.example.com/uploads/org-1/a.png' },
+              { name: 'b.png', path: 'https://cdn.example.com/uploads/org-1/b.png' },
+            ],
+          } as any),
+        ).rejects.toMatchObject({ status: 402 });
+
+        expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledTimes(1);
+        expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
+          'org-1',
+          'https://cdn.example.com/uploads/org-1/b.png',
+          undefined,
+        );
+        expect(mockNotifyMediaBulkSaveFailed).toHaveBeenCalledWith({
+          orgId: 'org-1',
+          userId: 'user-1',
+          saved: ['a.png'],
+          refused: [
+            {
+              name: 'b.png',
+              path: 'https://cdn.example.com/uploads/org-1/b.png',
+              removed: true,
+            },
+          ],
+          status: 402,
+          detail: 'Hosted storage limit reached',
+        });
+      });
+
+      it('reports that a refused export remains in storage when cleanup returns false', async () => {
+        const controller = makeController();
+        enableOutcomes(controller);
+        mockImportFromPath.mockResolvedValue({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+        });
+        mockBulkSaveWithOutcomes.mockResolvedValue({
+          saved: [{ id: 'file-1', name: 'a.png' }],
+          failed: [
+            {
+              index: 1,
+              error: new HttpException('Hosted storage limit reached', 402),
+            },
+          ],
+          error: new HttpException('Hosted storage limit reached', 402),
+        });
+        mockDiscardUntrackedStorageObject.mockResolvedValue(false);
+
+        await expect(
+          controller.bulkSaveFiles(org, user, {
+            items: [
+              { name: 'a.png', path: 'https://cdn.example.com/uploads/org-1/a.png' },
+              { name: 'b.png', path: 'https://cdn.example.com/uploads/org-1/b.png' },
+            ],
+          } as any),
+        ).rejects.toMatchObject({ status: 402 });
+
+        expect(mockNotifyMediaBulkSaveFailed).toHaveBeenCalledWith(
+          expect.objectContaining({
+            saved: ['a.png'],
+            refused: [
+              expect.objectContaining({ name: 'b.png', removed: false }),
+            ],
+          }),
+        );
+      });
+
+      it('still notifies with cleanup status when cleanup itself throws', async () => {
+        const controller = makeController();
+        enableOutcomes(controller);
+        mockImportFromPath.mockResolvedValue({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+        });
+        mockBulkSaveWithOutcomes.mockResolvedValue({
+          saved: [],
+          failed: [
+            {
+              index: 0,
+              error: new HttpException('Hosted storage limit reached', 402),
+            },
+          ],
+          error: new HttpException('Hosted storage limit reached', 402),
+        });
+        mockDiscardUntrackedStorageObject.mockRejectedValue(
+          new Error('provider down'),
+        );
+
+        await expect(
+          controller.bulkSaveFiles(org, user, {
+            items: [
+              { name: 'a.png', path: 'https://cdn.example.com/uploads/org-1/a.png' },
+            ],
+          } as any),
+        ).rejects.toMatchObject({ status: 402 });
+
+        expect(mockNotifyMediaBulkSaveFailed).toHaveBeenCalledWith(
+          expect.objectContaining({
+            saved: [],
+            refused: [
+              expect.objectContaining({ name: 'a.png', removed: false }),
+            ],
+          }),
+        );
+      });
+
+      it('reports the remaining copied destination path when cross-provider cleanup failed', async () => {
+        const controller = makeController();
+        enableOutcomes(controller);
+        const sourcePath = 'https://cdn.example.com/uploads/org-1/b.png';
+        const copiedPath = 'https://byo.example.com/org-1/copied-b.png';
+        const saveError = new HttpException(
+          'Hosted storage limit reached',
+          402,
+        );
+        const cleanup = vi.fn().mockResolvedValue(false);
+        mockImportFromPath.mockResolvedValue({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+          path: copiedPath,
+          cleanup,
+        });
+        mockBulkSaveWithOutcomes.mockResolvedValue({
+          saved: [],
+          failed: [
+            {
+              index: 0,
+              error: saveError,
+              cleanup: { removed: false, path: copiedPath },
+            },
+          ],
+          error: saveError,
+        });
+        mockDiscardUntrackedStorageObject.mockResolvedValue(true);
+
+        await expect(
+          controller.bulkSaveFiles(org, user, {
+            items: [{ name: 'b.png', path: sourcePath }],
+          } as any),
+        ).rejects.toMatchObject({ status: 402 });
+
+        expect(mockDiscardUntrackedStorageObject).toHaveBeenCalledWith(
+          'org-1',
+          sourcePath,
+          undefined,
+        );
+        expect(mockNotifyMediaBulkSaveFailed).toHaveBeenCalledWith(
+          expect.objectContaining({
+            saved: [],
+            refused: [
+              {
+                name: 'b.png',
+                path: copiedPath,
+                removed: false,
+              },
+            ],
+          }),
+        );
+      });
+
+      it('reports the remaining copied path when a sibling import fails after a failed copy cleanup', async () => {
+        const controller = makeController();
+        const sourcePath = 'https://cdn.example.com/uploads/org-1/a.png';
+        const copiedPath = 'https://byo.example.com/org-1/copied-a.png';
+        mockImportFromPath
+          .mockResolvedValueOnce({
+            buffer: Buffer.from('x'),
+            fileSize: 1,
+            path: copiedPath,
+            cleanup: vi.fn().mockRejectedValue(new Error('remove denied')),
+          })
+          .mockRejectedValueOnce(
+            new HttpException('Storage object not found', 404),
+          );
+        mockDiscardUntrackedStorageObject.mockResolvedValue(true);
+
+        await expect(
+          controller.bulkSaveFiles(org, user, {
+            items: [
+              { name: 'a.png', path: sourcePath },
+              {
+                name: 'b.png',
+                path: 'https://cdn.example.com/uploads/org-1/b.png',
+              },
+            ],
+          } as any),
+        ).rejects.toMatchObject({ status: 404 });
+
+        expect(mockNotifyMediaBulkSaveFailed).toHaveBeenCalledWith(
+          expect.objectContaining({
+            saved: [],
+            refused: [
+              {
+                name: 'a.png',
+                path: copiedPath,
+                removed: false,
+              },
+              expect.objectContaining({ name: 'b.png', removed: true }),
+            ],
+          }),
+        );
+      });
+
+      it('notifies refused exports when a sibling import fails', async () => {
+        const controller = makeController();
+        mockImportFromPath.mockRejectedValue(
+          new HttpException('Storage object not found', 404),
+        );
+        mockDiscardUntrackedStorageObject.mockResolvedValue(true);
+
+        await expect(
+          controller.bulkSaveFiles(org, user, {
+            items: [
+              { name: 'a.png', path: 'https://cdn.example.com/uploads/org-1/a.png' },
+              { name: 'b.png', path: 'https://cdn.example.com/uploads/org-1/b.png' },
+            ],
+          } as any),
+        ).rejects.toMatchObject({ status: 404 });
+
+        expect(mockNotifyMediaBulkSaveFailed).toHaveBeenCalledWith(
+          expect.objectContaining({
+            saved: [],
+            refused: [
+              expect.objectContaining({ name: 'a.png', removed: true }),
+              expect.objectContaining({ name: 'b.png', removed: true }),
+            ],
+            status: 404,
+            detail: 'Storage object not found',
+          }),
+        );
+      });
+
+      it('does not let a failed notification mask the original refusal', async () => {
+        const controller = makeController();
+        enableOutcomes(controller);
+        mockImportFromPath.mockResolvedValue({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+        });
+        mockBulkSaveWithOutcomes.mockResolvedValue({
+          saved: [],
+          failed: [
+            {
+              index: 0,
+              error: new HttpException('Hosted storage limit reached', 402),
+            },
+          ],
+          error: new HttpException('Hosted storage limit reached', 402),
+        });
+        mockDiscardUntrackedStorageObject.mockResolvedValue(true);
+        mockNotifyMediaBulkSaveFailed.mockRejectedValueOnce(
+          new Error('notification store down'),
+        );
+
+        await expect(
+          controller.bulkSaveFiles(org, user, {
+            items: [
+              { name: 'a.png', path: 'https://cdn.example.com/uploads/org-1/a.png' },
+            ],
+          } as any),
+        ).rejects.toMatchObject({ status: 402 });
+      });
+
+      it('does not notify or clean up when the batch saves completely', async () => {
+        const controller = makeController();
+        enableOutcomes(controller);
+        mockImportFromPath.mockResolvedValue({
+          buffer: Buffer.from('x'),
+          fileSize: 1,
+        });
+        mockBulkSaveWithOutcomes.mockResolvedValue({
+          saved: [{ id: 'file-1', name: 'a.png' }],
+          failed: [],
+        });
+
+        await expect(
+          controller.bulkSaveFiles(org, user, {
+            items: [
+              { name: 'a.png', path: 'https://cdn.example.com/uploads/org-1/a.png' },
+            ],
+          } as any),
+        ).resolves.toEqual([{ id: 'file-1', name: 'a.png' }]);
+
+        expect(mockDiscardUntrackedStorageObject).not.toHaveBeenCalled();
+        expect(mockNotifyMediaBulkSaveFailed).not.toHaveBeenCalled();
       });
     });
   });

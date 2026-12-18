@@ -66,14 +66,14 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 ## Pagination
 
-`GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; use the `cursor` offset for paging. `cursor` is `null` on the last page. Channel-less drafts (posts with no integration) are omitted.
+`GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; pass the opaque `cursor` from the previous response to fetch the next page. `cursor` is `null` on the last page. Channel-less drafts (posts with no integration) are omitted.
 
 A post with a release URL also carries `releaseURLs`, the URL of every destination it published to (several entries for a post to several subreddits, one entry for a single destination), and its `releaseURL` is the first of them. Use that array instead of splitting `releaseURL` on commas. A post without a release URL has no `releaseURLs` field, and its `releaseURL` is returned as stored.
 
 | Param | Description |
 |-------|-------------|
 | `?limit=` | 1–100; defaults to 100, hard-capped at 100. |
-| `?cursor=` | Opaque offset returned by the previous page. |
+| `?cursor=` | Opaque keyset cursor returned by the previous page. Legacy numeric offsets are still accepted. |
 
 ## Idempotency
 
@@ -125,7 +125,7 @@ Base: `/public/v1`
 - If a job is queued, `id` is the job id and `status` is `pending`; poll `GET /public/v1/generate-video/:id` with it. The poll normalizes any non-terminal provider status to `pending`.
 - Terminal statuses are `completed` (with `artifactUrl`) and `failed` (with `error` set to the failure reason).
 - `image-to-video` requires `customParams.imageUrl`, and `video-to-video` requires `customParams.videoUrl`. A request missing its matching source URL is rejected with `400` before a provider is invoked.
-- `outputOrientationApplied` reports whether the selected provider and model honoured `output`. It is `true` only when the request was mapped to an aspect/size parameter, and `false` when the output frame cannot be changed:
+- `outputOrientationApplied` is `boolean | null` and reports whether the selected provider and model honoured `output`. It is `true` only when the request was mapped to an aspect/size parameter, `false` when the output frame cannot be changed, and `null` only for legacy jobs created before orientation tracking was recorded. `null` is distinct from `false`, which means the provider/model could not apply the requested frame:
   - **Fixed-frame providers** — **D-ID** (the talking-avatar source image fixes the output geometry), **Tavus** (the replica/source frame), **Higgsfield** (DoP and Speak follow the source image), **Stability AI image-to-video** (the output follows the source frame), **Reel.Farm** (slideshow geometry is a local conversion setting, not a generation input), and **MiniMax** (the video API exposes no aspect/size parameter).
   - **Models or operations without an aspect parameter** — image-to-video on Kling, fal, Wan and Qwen (the source frame fixes the output), and Replicate, ElevenLabs or fal models whose schema does not declare `aspect_ratio`. A Replicate model can also declare `aspect_ratio` for text-to-video while its image-to-video entry omits it or documents that the field is ignored once a source image is supplied (for example `kwaivgi/kling-v2.5-turbo-pro` and `bytedance/seedance-1-pro`); those requests report `false` and send no `aspect_ratio`.
 

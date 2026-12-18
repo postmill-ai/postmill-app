@@ -20,6 +20,13 @@ export type PendingAction = {
   summary: string;
   createdAt: number;
   expiresAt: number;
+  /**
+   * True when the tool prepared `args` for approval before they were
+   * summarized/persisted (for example, the schedule tool applied its output
+   * guardrails). Confirmed execution must not re-apply a non-idempotent
+   * transformation to content the user already approved.
+   */
+  approvalPrepared?: boolean;
 };
 
 export type ParkedToolResult = {
@@ -93,6 +100,10 @@ export const UI_TYPED_DRAFT_TOOL_IDS = new Set([
 
 type WrappedExecute = (inputData: any, context: any) => Promise<any>;
 
+type ApprovalPreparableTool = {
+  prepareApprovalArgs?: (inputData: any, context: any) => Promise<unknown>;
+};
+
 /**
  * The human-approval gate for every non-UI agent surface, and the structural
  * backstop for the browser agent's outward/destructive tools.
@@ -148,10 +159,14 @@ export class CommsConfirmationGate {
     return `ui:confirmation:${confirmationId}`;
   }
 
-  wrap<T extends { id?: string; mcp?: any; execute?: (...args: any[]) => any }>(
-    name: string,
-    tool: T,
-  ): T {
+  wrap<
+    T extends {
+      id?: string;
+      mcp?: any;
+      execute?: (...args: any[]) => any;
+      prepareApprovalArgs?: (inputData: any, context: any) => Promise<unknown>;
+    },
+  >(name: string, tool: T): T {
     if (!tool || typeof tool.execute !== 'function') return tool;
     if (tool.mcp?.annotations?.readOnlyHint === true) return tool;
 
@@ -185,14 +200,18 @@ export class CommsConfirmationGate {
         // so this branch is never reached by a confirmed action. Reaching it
         // again means a fresh, model-initiated call — always park it.
         const confirmationId = randomBytes(6).toString('hex');
+        // Prepare the exact payload that confirmation will run (for schedule
+        // posts this applies output guardrails) BEFORE summarizing/persisting
+        // it, so the card cannot show text different from what gets published.
+        const prepared = await this._prepareArgsForApproval(tool, inputData, context);
         // Full, untruncated summary: the browser card is the human's only view
         // of what will run, so it must not hide a long post body's tail.
-        const summary = summarizeToolCall(toolId, inputData);
+        const summary = summarizeToolCall(toolId, prepared.args);
         const now = Date.now();
         const action: PendingAction = {
           confirmationId,
           toolId,
-          args: inputData,
+          args: prepared.args,
           orgId: parseOrg(context).id,
           userId: parseUser(context).id,
           linkId: '',
@@ -200,6 +219,7 @@ export class CommsConfirmationGate {
           summary,
           createdAt: now,
           expiresAt: now + CommsConfirmationGate.TTL_SECONDS * 1000,
+          approvalPrepared: prepared.approvalPrepared,
         };
         await this._redis.set(
           CommsConfirmationGate.uiKey(confirmationId),
@@ -214,7 +234,7 @@ export class CommsConfirmationGate {
           // The non-executing draft the acceptance criteria require. The args
           // are informational for the card; only the server-held record is
           // authoritative for execution.
-          draft: { toolId, args: inputData },
+          draft: { toolId, args: prepared.args },
           instructions: UI_PARKED_INSTRUCTIONS,
         };
       }
@@ -242,6 +262,7 @@ export class CommsConfirmationGate {
         return original(inputData, context);
       }
 
+      const prepared = await this._prepareArgsForApproval(tool, inputData, context);
       const pending = await this.getPending(threadId);
 
       // Same tool + same args as the parked action (the model retried) keeps
@@ -249,7 +270,7 @@ export class CommsConfirmationGate {
       const sameCall =
         pending &&
         pending.toolId === toolId &&
-        JSON.stringify(pending.args) === JSON.stringify(inputData);
+        JSON.stringify(pending.args) === JSON.stringify(prepared.args);
       const confirmationId = sameCall
         ? pending!.confirmationId
         : randomBytes(6).toString('hex');
@@ -258,7 +279,7 @@ export class CommsConfirmationGate {
       // CommsInboundService splits it across messages when the provider's
       // limit requires it; past the hard ceiling, refuse rather than park an
       // action the user cannot inspect.
-      const summary = summarizeToolCall(toolId, inputData);
+      const summary = summarizeToolCall(toolId, prepared.args);
       if (summary.length > COMMS_APPROVAL_MAX_CHARS) {
         // Drop any older parked action too: the model has moved on to a
         // different call, and a stale YES must not run the previous one.
@@ -276,7 +297,7 @@ export class CommsConfirmationGate {
       const action: PendingAction = {
         confirmationId,
         toolId,
-        args: inputData,
+        args: prepared.args,
         orgId: parseOrg(context).id,
         userId: parseUser(context).id,
         linkId: context?.requestContext?.get?.('linkId') ?? '',
@@ -284,6 +305,7 @@ export class CommsConfirmationGate {
         summary,
         createdAt: now,
         expiresAt: now + CommsConfirmationGate.TTL_SECONDS * 1000,
+        approvalPrepared: prepared.approvalPrepared,
       };
       await this._redis.set(
         CommsConfirmationGate.key(threadId),
@@ -303,6 +325,20 @@ export class CommsConfirmationGate {
     const wrapped = { ...tool, execute: gated } as T;
     this._registry.set(toolId, gated);
     return wrapped;
+  }
+
+  private async _prepareArgsForApproval(
+    tool: ApprovalPreparableTool,
+    inputData: any,
+    context: any,
+  ): Promise<{ args: unknown; approvalPrepared: boolean }> {
+    if (typeof tool.prepareApprovalArgs !== 'function') {
+      return { args: inputData, approvalPrepared: false };
+    }
+    return {
+      args: await tool.prepareApprovalArgs(inputData, context),
+      approvalPrepared: true,
+    };
   }
 
   async getPending(threadId: string): Promise<PendingAction | null> {

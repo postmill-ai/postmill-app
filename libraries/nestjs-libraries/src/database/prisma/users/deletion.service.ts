@@ -144,11 +144,6 @@ export class DeletionService {
         `(storage objects queued: ${queued.queued}, removed: ${storage.removed}, ` +
         `still pending: ${storage.pending})`
     );
-    if (queued.unreachable.length) {
-      this._logger.warn(
-        `Organization ${orgId}: ${queued.unreachable.length} storage object(s) could not be queued because their adapter was unreachable`
-      );
-    }
     return { id: orgId };
   }
 
@@ -225,11 +220,6 @@ export class DeletionService {
         `(storage objects queued: ${queued.queued}, removed: ${storage.removed}, ` +
         `still pending: ${storage.pending})`
     );
-    if (queued.unreachable.length) {
-      this._logger.warn(
-        `Organization ${orgId}: ${queued.unreachable.length} storage object(s) could not be queued because their adapter was unreachable`
-      );
-    }
     return true;
   }
 
@@ -453,7 +443,7 @@ export class DeletionService {
   private async _teardownOrg(
     tx: Prisma.TransactionClient,
     orgId: string
-  ): Promise<{ queued: number; unreachable: string[] }> {
+  ): Promise<{ queued: number }> {
     const org = { organizationId: orgId };
 
     // --- Post graph: post-children → posts → integration-children → integrations
@@ -492,6 +482,7 @@ export class DeletionService {
       where: { notification: { organizationId: orgId } },
     });
     await tx.notificationDigestQueue.deleteMany({ where: org });
+    await tx.notificationDigestDelivery.deleteMany({ where: org });
     await tx.notifications.deleteMany({ where: org });
 
     // --- Campaigns / Designs (Post.campaignId / Design.campaignId already gone)
@@ -508,9 +499,16 @@ export class DeletionService {
     await tx.webhooks.deleteMany({ where: org });
     await tx.autoPost.deleteMany({ where: org });
     await tx.sets.deleteMany({ where: org });
-    // The per-org receipt can go; `RedeemedLifetimeCode` (no org link) is the
-    // permanent tombstone that keeps the code from being redeemed again.
-    await tx.usedCodes.deleteMany({ where: { orgId } });
+    // Keep `UsedCodes` receipts: v1.7.0 replicas check only that table during a
+    // rolling upgrade. Detach them (`orgId` -> NULL) before the organization
+    // delete cascades, while `RedeemedLifetimeCode` (no org link) stays the
+    // permanent tombstone for new replicas. The trigger added in
+    // 20261218130000_lifetime_code_legacy_receipt does the same for older
+    // replicas that delete UsedCodes explicitly.
+    await tx.usedCodes.updateMany({
+      where: { orgId },
+      data: { orgId: null },
+    });
     await tx.credits.deleteMany({ where: org });
 
     // --- Organization portability jobs (spool archives removed after commit)
@@ -543,9 +541,10 @@ export class DeletionService {
     // --- Files (after every file/folder reference above is gone)
     // Record the storage objects while File / TemplateStoreSubmission / config
     // rows still exist. This runs inside the teardown transaction so a rollback
-    // discards the tasks; the caller removes the bytes after commit. Every
-    // erasure path that reaches this method is covered, including the
-    // sole-member account path.
+    // discards the tasks; the caller removes the bytes after commit. A storage
+    // cleanup enqueue failure throws and aborts the erasure before any
+    // identifying rows are deleted. Every erasure path that reaches this method
+    // is covered, including the sole-member account path.
     const storageQueue = await this._storageCleanup.queueOrganizationObjects(
       tx,
       orgId

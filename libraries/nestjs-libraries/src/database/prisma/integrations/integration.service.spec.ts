@@ -1287,6 +1287,19 @@ describe('IntegrationService.createOrUpdateIntegration — channel picture', () 
     expect(repository.updateIntegrationPicture).not.toHaveBeenCalled();
   });
 
+  it('recognizes a stored picture whose spelling canonicalizes to an owned prefix', async () => {
+    const { service, repository, storage, uploadSimple } = build();
+    storage.getOrgStoragePublicPrefixes.mockResolvedValue([
+      'https://cdn.example.com/org-1/',
+    ]);
+
+    await connect(service, 'https://CDN.Example.com/org-1/avatar.png');
+
+    expect(storage.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(uploadSimple).not.toHaveBeenCalled();
+    expect(repository.updateIntegrationPicture).not.toHaveBeenCalled();
+  });
+
   it('persists the rotated tokens even when the picture upload fails', async () => {
     const uploadSimple = vi.fn().mockImplementation(async () => {
       callOrder.push('upload');

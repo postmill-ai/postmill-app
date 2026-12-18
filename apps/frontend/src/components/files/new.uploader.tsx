@@ -1443,10 +1443,13 @@ export function useUppyUploader(props: {
       };
       } finally {
         endNoWorkspaceBatch(reportBatchNotice, batch);
-      }
-      if (reportedPending > 0) {
-        clearNoWorkspacePendingMedia(reportedPending);
-        reportedPending = 0;
+        // An expired batch may have stashed its unresolved saves before the
+        // redirect happened. Once every save has settled that share is no
+        // longer pending, even on an exceptional exit after settlement.
+        if (reportedPending > 0 && settledCount === toSave.length) {
+          clearNoWorkspacePendingMedia(reportedPending);
+          reportedPending = 0;
+        }
       }
     };
 
@@ -2145,12 +2148,12 @@ export function useUppyUploader(props: {
       // a store entry that no longer represents this upload, but still report
       // local rows the server already persisted before the host unmounted.
       if (disposedRef.current) {
+        const successful = (result.successful ?? []).filter(Boolean);
+        const failed = (result.failed ?? []).filter(Boolean);
         if (
           transloaditRef.current.length === 0 &&
           callbacksRef.current.onLateSavedMedia
         ) {
-          const successful = (result.successful ?? []).filter(Boolean);
-          const failed = (result.failed ?? []).filter(Boolean);
           const savedMedia = successful
             .map((file: any) => file?.response?.body)
             .filter(
@@ -2161,17 +2164,15 @@ export function useUppyUploader(props: {
             notifySavedMediaWithoutHost(savedMedia, successful, failed);
           }
         }
+        // This run has completed even though its host is gone. Settle its
+        // files so pendingFileIds cannot block deferred teardown; leave failed
+        // files in Uppy until their async upload-error reports finish so they
+        // can still surface the failure notice before Uppy is destroyed.
+        settleFiles([...successful, ...failed].map((file) => file.id));
         if (!hasActiveUploads()) {
           releaseLocalBatch();
-          try {
-            uppy.destroy();
-          } catch {
-            // A plugin may already have torn the instance down; nothing to do.
-          }
-          if (uppyRef.current === uppy) {
-            uppyRef.current = null;
-          }
         }
+        teardownDetachedIfIdle();
         return;
       }
       awaitingEnd = true;
