@@ -212,6 +212,52 @@ describe('VideoSegmentTransformService', () => {
     );
   });
 
+  it('threads the design target source fingerprint through both transform paths', async () => {
+    const { service, mocks } = makeService();
+    const designId = 'design-1';
+    const designTarget = {
+      kind: 'segment' as const,
+      outputIndex: 0,
+      trackId: 'track-1',
+      clipId: 'clip-1',
+      sourceFingerprint: '0123456789abcdef',
+      sourceSrc: '/uploads/clip.mp4',
+      sourceFileId: 'file-1',
+    };
+
+    await service.transformSegment('org-1', {
+      videoUrl: 'https://example.com/v.mp4',
+      prompt: 'trimmed',
+      trimStartMs: 2000,
+      trimEndMs: 5000,
+      userId: 'user-1',
+      designId,
+      designTarget,
+    });
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenLastCalledWith(
+      'org-1',
+      'trimmed',
+      'https://cdn.example.com/uploads/segment.mp4',
+      { userId: 'user-1', designId, designTarget },
+    );
+
+    await service.transformSegment('org-1', {
+      videoUrl: 'https://example.com/v.mp4',
+      prompt: 'whole',
+      trimStartMs: 0,
+      trimEndMs: 10000,
+      userId: 'user-1',
+      designId,
+      designTarget,
+    });
+    expect(mocks.aiDefaults.videoToVideo).toHaveBeenLastCalledWith(
+      'org-1',
+      'whole',
+      'https://example.com/v.mp4',
+      { userId: 'user-1', designId, designTarget },
+    );
+  });
+
   it('clamps trimEndMs to the probed duration', async () => {
     const { service } = makeService();
     await service.transformSegment('org-1', {

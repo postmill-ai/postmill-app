@@ -68,10 +68,7 @@ function makeServices(prisma: PrismaClient) {
       createInTransaction: async () => ({}),
     } as any,
     {
-      queueOrganizationObjects: async () => ({
-        queued: 0,
-        unreachable: [] as string[],
-      }),
+      queueOrganizationObjects: async () => ({ queued: 0 }),
       processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
     } as any
   );

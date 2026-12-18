@@ -9,7 +9,7 @@ import type {
 
 /**
  * Adaptation layer between Postmill's own authentication and the pinned
- * `@reaatech/media-pipeline-mcp-security@0.3.x` contract (KAN-1165).
+ * `@reaatech/media-pipeline-mcp-security@0.4.x` contract (KAN-1165).
  *
  * The pinned `AuthMiddleware` only understands JWTs signed with `jwtSecret`
  * (or a static `apiKeys` map). Postmill credentials are opaque (`pos_` OAuth

@@ -76,6 +76,10 @@ import {
 } from '../../util/parse-agent-input';
 import { parseOrRepair } from '../../util/parse-or-repair';
 import {
+  isCancellationError,
+  throwIfAborted,
+} from '../../util/throw-if-aborted';
+import {
   recoupleClippedAdjustments,
   wrapMoveUnitsInGroups,
 } from '../../util/layer-groups';
@@ -511,8 +515,20 @@ export class AiDesignerComposerService implements OnModuleInit {
   }
 
   private _handler: InProcessHandler = async (
-    context
+    context,
+    _agent,
+    dispatchSignal?: AbortSignal
   ): Promise<AgentResponse> => {
+    // The composer is a deterministic in-process agent, but its compose path
+    // still makes network/provider lookups (Iconify, background removal and
+    // focal-point vision). The conductor forwards the per-dispatch AbortSignal
+    // as the third handler argument (with the legacy metadata carrier kept for
+    // direct callers) — a cancelled or timed-out session must not start or
+    // continue billable work.
+    const signal =
+      dispatchSignal ??
+      (context.metadata?.signal as AbortSignal | undefined);
+    throwIfAborted(signal);
     const payload = parseAgentInput<ComposerInput>(context.raw_input);
     if (isAgentInputError(payload)) {
       return {
@@ -520,7 +536,7 @@ export class AiDesignerComposerService implements OnModuleInit {
         workflow_complete: false,
       };
     }
-    const { doc, usedFallback } = await this._composeTracked(payload);
+    const { doc, usedFallback } = await this._composeTracked(payload, signal);
     return {
       content: JSON.stringify({
         type: 'doc',
@@ -545,13 +561,15 @@ export class AiDesignerComposerService implements OnModuleInit {
    * simplified design.
    */
   private async _composeTracked(
-    input: ComposerInput
+    input: ComposerInput,
+    signal?: AbortSignal
   ): Promise<{ doc: DesignerDoc; usedFallback: boolean }> {
     const { plan, copy, assets, outputs, rawOps } = input;
 
     if (outputs.length === 0) {
       throw new Error('No outputs specified');
     }
+    throwIfAborted(signal);
 
     try {
       // Real glyph advances need a font load and a canvas, so they are awaited
@@ -559,23 +577,47 @@ export class AiDesignerComposerService implements OnModuleInit {
       // synchronous. Measuring inside the engine would make every caller async
       // and force a canvas into every layout spec. Icon resolution is awaited
       // here for the same reason (Iconify, over the network).
+      throwIfAborted(signal);
       await this._ensureMeasurer();
+      throwIfAborted(signal);
       const resolvedIcons = await resolveIconSlots(
         plan.slots,
-        this._assetResolvedIcons(plan, assets)
+        this._assetResolvedIcons(plan, assets),
+        signal
       );
+      throwIfAborted(signal);
       const composed = rawOps
-        ? await this._composeFromRawOps(rawOps, outputs, plan, copy, assets)
+        ? await this._composeFromRawOps(
+            rawOps,
+            outputs,
+            plan,
+            copy,
+            assets,
+            signal
+          )
         : this._composeDeterministic(plan, copy, assets, outputs, resolvedIcons);
+      throwIfAborted(signal);
       const sanitized = this.sanitizeDoc(composed, plan).doc;
+      const knockedOut = await this._applySubjectKnockouts(
+        sanitized,
+        plan,
+        input.orgId,
+        signal
+      );
+      throwIfAborted(signal);
       return {
         doc: await this.applySubjectFocalPoints(
-          await this._applySubjectKnockouts(sanitized, plan, input.orgId),
-          input.orgId
+          knockedOut,
+          input.orgId,
+          signal
         ),
         usedFallback: false,
       };
     } catch (err) {
+      throwIfAborted(signal);
+      if (isCancellationError(err)) {
+        throw err;
+      }
       this._logger.warn(
         `Composition failed, using fallback: ${aiDesignerFailureLog(err)}`,
         AiDesignerComposerService.name
@@ -3721,7 +3763,8 @@ export class AiDesignerComposerService implements OnModuleInit {
     outputs: ComposerInput['outputs'],
     plan: DesignPlan,
     copy: SlotTextMap,
-    assets: Record<string, AssetResult>
+    assets: Record<string, AssetResult>,
+    signal?: AbortSignal
   ): Promise<DesignerDoc> {
     // Plain parse first (see _llmReviseOps — repair() mangles https:// URLs);
     // repair() then throws UnrepairableError on unsalvageable input — fall
@@ -3758,7 +3801,11 @@ export class AiDesignerComposerService implements OnModuleInit {
       copy,
       assets,
       outputs,
-      await resolveIconSlots(plan.slots, this._assetResolvedIcons(plan, assets))
+      await resolveIconSlots(
+        plan.slots,
+        this._assetResolvedIcons(plan, assets),
+        signal
+      )
     );
   }
 
@@ -6476,45 +6523,58 @@ export class AiDesignerComposerService implements OnModuleInit {
   private async _applySubjectKnockouts(
     doc: DesignerDoc,
     plan: DesignPlan,
-    orgId?: string
+    orgId?: string,
+    signal?: AbortSignal
   ): Promise<DesignerDoc> {
+    throwIfAborted(signal);
     const media = this._aiDefaults;
     if (!media || typeof (media as { removeBackground?: unknown }).removeBackground !== 'function') {
       return doc;
     }
 
     let changed = false;
-    const outputs = await Promise.all(
-      doc.outputs.map(async (out) => {
-        if (!('children' in out) || !Array.isArray(out.children)) return out;
+    const outputs: typeof doc.outputs = [];
+    for (const out of doc.outputs) {
+      throwIfAborted(signal);
+      if (!('children' in out) || !Array.isArray(out.children)) {
+        outputs.push(out);
+        continue;
+      }
 
-        const requests = knockoutRequests(plan.slots, out.children);
-        if (!requests.length) return out;
+      const requests = knockoutRequests(plan.slots, out.children);
+      if (!requests.length) {
+        outputs.push(out);
+        continue;
+      }
 
-        const patches = await applyKnockouts(
-          requests,
-          {
-            removeBackground: (url, org) =>
-              (media as unknown as {
-                removeBackground(u: string, o?: { orgId?: string }): Promise<string | undefined>;
-              }).removeBackground(url, { orgId: org }),
-            importFromUrl: async (url) => ({ path: url }),
-            warn: (message) => this._logger.warn(message, AiDesignerComposerService.name),
-          },
-          orgId
-        );
-        if (!patches.size) return out;
+      const patches = await applyKnockouts(
+        requests,
+        {
+          removeBackground: (url, org) =>
+            (media as unknown as {
+              removeBackground(u: string, o?: { orgId?: string }): Promise<string | undefined>;
+            }).removeBackground(url, { orgId: org }),
+          importFromUrl: async (url) => ({ path: url }),
+          warn: (message) => this._logger.warn(message, AiDesignerComposerService.name),
+        },
+        orgId,
+        signal
+      );
+      throwIfAborted(signal);
+      if (!patches.size) {
+        outputs.push(out);
+        continue;
+      }
 
-        changed = true;
-        return {
-          ...out,
-          children: out.children.map((el) => {
-            const patch = patches.get(el.id) || patches.get(el.originId || '');
-            return patch ? { ...el, ...patch } : el;
-          }),
-        };
-      })
-    );
+      changed = true;
+      outputs.push({
+        ...out,
+        children: out.children.map((el) => {
+          const patch = patches.get(el.id) || patches.get(el.originId || '');
+          return patch ? { ...el, ...patch } : el;
+        }),
+      });
+    }
 
     return changed ? ({ ...doc, outputs } as DesignerDoc) : doc;
   }
@@ -7547,7 +7607,8 @@ export class AiDesignerComposerService implements OnModuleInit {
    *
    * Fail-soft in every direction: no vision provider, a timeout, a malformed
    * or `fallback` answer, or no intrinsic size to convert with → the doc comes
-   * back untouched and centred. It never throws.
+   * back untouched and centred. Cancel/abort is the one exception: it rejects
+   * with `Cancelled` so the composer handler cannot keep spending after abort.
    *
    * PUBLIC because compose only ever sees the PRIMARY format (the conductor
    * hands it `outputs.slice(0, 1)`), which is the one output least likely to
@@ -7559,8 +7620,10 @@ export class AiDesignerComposerService implements OnModuleInit {
    */
   async applySubjectFocalPoints(
     doc: DesignerDoc,
-    orgId: string
+    orgId: string,
+    signal?: AbortSignal
   ): Promise<DesignerDoc> {
+    throwIfAborted(signal);
     if (!this._aiDefaults || !orgId) return doc;
 
     // Distinct source images whose crop is risky ANYWHERE in the doc.
@@ -7586,7 +7649,8 @@ export class AiDesignerComposerService implements OnModuleInit {
 
     const points = new Map<string, { x: number; y: number }>();
     for (const src of [...risky].slice(0, MAX_SUBJECT_POINT_LOOKUPS)) {
-      const point = await this._detectSubjectPoint(orgId, src);
+      throwIfAborted(signal);
+      const point = await this._detectSubjectPoint(orgId, src, signal);
       if (point) points.set(src, point);
     }
     if (points.size === 0) return doc;
@@ -7667,14 +7731,17 @@ export class AiDesignerComposerService implements OnModuleInit {
    */
   private async _detectSubjectPoint(
     orgId: string,
-    src: string
+    src: string,
+    signal?: AbortSignal
   ): Promise<{ x: number; y: number } | undefined> {
+    throwIfAborted(signal);
     try {
       const result = await raceWithTimeout(
         this._aiDefaults!.imageFocalPoint(orgId, src),
         SUBJECT_POINT_TIMEOUT_MS,
-        { label: 'Subject focal point' }
+        { label: 'Subject focal point', signal }
       );
+      throwIfAborted(signal);
       if (
         result?.source !== 'provider' ||
         typeof result.x !== 'number' ||
@@ -7689,6 +7756,10 @@ export class AiDesignerComposerService implements OnModuleInit {
         y: Math.min(1, Math.max(0, result.y)),
       };
     } catch (err) {
+      throwIfAborted(signal);
+      if (isCancellationError(err)) {
+        throw err;
+      }
       // No vision provider (imageFocalPoint throws through the defaults gate),
       // budget/policy refusal, or a timeout — the crop stays centred.
       this._logger.warn(

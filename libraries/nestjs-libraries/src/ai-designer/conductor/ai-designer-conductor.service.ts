@@ -5878,7 +5878,7 @@ export class AiDesignerConductorService {
 
     const timeoutMs = this._agentTimeoutMs();
     const sessionSignal = this._aborts.get(ctx.sessionId)?.signal;
-    // agent-mesh 1.2+ forwards the third `dispatchToAgent` argument as the
+    // agent-mesh 2.0 forwards the third `dispatchToAgent` argument as the
     // in-process handler's AbortSignal, so a lost race (cancel or timeout)
     // aborts the underlying LLM/image call instead of abandoning it
     // mid-billing. The signal is per-dispatch: a timeout aborts THIS agent

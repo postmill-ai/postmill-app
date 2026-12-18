@@ -16,3 +16,37 @@ export function throwIfAborted(signal?: AbortSignal): void {
     throw new Error('Cancelled');
   }
 }
+
+/** True when `err` is the abort/cancellation error thrown by these helpers. */
+export function isCancellationError(err: unknown): boolean {
+  return err instanceof Error && err.message === 'Cancelled';
+}
+
+/**
+ * Race an already-started operation against an AbortSignal, rejecting with the
+ * canonical `Cancelled` error as soon as the signal aborts. The underlying
+ * promise is always observed so a late rejection after cancellation never
+ * becomes an unhandled rejection.
+ */
+export async function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    throw new Error('Cancelled');
+  }
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(new Error('Cancelled'));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
