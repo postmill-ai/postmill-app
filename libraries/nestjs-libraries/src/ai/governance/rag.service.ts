@@ -118,12 +118,19 @@ const RAG_EMBEDDING_CACHE_TTL_SEC = 60 * 60;
 // The local pgvector write still persists them for the normal local-store path.
 const RAG_EMBEDDING_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 const RAG_DEAD_LETTER_MAX_ERROR_CHARS = 500;
+// Dead letters are scoped per organization so status reads stay O(org), and each
+// org hash is bounded in both size and lifetime so abandoned warnings expire.
+const RAG_DEAD_LETTER_MAX_ENTRIES = 100;
+const RAG_DEAD_LETTER_TTL_SEC = 30 * 24 * 60 * 60;
 
 // The dead-letter hash stores one JSON entry per source. Both the write
 // (compare-and-set) and the clear (compare-and-delete) must be atomic so a
 // delayed job cannot overwrite or remove a newer generation's warning. Legacy
-// entries without an indexVersion are treated as generation 0. KEYS[1] is the
-// dead-letter hash; ARGV = op ('set' | 'clear'), field, job indexVersion, value.
+// entries without an indexVersion are treated as generation 0. KEYS are the
+// dead-letter hash(es) — per-organization KEYS[1] for writes, plus the legacy
+// global hash for clears. ARGV = op ('set' | 'clear'), field, job indexVersion,
+// value, ttl seconds (set), max entries (set). A set also refreshes the key TTL
+// and trims the oldest entries in the same atomic operation.
 const RAG_DEAD_LETTER_LUA = `
 local function versionString(value)
   if value == nil or value == cjson.null then return '0' end
@@ -144,30 +151,66 @@ local function versionLeq(a, b)
   return a <= b
 end
 
-local raw = redis.call('hget', KEYS[1], ARGV[2])
-local op = ARGV[1]
-local incoming = versionString(ARGV[3])
-local entry = nil
-if raw then
+local function readEntry(key)
+  local raw = redis.call('hget', key, ARGV[2])
+  if not raw then return nil end
   local ok, decoded = pcall(cjson.decode, raw)
-  if ok and type(decoded) == 'table' then entry = decoded end
+  if ok and type(decoded) == 'table' then return decoded end
+  return nil
 end
 
+local op = ARGV[1]
+local incoming = versionString(ARGV[3])
+
 if op == 'set' then
+  local entry = readEntry(KEYS[1])
   if entry == nil or versionLeq(versionString(entry['indexVersion']), incoming) then
     redis.call('hset', KEYS[1], ARGV[2], ARGV[4])
+    local ttl = tonumber(ARGV[5])
+    if ttl and ttl > 0 then
+      redis.call('expire', KEYS[1], ttl)
+    end
+    local maxEntries = tonumber(ARGV[6])
+    if maxEntries and maxEntries > 0 then
+      local length = redis.call('hlen', KEYS[1])
+      if length > maxEntries then
+        local all = redis.call('hgetall', KEYS[1])
+        local items = {}
+        for i = 1, #all, 2 do
+          local field = all[i]
+          local rawValue = all[i + 1]
+          local timestamp = ''
+          local ok, decodedValue = pcall(cjson.decode, rawValue)
+          if ok and type(decodedValue) == 'table' and type(decodedValue['lastFailedAt']) == 'string' then
+            timestamp = decodedValue['lastFailedAt']
+          end
+          items[#items + 1] = { field = field, timestamp = timestamp }
+        end
+        table.sort(items, function(a, b)
+          if a.timestamp == b.timestamp then return a.field < b.field end
+          return a.timestamp < b.timestamp
+        end)
+        for i = 1, length - maxEntries do
+          redis.call('hdel', KEYS[1], items[i].field)
+        end
+      end
+    end
     return 1
   end
   return 0
 end
 
 if op == 'clear' then
-  if entry == nil then return 0 end
-  if versionLeq(versionString(entry['indexVersion']), incoming) then
-    redis.call('hdel', KEYS[1], ARGV[2])
-    return 1
+  local cleared = 0
+  for i = 1, #KEYS do
+    local entry = readEntry(KEYS[i])
+    if entry ~= nil and versionLeq(versionString(entry['indexVersion']), incoming) then
+      if redis.call('hdel', KEYS[i], ARGV[2]) == 1 then
+        cleared = 1
+      end
+    end
   end
-  return 0
+  return cleared
 end
 
 return 0
@@ -1516,7 +1559,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   private readonly _HEARTBEAT_INTERVAL_MS = 10_000;
   private readonly _RECOVERY_INTERVAL_MS = 60_000;
   private readonly _DELAYED_KEY = 'rag:index:delayed';
-  private readonly _DEAD_LETTER_KEY = 'rag:index:dead-letter';
+  private readonly _DEAD_LETTER_KEY_PREFIX = 'rag:index:dead-letter:';
+  // Pre-v2 single deployment-wide hash. Kept for O(1) reads/clears of entries
+  // written by older replicas during a rolling deploy; never scanned.
+  private readonly _LEGACY_DEAD_LETTER_KEY = 'rag:index:dead-letter';
   private readonly _RECOVERY_LOCK_KEY = 'rag:index:processing:recovery';
   private readonly _RECOVERY_LOCK_TTL_SEC = 30;
   private readonly _workerRedis = ioRedis.duplicate();
@@ -1720,6 +1766,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     ].join(':');
   }
 
+  private _deadLetterKey(organizationId: string): string {
+    return `${this._DEAD_LETTER_KEY_PREFIX}${organizationId || 'unknown'}`;
+  }
+
   private _truncateError(message: string): string {
     return message.length > RAG_DEAD_LETTER_MAX_ERROR_CHARS
       ? `${message.slice(0, RAG_DEAD_LETTER_MAX_ERROR_CHARS)}…`
@@ -1802,12 +1852,14 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       lastFailedAt: new Date().toISOString(),
     };
     // Write the durable dead letter before dropping the processing copy. The
-    // compare-and-set keeps a newer generation's warning when a delayed older
-    // job also exhausts retries. If the write fails the item stays in
-    // processing for recovery; if only lrem fails the same request is retried
-    // and updates the same registry field.
+    // compare-and-set and TTL/trim run in one Redis script: a newer
+    // generation's warning is kept when a delayed older job also exhausts
+    // retries, and a failed bound sweep cannot strand the processing copy. If
+    // the write fails the item stays in processing for recovery; if only lrem
+    // fails the same request is retried and updates the same registry field.
     await this._applyDeadLetterOp(
       this._workerRedis,
+      [this._deadLetterKey(entry.organizationId)],
       'set',
       this._deadLetterField(entry),
       job?.indexVersion,
@@ -1843,8 +1895,11 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
   // Atomic compare-and-set/delete in Redis: a slower job can neither downgrade
   // a newer dead-letter generation nor delete a warning written concurrently.
+  // Writes target only the per-org key; clears cover the per-org key and the
+  // legacy global key atomically so entries from older replicas still clear.
   private async _applyDeadLetterOp(
     client: { eval: typeof ioRedis.eval },
+    keys: string[],
     op: 'set' | 'clear',
     field: string,
     indexVersion: bigint | string | number | null | undefined,
@@ -1854,16 +1909,24 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       indexVersion === undefined || indexVersion === null || indexVersion === ''
         ? '0'
         : String(indexVersion);
+    const ttl = op === 'set' ? String(RAG_DEAD_LETTER_TTL_SEC) : '0';
+    const maxEntries = op === 'set' ? String(RAG_DEAD_LETTER_MAX_ENTRIES) : '0';
     const result = await client.eval(
       RAG_DEAD_LETTER_LUA,
-      1,
-      this._DEAD_LETTER_KEY,
+      keys.length,
+      ...keys,
       op,
       field,
       version,
       value,
+      ttl,
+      maxEntries,
     );
     return Number(result) === 1;
+  }
+
+  private _deadLetterClearKeys(job: { organizationId: string }): string[] {
+    return [this._deadLetterKey(job.organizationId), this._LEGACY_DEAD_LETTER_KEY];
   }
 
   // A successful retry clears the failure record for that source, so a stale
@@ -1873,6 +1936,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     try {
       await this._applyDeadLetterOp(
         this._workerRedis,
+        this._deadLetterClearKeys(job),
         'clear',
         this._deadLetterField(job),
         job.indexVersion,
@@ -1896,6 +1960,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     try {
       await this._applyDeadLetterOp(
         ioRedis,
+        this._deadLetterClearKeys(job),
         'clear',
         this._deadLetterField(job),
         job.indexVersion,
@@ -1918,9 +1983,13 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
   }): Promise<boolean> {
     if (!job.organizationId || !job.sourceType || !job.sourceId) return false;
     try {
-      return (
-        (await ioRedis.hexists(this._DEAD_LETTER_KEY, this._deadLetterField(job))) === 1
-      );
+      const field = this._deadLetterField(job);
+      if ((await ioRedis.hexists(this._deadLetterKey(job.organizationId), field)) === 1) {
+        return true;
+      }
+      // Fall back to the legacy global hash with an O(1) field lookup so a
+      // dead-lettered source written before the per-org split still retries.
+      return (await ioRedis.hexists(this._LEGACY_DEAD_LETTER_KEY, field)) === 1;
     } catch (err) {
       this._logger.debug(`RAG dead-letter check failed: ${(err as Error).message}`);
       return false;
@@ -2228,8 +2297,9 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     try {
       // Request path (`GET /rag/status`, `/rag/settings`, reindex tool): use the
       // shared client, never the worker's duplicate that can be blocked in
-      // BRPOPLPUSH for up to 5 s per call.
-      const values = (await ioRedis.hvals(this._DEAD_LETTER_KEY)) as string[];
+      // BRPOPLPUSH for up to 5 s per call. Read only this org's bounded hash,
+      // never a deployment-wide registry.
+      const values = (await ioRedis.hvals(this._deadLetterKey(organizationId))) as string[];
       return values
         .map((value) => {
           try {

@@ -18,25 +18,31 @@ import {
  */
 
 // HTTP reason phrases Nest puts in `error` (or `message`) — never informative.
-const GENERIC_REASONS = new Set([
-  'Bad Request',
-  'Unauthorized',
-  'Forbidden',
-  'Not Found',
-  'Method Not Allowed',
-  'Not Acceptable',
-  'Request Timeout',
-  'Conflict',
-  'Gone',
-  'Payload Too Large',
-  'Unsupported Media Type',
-  'Unprocessable Entity',
-  'Too Many Requests',
-  'Internal Server Error',
-  'Bad Gateway',
-  'Service Unavailable',
-  'Gateway Timeout',
-]);
+const GENERIC_REASONS = new Set(
+  [
+    'Bad Request',
+    'Unauthorized',
+    'Forbidden',
+    'Not Found',
+    'Method Not Allowed',
+    'Not Acceptable',
+    'Request Timeout',
+    'Conflict',
+    'Gone',
+    'Payload Too Large',
+    'Unsupported Media Type',
+    'Unprocessable Entity',
+    'Too Many Requests',
+    'Internal Server Error',
+    'Bad Gateway',
+    'Service Unavailable',
+    'Gateway Timeout',
+  ].map((reason) => reason.toLowerCase())
+);
+
+// Nest's default 500 body uses sentence case ("Internal server error"), so the
+// reason phrase comparison must be case-insensitive.
+const isGenericReason = (value: string) => GENERIC_REASONS.has(value.toLowerCase());
 
 // Nest's ThrottlerGuard body, with or without the exception class prefix. It is
 // framework internals, never a user-facing reason: the shared response handler
@@ -73,7 +79,7 @@ export async function readErrorEnvelope(
     const code = error ?? '';
     const reason =
       message && error
-        ? GENERIC_REASONS.has(message) && !GENERIC_REASONS.has(error)
+        ? isGenericReason(message) && !isGenericReason(error)
           ? error
           : message
         : message || error;
@@ -100,7 +106,10 @@ export async function readErrorEnvelope(
         code,
       };
     }
-    return { message: reason || fallback, code };
+    return {
+      message: reason && !isGenericReason(reason) ? reason : fallback,
+      code,
+    };
   } catch {
     return { message: fallback, code: '' };
   }

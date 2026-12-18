@@ -521,6 +521,9 @@ export function useUppyUploader(props: {
   lateSaveNoticeRef.current = lateSaveNotice;
 
   const uppyRef = useRef<Uppy | null>(null);
+  // Set by the current Uppy instance so an unmount or a late settlement can
+  // tear down a detached uploader once it has no queued or saving work left.
+  const teardownDetachedRef = useRef<(() => void) | null>(null);
   // Set while the owning component is unmounted (thread item deleted, channel
   // switched, composer closed). Cancels any in-flight upload and makes late
   // Uppy callbacks no-ops instead of appending media somewhere else.
@@ -554,6 +557,8 @@ export function useUppyUploader(props: {
       if (!cancelOnUnmountRef.current) {
         // Files/picker uploads stay alive after their host closes so already
         // queued files can finish saving and record their destination notice.
+        // An idle instance has nothing left to finish, so release it now.
+        teardownDetachedRef.current?.();
         return;
       }
       disposedRef.current = true;
@@ -690,9 +695,9 @@ export function useUppyUploader(props: {
     // A completion keeps this count raised while its `/files/save-media` calls
     // and host callbacks run, so an overlapping batch cannot unlock it.
     let pendingSettlements = 0;
-    // Async `upload-error` handlers may still be reading the server message
-    // while `complete` settles the run. A detached uploader must stay alive
-    // until those failure reports finish so their warning notice is shown.
+    // Async `upload-error` handlers are still reading the server message while
+    // `complete` can already settle the batch. A detached instance must stay
+    // alive until those reports finish so the failure notice is not dropped.
     let pendingErrorReports = 0;
     // `onEnd` is the host's "uploading finished" signal: the composer uses it to
     // clear its loading flag. It must follow the same idle boundary as the lock,
@@ -826,10 +831,53 @@ export function useUppyUploader(props: {
       }
     };
 
+    // autoProceed can run several uploads at once (one per add). The batch
+    // stays deferred until the last of them settles, so an earlier completion
+    // cannot end the deferral while another file is still uploading.
+    const hasActiveUploads = () => {
+      const state = uppy.getState() as any;
+      return Object.keys(state?.currentUploads ?? {}).length > 0;
+    };
+
+    // Files/picker uploaders outlive their host only so queued batches can
+    // settle. Once the host is gone and nothing is uploading or saving, destroy
+    // the detached Uppy instance (and its plugin listeners) instead of leaving
+    // it alive for the rest of the tab session.
+    let detachedTornDown = false;
+    const teardownDetachedIfIdle = () => {
+      if (detachedTornDown || hostMountedRef.current) return;
+      if (uppyRef.current !== uppy) return;
+      if (pendingSettlements > 0) return;
+      if (pendingErrorReports > 0) return;
+      if (pendingFileIds.size > 0) {
+        const files = uppy.getState().files;
+        for (const fileId of pendingFileIds) {
+          if (!files[fileId]) pendingFileIds.delete(fileId);
+        }
+      }
+      if (pendingFileIds.size > 0) return;
+      if (hasActiveUploads()) return;
+      detachedTornDown = true;
+      try {
+        uppy.destroy();
+      } catch {
+        // A plugin may already have torn the instance down; nothing to do.
+      }
+      if (uppyRef.current === uppy) {
+        uppyRef.current = null;
+      }
+    };
+    teardownDetachedRef.current = teardownDetachedIfIdle;
+
     const releaseLockIfIdle = () => {
       // Unmount already cleared this uploader's lock. A late completion or
       // save resolving afterwards must not clear a newer uploader's lock.
-      if (disposedRef.current) return;
+      if (disposedRef.current) {
+        if (!hostMountedRef.current) {
+          teardownDetachedIfIdle();
+        }
+        return;
+      }
       if (pendingSettlements > 0) return;
 
       // Files removed outside this hook (for example a host calling
@@ -849,19 +897,14 @@ export function useUppyUploader(props: {
         awaitingEnd = false;
         callbacksRef.current.onEnd();
       }
+      if (!hostMountedRef.current) {
+        teardownDetachedIfIdle();
+      }
     };
 
     // Local uploads bypass the fetch wrapper, so the uploader owns both the
     // deferral and the redirect for their NO_WORKSPACE responses.
     const isLocalUpload = () => transloaditRef.current.length === 0;
-
-    // autoProceed can run several uploads at once (one per add). The batch
-    // stays deferred until the last of them settles, so an earlier completion
-    // cannot end the deferral while another file is still uploading.
-    const hasActiveUploads = () => {
-      const state = uppy.getState() as any;
-      return Object.keys(state?.currentUploads ?? {}).length > 0;
-    };
 
     const releaseLocalBatch = () => {
       if (!localBatchActiveRef.current) {
@@ -871,25 +914,6 @@ export function useUppyUploader(props: {
       const batch = localBatchRef.current;
       localBatchRef.current = null;
       endNoWorkspaceSaveBatch(batch ?? undefined);
-    };
-
-    // Destroy a detached uploader once nothing is uploading or reporting a
-    // failure. The composer retains Uppy after unmount so a local failure can
-    // still surface; destroying it while an async upload-error handler is
-    // pending clears Uppy's files and makes that handler drop its notice.
-    const teardownDetachedIfIdle = () => {
-      if (!disposedRef.current) return;
-      if (pendingErrorReports > 0) return;
-      if (hasActiveUploads()) return;
-      releaseLocalBatch();
-      try {
-        uppy.destroy();
-      } catch {
-        // A plugin may already have torn the instance down; nothing to do.
-      }
-      if (uppyRef.current === uppy) {
-        uppyRef.current = null;
-      }
     };
 
     const beginLocalBatch = () => {
@@ -2103,12 +2127,15 @@ export function useUppyUploader(props: {
         // Only now may the failed file be removed. Transloadit removals are
         // still deferred by `isInActiveTransloaditUpload` until the run ends.
         filesAwaitingErrorMessage.delete(file.id);
-        if (!preserveFilesOnErrorRef.current) queueMicrotask(flushFailedFiles);
         pendingErrorReports -= 1;
+        if (!preserveFilesOnErrorRef.current) queueMicrotask(flushFailedFiles);
         if (pendingErrorReports === 0) {
-          // Defer teardown so every failure notice and cleanup microtask runs
-          // before the detached Uppy instance is destroyed.
-          queueMicrotask(teardownDetachedIfIdle);
+          // The detached teardown may have been deferred for this report. Run
+          // it after any queued failed-file cleanup so a late failure still
+          // shows its notice first.
+          queueMicrotask(() => {
+            if (!hostMountedRef.current) teardownDetachedIfIdle();
+          });
         }
       }
     });
@@ -2134,7 +2161,17 @@ export function useUppyUploader(props: {
             notifySavedMediaWithoutHost(savedMedia, successful, failed);
           }
         }
-        teardownDetachedIfIdle();
+        if (!hasActiveUploads()) {
+          releaseLocalBatch();
+          try {
+            uppy.destroy();
+          } catch {
+            // A plugin may already have torn the instance down; nothing to do.
+          }
+          if (uppyRef.current === uppy) {
+            uppyRef.current = null;
+          }
+        }
         return;
       }
       awaitingEnd = true;

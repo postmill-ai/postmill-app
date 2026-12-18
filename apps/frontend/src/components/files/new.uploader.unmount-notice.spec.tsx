@@ -33,13 +33,8 @@ vi.mock('@uppy/core', () => {
     once() {}
     setOptions() {}
     setFileMeta() {}
-    setFileState(id: string, patch: any) {
-      if (this.files[id]) Object.assign(this.files[id], patch);
-    }
-    state: Record<string, any> = {};
-    setState(patch: any) {
-      this.state = { ...this.state, ...patch };
-    }
+    setFileState() {}
+    setState() {}
     log() {}
     info() {}
     iteratePlugins() {
@@ -64,7 +59,7 @@ vi.mock('@uppy/core', () => {
     }
 
     getState() {
-      return { files: this.files, info: [], ...this.state };
+      return { files: this.files, info: [] };
     }
 
     addFile(file: any) {
@@ -168,15 +163,10 @@ const rendered = (
   active = true,
   cancelOnUnmount?: boolean,
   onUploadFinished?: (...args: any[]) => any,
-  options: {
-    onLateSavedMedia?: ReturnType<typeof vi.fn>;
-    preserveFilesOnError?: boolean;
-    removeFailedFilesOnComplete?: boolean;
-  } = {}
+  options: { onLateSavedMedia?: ReturnType<typeof vi.fn> } = {}
 ) => {
   const onUploadSuccess = vi.fn();
   const onFileUploadSuccess = vi.fn();
-  const onFileUploadError = vi.fn();
   const onLateSavedMedia = options.onLateSavedMedia;
   type HostProps = {
     active: boolean;
@@ -197,7 +187,6 @@ const rendered = (
         ...(onLateSavedMedia ? { onLateSavedMedia } : {}),
         ...(onUploadFinished ? { onUploadFinished } : {}),
         onFileUploadSuccess,
-        onFileUploadError,
         onStart: vi.fn(),
         onEnd: vi.fn(),
         allowedFileTypes: 'image/*',
@@ -206,14 +195,6 @@ const rendered = (
         folderHref: props.folderHref,
         active: props.active,
         ...(cancelOnUnmount === undefined ? {} : { cancelOnUnmount }),
-        ...(options.preserveFilesOnError === undefined
-          ? {}
-          : { preserveFilesOnError: options.preserveFilesOnError }),
-        ...(options.removeFailedFilesOnComplete === undefined
-          ? {}
-          : {
-              removeFailedFilesOnComplete: options.removeFailedFilesOnComplete,
-            }),
       }),
     { initialProps: hostProps }
   );
@@ -227,7 +208,6 @@ const rendered = (
     onUploadSuccess,
     onLateSavedMedia,
     onFileUploadSuccess,
-    onFileUploadError,
   };
 };
 
@@ -618,18 +598,57 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     expect(h.toasts).toHaveLength(0);
   });
 
-  it('shows a detached upload failure before destroying Uppy when complete races the error report', async () => {
+  it('destroys an idle detached uploader when its host unmounts', async () => {
+    const { unmount } = rendered(true, false);
+    await act(async () => {});
+
+    unmount();
+
+    expect(h.cancelCalls).toBe(0);
+    expect(h.destroyCalls).toBe(1);
+  });
+
+  it('keeps a detached uploader until its batch settles, then destroys it once', async () => {
+    h.folderId = 'folder-1';
+    h.folderName = 'Brand assets';
+    h.folderHref = '/files/Brand%20assets';
     const onLateSavedMedia = vi.fn();
-    const { uppy, onFileUploadError, unmount } = rendered(
+    const { uppy, onUploadSuccess, unmount } = rendered(
       true,
-      true,
+      false,
       undefined,
-      {
-        onLateSavedMedia,
-        preserveFilesOnError: true,
-        removeFailedFilesOnComplete: true,
-      }
+      { onLateSavedMedia }
     );
+    await act(async () => {});
+
+    const id = queue(uppy, 'a.png');
+    unmount();
+
+    // The queued batch still has to persist and report its late save.
+    expect(h.destroyCalls).toBe(0);
+
+    await act(async () => {
+      await uppy.emit('complete', localComplete(id, 'a.png', 'folder-1'));
+    });
+
+    expect(h.destroyCalls).toBe(1);
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(onLateSavedMedia).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-a.png', folderId: 'folder-1' }),
+    ]);
+    expect(h.toasts).toEqual([
+      [
+        'The upload finished after this page closed. Your files were saved to “Brand assets”.',
+        'success',
+        '/files/Brand%20assets',
+        'Open folder',
+        true,
+      ],
+    ]);
+  });
+
+  it('shows a detached upload failure before destroying the instance', async () => {
+    const { uppy, unmount } = rendered(true, false);
     await act(async () => {});
 
     let releaseError!: () => void;
@@ -640,7 +659,7 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
 
     const id = queue(uppy, 'a.png');
     unmount();
-    expect(h.cancelCalls).toBe(0);
+    expect(h.destroyCalls).toBe(0);
 
     let errorPromise!: Promise<any>;
     await act(async () => {
@@ -654,7 +673,8 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
           responseText: JSON.stringify({ message: 'Storage is full' }),
         }
       );
-      // The async upload-error handler is still awaiting the server message.
+      // The async upload-error handler is awaiting the server message now;
+      // `complete` can settle the batch before that read resumes.
       await Promise.resolve();
       await uppy.emit('complete', {
         successful: [],
@@ -662,8 +682,8 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
       });
     });
 
-    // The failure has not been reported yet, so the detached instance must
-    // stay alive for the pending error handler.
+    // The batch has settled, but the failure has not been reported yet, so
+    // the detached instance must stay alive for the pending error handler.
     expect(h.destroyCalls).toBe(0);
 
     await act(async () => {
@@ -673,7 +693,6 @@ describe('useUppyUploader when its host unmounts mid-batch', () => {
     });
 
     expect(h.toasts).toEqual([['Storage is full', 'warning']]);
-    expect(onFileUploadError).not.toHaveBeenCalled();
     expect(h.destroyCalls).toBe(1);
   });
 });

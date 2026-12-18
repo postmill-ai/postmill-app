@@ -11,6 +11,10 @@ vi.mock('@postmill-ai/frontend/components/layout/user.context', () => ({
   useUser: () => ({ orgId: 'org-1' }),
 }));
 vi.mock('./use-brand-colors', () => ({ useBrandColors: () => [] }));
+const toasterMock = vi.hoisted(() => ({ show: vi.fn() }));
+vi.mock('@postmill-ai/react/toaster/toaster', () => ({
+  useToaster: () => toasterMock,
+}));
 
 const pickerMocks = vi.hoisted(() => ({
   options: null as Record<string, any> | null,
@@ -30,6 +34,7 @@ vi.mock('@postmill-ai/frontend/components/media-tools/media-import', () => ({
 beforeEach(() => {
   pickerMocks.options = null;
   mediaImportMocks.importStock.mockReset();
+  toasterMock.show.mockReset();
 });
 afterEach(cleanup);
 
@@ -147,6 +152,70 @@ describe('CanvasInspector background image', () => {
     expect((store.getState().doc.outputs[0] as any).bg).toMatchObject({
       type: 'image', src: '/uploads/licensed.png', fileId: 'licensed-1',
     });
+  });
+
+  it('rejects a frozen format before minting a content-pack background import', async () => {
+    const store = createDesignerStore(400, 400);
+    store.getState().setOutputFrozen(0, true);
+    mediaImportMocks.importStock.mockResolvedValue({
+      source: 'file', url: '/uploads/licensed.png', fileId: 'licensed-1',
+      width: 400, height: 300, type: 'image',
+    });
+    render(<CanvasInspector store={store} />);
+    const onSelect = pickerMocks.options!.onSelect as (item: Record<string, unknown>) => Promise<unknown>;
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await onSelect({
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 400, height: 300,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
+      });
+    });
+
+    expect(outcome).toBe(false);
+    expect(mediaImportMocks.importStock).not.toHaveBeenCalled();
+    expect((store.getState().doc.outputs[0] as any).bg).toBeUndefined();
+    expect(toasterMock.show).toHaveBeenCalledWith(
+      'This format is frozen. Unfreeze it to edit.',
+      'warning'
+    );
+  });
+
+  it('notifies where a content-pack background import landed if the format freezes during import', async () => {
+    const store = createDesignerStore(400, 400);
+    let resolveImport!: (value: Record<string, unknown>) => void;
+    mediaImportMocks.importStock.mockReturnValue(new Promise((resolve) => {
+      resolveImport = resolve;
+    }));
+    render(<CanvasInspector store={store} />);
+    const onSelect = pickerMocks.options!.onSelect as (item: Record<string, unknown>) => Promise<unknown>;
+
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = onSelect({
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 400, height: 300,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
+      });
+    });
+    act(() => store.getState().setOutputFrozen(0, true));
+    let outcome: unknown;
+    await act(async () => {
+      resolveImport({
+        source: 'file', url: '/uploads/licensed.png', fileId: 'licensed-1',
+        width: 400, height: 300, type: 'image',
+      });
+      outcome = await pending;
+    });
+
+    expect(outcome).toBe(false);
+    expect((store.getState().doc.outputs[0] as any).bg).toBeUndefined();
+    expect(toasterMock.show).toHaveBeenCalledWith(
+      'This format is frozen. Unfreeze it to edit. Saved to Files',
+      'warning',
+      '/files?highlight=licensed-1',
+      'Open Files',
+      true
+    );
   });
 
   it('sets a free stock image without an unnecessary import', async () => {

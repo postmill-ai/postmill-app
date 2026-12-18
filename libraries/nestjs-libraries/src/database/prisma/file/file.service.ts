@@ -25,6 +25,7 @@ import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url
 import {
   canonicalizeStorageObjectPath,
   canonicalStoragePath,
+  generatedPosterUrlFromMetadata,
   storageObjectIdentityKeys,
   storagePathForLog,
   storagePathVariants,
@@ -406,6 +407,107 @@ export class FileService {
     return { notified: true };
   }
 
+  /** Every stored object a File row owns, deduplicated in reference order. */
+  #fileStoragePaths(file: {
+    path: string;
+    thumbnail?: string | null;
+    metadata?: unknown;
+  }): string[] {
+    return [
+      ...new Set(
+        [file.path, file.thumbnail, generatedPosterUrlFromMetadata(file.metadata)].filter(
+          (path): path is string => typeof path === 'string' && !!path
+        )
+      ),
+    ];
+  }
+
+  /**
+   * Resolve the owning provider config id for a row's secondary objects
+   * (thumbnail and generated poster). Cross-provider moves copy only the
+   * primary path, so those objects can still live on the source provider; the
+   * returned map lets deletion route each one to the adapter that holds it.
+   * Unmatched paths are omitted and callers fall back to the row's provenance.
+   */
+  async #resolveSecondaryStorageOwners(
+    orgId: string,
+    primaryPath: string,
+    paths: readonly string[]
+  ): Promise<Map<string, string | null>> {
+    const secondary = [...new Set(paths)].filter((path) => path !== primaryPath);
+    if (!secondary.length) return new Map();
+    const resolver = (this._storageService as unknown as {
+      resolveStorageConfigIdsForPaths?: (
+        orgId: string,
+        filePaths: readonly string[]
+      ) => Promise<Map<string, string | null>>;
+    }).resolveStorageConfigIdsForPaths;
+    if (typeof resolver !== 'function') return new Map();
+    return resolver.call(this._storageService, orgId, secondary);
+  }
+
+  /**
+   * Batch form used by the retention sweep so resolving owner prefixes costs
+   * one lookup per organization per page instead of one per row. Failures are
+   * reported per org so affected rows stay unclaimed for the next sweep
+   * instead of being deleted through the wrong provider.
+   */
+  async #resolveBatchSecondaryStorageOwners(
+    rows: ReadonlyArray<{
+      organizationId: string;
+      path: string;
+      thumbnail?: string | null;
+      metadata?: unknown;
+    }>
+  ): Promise<{
+    owners: Map<string, string | null>;
+    failedOrgs: Set<string>;
+  }> {
+    const owners = new Map<string, string | null>();
+    const failedOrgs = new Set<string>();
+    const resolver = (this._storageService as unknown as {
+      resolveStorageConfigIdsForPaths?: (
+        orgId: string,
+        filePaths: readonly string[]
+      ) => Promise<Map<string, string | null>>;
+    }).resolveStorageConfigIdsForPaths;
+    if (typeof resolver !== 'function') return { owners, failedOrgs };
+
+    const byOrg = new Map<string, Set<string>>();
+    for (const file of rows) {
+      const secondary = this.#fileStoragePaths(file).filter(
+        (path) => path !== file.path
+      );
+      if (!secondary.length) continue;
+      let paths = byOrg.get(file.organizationId);
+      if (!paths) {
+        paths = new Set();
+        byOrg.set(file.organizationId, paths);
+      }
+      for (const path of secondary) paths.add(path);
+    }
+
+    for (const [orgId, paths] of byOrg) {
+      try {
+        const resolved = await resolver.call(
+          this._storageService,
+          orgId,
+          [...paths]
+        );
+        for (const [path, configId] of resolved) {
+          owners.set(`${orgId}\0${path}`, configId);
+        }
+      } catch (err) {
+        failedOrgs.add(orgId);
+        this._logger?.warn?.(
+          `Retention: could not resolve storage owners for secondary objects in org ${orgId}; keeping affected files for retry: ${(err as Error)?.message}`
+        );
+      }
+    }
+
+    return { owners, failedOrgs };
+  }
+
   /**
    * Permanently delete a file: remove the underlying storage objects owned by
    * the row (primary path, separately stored thumbnail, and generated poster),
@@ -432,19 +534,24 @@ export class FileService {
 
     // Resolve provenance from the File row, not the folder: a folder can be
     // detached/re-parented, but the bytes stay on their original backend.
-    const { adapter, configId } = await this._storageService.resolveAdapterForFile(file, org);
+    const primary = await this._storageService.resolveAdapterForFile(file, org);
 
-    const storagePaths = new Set<string>([file.path]);
-    if (file.thumbnail) {
-      storagePaths.add(file.thumbnail);
-    }
-    const metadata =
-      file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
-        ? (file.metadata as Record<string, unknown>)
-        : null;
-    const generatedPosterUrl = metadata?.generatedPosterUrl;
-    if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
-      storagePaths.add(generatedPosterUrl);
+    const storagePaths = new Set<string>(this.#fileStoragePaths(file));
+    let ownerConfigIds: Map<string, string | null>;
+    try {
+      ownerConfigIds = await this.#resolveSecondaryStorageOwners(
+        org,
+        file.path,
+        [...storagePaths]
+      );
+    } catch (err) {
+      this._logger?.error?.(
+        `Could not resolve storage owners for file ${id}: ${(err as Error).message}`
+      );
+      throw new HttpException(
+        'Could not delete the stored file. Please try again later.',
+        503
+      );
     }
 
     const referenceScan = await this._fileRepository.findReferencedStoragePaths(
@@ -463,28 +570,49 @@ export class FileService {
     }
     const referencedPaths = referenceScan.referencedPaths;
 
-    // Defence in depth: never let a stored row point the adapter at another
-    // org's object, even if the row was created before save-media validated
-    // paths. Only the shared platform base (no provider config, or LOCAL) can
-    // address another org's object; a BYO adapter only reaches the org's own
-    // bucket, so its legacy URLs without an org prefix stay removable.
-    const sharedBase = configId === null || adapter.type === 'LOCAL';
-    const ownsStoragePath = async (storagePath: string) =>
-      !sharedBase ||
-      (typeof this._storageService.isOrgStoragePath === 'function'
-        ? await this._storageService.isOrgStoragePath(org, storagePath)
-        : true);
+    const adaptersByConfig = new Map<
+      string,
+      Promise<{ adapter: IStorageAdapter; configId: string | null }>
+    >();
+    const adapterForConfig = (configId: string | null) => {
+      if (configId === primary.configId) return Promise.resolve(primary);
+      const key = configId ?? '';
+      let pending = adaptersByConfig.get(key);
+      if (!pending) {
+        pending = this._storageService.resolveAdapterForFile(
+          { folderId: null, storageProviderId: configId },
+          org
+        );
+        adaptersByConfig.set(key, pending);
+      }
+      return pending;
+    };
 
-    const pathsToRemove: string[] = [];
+    // Defence in depth: never let a stored row point a shared adapter at
+    // another org's object, even if the row was created before save-media
+    // validated paths. Resolve each object's own adapter first: a
+    // cross-provider move repoints the row's primary path/provenance while a
+    // thumbnail or generated poster can still live on the source provider.
+    const removals: Array<{ path: string; adapter: IStorageAdapter }> = [];
     for (const storagePath of storagePaths) {
       if (referencedPaths.has(storagePath)) continue;
-      if (!(await ownsStoragePath(storagePath))) {
+      let target = primary;
+      if (storagePath !== file.path && ownerConfigIds.has(storagePath)) {
+        const ownerConfigId = ownerConfigIds.get(storagePath) ?? null;
+        target = await adapterForConfig(ownerConfigId);
+      }
+      const sharedBase = target.configId === null || target.adapter.type === 'LOCAL';
+      if (
+        sharedBase &&
+        typeof this._storageService.isOrgStoragePath === 'function' &&
+        !(await this._storageService.isOrgStoragePath(org, storagePath))
+      ) {
         this._logger?.warn?.(
           `Skipping storage removal for file ${id}: path is outside the org's storage namespace`
         );
         continue;
       }
-      pathsToRemove.push(storagePath);
+      removals.push({ path: storagePath, adapter: target.adapter });
     }
 
     // Persist the claim before touching any object. A failure below leaves the
@@ -495,7 +623,7 @@ export class FileService {
       throw new HttpException('File not found', 404);
     }
 
-    for (const storagePath of pathsToRemove) {
+    for (const { path: storagePath, adapter } of removals) {
       try {
         await adapter.removeFile(storagePath);
       } catch (err) {
@@ -560,6 +688,21 @@ export class FileService {
       }
       return adapter;
     };
+    const adapterForProvider = (
+      organizationId: string,
+      storageProviderId: string | null
+    ) => {
+      const key = `${organizationId}\0${storageProviderId ?? ''}`;
+      let adapter = adapters.get(key);
+      if (!adapter) {
+        adapter = this._storageService.resolveAdapterForFile(
+          { folderId: null, storageProviderId },
+          organizationId
+        );
+        adapters.set(key, adapter);
+      }
+      return adapter;
+    };
 
     for (let i = 0; i < FILE_PURGE_MAX_BATCHES; i++) {
       const rows = await this._fileRepository.findExpiredTrashedFiles(
@@ -569,6 +712,7 @@ export class FileService {
       );
       if (!rows.length) break;
       afterId = rows[rows.length - 1].id;
+      const ownerLookup = await this.#resolveBatchSecondaryStorageOwners(rows);
 
       for (const file of rows) {
         try {
@@ -583,17 +727,12 @@ export class FileService {
           ) {
             continue;
           }
-          const storagePaths = new Set<string>([file.path]);
-          if (file.thumbnail) {
-            storagePaths.add(file.thumbnail);
-          }
-          const metadata =
-            file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
-              ? file.metadata as Record<string, unknown>
-              : null;
-          const generatedPosterUrl = metadata?.generatedPosterUrl;
-          if (typeof generatedPosterUrl === 'string' && generatedPosterUrl) {
-            storagePaths.add(generatedPosterUrl);
+          const storagePaths = new Set<string>(this.#fileStoragePaths(file));
+          if (
+            ownerLookup.failedOrgs.has(file.organizationId) &&
+            [...storagePaths].some((path) => path !== file.path)
+          ) {
+            throw new Error('storage owner resolution unavailable');
           }
 
           const referenceScan = await this._fileRepository.findReferencedStoragePaths(
@@ -609,15 +748,30 @@ export class FileService {
           }
           const referencedPaths = referenceScan.referencedPaths;
 
-          const { adapter, configId } = await adapterFor(file);
+          const primary = await adapterFor(file);
           // Match deleteFile's defence in depth: a shared base adapter can reach
           // every organization's objects, so a legacy/tampered row whose path
           // falls outside this org's namespace must not unlink someone else's
-          // bytes. A BYO adapter only reaches the org's own bucket.
-          const sharedBase = configId === null || adapter.type === 'LOCAL';
-          const pathsToRemove: string[] = [];
+          // bytes. Each object resolves its own adapter because a thumbnail or
+          // generated poster can still live on a provider's pre-move backend.
+          const removals: Array<{ path: string; adapter: IStorageAdapter }> = [];
           for (const storagePath of storagePaths) {
             if (referencedPaths.has(storagePath)) continue;
+            let target = primary;
+            if (storagePath !== file.path) {
+              const ownerKey = `${file.organizationId}\0${storagePath}`;
+              if (ownerLookup.owners.has(ownerKey)) {
+                const ownerConfigId = ownerLookup.owners.get(ownerKey) ?? null;
+                if (ownerConfigId !== primary.configId) {
+                  target = await adapterForProvider(
+                    file.organizationId,
+                    ownerConfigId
+                  );
+                }
+              }
+            }
+            const sharedBase =
+              target.configId === null || target.adapter.type === 'LOCAL';
             if (
               sharedBase &&
               typeof this._storageService.isOrgStoragePath === 'function' &&
@@ -631,7 +785,7 @@ export class FileService {
               );
               continue;
             }
-            pathsToRemove.push(storagePath);
+            removals.push({ path: storagePath, adapter: target.adapter });
           }
 
           // Persist the claim before touching any object. A failure below leaves
@@ -644,7 +798,7 @@ export class FileService {
           );
           if (!claimed) continue;
 
-          for (const storagePath of pathsToRemove) {
+          for (const { path: storagePath, adapter } of removals) {
             try {
               await adapter.removeFile(storagePath);
             } catch (err) {

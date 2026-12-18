@@ -113,11 +113,12 @@ export const replaceStaticImage = async ({
     !staticMediaMatches(before, current)
   ) return false;
 
-  store.getState().updateElementsSilent([elementId], staticImageReplacementPatch(before, {
+  const accepted = store.getState().updateElementsSilent([elementId], staticImageReplacementPatch(before, {
     ...item,
     width: natural?.width,
     height: natural?.height,
   }));
+  if (!accepted) return false;
   store.getState().pushHistory('replace_image');
   return true;
 };

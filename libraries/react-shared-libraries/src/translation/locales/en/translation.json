@@ -9096,5 +9096,6 @@
   "generator_media_load_failed_description": "The images attached to this post couldn't be loaded. Retry, or continue without them.",
   "continue_without_media": "Continue without media",
   "billing_manager_required_title": "Only an owner or billing manager can subscribe",
-  "billing_manager_required_description": "Ask an owner or billing manager in this workspace to change the plan."
+  "billing_manager_required_description": "Ask an owner or billing manager in this workspace to change the plan.",
+  "designer_slot_import_saved": "The licensed image was imported and saved to Files, but the slot could not be filled."
 }
