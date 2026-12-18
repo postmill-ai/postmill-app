@@ -40,6 +40,13 @@ export {
   storagePathVariants,
 } from './storage-object-path';
 
+export interface CopyCleanupOutcome {
+  /** True when the copied destination object is no longer in storage. */
+  removed: boolean;
+  /** Copied path left untracked in storage when removal failed. */
+  path?: string;
+}
+
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
@@ -1743,6 +1750,12 @@ export class FileService {
     }>
   ): Promise<{
     saved: Array<any>;
+    failed: Array<{
+      index: number;
+      error: unknown;
+      /** Outcome of removing the failed item's copied destination object. */
+      cleanup?: CopyCleanupOutcome;
+    }>;
     error?: unknown;
   }> {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
@@ -1751,8 +1764,8 @@ export class FileService {
     // remove the objects that never got a row: no save is still in flight when
     // the outcome surfaces.
     const saved: Array<any> = [];
-    const errors: unknown[] = [];
-    for (const item of items) {
+    const failed: Array<{ index: number; error: unknown }> = [];
+    for (const [index, item] of items.entries()) {
       try {
         const row = await this.saveFile(
           org,
@@ -1766,11 +1779,31 @@ export class FileService {
         saved.push(item.notice ? { ...row, notice: item.notice } : row);
         await item.removeSource?.();
       } catch (err) {
-        await item.cleanup?.();
-        errors.push(err);
+        let cleanupOutcome: CopyCleanupOutcome | undefined;
+        if (item.cleanup) {
+          try {
+            const removed = await item.cleanup();
+            cleanupOutcome =
+              removed === false
+                ? { removed: false, path: item.path }
+                : { removed: true };
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `Failed to remove copied storage object ${storagePathForLog(item.path)} for org=${org} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+            );
+            cleanupOutcome = { removed: false, path: item.path };
+          }
+        }
+        failed.push({
+          index,
+          error: err,
+          ...(cleanupOutcome ? { cleanup: cleanupOutcome } : {}),
+        });
       }
     }
-    return errors.length > 0 ? { saved, error: errors[0] } : { saved };
+    return failed.length > 0
+      ? { saved, failed, error: failed[0].error }
+      : { saved, failed: [] };
   }
 
   async bulkSave(

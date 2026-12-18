@@ -1545,6 +1545,146 @@ describe('NotificationService', () => {
     });
   });
 
+  describe('notifyMediaBulkSaveFailed', () => {
+    it('names saved rows and refused exports with cleanup status, escaping user content', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: ['a.png', '<b>saved</b>.png'],
+        refused: [
+          {
+            name: '<img src=x onerror=alert(1)>.png',
+            path: 'https://evil.example/uploads/org-1/x.png',
+            removed: false,
+          },
+          {
+            name: 'removed.png',
+            path: '/uploads/org-1/removed.png',
+            removed: true,
+          },
+        ],
+        status: 402,
+        detail: 'Hosted storage limit reached',
+      });
+
+      expect(notifySpy).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Some files were not added to Files',
+        message: expect.stringContaining(
+          'Saved to Files: a.png, &lt;b&gt;saved&lt;/b&gt;.png.'
+        ),
+        link: '/files',
+        metadata: expect.objectContaining({
+          source: 'save-media',
+          outcome: 'bulk-save-failed',
+          saved: ['a.png', '<b>saved</b>.png'],
+          refused: [
+            expect.objectContaining({ name: '<img src=x onerror=alert(1)>.png', removed: false }),
+            expect.objectContaining({ name: 'removed.png', removed: true }),
+          ],
+          status: 402,
+          detail: 'Hosted storage limit reached',
+        }),
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+      const message = notifySpy.mock.calls[0][0].message;
+      expect(message).toContain(
+        '&lt;img src=x onerror=alert(1)&gt;.png'
+      );
+      expect(message).toContain('remains in storage at https&#58;//evil.example/uploads/org-1/x.png');
+      expect(message).toContain('removed.png" (removed from storage)');
+      expect(message).toContain('Hosted storage limit reached');
+      expect(message).not.toContain('<img');
+      expect(message).not.toContain('https://evil.example');
+    });
+
+    it('reports only refused exports when no rows were saved', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: [],
+        refused: [{ name: 'a.png', path: '/uploads/org-1/a.png', removed: true }],
+        status: 404,
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.title).toBe('Files were not added to your media library');
+      expect(options.message).toContain('a.png" (removed from storage)');
+      expect(options.message).not.toContain('Saved to Files');
+    });
+
+    it('does nothing when there is nothing to report', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: [],
+        refused: [],
+      });
+
+      expect(notifySpy).not.toHaveBeenCalled();
+    });
+
+    it('names every remaining path when both source and copy cleanup failed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const sourcePath = 'https://app.example.com/uploads/org-1/a.png';
+      const copiedPath = 'https://byo.example.com/org-1/copied.png';
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: [],
+        refused: [
+          {
+            name: 'a.png',
+            path: sourcePath,
+            removed: false,
+            remainingPaths: [sourcePath, copiedPath],
+          },
+        ],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain(
+        'remains in storage at https&#58;//app.example.com/uploads/org-1/a.png, https&#58;//byo.example.com/org-1/copied.png'
+      );
+      expect(options.metadata.refused[0].remainingPaths).toEqual([
+        sourcePath,
+        copiedPath,
+      ]);
+    });
+
+    it('caps visible saved and refused names while keeping the full metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: ['a.png', 'b.png', 'c.png', 'd.png', 'e.png'],
+        refused: [
+          { name: 'r1.png', path: '/uploads/org-1/r1.png', removed: false },
+          { name: 'r2.png', path: '/uploads/org-1/r2.png', removed: false },
+          { name: 'r3.png', removed: true },
+          { name: 'r4.png', removed: true },
+        ],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain('a.png, b.png, c.png +2');
+      expect(options.message).toContain('+1 more');
+      expect(options.metadata.saved).toHaveLength(5);
+      expect(options.metadata.refused).toHaveLength(4);
+    });
+  });
+
   describe('notifyMediaSaveFailed', () => {
     it('writes one in-app media notice for the requester with the reason and remaining path', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
@@ -1655,6 +1795,39 @@ describe('NotificationService', () => {
       expect(options.metadata.remainingPaths).toEqual([
         'https://cdn-b.example.com/copied-asset.png',
       ]);
+    });
+
+    it('reports a leftover duplicate copy accurately when a concurrent save succeeded', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://cdn-b.example.com/duplicate-asset.png',
+        duplicateCopy: true,
+        remainingPaths: ['https://cdn-b.example.com/duplicate-asset.png'],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.title).toBe('A duplicate upload copy was not removed');
+      expect(options.message).toContain('was saved');
+      expect(options.message).toContain(
+        'https://cdn-b.example.com/duplicate-asset.png'
+      );
+      expect(options.metadata).toEqual({
+        fileName: 'asset.png',
+        path: 'https://cdn-b.example.com/duplicate-asset.png',
+        reason: 'save-media-duplicate',
+        remainingPaths: ['https://cdn-b.example.com/duplicate-asset.png'],
+      });
+      expect(options.targetUserIds).toEqual(['user-1']);
+      expect(options.channels).toEqual({
+        email: false,
+        push: false,
+        inApp: true,
+        comms: false,
+      });
     });
 
     it('falls back to a generic reason and org-wide fan-out without a user', async () => {
@@ -1816,6 +1989,169 @@ describe('NotificationService', () => {
       await service.broadcast('org-1', { title: 'Subject', message: 'Message' });
 
       expect(notifySpy.mock.calls[0][0].metadata).toBeUndefined();
+    });
+  });
+
+  describe('secret redaction', () => {
+    it('redacts access_token from post-publish failure message and metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const raw =
+        'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out after 30000ms';
+
+      await service.notifyPostPublishFailure('org-1', 'Threads', 'post-1', undefined, raw);
+
+      const payload = notifySpy.mock.calls[0][0];
+      expect(payload.message).not.toContain('SECRET123');
+      expect(payload.message).toContain('access_token=[REDACTED]');
+      expect(JSON.stringify(payload.metadata)).not.toContain('SECRET123');
+      expect(payload.metadata.errMessage).toContain('access_token=[REDACTED]');
+    });
+
+    it('redacts credentials from every notification delivery channel', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+      });
+      mockEnsureDefaultsForUsers.mockResolvedValue({
+        'user-1': {
+          masters: { email: true, push: true, inApp: true },
+          categories: {
+            post_failed: { email: true, push: true, inApp: true },
+          },
+        },
+      });
+
+      await service.notify({
+        orgId: 'org-1',
+        category: 'post_failed',
+        title: 'Post failed',
+        message: 'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123',
+        metadata: {
+          postId: 'post-1',
+          errMessage: '{"access_token":"SECRET456"}',
+        },
+        channels: { email: true, push: true, inApp: true, comms: false },
+      });
+
+      expect(emailService.sendEmail).toHaveBeenCalledWith(
+        'a@b.com',
+        'Post failed',
+        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED]',
+        'top',
+        undefined
+      );
+      const created = mockCreateNotification.mock.calls[0][0];
+      expect(JSON.stringify(created)).not.toContain('SECRET');
+      expect(JSON.stringify(created)).toContain('[REDACTED]');
+    });
+
+    it('keeps layered post-publish redaction idempotent through actual notify delivery', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+      });
+      const raw =
+        'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out after 30000ms';
+
+      await service.notifyPostPublishFailure(
+        'org-1',
+        'Threads',
+        'post-1',
+        undefined,
+        raw
+      );
+
+      const expected =
+        'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out after 30000ms';
+      const created = mockCreateNotification.mock.calls[0][0];
+      expect(created.content).toBe(
+        `Your post on Threads could not be published. ${expected}`
+      );
+      expect(created.content).not.toContain('[REDACTED]]');
+      expect(created.metadata).toEqual({
+        postId: 'post-1',
+        integrationName: 'Threads',
+        subStep: undefined,
+        errMessage: expected,
+      });
+      expect(emailService.sendEmail).toHaveBeenCalledWith(
+        'a@b.com',
+        'Post publish failure',
+        `Your post on Threads could not be published. ${expected}`,
+        'top',
+        undefined
+      );
+    });
+
+    it('preserves ordinary prose and post content while redacting credential-named metadata', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+      });
+      const prose =
+        'This is basic information about the release; error code: 500, key: value, a bearer of good news.';
+
+      await service.notify({
+        orgId: 'org-1',
+        category: 'announcements',
+        title: 'Basic information',
+        message: prose,
+        metadata: {
+          postId: 'post-1',
+          code: 'E123',
+          key: 'not-secret',
+          access_token: 'SECRET123',
+          nested: {
+            client_secret: 'SECRET456',
+            refreshToken: ['SECRET789'],
+            label: 'Release notes',
+          },
+        },
+        channels: { email: true, push: true, inApp: true, comms: false },
+      });
+
+      expect(emailService.sendEmail).toHaveBeenCalledWith(
+        'a@b.com',
+        'Basic information',
+        prose,
+        'top',
+        undefined
+      );
+      const created = mockCreateNotification.mock.calls[0][0];
+      expect(created.content).toBe(prose);
+      expect(created.metadata).toEqual({
+        postId: 'post-1',
+        code: 'E123',
+        key: 'not-secret',
+        access_token: '[REDACTED]',
+        nested: {
+          client_secret: '[REDACTED]',
+          refreshToken: '[REDACTED]',
+          label: 'Release notes',
+        },
+      });
+    });
+
+    it('preserves ordinary post content in comment digest HTML', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+      });
+      mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'instant' });
+      const content =
+        'This is basic information about the release; error code: 500, key: value, a bearer of good news.';
+
+      await service.notifyCommentDigest('org-1', 8, [
+        {
+          id: 'post-1',
+          content,
+          integration: { name: 'Threads' },
+          socialComments: Array.from({ length: 6 }, (_, index) => ({
+            id: `comment-${index}`,
+          })),
+          _count: { socialComments: 6 },
+        },
+      ]);
+
+      const html = vi.mocked(emailService.sendEmail).mock.calls[0][2];
+      expect(html).toContain(content);
+      expect(html).not.toContain('[REDACTED]');
     });
   });
 

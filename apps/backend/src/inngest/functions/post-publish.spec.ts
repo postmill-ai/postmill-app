@@ -825,6 +825,28 @@ describe('runPostPublish handler', () => {
     expect(notifiedMessage).toContain('access_token=[REDACTED]');
   });
 
+  it('redacts access_token before persisting the error or notifying on publish failure', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => {
+        throw new Error(
+          'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out after 30000ms'
+        );
+      }),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    const failedCall = activity.notifyPostFailed.mock.calls[0];
+    expect(failedCall[4]).not.toContain('SECRET123');
+    expect(failedCall[4]).toContain('access_token=[REDACTED]');
+    const errorStateCall = activity.changeState.mock.calls.find(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(JSON.stringify(errorStateCall)).not.toContain('SECRET123');
+    expect(JSON.stringify(errorStateCall)).toContain('access_token=[REDACTED]');
+  });
+
   it('2.4 — send-webhooks receives the internal post id, not the platform release id', async () => {
     const activity = makeActivity();
     const handler = getHandler(activity);
