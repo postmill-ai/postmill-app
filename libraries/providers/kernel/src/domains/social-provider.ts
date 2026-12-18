@@ -60,7 +60,7 @@ export interface IAuthenticator {
     date: number,
     clientInformation?: ClientInformation,
     options?: AnalyticsWindowOptions
-  ): Promise<AnalyticsData[]>;
+  ): Promise<AnalyticsDataList>;
   /**
    * Maximum number of days a provider can fetch in one analytics() call.
    * Adapters that issue one upstream request per day set this so callers can
@@ -104,6 +104,34 @@ export interface AnalyticsData {
   label: string;
   data: Array<{ total: string; date: string }>;
   percentageChange?: number;
+}
+
+/**
+ * Channel analytics result. Kept as an array so existing consumers keep
+ * iterating it, with optional metadata marking a fetch that stopped at a
+ * pagination cap before exhausting the requested window. Callers must not
+ * persist an incomplete result (its unread days would be zero/no data) or
+ * advance a backfill past it.
+ */
+export type AnalyticsDataList = AnalyticsData[] & {
+  complete?: boolean;
+  incompleteReason?: string;
+};
+
+export function incompleteAnalytics(
+  reason: string,
+  data: AnalyticsData[] = []
+): AnalyticsDataList {
+  return Object.assign(data, {
+    complete: false,
+    incompleteReason: reason,
+  });
+}
+
+export function isAnalyticsIncomplete(
+  result: AnalyticsDataList | null | undefined
+): boolean {
+  return result?.complete === false;
 }
 
 export interface AnalyticsWindowOptions {
