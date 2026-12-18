@@ -268,7 +268,7 @@ the request and the route threads it through. Jobs with no initiating user (temp
 template-store submissions, system renders) skip the notice rather than falling back to an
 org-wide fan-out.
 
-`notifyMediaSaveFailed(orgId, userId, files, total?, status?)` records the uploader's
+`notifyMediaSaveFailed({ orgId, userId, files, total?, status? })` records the uploader's
 client-observed `/files/save-media` refusals as one durable in-app `media` notification
 for that user (link `/files`; email/push/comms off). The uploader calls it after a
 non-2xx, a body without a persisted File row, or a dropped connection — failures the
@@ -276,7 +276,10 @@ server never sees, such as the billing guard's 402. The short toast is immediate
 feedback only; this row is what survives a reload or a later toast.
 
 `notifyMediaSaveFailed({ orgId, userId?, fileName, path, status?, detail?, removed?, sourcePathRemoved?, remainingPaths?, duplicateCopy? })`
-is the durable record for a refused `POST /files/save-media` or a leftover cross-provider copy. The
+is the durable record for a refused `POST /files/save-media` or a leftover cross-provider copy. Both
+examples pass a single params object to `notifyMediaSaveFailed(params)`; the `files` array and the
+single `fileName`/`path` fields are alternative shapes of that same object (the service checks for
+`files` first and otherwise takes the single-file branch). The
 assembly was already produced (and paid for) but no `File` row was written, so `FilesController`
 persists one in-app `media` row naming the file, the refusal reason, and where the object remains
 (or that cleanup removed it when `discardUntrackedStorageObject` succeeded) (link `/files`; email,
