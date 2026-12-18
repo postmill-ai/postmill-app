@@ -188,7 +188,9 @@ export const CanvasInspector: FC<CanvasInspectorProps> = ({ store }) => {
         return false;
       }
       const state = store.getState();
-      const targetIndex = state.doc.outputs.findIndex((output) => output.id === targetOutputId);
+      const targetIndex = state.doc.outputs.findIndex(
+        (output: DesignerOutput | VideoOutput) => output.id === targetOutputId
+      );
       const accepted = targetIndex >= 0 && state.setOutputBackgroundAt(targetIndex, {
         type: 'image',
         src: resolved.url,

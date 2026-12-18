@@ -126,6 +126,9 @@ jobs:
         env:
           DATABASE_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postmill-db-local
         run: |
+          # Reject duplicate 14-digit migration timestamp prefixes so apply order
+          # stays unambiguous (the two intentional KAN-2351 pairs are allowlisted).
+          node tools/db/migration-timestamp-guard.mjs
           # Apply the committed migrations (0_init + any new ones) to the empty CI DB.
           # The deployed migrations must reconstruct the full schema — a schema.prisma
           # edit committed WITHOUT a matching migration leaves the DB behind and is caught
@@ -141,7 +144,7 @@ jobs:
             --exit-code
 
       - name: Database tooling unit tests
-        run: node --test tools/db/schema-destructive-guard.test.mjs tools/db/entrypoint-migrations.test.mjs
+        run: node --test tools/db/schema-destructive-guard.test.mjs tools/db/entrypoint-migrations.test.mjs tools/db/migration-timestamp-guard.test.mjs
 
       - name: Deployment entrypoint unit tests
         run: node --test docker/entrypoint.test.mjs

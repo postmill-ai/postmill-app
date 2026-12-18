@@ -40,6 +40,13 @@ export {
   storagePathVariants,
 } from './storage-object-path';
 
+export interface CopyCleanupOutcome {
+  /** True when the copied destination object is no longer in storage. */
+  removed: boolean;
+  /** Copied path left untracked in storage when removal failed. */
+  path?: string;
+}
+
 export interface ImportFromPathResult {
   buffer: Buffer;
   fileSize: number;
@@ -56,8 +63,12 @@ export interface ImportFromPathResult {
   folderId?: string | null;
   /** User-facing notice explaining a fallback destination. */
   notice?: string;
-  /** Best-effort removal of a copied object when the File row cannot be saved. */
-  cleanup?: () => Promise<void>;
+  /**
+   * Best-effort removal of a copied object when the File row cannot be saved.
+   * Resolves true when the copy was removed, false when removal failed and the
+   * copied object remains in storage. Never throws.
+   */
+  cleanup?: () => Promise<boolean>;
   /** Best-effort removal of an unreferenced source export after the File row
    * is committed. Never removes a path still referenced by a File row. */
   removeSource?: () => Promise<void>;
@@ -1730,13 +1741,21 @@ export class FileService {
       storageConfigId?: string | null;
       /** User-facing notice explaining a fallback destination. */
       notice?: string;
-      /** Remove a cross-provider copy if this item's row cannot be saved. */
-      cleanup?: () => Promise<void>;
+      /** Remove a cross-provider copy if this item's row cannot be saved.
+       * Accepts ImportFromPathResult.cleanup's boolean outcome; false means
+       * the copied object could not be removed and remains in storage. */
+      cleanup?: () => Promise<boolean | void>;
       /** Remove the source export after this item's row is committed. */
       removeSource?: () => Promise<void>;
     }>
   ): Promise<{
     saved: Array<any>;
+    failed: Array<{
+      index: number;
+      error: unknown;
+      /** Outcome of removing the failed item's copied destination object. */
+      cleanup?: CopyCleanupOutcome;
+    }>;
     error?: unknown;
   }> {
     // Sequential on purpose: each item's check-and-insert takes the org's quota
@@ -1745,8 +1764,8 @@ export class FileService {
     // remove the objects that never got a row: no save is still in flight when
     // the outcome surfaces.
     const saved: Array<any> = [];
-    const errors: unknown[] = [];
-    for (const item of items) {
+    const failed: Array<{ index: number; error: unknown }> = [];
+    for (const [index, item] of items.entries()) {
       try {
         const row = await this.saveFile(
           org,
@@ -1760,11 +1779,31 @@ export class FileService {
         saved.push(item.notice ? { ...row, notice: item.notice } : row);
         await item.removeSource?.();
       } catch (err) {
-        await item.cleanup?.();
-        errors.push(err);
+        let cleanupOutcome: CopyCleanupOutcome | undefined;
+        if (item.cleanup) {
+          try {
+            const removed = await item.cleanup();
+            cleanupOutcome =
+              removed === false
+                ? { removed: false, path: item.path }
+                : { removed: true };
+          } catch (cleanupErr) {
+            this._logger.warn(
+              `Failed to remove copied storage object ${storagePathForLog(item.path)} for org=${org} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+            );
+            cleanupOutcome = { removed: false, path: item.path };
+          }
+        }
+        failed.push({
+          index,
+          error: err,
+          ...(cleanupOutcome ? { cleanup: cleanupOutcome } : {}),
+        });
       }
     }
-    return errors.length > 0 ? { saved, error: errors[0] } : { saved };
+    return failed.length > 0
+      ? { saved, failed, error: failed[0].error }
+      : { saved, failed: [] };
   }
 
   async bulkSave(
@@ -1961,10 +2000,12 @@ export class FileService {
       cleanup: async () => {
         try {
           await destination.adapter.removeFile(copiedPath);
+          return true;
         } catch (err) {
           this._logger.warn(
             `save-media could not remove copied object ${storagePathForLog(copiedPath)} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
+          return false;
         }
       },
       removeSource: async () => {

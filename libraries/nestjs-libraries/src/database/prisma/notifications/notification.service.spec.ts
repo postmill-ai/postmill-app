@@ -1093,7 +1093,46 @@ describe('NotificationService', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
   });
 
+  describe('notifyPostPublishFailure', () => {
+    it('redacts credential-bearing errMessage in the message and metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+
+      await service.notifyPostPublishFailure(
+        'org-1',
+        'Facebook',
+        'post-1',
+        undefined,
+        'Outbound request to https://graph.facebook.com/v20.0/oauth/access_token?client_secret=topsecret&code=authcode&fb_exchange_token=exchange-token&access_token=live-token timed out after 30000ms'
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).not.toContain('topsecret');
+      expect(options.message).not.toContain('authcode');
+      expect(options.message).not.toContain('exchange-token');
+      expect(options.message).not.toContain('live-token');
+      expect(options.message).toContain('[REDACTED]');
+      expect(options.metadata.errMessage).not.toContain('topsecret');
+      expect(options.metadata.errMessage).toContain('[REDACTED]');
+    });
+  });
+
   describe('notifyPostPublishOutcomeUnknown', () => {
+    it('redacts credential-bearing errMessage in the message and metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'Facebook',
+        'post-1',
+        'Outbound request to https://graph.facebook.com/v20.0/me?access_token=live-token timed out after 30000ms'
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).not.toContain('live-token');
+      expect(options.message).toContain('access_token=[REDACTED]');
+      expect(options.metadata.errMessage).not.toContain('live-token');
+    });
+
     it('sends a neutral verification notice with no failure wording', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
 
@@ -1506,6 +1545,146 @@ describe('NotificationService', () => {
     });
   });
 
+  describe('notifyMediaBulkSaveFailed', () => {
+    it('names saved rows and refused exports with cleanup status, escaping user content', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: ['a.png', '<b>saved</b>.png'],
+        refused: [
+          {
+            name: '<img src=x onerror=alert(1)>.png',
+            path: 'https://evil.example/uploads/org-1/x.png',
+            removed: false,
+          },
+          {
+            name: 'removed.png',
+            path: '/uploads/org-1/removed.png',
+            removed: true,
+          },
+        ],
+        status: 402,
+        detail: 'Hosted storage limit reached',
+      });
+
+      expect(notifySpy).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        category: 'media',
+        title: 'Some files were not added to Files',
+        message: expect.stringContaining(
+          'Saved to Files: a.png, &lt;b&gt;saved&lt;/b&gt;.png.'
+        ),
+        link: '/files',
+        metadata: expect.objectContaining({
+          source: 'save-media',
+          outcome: 'bulk-save-failed',
+          saved: ['a.png', '<b>saved</b>.png'],
+          refused: [
+            expect.objectContaining({ name: '<img src=x onerror=alert(1)>.png', removed: false }),
+            expect.objectContaining({ name: 'removed.png', removed: true }),
+          ],
+          status: 402,
+          detail: 'Hosted storage limit reached',
+        }),
+        targetUserIds: ['user-1'],
+        inAppTargetUserId: 'user-1',
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+      const message = notifySpy.mock.calls[0][0].message;
+      expect(message).toContain(
+        '&lt;img src=x onerror=alert(1)&gt;.png'
+      );
+      expect(message).toContain('remains in storage at https&#58;//evil.example/uploads/org-1/x.png');
+      expect(message).toContain('removed.png" (removed from storage)');
+      expect(message).toContain('Hosted storage limit reached');
+      expect(message).not.toContain('<img');
+      expect(message).not.toContain('https://evil.example');
+    });
+
+    it('reports only refused exports when no rows were saved', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: [],
+        refused: [{ name: 'a.png', path: '/uploads/org-1/a.png', removed: true }],
+        status: 404,
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.title).toBe('Files were not added to your media library');
+      expect(options.message).toContain('a.png" (removed from storage)');
+      expect(options.message).not.toContain('Saved to Files');
+    });
+
+    it('does nothing when there is nothing to report', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: [],
+        refused: [],
+      });
+
+      expect(notifySpy).not.toHaveBeenCalled();
+    });
+
+    it('names every remaining path when both source and copy cleanup failed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const sourcePath = 'https://app.example.com/uploads/org-1/a.png';
+      const copiedPath = 'https://byo.example.com/org-1/copied.png';
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: [],
+        refused: [
+          {
+            name: 'a.png',
+            path: sourcePath,
+            removed: false,
+            remainingPaths: [sourcePath, copiedPath],
+          },
+        ],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain(
+        'remains in storage at https&#58;//app.example.com/uploads/org-1/a.png, https&#58;//byo.example.com/org-1/copied.png'
+      );
+      expect(options.metadata.refused[0].remainingPaths).toEqual([
+        sourcePath,
+        copiedPath,
+      ]);
+    });
+
+    it('caps visible saved and refused names while keeping the full metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: ['a.png', 'b.png', 'c.png', 'd.png', 'e.png'],
+        refused: [
+          { name: 'r1.png', path: '/uploads/org-1/r1.png', removed: false },
+          { name: 'r2.png', path: '/uploads/org-1/r2.png', removed: false },
+          { name: 'r3.png', removed: true },
+          { name: 'r4.png', removed: true },
+        ],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain('a.png, b.png, c.png +2');
+      expect(options.message).toContain('+1 more');
+      expect(options.metadata.saved).toHaveLength(5);
+      expect(options.metadata.refused).toHaveLength(4);
+    });
+  });
+
   describe('notifyMediaSaveFailed', () => {
     it('writes one in-app media notice for the requester with the reason and remaining path', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
@@ -1561,6 +1740,61 @@ describe('NotificationService', () => {
         reason: 'save-media',
         removed: true,
       });
+    });
+
+    it('discloses a remaining cross-provider copy when the source path was removed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://app.example.com/uploads/org-1/asset.png',
+        status: 402,
+        detail: 'Hosted storage limit reached',
+        sourcePathRemoved: true,
+        remainingPaths: ['https://cdn-b.example.com/copied-asset.png'],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain(
+        'The unsaved object at https://app.example.com/uploads/org-1/asset.png was removed from storage.'
+      );
+      expect(options.message).toContain(
+        'The copied destination object remains in storage at https://cdn-b.example.com/copied-asset.png.'
+      );
+      expect(options.metadata).toEqual({
+        fileName: 'asset.png',
+        path: 'https://app.example.com/uploads/org-1/asset.png',
+        status: 402,
+        reason: 'save-media',
+        remainingPaths: ['https://cdn-b.example.com/copied-asset.png'],
+      });
+    });
+
+    it('discloses both the source and a remaining copied destination when neither was removed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://app.example.com/uploads/org-1/asset.png',
+        status: 500,
+        remainingPaths: ['https://cdn-b.example.com/copied-asset.png'],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain(
+        'The finished file remains in storage at https://app.example.com/uploads/org-1/asset.png.'
+      );
+      expect(options.message).toContain(
+        'The copied destination object remains in storage at https://cdn-b.example.com/copied-asset.png.'
+      );
+      expect(options.metadata).not.toHaveProperty('removed');
+      expect(options.metadata.remainingPaths).toEqual([
+        'https://cdn-b.example.com/copied-asset.png',
+      ]);
     });
 
     it('falls back to a generic reason and org-wide fan-out without a user', async () => {
