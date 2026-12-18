@@ -1,9 +1,10 @@
 /**
- * Shared abort gate for the AI Designer agents. The conductor threads an
- * AbortSignal into the dispatch metadata (in-process agents receive the
- * metadata object by reference), and each handler checks it before starting
- * billable work — a cancelled/timed-out session must not begin an LLM or
- * image call that nobody will read.
+ * Shared abort gate for the AI Designer agents. The conductor passes its
+ * per-dispatch AbortSignal to `dispatchToAgent` (third argument), which
+ * forwards it to in-process handlers as their third argument (legacy direct
+ * callers may still carry it in dispatch metadata); each handler checks it
+ * before starting billable work — a cancelled/timed-out session must not
+ * begin an LLM or image call that nobody will read.
  *
  * The thrown message MUST stay 'Cancelled': it matches raceWithTimeout's
  * rejection, which the conductor's `_dispatchAgent` promotes to
