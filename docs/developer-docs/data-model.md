@@ -196,7 +196,7 @@ A connected `Integration` carries a nullable `providerConfigId` FK (`onDelete: S
 | `SubscriptionCancellationFeedback` | Optional cancellation reason + free-text feedback with the cancelled `plan` tier (`reason` defaults to `other`) | FK → `Organization`, `User` (both cascade) |
 | `PaymentEvent` (table `StripeEvent`) | Deduplication ledger for payment-provider webhooks | Unique on `id` (the vendor event id); `provider` column |
 | `Credits` | AI credit balance per org (type: `ai_images`/`ai_videos`) | FK → `Organization` |
-| `UsedCodes` | Used promo/referral codes per org | FK → `Organization` (cascade) |
+| `UsedCodes` | Legacy-visible lifetime-code receipt; detached (`orgId` null) when its org is deleted | FK → `Organization` (cascade; nullable, detached on delete) |
 | `RedeemedLifetimeCode` | Permanent tombstone of every lifetime code ever redeemed; has no organization link, so it survives org deletion | Unique on `code` |
 
 ---
@@ -272,7 +272,7 @@ columns and associations; `20261119000000_designer_recent_opens` creates `Design
 `20261119024500_add_design_batches` creates `DesignBatch` and nullable `Design.batchId`; and
 `20261119162000_add_design_sharing` creates `DesignShare` plus `DesignShareComment`.
 
-The v1.7.0 and v2.0.0 migrations (seventy-six since v1.6.0) are backward-compatible. New tables
+The v1.7.0 and v2.0.0 migrations (seventy-eight since v1.6.0) are backward-compatible. New tables
 include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261204172758_template_store_pairing`), `TemplateStoreSubmission`
 (`20261204182512_template_store_submissions`), `BrandHashtagSet`
@@ -280,7 +280,8 @@ include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261207022459_add_subscription_cancellation_feedback`), `FileUsageEvent`
 (`20261207123621_add_file_usage`), `CalendarShare` plus the `CalendarShareScope` enum
 (`20261207161542_add_calendar_share`), `InboxSavedReply` (`20261208222653_inbox_phase1`),
-`RedeemedLifetimeCode` (`20261211170000_redeemed_lifetime_code`), `AIRagSourceVersion`
+`RedeemedLifetimeCode` (`20261211170000_redeemed_lifetime_code`), the legacy-visible `UsedCodes`
+receipt change (`20261218130000_lifetime_code_legacy_receipt`), `AIRagSourceVersion`
 (`20261212000001_ai_rag_source_version`), `StorageCleanupTask`
 (`20261212000003_storage_cleanup_tasks`), `AIBudgetReservation`
 (`20261212120002_add_ai_budget_reservations`) and `NotificationDelivery`

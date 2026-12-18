@@ -386,7 +386,9 @@ Redeem a code with `POST /billing/lifetime` and body `{ "code": "v2:…" }`. The
 with `AuthService.fixedDecryption`, applies the `AGENCY` plan permanently (`isLifetime: true`), and
 records the decrypted plaintext in `UsedCodes` so the same code cannot be reused and in
 `RedeemedLifetimeCode` as a permanent tombstone. The tombstone has no organization link, so deleting
-the redeeming org (or its owner user) cannot free the code for a second redemption. Redemption is
+the redeeming org (or its owner user) cannot free the code for a second redemption. `UsedCodes` is
+kept as a detached legacy-visible receipt (`orgId` becomes `NULL`) so v1.7.0 replicas still reject
+the code during a rolling upgrade. Redemption is
 tenant self-service for members with `billing:manage` (the `/billing/lifetime` page); only minting
 is operator-only.
 

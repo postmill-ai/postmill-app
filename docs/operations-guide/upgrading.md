@@ -123,6 +123,16 @@ never select a batch a v2.0.0 worker owns. To close the remaining select-before-
 stop any pre-claim v1.7.0 digest workers and let their queued sends finish before the v2.0.0
 daily/weekly digest workers run.
 
+Lifetime codes also carry a legacy-visible compatibility receipt across the rolling boundary:
+`20261218130000_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable and installs a
+trigger that turns a direct or cascaded delete of an attached receipt into a detach (`orgId` ->
+NULL) instead. Organization/account teardown therefore detaches the `UsedCodes` row instead of
+deleting it, so v1.7.0 replicas (which check only `UsedCodes`) still see the code as used after a
+v2.0.0 deletion; the unique `UsedCodes.code` index also rejects an old-replica insert that skips
+the pre-check. `RedeemedLifetimeCode` remains the permanent tombstone. Do not delete detached
+`UsedCodes` receipts until every v1.7.0 replica has drained; cleanup of `orgId IS NULL` rows is
+safe after that.
+
 ### 6. Set new env vars
 
 Check the CHANGELOG for any new env vars required by the release. Add them to your `.env` file,
@@ -130,8 +140,8 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds seventy-seven migrations since v1.6.0. They are schema-additive or
-  scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
+- **Migrations.** v2.0.0 adds seventy-eight migrations since v1.6.0. They are schema-additive or
+  scoped data repairs/backfills; none drops tables or columns, deletes rows, adds a required column
   without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
   before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
   Take a full backup before upgrading, run the duplicate release-id check below, review the data
@@ -311,6 +321,9 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `File_storageIdentityKeys_current_idx` index and `20261218100200_drop_file_storage_identity_keys_v3_idx`
     drops any intermediate v3 index. Boot reconciliation rewrites legacy v2/v3 basename, suffix, and
     origin-scoped identities to the bucket- and per-object-provider-scoped v4 format.
+  - `20261218130000_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable and adds
+    a trigger that detaches attached receipts on delete, so a v2.0.0 organization deletion leaves
+    a legacy-visible `UsedCodes` row for v1.7.0 replicas.
   - Fourteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus one concurrent
     `DROP INDEX`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
