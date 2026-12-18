@@ -448,6 +448,47 @@ export class FileRepository {
     });
   }
 
+  // Durable ready-notice sweep: generated media artifacts are stamped with
+  // `metadata.readyNoticePending: true` when stored and cleared once the
+  // persistent in-app notice is delivered (or intentionally suppressed). Any
+  // marker left behind after a notification/DB outage is retried by the media
+  // job sweep, including when the job row is already `completed`.
+  findGeneratedMediaPendingReadyNotice(limit = 100) {
+    return this._file.model.file.findMany({
+      where: {
+        deletedAt: null,
+        metadata: { path: ['readyNoticePending'], equals: true },
+      },
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+      select: {
+        id: true,
+        organizationId: true,
+        path: true,
+        type: true,
+        metadata: true,
+      },
+    });
+  }
+
+  async clearGeneratedMediaReadyNoticePending(org: string, fileId: string) {
+    const file = await this._file.model.file.findUnique({
+      where: { id: fileId, organizationId: org },
+      select: { metadata: true },
+    });
+    if (!file) return null;
+    const metadata =
+      file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
+        ? { ...(file.metadata as Record<string, unknown>) }
+        : {};
+    if (metadata.readyNoticePending !== true) return file;
+    delete metadata.readyNoticePending;
+    return this._file.model.file.update({
+      where: { id: fileId, organizationId: org },
+      data: { metadata: metadata as Prisma.InputJsonValue },
+    });
+  }
+
   getFileById(org: string, id: string) {
     return this._file.model.file.findUnique({
       where: {

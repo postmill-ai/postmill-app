@@ -1231,6 +1231,14 @@ export class FileService {
     return this._fileRepository.findGeneratedMediaByJobId(org, mediaJobId, source);
   }
 
+  findGeneratedMediaPendingReadyNotice(limit = 100) {
+    return this._fileRepository.findGeneratedMediaPendingReadyNotice(limit);
+  }
+
+  clearGeneratedMediaReadyNoticePending(org: string, fileId: string) {
+    return this._fileRepository.clearGeneratedMediaReadyNoticePending(org, fileId);
+  }
+
   /**
    * The live delivery previews a design last registered — one `File` row per
    * page, stamped by `AiDesignerSaverService.registerPreviews`.
