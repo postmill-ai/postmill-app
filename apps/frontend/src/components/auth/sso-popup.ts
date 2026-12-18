@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useReturnUrl } from '@postmill-ai/frontend/app/(app)/auth/return.url.component';
+import { sameOriginPath } from '@postmill-ai/frontend/lib/return-url';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 // Social sign-in in a popup — the same handshake Settings → Comms uses for a
@@ -47,6 +48,9 @@ export type SsoAction = 'reload' | 'onboarding' | 'error';
 export interface SsoSignal {
   action: SsoAction;
   message?: string;
+  // Why a successful sign-in could not join an invited workspace; the opener
+  // shows the translated notice instead of navigating.
+  inviteError?: string;
   ts: number;
 }
 
@@ -59,13 +63,10 @@ export function navigateAfterAuth(
 ) {
   const returnUrl = getAndClearReturnUrl();
   if (returnUrl) {
-    try {
-      const parsed = new URL(returnUrl, window.location.origin);
-      window.location.href =
-        parsed.origin !== window.location.origin ? '/' : returnUrl;
-    } catch {
-      window.location.href = '/';
-    }
+    // Only a same-origin destination survives; anything else falls back to the
+    // app root rather than following an attacker-supplied redirect.
+    window.location.href =
+      sameOriginPath(returnUrl, window.location.origin) ?? '/';
     return;
   }
   if (action === 'onboarding') {
@@ -174,6 +175,9 @@ export function completeSsoPopup(signal: Omit<SsoSignal, 'ts'>) {
 export interface SsoStatus {
   waiting: boolean;
   error: string | null;
+  // Set when the completed sign-in could not join the invited workspace; the
+  // login page renders the notice instead of navigating away.
+  inviteError?: string | null;
 }
 
 // The provider buttons are independent components; the page renders one
@@ -186,7 +190,7 @@ export const SsoStatusContext = createContext<{
 export function useSsoPopup() {
   const fetch = useFetch();
   const t = useT();
-  const { getAndClear } = useReturnUrl();
+  const { getAndClear, getAttemptId } = useReturnUrl();
   const shared = useContext(SsoStatusContext);
   const [local, setLocal] = useState<SsoStatus>({ waiting: false, error: null });
   const status = shared?.status ?? local;
@@ -197,6 +201,9 @@ export function useSsoPopup() {
 
   const start = useCallback(
     async (path: string) => {
+      // Bind the destination to this attempt: a concurrent tab may park its own
+      // destination while the popup is open, and this flow must not consume it.
+      const returnUrlAttemptId = getAttemptId();
       cleanupRef.current?.();
       let link: string;
       try {
@@ -244,7 +251,13 @@ export function useSsoPopup() {
           });
           return;
         }
-        navigateAfterAuth(signal.action, getAndClear);
+        if (signal.inviteError) {
+          // Signed in, but the invite could not be joined: stay on the login
+          // page so it can explain why (and offer the dashboard link).
+          setStatus({ waiting: false, error: null, inviteError: signal.inviteError });
+          return;
+        }
+        navigateAfterAuth(signal.action, () => getAndClear(returnUrlAttemptId));
       };
       const poll = window.setInterval(() => {
         const signal = readSignal();
@@ -275,7 +288,12 @@ export function useSsoPopup() {
         if (event.origin !== window.location.origin) return;
         const data = event.data as Partial<SsoSignal> & { type?: string };
         if (data?.type !== SSO_COMPLETE_MESSAGE_TYPE || !data.action) return;
-        finish({ action: data.action, message: data.message, ts: data.ts ?? Date.now() });
+        finish({
+          action: data.action,
+          message: data.message,
+          inviteError: data.inviteError,
+          ts: data.ts ?? Date.now(),
+        });
       };
       const cleanup = () => {
         window.removeEventListener('message', onMessage);
@@ -287,8 +305,13 @@ export function useSsoPopup() {
       window.addEventListener('message', onMessage);
       window.addEventListener('storage', onStorage);
     },
-    [fetch, t, getAndClear, setStatus]
+    [fetch, t, getAndClear, getAttemptId, setStatus]
   );
 
-  return { start, waiting: status.waiting, error: status.error };
+  return {
+    start,
+    waiting: status.waiting,
+    error: status.error,
+    inviteError: status.inviteError ?? null,
+  };
 }

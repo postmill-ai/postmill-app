@@ -3,12 +3,16 @@
 import { FC, useCallback, useState } from 'react';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import ProviderIcon from '@postmill-ai/frontend/components/shared/provider-icon';
 import { CommentComposer } from '@postmill-ai/frontend/components/launches/post-detail/comment.composer';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { TeamMemberItem } from '@postmill-ai/frontend/components/settings/roles/hooks/use-roles';
+import { useBrands } from '@postmill-ai/frontend/components/settings/brand/use-brands';
 
 dayjs.extend(relativeTime);
 
@@ -25,17 +29,30 @@ export interface InboxComment {
   isOwn: boolean;
   likeCount?: number;
   likedByMe?: boolean;
+  /** Provider supports liking comments (`commentsCapabilities.like`). */
+  canLike?: boolean;
+  /** Provider supports replying to comments (`commentsCapabilities.reply`). */
+  canReply?: boolean;
   assigneeId?: string | null;
   sentiment?: 'positive' | 'neutral' | 'negative' | null;
   priority?: 'high' | 'medium' | 'low' | null;
   sentimentConfidence?: number | null;
+  handledAt?: string | null;
+  handledBy?: {
+    id: string;
+    email?: string | null;
+    profile?: { name?: string | null } | null;
+  } | null;
   post?: {
     id: string;
     content?: string;
+    brandId?: string | null;
+    brand?: { id: string; name?: string | null } | null;
     integration?: {
       name: string;
       providerIdentifier: string;
       picture?: string;
+      commentsRefreshNeeded?: boolean;
     };
   };
 }
@@ -44,13 +61,20 @@ interface CommentCardProps {
   comment: InboxComment;
   // Called after any mutation so the parent can revalidate its list.
   onChanged: () => void;
-  // Opt-in richer actions (the campaign section turns these on; the inbox leaves them off).
+  // Opt-in mutation actions; the parent maps them to the user's permissions.
   enableReply?: boolean;
   enableLike?: boolean;
   enableStatusCycle?: boolean;
+  enableMarkHandled?: boolean;
   teamMembers?: TeamMemberItem[];
   /** Ring and scroll to this card — the target of `/replies?comment=<id>`. */
   highlighted?: boolean;
+  /** Hide "Draft with AI" for orgs with no active AI provider. Defaults on. */
+  enableAiSuggestions?: boolean;
+  /** Show the saved-replies picker in the reply composer (Inbox only). */
+  enableSavedReplies?: boolean;
+  /** Brand voice for AI drafts (falls back to the org default brand). */
+  brandId?: string | null;
 }
 
 const STATUS_DOT: Record<string, string> = {
@@ -88,14 +112,23 @@ export const CommentCard: FC<CommentCardProps> = ({
   enableReply,
   enableLike,
   enableStatusCycle,
+  enableMarkHandled = true,
   teamMembers,
   highlighted,
+  enableAiSuggestions = true,
+  enableSavedReplies = false,
+  brandId,
 }) => {
   const t = useT();
   const fetch = useFetch();
+  const { show: showToast } = useToaster();
   const modal = useModals();
+  const { data: brands } = useBrands();
   const postId = comment.post?.id;
   const integration = comment.post?.integration;
+  const brandTimezone = brands?.find(
+    (brand) => brand.id === comment.post?.brandId
+  )?.timezone || undefined;
 
   // A stable callback identity matters here: an inline ref is detached and
   // re-attached on every render, so scrollIntoView would re-fire (smooth
@@ -123,10 +156,10 @@ export const CommentCard: FC<CommentCardProps> = ({
       classNames: {
         modal: 'w-[100%] max-w-[1100px] text-textColor',
       },
-      children: <PostDetailModal postId={postId} />,
+      children: <PostDetailModal postId={postId} timezone={brandTimezone} />,
       size: '80%',
     });
-  }, [modal, postId]);
+  }, [modal, postId, brandTimezone]);
 
   const [replying, setReplying] = useState(false);
   const [assigning, setAssigning] = useState(false);
@@ -175,15 +208,32 @@ export const CommentCard: FC<CommentCardProps> = ({
         method: 'POST',
         body: JSON.stringify({ like: next }),
       });
-      if (!res.ok) throw new Error('like failed');
+      if (!res.ok) {
+        const body = await res.json().catch(() => null) as { code?: string } | null;
+        throw new Error(
+          body?.code === 'legacy_linkedin_comment_id'
+            ? 'legacy_linkedin_comment_id'
+            : 'like_failed'
+        );
+      }
       const json = await res.json().catch(() => null);
       if (json && typeof json.likeCount === 'number') setLikeCount(json.likeCount);
-    } catch {
-      // revert
+    } catch (err) {
+      // Revert the optimistic update, then surface the failure — providers
+      // rethrow reaction errors, so a silent revert leaves users guessing.
       setLiked(!next);
       setLikeCount((c) => Math.max(0, c + (next ? -1 : 1)));
+      showToast(
+        err instanceof Error && err.message === 'legacy_linkedin_comment_id'
+          ? t(
+              'like_failed_legacy_linkedin_comment_id',
+              "This LinkedIn reply was saved before v1.7.0 and can't be liked on LinkedIn. Like it directly on LinkedIn instead."
+            )
+          : t('like_failed', "Couldn't update like — please try again"),
+        'warning'
+      );
     }
-  }, [fetch, postId, comment.id, liked]);
+  }, [fetch, postId, comment.id, liked, showToast, t]);
 
   const assign = useCallback(
     async (assigneeId: string | null) => {
@@ -258,11 +308,22 @@ export const CommentCard: FC<CommentCardProps> = ({
               }`}
               title={t(`comment_status_${currentStatus}`, currentStatus.replace(/_/g, ' '))}
             />
-            {dayjs(comment.platformCreatedAt).fromNow()}
+            {dayjsForLanguage(
+              comment.platformCreatedAt,
+              i18next.resolvedLanguage
+            ).fromNow()}
           </span>
         </div>
 
         <p className="text-[13px] text-textColor wrap-break-word whitespace-pre-wrap mb-[8px]">{comment.content}</p>
+
+        {currentStatus === 'handled' && comment.handledAt && (
+          <p className="text-[11px] text-newTableText mb-[8px]">
+            {t('comment_inbox.handled_by', 'Handled by')}{' '}
+            {comment.handledBy?.profile?.name || t('comment_inbox.a_teammate', 'a teammate')}{' '}
+            · {dayjsForLanguage(comment.handledAt, i18next.resolvedLanguage).fromNow()}
+          </p>
+        )}
 
         {postId && (
           <button
@@ -289,7 +350,7 @@ export const CommentCard: FC<CommentCardProps> = ({
         )}
 
         <div className="flex items-center gap-[14px] flex-wrap">
-          {enableLike && postId && (
+          {enableLike && comment.canLike === true && postId && (
             <button
               type="button"
               onClick={toggleLike}
@@ -303,7 +364,7 @@ export const CommentCard: FC<CommentCardProps> = ({
               {likeCount > 0 && likeCount}
             </button>
           )}
-          {enableReply && postId && (
+          {enableReply && comment.canReply !== false && postId && !integration?.commentsRefreshNeeded && (
             <button
               type="button"
               onClick={() => setReplying((v) => !v)}
@@ -321,7 +382,7 @@ export const CommentCard: FC<CommentCardProps> = ({
               {t('assign', 'Assign')}
             </button>
           )}
-          {currentStatus !== 'handled' && (
+          {enableMarkHandled && currentStatus !== 'handled' && (
             <button
               type="button"
               onClick={markHandled}
@@ -335,6 +396,15 @@ export const CommentCard: FC<CommentCardProps> = ({
             {t(`comment_status_${currentStatus}`, currentStatus.replace(/_/g, ' '))}
           </span>
         </div>
+
+        {integration?.commentsRefreshNeeded && (
+          <p className="mt-[8px] text-[11px] text-priorityMedium">
+            {t(
+              'comment_inbox.channel_reconnect_required',
+              'Reconnect this channel to resume comment sync and replies. Publishing keeps working.'
+            )}
+          </p>
+        )}
 
         {assigning && teamMembers && (
           <div className="mt-[8px]">
@@ -354,12 +424,16 @@ export const CommentCard: FC<CommentCardProps> = ({
           </div>
         )}
 
-        {replying && postId && integration && (
+        {replying && comment.canReply !== false && postId && integration && (
           <CommentComposer
             postId={postId}
             replyToCommentId={comment.id}
             integrationName={integration.name}
+            postContent={comment.post?.content || ''}
             parentCommentText={comment.content}
+            brandId={brandId ?? comment.post?.brandId}
+            enableAiSuggestions={enableAiSuggestions}
+            enableSavedReplies={enableSavedReplies}
             onClose={() => setReplying(false)}
             onSubmitted={() => {
               setReplying(false);

@@ -24,7 +24,7 @@ convention, contract, or invariant, update the matching `agents/` doc in the sam
 
 ## Version
 
-The current release version is tracked in [`version.txt`](./version.txt) (now `v1.6.0`). **Bump it on
+The current release version is tracked in [`version.txt`](./version.txt) (now `v2.0.0`). **Bump it on
 every release.** Root docs speak only of `v1.0.0` as the first public release; the inherited 3.x/4.x
 numbering was pre-release internal development. An app release is a `vX.Y.Z` tag: `build-containers.yml`
 refuses to publish a container image whose tag does not match `version.txt`, then creates the GitHub
@@ -34,8 +34,10 @@ Two artifacts version **independently** of the product release: `apps/sdk` (the 
 `@postmill-ai/postmill-sdk` npm package) and `apps/extension` (the browser extension, published to
 the Chrome Web Store). Do not "align" them to `version.txt`; bump each per its own semver when that
 artifact changes. An SDK release is an `sdk-vX.Y.Z` tag: `publish-sdk.yml` refuses a tag that does
-not match `apps/sdk/package.json`, publishes to npm (OIDC trusted publishing — no token secret) and
-GitHub Packages, and creates its own GitHub Release. Maintainer runbook: `CONTRIBUTING.md` § Releasing.
+not match `apps/sdk/package.json` and requires the remote tag to exist and point at the checked-out
+commit before any non-dry-run publish, then publishes to npm (OIDC trusted publishing — no token
+secret) and GitHub Packages, and creates its own GitHub Release. Maintainer runbook:
+`CONTRIBUTING.md` § Releasing.
 
 > **This system is in production with many users.** Before changing anything, be sure you are not
 > breaking existing users — a data/schema change may need a migration story. Prefer
@@ -58,8 +60,8 @@ package to the root manifest unless it is genuinely shared across multiple works
   — shared React components (imported as `@postmill-ai/react/*`).
 - `libraries/providers` — the unified provider framework (kernel + one package per provider).
 - `tools/` — repo-owned tooling, **not** a workspace. `tools/db` (migration/backfill helpers, incl.
-  the two CI schema gates) and `tools/codegen` (generators whose output is committed). Anything CI
-  or a documented runbook invokes belongs here.
+  the CI schema/migration gates), `tools/codegen` (generators whose output is committed), and `tools/stripe`
+  (operator reconciliation tools). Anything CI or a documented runbook invokes belongs here.
 - `docker/` — every Docker artifact except the three that must sit at the root: `Dockerfile` (the
   image CI publishes), `docker-compose.yaml` (the self-hoster quick-start, whose directory
   determines the Compose project name and therefore the volume prefix), and `.dockerignore` (read
@@ -186,8 +188,11 @@ The one-paragraph version of the conventions — details and recipes in the link
 - **Channel credentials:** per-org `OrgProviderConfiguration` (encrypted) always wins; the platform
   env OAuth-app fallback is live, per-request, never persisted, and **channels only** — AI,
   short-link, and other provider credentials do NOT get an env fallback. Resolution funnels through
-  `IntegrationManager.getClientInformation`. Channels can opt into VPN-region proxy egress
-  (SOCKS5/HTTP-CONNECT only).
+  `IntegrationManager.getClientInformation`. **Comms platform apps are the explicit, opt-in
+  exception to "channels-only":** an operator-configured shared app is copied into the org's
+  encrypted `CommsProviderConfig.credentials` only when a user clicks connect
+  (`CommsConfigService.platformConnect` / Slack OAuth), then resolved from that row — never a
+  per-request env fallback. Channels can opt into VPN-region proxy egress (SOCKS5/HTTP-CONNECT only).
 
 ### Numbers stated once (do not let them drift)
 
@@ -220,8 +225,22 @@ Condensed "don't break this" set. Full detail with enforcement points: [`agents/
 - **Never run blocking Redis (BRPOP/BLPOP/BRPOPLPUSH) on the shared `ioRedis` client.** Use
   `ioRedis.duplicate()`.
 - **Inngest idempotency ids must be event-unique** — a constant id black-holes reschedules.
-- **JWT** verification pins `algorithms: ['HS256']`; new tokens carry `exp` with sliding renewal;
-  session-auth verify sites require `exp` (legacy exp-less session tokens rejected).
+- **Imported posts:** `CreationMethod.IMPORT` rows are insert-only snapshots from connected channels, unique on `(integrationId, releaseId)` for real platform ids (the legacy `'missing'` sentinel is exempt). They are excluded from monthly post quotas and never enter publishing/webhook/notification/streak flows; content, scheduling, release, color, and deletion are read-only, while campaign, tags, and internal notes remain editable. First-release import providers: X, Threads, Mastodon, Bluesky (30 days / 50 posts, provider-hosted media URLs).
+- **JWT** verification pins `algorithms: ['HS256']`; new browser tokens carry `exp` and
+  the backing session ID (`sid`). HTTP and collaboration auth resolution reject
+  missing/revoked/expired/wrong-user sessions; sliding renewal preserves `sid` and
+  extends active sessions. Legacy unbound tokens expire at their existing `exp`
+  without renewal; legacy exp-less session tokens are rejected. Session auth rejects
+  purpose-scoped tokens and the pre-purpose reset (`{ id, expires }`) and
+  pending-activation (`activated: false`) shapes. Reset links carry
+  `purpose: 'password_reset'` with a 20-minute `exp` and are single-use (bound to the
+  current password hash). Invite cookies require string `orgId`/invite `id` claims and
+  a valid future `timeLimit`; non-invite purposes are rejected. Activation links carry
+  `purpose: 'activation'` and a 7-day `exp`; activation rejects reset/session tokens
+  before any user lookup.
+  `POST /enterprise/create-user`, `/enterprise/url`, `/enterprise/delete-channel`, and
+  `POST /public/modify-subscription` use only a separate `ENTERPRISE_PROVISIONING_SECRET`, require
+  `purpose: 'enterprise-provision'` and a maximum five-minute lifetime, and fail closed when unconfigured.
   IDs/secrets use CSPRNG.
 - **CSRF is required on cookie-authenticated mutating routes** (controllers in the
   `authenticatedController` array get it automatically). The **global validation pipe rejects unknown

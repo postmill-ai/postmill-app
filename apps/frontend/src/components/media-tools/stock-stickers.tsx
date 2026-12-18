@@ -6,6 +6,7 @@ import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { StockPreviewModal } from './stock-preview-modal';
 import { StockMediaSelection, StockStickerItem, stockSourceLabel } from './stock.types';
 import { useStockSearch } from './use-stock-search';
+import { useCanImportStockMedia } from './use-can-import-stock-media';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 
 const SUGGESTED_SEARCHES = ['Happy', 'Cat', 'Reaction', 'Celebration', 'Meme'];
@@ -16,9 +17,12 @@ interface StockStickersProps {
   onSelectFull?: (item: StockMediaSelection) => void;
   onDragStart?: (item: StockMediaSelection, event: React.DragEvent<HTMLButtonElement>) => void;
   compact?: boolean;
+  /** Hide import/selection actions for read-only roles while keeping browse. */
+  canImport?: boolean;
 }
 
-export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false }) => {
+export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelect, onSelectFull, onDragStart, compact = false, canImport: canImportProp }) => {
+  const canImport = useCanImportStockMedia(canImportProp);
   const t = useT();
   const modal = useModals();
   const [query, setQuery] = useState('');
@@ -61,11 +65,11 @@ export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelec
         closeOnClickOutside: true,
         closeOnEscape: true,
         withCloseButton: true,
-        classNames: { modal: 'w-[100%] max-w-[1100px] text-textColor' },
-        children: <StockPreviewModal item={sticker} type="sticker" />,
+        classNames: { modal: 'w-[100%] max-w-[min(1100px,calc(100vw-24px))] text-textColor' },
+        children: <StockPreviewModal item={sticker} type="sticker" canImport={canImport} />,
         size: '80%',
       }),
-    [modal]
+    [modal, canImport]
   );
 
   const initialLoading = isLoading && items.length === 0 && !error;
@@ -168,7 +172,7 @@ export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelec
           </svg>
           <div className="text-[15px] font-[600] text-textColor">
             {debouncedQuery
-              ? t('no_stickers_for_query', 'No stickers for "{{query}}"', { query: debouncedQuery })
+              ? t('no_stickers_for_query', 'No stickers for "{{query}}"', { query: debouncedQuery, interpolation: { escapeValue: false } })
               : t('find_perfect_sticker', 'Find the perfect sticker')}
           </div>
           <div className="text-[13px] text-newTextColor/65 max-w-[340px]">
@@ -205,11 +209,13 @@ export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelec
                 thumbnail: sticker.thumbUrl,
                 type,
                 source: sticker.source,
+                id: sticker.id,
+                stockType: 'sticker' as const,
                 attribution: sticker.attribution,
                 name: sticker.description || undefined,
               };
               const activate = () => {
-                if (mode === 'select' && (onSelect || onSelectFull)) {
+                if (mode === 'select' && canImport && (onSelect || onSelectFull)) {
                   onSelectFull?.(payload);
                   onSelect?.(payload);
                 } else {
@@ -224,8 +230,8 @@ export const StockStickers: FC<StockStickersProps> = ({ mode = 'browse', onSelec
                 <button
                   type="button"
                   onClick={activate}
-                  draggable={!!onDragStart}
-                  onDragStart={(event) => onDragStart?.(payload, event)}
+                  draggable={canImport && !!onDragStart}
+                  onDragStart={canImport ? (event) => onDragStart?.(payload, event) : undefined}
                   aria-label={sticker.description || t('open_preview', 'Open preview')}
                   className="block w-full aspect-square relative overflow-hidden bg-transparent cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#2B5CD3]"
                 >

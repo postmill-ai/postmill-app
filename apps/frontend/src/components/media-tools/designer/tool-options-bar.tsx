@@ -4,6 +4,9 @@ import React from 'react';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { getTool } from './tools';
 import { PEN_DEFAULT_STROKE } from './pen-tools';
+import { GradientEditor } from './controls/gradient-editor';
+import { defaultGradient } from './gradient-draft';
+import type { DesignerGradient } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
 
 /**
  * The options bar — Photoshop's strip under the menu bar showing the active
@@ -77,15 +80,7 @@ export const TOOL_OPTION_SPECS: Record<string, ToolOptionSpec[]> = {
       ],
     },
   ],
-  gradient: [
-    {
-      kind: 'select', key: 'type', label: 'Type', labelKey: 'tool_opt_gradient_type', def: 'linear',
-      options: [
-        { value: 'linear', label: 'Linear' },
-        { value: 'radial', label: 'Radial' },
-      ],
-    },
-  ],
+  gradient: [],
   // Paint family — size/hardness/opacity are the shared vocabulary.
   brush: [
     { kind: 'number', key: 'size', label: 'Size', labelKey: 'tool_opt_size', min: 1, max: 500, def: 24 },
@@ -182,6 +177,7 @@ export const TOOL_OPTION_SPECS: Record<string, ToolOptionSpec[]> = {
 
 /** Defaults for a tool, so callers can read options before the user touches them. */
 export const defaultToolOptions = (toolId: string): Record<string, unknown> => {
+  if (toolId === 'gradient') return { gradient: defaultGradient() };
   const specs = TOOL_OPTION_SPECS[toolId] || [];
   return Object.fromEntries(specs.map((s) => [s.key, s.def]));
 };
@@ -192,11 +188,44 @@ interface ToolOptionsBarProps {
   onChange: (key: string, value: unknown) => void;
 }
 
+const GradientToolOptions: React.FC<ToolOptionsBarProps> = ({ options, onChange }) => {
+  const t = useT();
+  const [expanded, setExpanded] = React.useState(true);
+  const value = (options.gradient as DesignerGradient | undefined) || defaultGradient();
+  return (
+    <div className="shrink-0 border-b border-studioBorder bg-newBgColorInner">
+      <div className="flex h-[38px] items-center gap-3 px-3">
+        <span className="text-[12px] font-medium text-textColor">{t('tool_gradient', 'Gradient')}</span>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((current) => !current)}
+          className="min-h-[26px] rounded-md border border-studioBorder px-2 text-[12px] text-textColor hover:bg-boxHover"
+        >
+          {t('designer_gradient_colors_stops', 'Colors and stops')}
+        </button>
+        <span className="text-[12px] text-newTableText">
+          {t('tool_opt_gradient_hint', 'Choose colors and stops, then drag across a supported layer.')}
+        </span>
+      </div>
+      {expanded && (
+        <div className="max-w-[420px] px-3 pb-3">
+          <GradientEditor value={value} onChange={(gradient) => onChange('gradient', gradient)} />
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const ToolOptionsBar = React.memo(function ToolOptionsBar({ activeTool, options, onChange }: ToolOptionsBarProps) {
   const t = useT();
   const tool = getTool(activeTool);
   const specs = TOOL_OPTION_SPECS[activeTool];
   const ToolIcon = tool?.icon;
+
+  if (activeTool === 'gradient') {
+    return <GradientToolOptions activeTool={activeTool} options={options} onChange={onChange} />;
+  }
 
   const valueOf = (spec: ToolOptionSpec) =>
     options[spec.key] !== undefined ? options[spec.key] : spec.def;

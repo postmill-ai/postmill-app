@@ -1501,6 +1501,80 @@ describe('DesignerDocService', () => {
     expect(srcClip.originId).toBe(srcClip.id);
   });
 
+  it('resizeOutput reflows static page 1 and later pages onto the new canvas', () => {
+    const anchoredShape = (id: string) => ({
+      id,
+      type: 'shape' as const,
+      shape: 'rect' as const,
+      x: 800,
+      y: 880,
+      width: 100,
+      height: 100,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      hidden: false,
+      anchor: 'bottom-right' as const,
+    });
+    const doc = createBlankDoc();
+    const output = doc.outputs[0] as any;
+    output.children = [{ ...anchoredShape('shape-page-1'), originId: 'origin-page-1' }];
+    output.pages = [{ id: 'page-2', children: [anchoredShape('shape-page-2')] }];
+
+    const result = makeService().applyOps(doc, [
+      {
+        op: 'resizeOutput',
+        outputIndex: 0,
+        width: 1080,
+        height: 1920,
+        formatId: 'custom-tall',
+        name: 'Tall',
+      },
+    ]);
+
+    const resized = result.outputs[0] as any;
+    const page1 = resized.children[0];
+    const page2 = resized.pages[0].children[0];
+    expect(resized).toMatchObject({ width: 1080, height: 1920, formatId: 'custom-tall', name: 'Tall' });
+    expect(page1.y).not.toBe(880);
+    expect(page2.y).not.toBe(880);
+    expect(page2.x).toBe(page1.x);
+    expect(page2.y).toBe(page1.y);
+    expect(page2.width).toBe(page1.width);
+    expect(page2.height).toBe(page1.height);
+    expect(page1.x + page1.width).toBeGreaterThan(1080 * 0.9);
+    expect(page1.y + page1.height).toBeGreaterThan(1920 * 0.9);
+    expect(page1).toMatchObject({ id: 'shape-page-1', originId: 'origin-page-1' });
+    expect(page2).toMatchObject({ id: 'shape-page-2', originId: 'shape-page-2' });
+  });
+
+  it('resizeOutput keeps element ids so later ops in the batch still apply', () => {
+    const doc = createBlankDoc();
+    const output = doc.outputs[0] as any;
+    output.children = [{
+      ...minimalImageElement,
+      id: 'headline',
+      originId: 'headline-origin',
+      text: 'Before',
+    }];
+
+    const result = makeService().applyOps(doc, [
+      { op: 'resizeOutput', outputIndex: 0, width: 1080, height: 1920 },
+      {
+        op: 'updateElement',
+        outputIndex: 0,
+        elementId: 'headline',
+        patch: { text: 'After' },
+      },
+    ]);
+
+    expect((result.outputs[0] as any).children[0]).toMatchObject({
+      id: 'headline',
+      originId: 'headline-origin',
+      text: 'After',
+    });
+  });
+
   it('resizeOutput reflows a video output in place and rejects a bad index', () => {
     const doc = videoDoc();
     const result = makeService().applyOps(doc, [
@@ -1747,6 +1821,54 @@ describe('DesignerDocService clip ops (video outputs)', () => {
         { op: 'updateClip', outputIndex: 0, clipId: 'clip-2', patch: { fitMode: 'stretch' } },
       ])
     ).toThrow(BadRequestException);
+  });
+
+  it('round-trips a Freeze Frame hold without clamping speed 0', () => {
+    const src = 'https://example.com/clip.mp4';
+    const raw = {
+      version: 18,
+      mode: 'video',
+      outputs: [
+        {
+          id: 'out-hold',
+          formatId: 'custom',
+          name: 'Custom',
+          width: 1080,
+          height: 1920,
+          fps: 30,
+          durationMs: 6000,
+          tracks: [
+            {
+              id: 'trk-hold',
+              type: 'video',
+              clips: [
+                { id: 'before', startMs: 0, endMs: 2000, src, trimInMs: 0, speed: 1 },
+                { id: 'hold', startMs: 2000, endMs: 4000, src, trimInMs: 2000, speed: 0 },
+                { id: 'after', startMs: 4000, endMs: 6000, src, trimInMs: 2000, speed: 1 },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const service = makeService();
+
+    const lenient = service.validate(raw);
+    expect((lenient.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+    // Second pass mirrors reopening the stored document after a save.
+    const reopened = service.validate(JSON.parse(JSON.stringify(lenient)));
+    expect((reopened.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+
+    const strict = service.validateStrict(raw);
+    expect((strict.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+
+    // A hold saved by the old lenient parser is repaired before either parser
+    // sees it, so the strict ops path accepts the stored document too.
+    const clamped = JSON.parse(JSON.stringify(raw));
+    clamped.outputs[0].tracks[0].clips[1].speed = 0.1;
+    for (const doc of [service.validate(clamped), service.validateStrict(clamped)]) {
+      expect((doc.outputs[0] as any).tracks[0].clips[1].speed).toBe(0);
+    }
   });
 
   it('applies replaceClipMedia on an image clip', () => {

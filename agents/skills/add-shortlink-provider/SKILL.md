@@ -15,7 +15,7 @@ Scaffold one workspace package implementing `ShortLinkCapability`, register it w
 
 1. Study the contract in `libraries/providers/kernel/src/domains/shortlink.ts` (detail: `agents/providers/shortlink.md` §1). `ShortLinkCapability` requires `resolveDomain`, `validateCredentials`, `createShortLink`; optional `expandShortLink`, `linkStatistics`, `listLinks`, `oauth`. `authType` is `'none' | 'apiKey' | 'oauth2'`. Note: `ShortLinkStat.clicks` is a **string**.
 
-2. Extend `BaseShortLinkAdapter` (same file, line 64) — do not implement the interface from scratch. The base already owns `validateCredentials` (GET `_validateUrl`, non-2xx ⇒ error) and `linkStatistics` (per-link loop, `'0'` fallback). Fill the abstract hooks:
+2. Extend `BaseShortLinkAdapter` (same file, line 64) — do not implement the interface from scratch. The base already owns `validateCredentials` (GET `_validateUrl`, non-2xx ⇒ error) and `linkStatistics` (per-link loop; a link whose request fails is omitted, never reported as `'0'`). Fill the abstract hooks:
    - `protected _headers(ctx)` — auth header set (`Bearer`, `Api-Key`, …).
    - `protected _validateUrl(ctx)` — endpoint whose 2xx proves credentials.
    - `protected _clicksFor(ctx, shortUrl): Promise<number>` — per-link click count.
@@ -32,7 +32,7 @@ Scaffold one workspace package implementing `ShortLinkCapability`, register it w
 
 6. OAuth2 only: set `authType = 'oauth2'` and add the `oauth` object (`authorizeUrl(ctx, state, redirectUri, codeChallenge?)`, `exchangeCode(code, redirectUri, ctx, codeVerifier?)`). Read `clientId`/`clientSecret` from `ctx.extraConfig` (org-supplied, stored on `OrgShortLinkConfig.extraConfig`) — see `BitlyAdapter.oauth`.
 
-7. Database: no schema change — everything keys on `identifier`/`provider` strings. Models in `libraries/nestjs-libraries/src/database/prisma/schema.prisma`: `OrgShortLinkConfig` (:1225, per-org encrypted config, multi-instance via `accountFingerprint`), `ShortLink` (:1246), `ShortLinkSnapshot` (:1265, daily clicks).
+7. Database: no schema change — everything keys on `identifier`/`provider` strings. Models in `libraries/nestjs-libraries/src/database/prisma/schema.prisma`: `OrgShortLinkConfig` (:1225, per-org encrypted config, multi-instance via `accountFingerprint`), `ShortLink` (:1246), `ShortLinkSnapshot` (:1265, each row is the link's lifetime click total, snapshotted daily).
 
 8. Frontend: write nothing. `apps/frontend/src/components/settings/shared/kit/descriptors/shortlinks.descriptor.ts` (`shortlinksDescriptor`) renders config/test/set-primary/remove from the manifest; `form.oauth: true` + the `oauth-block` render the Connect-with-OAuth flow automatically for `authType === 'oauth2'` (session key `oauth_shortlink_provider`). Endpoints: `apps/backend/src/api/routes/org-shortlink-settings.controller.ts` (`/settings/shortlinks/*`); OAuth server logic: `libraries/nestjs-libraries/src/short-linking/short-link-oauth.service.ts`.
 

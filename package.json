@@ -1,6 +1,6 @@
 {
   "name": "postmill",
-  "version": "1.6.0",
+  "version": "2.0.0",
   "description": "Postmill — open-source, AI-native platform to schedule social media and chat posts to 45+ channels.",
   "license": "AGPL-3.0",
   "keywords": [
@@ -42,13 +42,14 @@
     "prisma-migrate-deploy-safe": "node tools/db/migrate-deploy-safe.mjs",
     "openapi:generate": "node tools/codegen/generate-openapi.mjs",
     "sourcemaps:upload-epure": "node tools/codegen/upload-epure-sourcemaps.mjs",
-    "prisma-reset": "cd ./libraries/nestjs-libraries/src/database/prisma && pnpm dlx prisma@6.5.0 db push --force-reset && pnpm dlx prisma@6.5.0 db push",
+    "prisma-reset": "node tools/db/prisma-reset.mjs",
     "docker-build": "./docker/docker-build.sh",
     "docker-create": "./docker/docker-create.sh",
     "postinstall": "pnpm run prisma-generate",
     "test": "vitest run --root libraries/helpers && vitest run --root libraries/providers && vitest run --root libraries/nestjs-libraries && vitest run --root apps/backend && vitest run --root apps/frontend && vitest run --root apps/commands && vitest run --root apps/sdk && vitest run --root apps/extension",
     "test:coverage": "vitest run --root libraries/helpers --coverage && vitest run --root libraries/nestjs-libraries --coverage && vitest run --root apps/backend --coverage && vitest run --root apps/frontend --coverage && vitest run --root libraries/providers --coverage && vitest run --root apps/commands --coverage",
-    "test:int": "vitest run --root libraries/nestjs-libraries --config vitest-integration.config.ts"
+    "test:int": "vitest run --root libraries/nestjs-libraries --config vitest-integration.config.ts",
+    "typecheck:providers": "node tools/typecheck/provider-packages.mjs"
   },
   "dependencies": {
     "axios": "^1.20.0",
@@ -113,7 +114,7 @@
     "prettier": "^3.9.6",
     "source-map": "0.7.6",
     "ts-node": "10.9.2",
-    "typescript": "5.5.4"
+    "typescript": "5.6.3"
   },
   "pnpm": {
     "overrides": {

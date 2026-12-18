@@ -14,12 +14,14 @@ interface RefreshButtonProps {
   integrationId: string;
   size?: number;
   className?: string;
+  label?: string;
 }
 
 export const RefreshButton: FC<RefreshButtonProps> = ({
   integrationId,
   size = 16,
   className,
+  label,
 }) => {
   const t = useT();
   const toaster = useToaster();
@@ -53,10 +55,12 @@ export const RefreshButton: FC<RefreshButtonProps> = ({
       type="button"
       onClick={onClick}
       disabled={busy}
-      aria-label={t('analytics_refresh', 'Refresh analytics')}
-      className={`shrink-0 p-[6px] rounded-[6px] text-newTableText hover:text-textColor hover:bg-newTableHeader transition-colors disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60 ${
-        className ?? ''
-      }`}
+      aria-label={label || t('analytics_refresh', 'Refresh analytics')}
+      className={`shrink-0 rounded-[6px] text-newTableText hover:text-textColor hover:bg-newTableHeader transition-colors disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-designerAccent/60 ${
+        label
+          ? 'inline-flex items-center gap-[6px] px-[10px] py-[6px] text-[12px] font-medium border border-newTableBorder bg-newBgColorInner'
+          : 'p-[6px]'
+      } ${className ?? ''}`}
     >
       <svg
         width={size}
@@ -72,6 +76,7 @@ export const RefreshButton: FC<RefreshButtonProps> = ({
         <path d="M23 4v6h-6M1 20v-6h6" />
         <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
       </svg>
+      {label && <span>{label}</span>}
     </button>
   );
 };

@@ -36,6 +36,18 @@ describe('redactError', () => {
     expect(out).toContain('[REDACTED]');
   });
 
+  it('redacts OAuth credential query params from Graph timeout errors', () => {
+    const body =
+      'Outbound request to https://graph.facebook.com/v20.0/oauth/access_token?client_id=app&client_secret=topsecret&code=authcode&fb_exchange_token=exchange-token&access_token=live-token timed out';
+    const out = redactError(body);
+    expect(out).not.toContain('topsecret');
+    expect(out).not.toContain('authcode');
+    expect(out).not.toContain('exchange-token');
+    expect(out).not.toContain('live-token');
+    expect(out).toContain('client_secret=[REDACTED]');
+    expect(out).toContain('code=[REDACTED]');
+  });
+
   it('tolerates empty/undefined bodies', () => {
     expect(redactError('')).toBe('');
     expect(redactError(undefined as unknown as string)).toBe('');

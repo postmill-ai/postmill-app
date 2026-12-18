@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { StatTile } from './stat-tile';
 import { KPI } from '../utils';
 
@@ -76,9 +76,34 @@ describe('StatTile (rich / kpi variant)', () => {
     expect(screen.queryByText('0.0%')).toBeFalsy();
   });
 
+  it('renders a dash without a trend arrow when percentage change is missing', () => {
+    const { container } = render(
+      <StatTile kpi={{ ...baseKpi, percentageChange: null }} />
+    );
+
+    expect(screen.getByLabelText('Comparison unavailable').textContent).toBe('—');
+    expect(screen.queryByText('0.0%')).toBeFalsy();
+    expect(container.querySelector('svg')).toBeNull();
+  });
+
   it('renders percent format correctly', () => {
     render(<StatTile kpi={{ ...baseKpi, format: 'percent', total: 45.67 }} />);
     expect(screen.getByText('45.7%')).toBeTruthy();
+  });
+
+  it('renders a 0–100 upvote ratio without scaling it again', () => {
+    render(
+      <StatTile
+        kpi={{
+          ...baseKpi,
+          metric: 'upvote_ratio',
+          label: 'Upvote Ratio',
+          format: 'percent',
+          total: 95,
+        }}
+      />
+    );
+    expect(screen.getByText('95.0%')).toBeTruthy();
   });
 
   it('renders currency format correctly', () => {
@@ -102,6 +127,25 @@ describe('StatTile (rich / kpi variant)', () => {
     expect(container.querySelector('canvas')).toBeTruthy();
   });
 
+  it('keeps the decorative sparkline free of nested buttons in the clickable tile', () => {
+    const { container } = render(
+      <StatTile
+        kpi={{
+          ...baseKpi,
+          sparkline: [
+            { date: '2024-01-01', value: 10 },
+            { date: '2024-01-02', value: 20 },
+          ],
+        }}
+        onClick={vi.fn()}
+      />
+    );
+
+    const tile = screen.getByRole('button', { name: 'View Impressions details' });
+    expect(within(tile).queryByRole('button')).toBeNull();
+    expect(container.querySelector('canvas')?.getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('does not render sparkline for single data point', () => {
     const { container } = render(
       <StatTile kpi={{ ...baseKpi, sparkline: [{ date: '2024-01-01', value: 10 }] }} />
@@ -116,6 +160,49 @@ describe('StatTile (rich / kpi variant)', () => {
       screen.getByText('Impressions').closest('[class*="cursor-pointer"]') as HTMLElement
     )!.click();
     expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  it('shows the definition and previous range below the change badge', () => {
+    render(
+      <StatTile
+        kpi={baseKpi}
+        definition="Total impressions in this period."
+        comparisonRange="Dec 25 – Dec 31, 2023"
+      />
+    );
+    expect(screen.getByText('Total impressions in this period.')).toBeTruthy();
+    expect(screen.getByText('vs Dec 25 – Dec 31, 2023')).toBeTruthy();
+  });
+
+  it('hides an unavailable comparison instead of showing 0.0%', () => {
+    render(<StatTile kpi={{ ...baseKpi, previousTotal: null, percentageChange: null }} />);
+    expect(screen.queryByText('0.0%')).toBeFalsy();
+  });
+
+  it('distinguishes unreported metrics and partial platform coverage', () => {
+    const { rerender } = render(
+      <StatTile kpi={{ ...baseKpi, total: 0 }} reported={false} unreportedPlatforms={['X']} />
+    );
+    expect(screen.getByText('—')).toBeTruthy();
+    expect(screen.getByText('Not reported by X')).toBeTruthy();
+    rerender(<StatTile kpi={baseKpi} unreportedPlatforms={['X']} />);
+    expect(screen.getByText('12.3K')).toBeTruthy();
+    expect(screen.getByText('Not reported by X')).toBeTruthy();
+  });
+
+  it('renders a 0–100 pin click rate without scaling it again', () => {
+    render(
+      <StatTile
+        kpi={{
+          ...baseKpi,
+          metric: 'pin_click_rate',
+          label: 'Pin click rate',
+          format: 'percent',
+          total: 15,
+        }}
+      />
+    );
+    expect(screen.getByText('15.0%')).toBeTruthy();
   });
 });
 

@@ -84,6 +84,21 @@ describe('stock media drag payloads', () => {
     expect(readStockMediaDrag(dataTransfer)).toEqual({ kind: 'image', item });
   });
 
+  it('reads legacy top-level file dimensions', () => {
+    const file = {
+      id: 'legacy-file',
+      name: 'legacy.jpg',
+      path: '/uploads/legacy.jpg',
+      type: 'image',
+      metadata: { width: 1080, height: 1920 },
+    } as FileItem;
+
+    expect(mediaItemFromFileSelection(file)).toMatchObject({
+      width: 1080,
+      height: 1920,
+    });
+  });
+
   it('keeps every picker file type inside the legacy media union', () => {
     const file = {
       id: 'document-1', name: 'brief.pdf', originalName: 'brief.pdf', path: '/uploads/brief.pdf',

@@ -97,7 +97,57 @@ describe('SlackCommsAdapter', () => {
         externalChannelId: 'D1',
         text: 'hello',
         messageId: 'Ev123',
+        isDirectMessage: true,
       });
+      expect(msg.replyToMessageId).toBeUndefined();
+    });
+
+    it('marks a channel app_mention as non-DM and replies under the mention', () => {
+      const [msg] = adapter.parseInbound(
+        Buffer.from(
+          JSON.stringify({
+            type: 'event_callback',
+            event_id: 'Ev456',
+            event: {
+              type: 'app_mention',
+              user: 'U1',
+              channel: 'C1',
+              channel_type: 'channel',
+              text: '<@UBOT> hello',
+              ts: '111.222',
+            },
+          }),
+        ),
+        {},
+      );
+      expect(msg).toMatchObject({
+        kind: 'message',
+        externalUserId: 'U1',
+        externalChannelId: 'C1',
+        isDirectMessage: false,
+        replyToMessageId: '111.222',
+      });
+    });
+
+    it('keeps an existing channel thread when replying to a mention', () => {
+      const [msg] = adapter.parseInbound(
+        Buffer.from(
+          JSON.stringify({
+            type: 'event_callback',
+            event: {
+              type: 'app_mention',
+              user: 'U1',
+              channel: 'C1',
+              text: '<@UBOT> hello',
+              ts: '222.333',
+              thread_ts: '111.222',
+            },
+          }),
+        ),
+        {},
+      );
+      expect(msg.isDirectMessage).toBe(false);
+      expect(msg.replyToMessageId).toBe('111.222');
     });
 
     it('ignores bot echoes and subtypes', () => {
@@ -148,6 +198,52 @@ describe('SlackCommsAdapter', () => {
       expect(JSON.parse(fetchMock.mock.calls[0][1].body).text).toBe(
         'hi\nhttps://app.example/x',
       );
+    });
+
+    it('re-opens the DM instead of posting a personal message into a stored shared channel', async () => {
+      fetchMock
+        .mockResolvedValueOnce(jsonResponse({ ok: true, channel: { id: 'D9' } }))
+        .mockResolvedValueOnce(jsonResponse({ ok: true, ts: '3.3', channel: 'D9' }));
+      const result = await adapter.sendDirectMessage({
+        externalUserId: 'U1',
+        externalChannelId: 'C0GENERAL',
+        text: 'post failed',
+      });
+      expect(fetchMock.mock.calls[0][0]).toContain('conversations.open');
+      expect(JSON.parse(fetchMock.mock.calls[1][1].body).channel).toBe('D9');
+      expect(result.externalChannelId).toBe('D9');
+    });
+
+    it('escapes channel and user mention syntax in outbound text', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ ok: true, ts: '1.1', channel: 'D9' }),
+      );
+      await adapter.sendDirectMessage({
+        externalUserId: 'U1',
+        externalChannelId: 'D9',
+        text: 'Build <!channel> finished & <@U2> saw it',
+      });
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body).text).toBe(
+        'Build &lt;!channel&gt; finished &amp; &lt;@U2&gt; saw it',
+      );
+    });
+
+    it('threads a channel mention reply under the inbound message', async () => {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ ok: true, ts: '2.2', channel: 'C1' }),
+      );
+      await adapter.sendDirectMessage({
+        externalUserId: 'U1',
+        externalChannelId: 'C1',
+        replyToMessageId: '111.222',
+        text: 'hello back',
+      });
+      const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+      expect(body).toMatchObject({
+        channel: 'C1',
+        thread_ts: '111.222',
+        text: 'hello back',
+      });
     });
 
     it('throws on a Slack error payload', async () => {

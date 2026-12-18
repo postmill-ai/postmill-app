@@ -6,7 +6,9 @@ import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { ChannelConfigForm, ChannelCustomField, ChannelSetupDescriptor } from './channel-edit.modal';
-import ProviderListShell from '@postmill-ai/frontend/components/settings/shared/provider-list-shell';
+import ProviderListShell, {
+  ProviderConfigItem,
+} from '@postmill-ai/frontend/components/settings/shared/provider-list-shell';
 import ProviderModalTitle from '@postmill-ai/frontend/components/settings/shared/provider-modal-title';
 import {
   useProviderCatalog,
@@ -16,6 +18,7 @@ import {
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import { PlatformIcon } from '@postmill-ai/frontend/components/shared/platform-icon';
+import { useSocialProviderCatalog } from '@postmill-ai/frontend/components/shared/use-social-provider-catalog';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { CapabilityBadges as KitCapabilityBadges } from '@postmill-ai/frontend/components/settings/shared/kit/capabilities';
 import { ProviderSearchToolbar } from '@postmill-ai/frontend/components/settings/shared/kit/provider-search-toolbar';
@@ -40,6 +43,7 @@ type CapabilityKey = keyof ProviderCapability;
 interface ProviderCatalogItem {
   identifier: string;
   name: string;
+  providerName: string;
   description: string;
   scopes: string;
   capabilities: ProviderCapability | null;
@@ -126,13 +130,6 @@ const useConfigs = () => {
   const fetch = useFetch();
   return useSWR<ChannelConfigItem[]>('/channels/config', (url: string) =>
     fetch(url).then((r) => { if (!r.ok) throw createFetchError('channels_load_failed', 'Failed to load channels'); return r.json(); })
-  );
-};
-
-const useProviders = () => {
-  const fetch = useFetch();
-  return useSWR<ProviderCatalogItem[]>('/channels/config/providers', (url: string) =>
-    fetch(url).then((r) => { if (!r.ok) throw createFetchError('provider_catalog_load_failed', 'Failed to load provider catalog'); return r.json(); })
   );
 };
 
@@ -289,7 +286,7 @@ const ProviderPicker: FC<{
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return providers.filter((p) => {
-      if (q && !p.name.toLowerCase().includes(q) && !p.identifier.toLowerCase().includes(q)) {
+      if (q && !p.providerName.toLowerCase().includes(q) && !p.identifier.toLowerCase().includes(q)) {
         return false;
       }
       if (selectedCaps.length && !selectedCaps.some((c) => p.capabilities?.[c])) {
@@ -330,10 +327,10 @@ const ProviderPicker: FC<{
                 onClick={() => !retired && onPick(p)}
                 className="flex items-start gap-[12px] p-[10px] rounded-[8px] border border-newTableBorder hover:bg-boxHover text-start disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <ChannelProviderIcon identifier={p.identifier} name={p.name} size={32} />
+                <ChannelProviderIcon identifier={p.identifier} name={p.providerName} size={32} />
                 <div className="flex flex-col min-w-0">
                   <span className="flex items-center gap-[6px] flex-wrap">
-                    <span className="text-[14px] font-[500] text-textColor">{p.name}</span>
+                    <span className="text-[14px] font-[500] text-textColor">{p.providerName}</span>
                     {vi && (
                       // Pinned-version pill, same status colors as the list rows.
                       <span
@@ -371,7 +368,7 @@ export const ChannelsTab: FC = () => {
   const t = useT();
   const { mutate: globalMutate } = useSWRConfig();
   const { data: configs, isLoading, error } = useConfigs();
-  const { data: providers } = useProviders();
+  const { data: providers } = useSocialProviderCatalog<ProviderCatalogItem>();
   const { data: catalog } = useProviderCatalog('social');
   const { data: connectedList } = useConnectedChannels();
   const modals = useModals();
@@ -385,8 +382,9 @@ export const ChannelsTab: FC = () => {
 
   const providerName = useCallback(
     (identifier: string) =>
-      providers?.find((p) => p.identifier === identifier)?.name || identifier,
-    [providers]
+      providers?.find((p) => p.identifier === identifier)?.providerName ||
+      t('unavailable_platform', 'Unavailable platform'),
+    [providers, t]
   );
 
   // Connected account names per provider (skips disabled / half-connected rows).
@@ -502,10 +500,9 @@ export const ChannelsTab: FC = () => {
     [filteredConfigs, catalog]
   );
 
-  // Reopen a config from the lifecycle banner (Upgrade / Reconfigure).
-  const openConfigByIdentifier = useCallback(
-    (identifier: string) => {
-      const config = filteredConfigs.find((c) => c.identifier === identifier);
+  const openConfigById = useCallback(
+    (identifier: string, provider: ProviderConfigItem) => {
+      const config = filteredConfigs.find((c) => c.id === provider.id);
       openConfig(identifier, config);
     },
     [filteredConfigs, openConfig]
@@ -533,8 +530,8 @@ export const ChannelsTab: FC = () => {
     <ProviderListShell
       title=""
       providers={shellProviders}
-      onConfigure={openConfigByIdentifier}
-      onUpgrade={openConfigByIdentifier}
+      onConfigure={openConfigById}
+      onUpgrade={openConfigById}
       onRemove={() => undefined}
       ProviderIconComponent={ChannelProviderIcon}
       toolbar={
@@ -582,7 +579,7 @@ export const ChannelsTab: FC = () => {
       }}
       // The whole row opens the config modal — no separate Edit button.
       renderActions={() => null}
-      onRowClick={(provider) => openConfigByIdentifier(provider.identifier)}
+      onRowClick={(provider) => openConfigById(provider.identifier, provider)}
     />
   );
 };

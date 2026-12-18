@@ -7,7 +7,13 @@ import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.director
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
 import { MEDIA_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-media-tools-status';
+import { AI_SETUP_HREF } from '@postmill-ai/frontend/components/layout/use-ai-active';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import {
+  AI_BUDGET_EXCEEDED_FALLBACK,
+  AI_BUDGET_EXCEEDED_KEY,
+  isBudgetExceededResponse,
+} from '@postmill-ai/frontend/components/media-tools/budget-error';
 import { readErrorMessage } from '@postmill-ai/frontend/components/media-tools/designer/read-error-message';
 import { presentJobError } from '@postmill-ai/frontend/components/ai/provider-error';
 import { VoicePicker } from './voice-picker';
@@ -47,6 +53,7 @@ export const CompactHeyGen: FC<{
   const [starting, setStarting] = useState(false);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [budgetExceeded, setBudgetExceeded] = useState(false);
   const fail = useCallback(
     (message: string) => {
       setError(message);
@@ -92,6 +99,7 @@ export const CompactHeyGen: FC<{
     const dim = DIMENSIONS.find((d) => d.key === dimensionKey)!;
     setStarting(true);
     setError(null);
+    setBudgetExceeded(false);
     try {
       const res = await fetch('/media/heygen/talking-photo', {
         method: 'POST',
@@ -103,6 +111,10 @@ export const CompactHeyGen: FC<{
         }),
       });
       if (!res.ok) {
+        if (await isBudgetExceededResponse(res)) {
+          setBudgetExceeded(true);
+          throw new Error(t(AI_BUDGET_EXCEEDED_KEY, AI_BUDGET_EXCEEDED_FALLBACK));
+        }
         throw new Error(await readErrorMessage(res, t('heygen_failed_to_start_render', 'Failed to start the render')));
       }
       const { jobId } = (await res.json()) as { jobId: string };
@@ -212,6 +224,14 @@ export const CompactHeyGen: FC<{
       {error && (
         <div role="alert" className="text-[12px] text-dangerText">
           {error}
+          {budgetExceeded && (
+            <>
+              {' '}
+              <a href={AI_SETUP_HREF} className="underline">
+                {t('provider_error_open_settings', 'Open settings')}
+              </a>
+            </>
+          )}
         </div>
       )}
 

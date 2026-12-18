@@ -21,4 +21,5 @@ export {
   DeletePost,
   CalendarHeader,
   CalendarSidebar,
+  UndatedDraftsTray,
 } from './calendar/index';

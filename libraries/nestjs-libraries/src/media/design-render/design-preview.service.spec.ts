@@ -147,6 +147,7 @@ describe('DesignPreviewService', () => {
       removeFile: vi.fn().mockResolvedValue(undefined),
     };
     storageService = {
+      assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue(adapter),
     };
     fileService = {
@@ -185,18 +186,20 @@ describe('DesignPreviewService', () => {
           },
         ],
       };
-      await service.renderPreviewBuffer(pagedDoc, { orgId: 'org-1', outputIndex: 1, pageNumber: 1 });
+      await service.renderPreviewBuffer(pagedDoc, {
+        orgId: 'org-1', outputIndex: 1, pageNumber: 1, pixelRatio: 0.625,
+      });
 
       expect(renderService.assertVisualAssets).toHaveBeenCalledWith(
         pagedDoc,
         1,
-        { orgId: 'org-1', outputIndex: 1, pageNumber: 1 },
+        { orgId: 'org-1', outputIndex: 1, pageNumber: 1, pixelRatio: 0.625 },
         1,
       );
       expect(renderService.renderPage).toHaveBeenCalledWith(
         pagedDoc,
         1,
-        { orgId: 'org-1', outputIndex: 1, pageNumber: 1 },
+        { orgId: 'org-1', outputIndex: 1, pageNumber: 1, pixelRatio: 0.625 },
         1,
       );
     });
@@ -458,8 +461,17 @@ describe('DesignPreviewService', () => {
     });
   });
 
-  describe('uploadPreview', () => {
-    it('writes the buffer and registers an internal design-preview file', async () => {
+  describe('preview persistence', () => {
+    it('savePreview returns the persisted file id and path', async () => {
+      const buffer = Buffer.from('png-bytes');
+
+      await expect(service.savePreview('org-1', buffer)).resolves.toEqual({
+        id: 'file-1',
+        path: '/uploads/preview-1.png',
+      });
+    });
+
+    it('uploadPreview writes the buffer and registers an internal design-preview file', async () => {
       const buffer = Buffer.from('png-bytes');
 
       const fileId = await service.uploadPreview('org-1', buffer);
@@ -483,6 +495,19 @@ describe('DesignPreviewService', () => {
 
       await expect(service.uploadPreview('org-1', Buffer.from('x'))).rejects.toThrow('db down');
       expect(adapter.removeFile).toHaveBeenCalledWith('/uploads/preview-1.png');
+    });
+
+    it('rejects an over-quota preview before writing or saving it', async () => {
+      storageService.assertWithinQuota.mockRejectedValueOnce(
+        Object.assign(new Error('Hosted storage limit reached'), { status: 402 })
+      );
+
+      await expect(service.savePreview('org-1', Buffer.from('png-bytes'))).rejects.toMatchObject({
+        status: 402,
+      });
+      expect(storageService.assertWithinQuota).toHaveBeenCalledWith('org-1', 9);
+      expect(adapter.writeBuffer).not.toHaveBeenCalled();
+      expect(fileService.saveFile).not.toHaveBeenCalled();
     });
   });
 });

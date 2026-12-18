@@ -4,14 +4,35 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { StockPhotos } from './stock-photos';
 
 const search = vi.hoisted(() => ({ result: {} as any }));
+const modalOpen = vi.hoisted(() => vi.fn());
+let mockMediaCreateAllowed = true;
 
 vi.mock('./use-stock-search', () => ({ useStockSearch: () => search.result }));
 vi.mock('@postmill-ai/frontend/components/layout/new-modal', () => ({
-  useModals: () => ({ openModal: vi.fn() }),
+  useModals: () => ({ openModal: modalOpen }),
+}));
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: true,
+    hasPermission: () => mockMediaCreateAllowed,
+  }),
 }));
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (_key: string, fallback: string, params?: Record<string, unknown>) =>
-    params ? Object.entries(params).reduce((text, [key, value]) => text.replace(`{{${key}}}`, String(value)), fallback) : fallback,
+  useT: () => (_key: string, fallback: string, params?: Record<string, any>) => {
+    const escapeValue = params?.interpolation?.escapeValue !== false;
+    return Object.entries(params || {})
+      .filter(([key]) => key !== 'interpolation')
+      .reduce(
+        (text, [key, value]) =>
+          text.replace(
+            `{{${key}}}`,
+            escapeValue
+              ? String(value).replaceAll('&', '&amp;').replaceAll("'", '&#39;').replaceAll('/', '&#x2F;')
+              : String(value)
+          ),
+        fallback
+      );
+  },
 }));
 
 const photo = {
@@ -30,6 +51,8 @@ const photo = {
 };
 
 beforeEach(() => {
+  mockMediaCreateAllowed = true;
+  modalOpen.mockClear();
   search.result = {
     items: [photo],
     lastPage: { results: [photo], page: 1, totalPages: 1, configured: true, source: 'unsplash' },
@@ -61,11 +84,46 @@ describe('StockPhotos in Elements mode', () => {
       type: 'image',
       width: 1600,
       height: 900,
+      id: photo.id,
+      stockType: 'photo',
       downloadLocation: photo.downloadLocation,
       attribution: { provider: 'Unsplash' },
     });
     expect(onSelectFull).toHaveBeenCalledWith(expected);
     expect(onDragStart).toHaveBeenCalledWith(expected, expect.anything());
+  });
+
+  it('keeps stock browse but drops the select/import action without media:create', () => {
+    mockMediaCreateAllowed = false;
+    const onSelectFull = vi.fn();
+    render(<StockPhotos mode="select" compact onSelectFull={onSelectFull} />);
+
+    const tile = screen.getByRole('button', { name: 'QA mountain photo' });
+    fireEvent.click(tile);
+
+    expect(onSelectFull).not.toHaveBeenCalled();
+    expect(modalOpen).toHaveBeenCalled();
+  });
+
+  it('does not offer a drag import without media:create', () => {
+    mockMediaCreateAllowed = false;
+    const onDragStart = vi.fn();
+    render(<StockPhotos mode="select" compact onSelectFull={vi.fn()} onDragStart={onDragStart} />);
+
+    const tile = screen.getByRole('button', { name: 'QA mountain photo' });
+    expect(tile).toHaveProperty('draggable', false);
+    fireEvent.dragStart(tile);
+
+    expect(onDragStart).not.toHaveBeenCalled();
+  });
+
+  it('does not HTML-escape the query in the empty-search message', async () => {
+    search.result = { ...search.result, items: [] };
+    render(<StockPhotos mode="select" compact onSelectFull={vi.fn()} onDragStart={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText('Search photos...'), {
+      target: { value: "cats' portraits" },
+    });
+    expect(await screen.findByText('No photos for "cats\' portraits"')).toBeTruthy();
   });
 
   it('retains the safe provider error and retry action', () => {

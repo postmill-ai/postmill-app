@@ -48,7 +48,7 @@ function BrandEditLayoutInner({ children }: { children: React.ReactNode }) {
     <div className="flex flex-col">
       <div className="flex items-center gap-[12px] mb-[8px]">
         <Link href="/brands" className="text-[13px] text-newTableText hover:text-textColor">
-          ← {t('back_to_brand_studio', 'Back to Brand Studio')}
+          {t('back_to_brand_studio', 'Back to Brand Studio')}
         </Link>
         <h3 className="text-[20px]">{brand?.name ?? t('brand', 'Brand')}</h3>
       </div>

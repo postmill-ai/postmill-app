@@ -273,16 +273,31 @@ describe('discord deep', () => {
     expect(r.name).toBe('My App');
   });
 
-  it('channels fetches guild channels', async () => {
+  it('channels fetches guild channels with the channel-bound bot token', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue(resp([
       { id: 'ch-1', name: 'general', type: 0 },
       { id: 'ch-2', name: 'announcements', type: 5 },
       { id: 'ch-3', name: 'forum', type: 15 },
       { id: 'ch-4', name: 'voice', type: 2 },
     ]));
-    const r = await provider.channels('tok', {}, 'guild-123');
+    const integration = { organizationId: 'org-1' } as any;
+    const clientInformation = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      token: 'second-bot-token',
+    };
+    const r = await provider.channels('tok', {}, 'guild-123', integration, clientInformation);
     expect(r).toHaveLength(3);
     expect(r[0].name).toBe('general');
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'https://discord.com/api/guilds/guild-123/channels',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bot second-bot-token',
+        }),
+      })
+    );
   });
 
   it('post sends message without media', async () => {
@@ -316,6 +331,12 @@ describe('discord deep', () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ id: 'nested-msg-123' })));
     const r = await provider.comment('guild-123', 'post-msg-456', 'thread-123', 'tok', [{ id: 'c2', message: 'Nested', settings: { channel: 'ch-1' }, media: [] }], {} as any);
+    // The message-started thread's id is the post id; follow-ups must not go to
+    // the parent channel from settings.
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'https://discord.com/api/channels/post-msg-456/messages',
+      expect.anything()
+    );
     expect(r[0].postId).toBe('nested-msg-123');
   });
 
@@ -328,13 +349,47 @@ describe('discord deep', () => {
     expect(r[0].postId).toBe('comment-media-123');
   });
 
-  it('changeNickname patches nickname', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue(resp({}));
-    const r = await provider.changeNickname('guild-123', 'tok', 'New Nick');
+  it('changeNickname authenticates with the channel-bound bot token and accepts a 204 response', async () => {
+    const json = vi.fn().mockRejectedValue(new SyntaxError('Unexpected end of JSON input'));
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      status: 204,
+      ok: true,
+      json,
+      text: vi.fn().mockResolvedValue(''),
+      headers: new Map(),
+    } as any);
+    const integration = { organizationId: 'org-1' } as any;
+    const clientInformation = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      token: 'second-bot-token',
+    };
+
+    const r = await provider.changeNickname(
+      'guild-123',
+      'tok',
+      'New Nick',
+      integration,
+      clientInformation
+    );
+
     expect(r.name).toBe('New Nick');
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'https://discord.com/api/guilds/guild-123/members/@me',
+      expect.objectContaining({
+        method: 'PATCH',
+        headers: expect.objectContaining({
+          Authorization: 'Bot second-bot-token',
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({ nick: 'New Nick' }),
+      })
+    );
+    expect(json).not.toHaveBeenCalled();
   });
 
-  it('mention searches roles and members', async () => {
+  it('mention searches roles and members with the channel-bound bot token', async () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp([
         { id: 'role-1', name: 'mod' },
@@ -344,9 +399,40 @@ describe('discord deep', () => {
       .mockImplementationOnce(() => Promise.resolve(resp([
         { user: { id: 'user-1', global_name: 'TestUser', username: 'testuser', avatar: 'av1' } },
       ])));
-    const r = await provider.mention('tok', { query: 'test' }, 'guild-123', {} as any);
+    const integration = { organizationId: 'org-1' } as any;
+    const clientInformation = {
+      client_id: 'second-id',
+      client_secret: 'second-secret',
+      instanceUrl: '',
+      token: 'second-bot-token',
+    };
+    const r = await provider.mention(
+      'tok',
+      { query: 'test' },
+      'guild-123',
+      integration,
+      clientInformation
+    );
     expect(r.length).toBeGreaterThan(0);
     expect(r.some((m: any) => m.label === 'TestUser')).toBe(true);
+    expect(globalThis.fetch).toHaveBeenNthCalledWith(
+      1,
+      'https://discord.com/api/guilds/guild-123/roles',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bot second-bot-token',
+        }),
+      })
+    );
+    expect(globalThis.fetch).toHaveBeenNthCalledWith(
+      2,
+      'https://discord.com/api/guilds/guild-123/members/search?query=test',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bot second-bot-token',
+        }),
+      })
+    );
   });
 
   it('mentionFormat formats correctly', () => {
@@ -380,13 +466,15 @@ describe('slack deep', () => {
   it('generateAuthUrl constructs URL', async () => {
     const r = await provider.generateAuthUrl();
     expect(r.url).toContain('slack.com/oauth/v2/authorize');
+    expect(r.url).toContain('channels:history');
+    expect(r.url).toContain('groups:history');
     expect(r).toHaveProperty('codeVerifier');
     expect(r).toHaveProperty('state');
   });
 
   it('authenticate exchanges code for tokens', async () => {
     globalThis.fetch = vi.fn()
-      .mockImplementationOnce(() => Promise.resolve(resp({ access_token: 'tok', team: { id: 'team-123' }, bot_user_id: 'B123', scope: 'channels:read,chat:write,users:read,groups:read,channels:join,chat:write.customize' })))
+      .mockImplementationOnce(() => Promise.resolve(resp({ access_token: 'tok', team: { id: 'team-123' }, bot_user_id: 'B123', scope: 'channels:read,channels:history,chat:write,users:read,groups:read,groups:history,channels:join,chat:write.customize' })))
       .mockImplementationOnce(() => Promise.resolve(resp({ user: { real_name: 'Slack Bot', name: 'slackbot', profile: { image_original: 'https://ex.com/pic.jpg' } } })));
     const r = await provider.authenticate({ code: 'code', codeVerifier: 'v' });
     expect(r.accessToken).toBe('tok');
@@ -807,7 +895,7 @@ describe('vk deep', () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ response: { video_id: 'vid-123', upload_url: 'https://upload.vk.com/video' } }))) // video.save
       .mockImplementationOnce(() => Promise.resolve(resp({}))) // media download
-      .mockImplementationOnce(() => Promise.resolve(resp({}))) // upload to VK
+      .mockImplementationOnce(() => Promise.resolve(resp({ video_id: 'vid-123' }))) // upload to VK
       .mockImplementationOnce(() => Promise.resolve(resp({ response: { post_id: 789 } }))); // wall.post
     const r = await provider.post('123', 'tok', [{ id: 'p1', message: 'With video', settings: {}, media: [{ path: 'https://ex.com/vid.mp4' }] }]);
     expect(r[0].postId).toBe('789');
@@ -819,6 +907,26 @@ describe('vk deep', () => {
     const r = await provider.comment('123', 'post-456', undefined, 'tok', [{ id: 'c1', message: 'Nice post!', settings: {}, media: [] }], {} as any);
     expect(r).toHaveLength(1);
     expect(r[0].postId).toBe('999');
+    expect(String((globalThis.fetch as any).mock.calls[0][1].body)).not.toContain('reply_to_comment');
+  });
+
+  it('comment with lastCommentId replies to the previous comment', async () => {
+    globalThis.fetch = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(resp({ response: { comment_id: 1000 } })));
+    const r = await provider.comment('123', 'post-456', '999', 'tok', [{ id: 'c2', message: 'Nested', settings: {}, media: [] }], {} as any);
+    expect(r[0].postId).toBe('1000');
+    const body = String((globalThis.fetch as any).mock.calls[0][1].body);
+    expect(body).toContain('reply_to_comment');
+    expect(body).toContain('999');
+  });
+
+  it('comment fails instead of storing "undefined" when VK rejects the reply', async () => {
+    globalThis.fetch = vi.fn()
+      .mockImplementationOnce(() => Promise.resolve(resp({ error: { error_code: 100, error_msg: 'One of the parameters specified was missing or invalid' } })));
+    await expect(
+      provider.comment('123', 'post-456', '999', 'tok', [{ id: 'c3', message: 'Nested', settings: {}, media: [] }], {} as any)
+    ).rejects.toThrow('VK rejected the comment');
+    expect((globalThis.fetch as any).mock.calls).toHaveLength(1);
   });
 
   it('comment with media uploads then replies', async () => {
@@ -1151,11 +1259,12 @@ describe('kick deep', () => {
     expect(r[0].status).toBe('posted');
   });
 
-  it('post returns error status when not sent', async () => {
+  it('rejects an unsent chat message instead of returning a release id', async () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ data: { message_id: 'msg-456', is_sent: false } })));
-    const r = await provider.post('123', 'tok', [{ id: 'p1', message: 'Failed message', settings: {}, media: [] }], { profile: 'ch' } as any);
-    expect(r[0].status).toBe('error');
+    await expect(
+      provider.post('123', 'tok', [{ id: 'p1', message: 'Failed message', settings: {}, media: [] }], { profile: 'ch' } as any)
+    ).rejects.toThrow(BadBodyError);
   });
 
   it('comment sends reply message', async () => {
@@ -1233,11 +1342,12 @@ describe('twitch deep', () => {
     expect(r[0].status).toBe('posted');
   });
 
-  it('post returns error when message not sent', async () => {
+  it('rejects an unsent chat message instead of returning a release id', async () => {
     globalThis.fetch = vi.fn()
       .mockImplementationOnce(() => Promise.resolve(resp({ data: [{ message_id: 'msg-456', is_sent: false }] })));
-    const r = await provider.post('123', 'tok', [{ id: 'p1', message: 'Failed', settings: { messageType: 'message' }, media: [] }], { profile: 's' } as any);
-    expect(r[0].status).toBe('error');
+    await expect(
+      provider.post('123', 'tok', [{ id: 'p1', message: 'Failed', settings: { messageType: 'message' }, media: [] }], { profile: 's' } as any)
+    ).rejects.toThrow(BadBodyError);
   });
 
   it('comment sends chat reply', async () => {
