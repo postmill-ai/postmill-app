@@ -54,8 +54,12 @@ export interface ImportFromPathResult {
   folderId?: string | null;
   /** User-facing notice explaining a fallback destination. */
   notice?: string;
-  /** Best-effort removal of a copied object when the File row cannot be saved. */
-  cleanup?: () => Promise<void>;
+  /**
+   * Best-effort removal of a copied object when the File row cannot be saved.
+   * Resolves true when the copy was removed, false when removal failed and the
+   * copied object remains in storage. Never throws.
+   */
+  cleanup?: () => Promise<boolean>;
   /** Best-effort removal of an unreferenced source export after the File row
    * is committed. Never removes a path still referenced by a File row. */
   removeSource?: () => Promise<void>;
@@ -1778,10 +1782,12 @@ export class FileService {
       cleanup: async () => {
         try {
           await destination.adapter.removeFile(copiedPath);
+          return true;
         } catch (err) {
           this._logger.warn(
             `save-media could not remove copied object ${storagePathForLog(copiedPath)} for org=${orgId}: ${redactErrorForTelemetry(err)}`
           );
+          return false;
         }
       },
       removeSource: async () => {
