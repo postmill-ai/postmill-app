@@ -534,6 +534,83 @@ describe('FilesController', () => {
       expect(mockNotifyMediaSaveFailed).not.toHaveBeenCalled();
     });
 
+    it('reports the winning row but records a persistent duplicate-copy notice when P2002 cleanup fails', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockResolvedValue(false);
+      const copiedPath = 'https://byo.example.com/copies/asset-duplicate.png';
+      mockFindBySaveAttemptKey
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'file-win',
+          path: 'https://byo.example.com/copies/asset.png',
+        });
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: copiedPath,
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue({ code: 'P2002' });
+
+      const result = await controller.saveMedia(org, user, {
+        name: 'asset.png',
+        path: 'https://cdn.example.com/uploads/asset.png',
+        saveAttemptKey: 'attempt-1',
+      } as any);
+
+      expect(result).toEqual({
+        id: 'file-win',
+        path: 'https://byo.example.com/copies/asset.png',
+      });
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(mockDiscardUntrackedStorageObject).not.toHaveBeenCalled();
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: copiedPath,
+        duplicateCopy: true,
+        remainingPaths: [copiedPath],
+      });
+    });
+
+    it('surfaces a duplicate-copy cleanup throw without failing the winning P2002 save', async () => {
+      const controller = makeController();
+      const cleanup = vi.fn().mockRejectedValue(new Error('provider down'));
+      const copiedPath = 'https://byo.example.com/copies/asset-duplicate.png';
+      mockFindBySaveAttemptKey
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'file-win',
+          path: 'https://byo.example.com/copies/asset.png',
+        });
+      mockImportFromPath.mockResolvedValue({
+        buffer: Buffer.from('data'),
+        fileSize: 4,
+        path: copiedPath,
+        cleanup,
+      });
+      mockSaveFile.mockRejectedValue({ code: 'P2002' });
+
+      await expect(
+        controller.saveMedia(org, user, {
+          name: 'asset.png',
+          path: 'https://cdn.example.com/uploads/asset.png',
+          saveAttemptKey: 'attempt-1',
+        } as any),
+      ).resolves.toEqual({
+        id: 'file-win',
+        path: 'https://byo.example.com/copies/asset.png',
+      });
+      expect(mockNotifyMediaSaveFailed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          duplicateCopy: true,
+          path: copiedPath,
+          remainingPaths: [copiedPath],
+        }),
+      );
+    });
+
     it('persists the canonical path returned by importFromPath for an alias request', async () => {
       const controller = makeController();
       const canonical = 'https://cdn.example.com/uploads/org-1/asset.png';

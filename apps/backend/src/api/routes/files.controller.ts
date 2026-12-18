@@ -485,7 +485,28 @@ export class FilesController {
           body.saveAttemptKey
         );
         if (existing) {
-          await imported.cleanup?.();
+          if (imported.cleanup) {
+            let remainingCopy: string | undefined;
+            try {
+              const copyRemoved = await imported.cleanup();
+              if (copyRemoved === false) {
+                remainingCopy = imported.path ?? body.path;
+              }
+            } catch (cleanupErr) {
+              remainingCopy = imported.path ?? body.path;
+              this._logger.warn(
+                `Failed to discard duplicate copied object ${storagePathForLog(remainingCopy)} for org=${org.id} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+              );
+            }
+            if (remainingCopy) {
+              await this._recordMediaDuplicateCopy(
+                org.id,
+                user?.id,
+                body,
+                remainingCopy
+              );
+            }
+          }
           return existing;
         }
       }
@@ -595,6 +616,33 @@ export class FilesController {
     } catch (notificationErr) {
       this._logger.warn(
         `Failed to record save-media failure for org=${orgId}: ${(notificationErr as Error)?.message}`
+      );
+    }
+  }
+
+  /**
+   * A concurrent retry already committed the File row, so the save itself
+   * succeeded; persist a durable notice only when this attempt's duplicate
+   * cross-provider copy could not be removed and remains untracked.
+   */
+  private async _recordMediaDuplicateCopy(
+    orgId: string,
+    userId: string | undefined,
+    body: SaveMediaDto,
+    remainingPath: string
+  ) {
+    try {
+      await this._notificationService.notifyMediaSaveFailed({
+        orgId,
+        userId,
+        fileName: body.name,
+        path: remainingPath,
+        duplicateCopy: true,
+        remainingPaths: [remainingPath],
+      });
+    } catch (notificationErr) {
+      this._logger.warn(
+        `Failed to record duplicate save-media copy for org=${orgId}: ${(notificationErr as Error)?.message}`
       );
     }
   }

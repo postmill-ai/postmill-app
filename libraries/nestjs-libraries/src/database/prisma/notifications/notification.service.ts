@@ -1103,6 +1103,9 @@ export class NotificationService {
     /** Other saved objects still in storage despite best-effort cleanup, such
      * as a cross-provider copy whose destination removal failed. */
     remainingPaths?: string[];
+    /** A concurrent save attempt already committed the row, but this retry's
+     * duplicate cross-provider copy remains in storage. */
+    duplicateCopy?: boolean;
   }): Promise<void> {
     if (Array.isArray(params.files)) {
       if (params.files.length === 0) return;
@@ -1139,7 +1142,6 @@ export class NotificationService {
     const { orgId, userId, status } = params;
     const fileName = (params.fileName || 'file').slice(0, 255);
     const path = (params.path || '').slice(0, 1024);
-    const detail = (params.detail || 'the save request was refused').slice(0, 300);
     const remainingPaths = [
       ...new Set(
         (params.remainingPaths ?? [])
@@ -1147,6 +1149,36 @@ export class NotificationService {
           .filter((value) => value.length > 0)
       ),
     ];
+
+    if (params.duplicateCopy) {
+      const remaining =
+        remainingPaths.length > 0 ? remainingPaths : path ? [path] : [];
+      const duplicatePath = path || remaining[0] || '';
+      await this.notify({
+        orgId,
+        category: 'media',
+        title: 'A duplicate upload copy was not removed',
+        message:
+          `"${fileName}" was saved, but a duplicate copy from a concurrent save could not be removed from storage.` +
+          (remaining.length > 0
+            ? ` The duplicate copy remains in storage at ${remaining.join(', ')}.`
+            : ''),
+        link: '/files',
+        metadata: {
+          fileName,
+          path: duplicatePath,
+          reason: 'save-media-duplicate',
+          ...(status === undefined ? {} : { status }),
+          ...(remaining.length > 0 ? { remainingPaths: remaining } : {}),
+        },
+        targetUserIds: userId ? [userId] : undefined,
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+      return;
+    }
+
+    const detail = (params.detail || 'the save request was refused').slice(0, 300);
     const otherRemaining = remainingPaths.filter((value) => value !== path);
     // If cleanup of the reported path itself is also listed as remaining, the
     // notice must not claim it was removed.

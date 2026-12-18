@@ -275,19 +275,21 @@ non-2xx, a body without a persisted File row, or a dropped connection — failur
 server never sees, such as the billing guard's 402. The short toast is immediate
 feedback only; this row is what survives a reload or a later toast.
 
-`notifyMediaSaveFailed({ orgId, userId?, fileName, path, status?, detail?, removed?, remainingPaths? })`
-is the durable record for a refused `POST /files/save-media`. The assembly was already produced (and
-paid for) but no `File` row was written, so `FilesController` persists one in-app `media` row naming
-the file, the refusal reason, and where the object remains (or that cleanup removed it when
-`discardUntrackedStorageObject` succeeded) (link `/files`; email, push, and comms off;
-`targetUserIds` and `inAppTargetUserId` limited to the uploader). When a cross-provider save copies
-the export into the destination provider, `importFromPath().cleanup` resolves `false` if that
-destination removal fails; the controller reports the copy's path in `remainingPaths` (and
-`sourcePathRemoved` when only the source path was discarded) so the notice discloses the remaining
-copied destination object and only marks `removed` when no untracked path remains. It runs in the
-controller's catch block after the best-effort cleanup, and a notification failure is logged rather
-than allowed to mask the original save error. The uploader additionally refuses to hand a
-non-2xx/error-envelope response to its host.
+`notifyMediaSaveFailed({ orgId, userId?, fileName, path, status?, detail?, removed?, sourcePathRemoved?, remainingPaths?, duplicateCopy? })`
+is the durable record for a refused `POST /files/save-media` or a leftover cross-provider copy. The
+assembly was already produced (and paid for) but no `File` row was written, so `FilesController`
+persists one in-app `media` row naming the file, the refusal reason, and where the object remains
+(or that cleanup removed it when `discardUntrackedStorageObject` succeeded) (link `/files`; email,
+push, and comms off; `targetUserIds` and `inAppTargetUserId` limited to the uploader). When a
+cross-provider save copies the export into the destination provider, `importFromPath().cleanup`
+resolves `false` if that destination removal fails; the controller reports the copy's path in
+`remainingPaths` (and `sourcePathRemoved` when only the source path was discarded) so the notice
+discloses the remaining copied destination object and only marks `removed` when no untracked path
+remains. On a `P2002` duplicate attempt, the winning row is still returned; if this attempt's
+duplicate copy cannot be removed, `duplicateCopy: true` records a notice that the upload was saved
+but the duplicate remains in storage at its path. It runs in the controller's catch block after the
+best-effort cleanup, and a notification failure is logged rather than allowed to mask the original
+save error. The uploader additionally refuses to hand a non-2xx/error-envelope response to its host.
 
 `notifyMediaBulkSaveFailed({ orgId, userId?, saved, refused: [{ name, path, removed }], status?, detail? })`
 is the durable per-user receipt for a failed or partially failed `POST /files/bulk/save`. Row writes
