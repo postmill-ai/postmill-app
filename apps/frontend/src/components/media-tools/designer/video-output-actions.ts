@@ -93,6 +93,9 @@ export const freezeFrameAt = (
     ...original,
     ...splitTimedText(original, cutOffsetMs).second,
     id: `el-${Date.now()}-${counter + 1}`,
+    // Only the first half keeps the generating job's id; collaboration dedupes
+    // landed clips per job id, so the hold and resumed tail must not collide.
+    jobId: undefined,
     startMs: splitPoint,
     endMs: splitPoint + freezeDuration,
     ...(frozenAppearance
@@ -121,6 +124,7 @@ export const freezeFrameAt = (
     ...original,
     ...splitTimedText(original, cutOffsetMs).second,
     id: `el-${Date.now()}-${counter + 2}`,
+    jobId: undefined,
     startMs: splitPoint + freezeDuration,
     endMs: original.endMs + freezeDuration,
     keyframes: resumedKeyframes,
