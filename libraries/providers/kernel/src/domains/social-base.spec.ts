@@ -222,6 +222,76 @@ describe('SocialAbstract.fetch', () => {
     }
   );
 
+  it.each(['POST', 'post', 'PATCH'])(
+    'does not retry a non-idempotent %s on HTTP 500 with a rate-limit body',
+    async (method) => {
+      const undiciFetch = vi.fn(
+        async () =>
+          new Response('{"error":"rate limit exceeded"}', { status: 500 })
+      );
+      setPorts(undiciFetch);
+
+      const error = await new TestProvider()
+        .fetch('https://api.example.com/x', { method, body: '{}' })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBeInstanceOf(SocialRateLimitError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['POST', 'PATCH'])(
+    'does not retry a non-idempotent %s on mapped HTTP 500 with a rate-limit body',
+    async (method) => {
+      class RateLimitedRetryProvider extends TestProvider {
+        override handleErrors(body: string) {
+          if (body.includes('RATE_LIMIT_EXCEEDED')) {
+            return { type: 'retry' as const, value: 'Rate limited by provider' };
+          }
+          return undefined;
+        }
+      }
+
+      const undiciFetch = vi.fn(
+        async () =>
+          new Response(
+            '{"error":{"code":"RATE_LIMIT_EXCEEDED","message":"Rate limited"}}',
+            { status: 500 }
+          )
+      );
+      setPorts(undiciFetch);
+
+      const error = await new RateLimitedRetryProvider()
+        .fetch('https://api.example.com/x', { method, body: '{}' })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBeInstanceOf(SocialRateLimitError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('still retries an idempotent GET on HTTP 500 with a rate-limit body', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"error":"rate limit exceeded"}', { status: 500 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new TestProvider().fetch(
+      'https://api.example.com/x',
+      { method: 'GET' }
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+  });
+
   it('still retries a non-idempotent POST when a provider maps a non-500 response to retry', async () => {
     const undiciFetch = vi
       .fn()
