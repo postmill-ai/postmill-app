@@ -852,9 +852,11 @@ export class FileService {
 
   /**
    * Remove every artifact a failed/crashed design export may have persisted.
-   * `deleteFile` removes the zip object + row; the copied thumbnail is a second
-   * paid object on the same row, so remove it too when it is not the same path.
-   * Best-effort on storage: the row still goes away if an object is already gone.
+   * `deleteFile` owns the whole guarded lifecycle for each row: it scans for
+   * references shared with other File rows, durably claims the row, and removes
+   * the primary object, separately stored thumbnail, and generated poster
+   * through their owning adapters. Best-effort per row: a cleanup failure is
+   * logged and the job row stays the source of truth.
    */
   async discardDesignExportArtifacts(
     org: string,
@@ -864,19 +866,6 @@ export class FileService {
     const files = await this._fileRepository.findDesignExportFilesByJob(org, jobId, fileId);
     let removed = 0;
     for (const file of files) {
-      if (file.thumbnail && file.thumbnail !== file.path) {
-        try {
-          const { adapter } = await this._storageService.resolveAdapterForFile(
-            file,
-            org
-          );
-          await adapter.removeFile(file.thumbnail);
-        } catch (err) {
-          this._logger.warn(
-            `Could not remove thumbnail for discarded design export file ${file.id}: ${(err as Error).message}`
-          );
-        }
-      }
       try {
         await this.deleteFile(org, file.id);
         removed++;
