@@ -70,7 +70,7 @@
     "@reaatech/agent-mesh-router": "^1.1.0",
     "@reaatech/agent-mesh-session": "^1.1.1",
     "@reaatech/agent-mesh-utils": "^1.1.1",
-    "@reaatech/context-window-planner": "^0.1.0",
+    "@reaatech/context-window-planner": "^0.1.1",
     "@reaatech/guardrail-chain": "^0.1.0",
     "@reaatech/guardrail-chain-observability": "^0.1.0",
     "@reaatech/hybrid-rag": "^0.1.0",
