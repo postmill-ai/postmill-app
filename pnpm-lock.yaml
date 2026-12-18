@@ -30726,7 +30726,7 @@ snapshots:
       '@reaatech/a2a-reference-auth': 0.2.0
       '@reaatech/a2a-reference-mcp-bridge': 0.1.2(@cfworker/json-schema@4.1.1)
       '@reaatech/a2a-reference-observability': 0.2.0
-      '@reaatech/agent-auth-proxy-server': 2.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
+      '@reaatech/agent-auth-proxy-server': 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
       '@reaatech/agent-budget-engine': 0.1.1
       '@reaatech/agent-budget-llm-router-plugin': 0.1.1
       '@reaatech/agent-budget-middleware': 0.1.1
@@ -30882,6 +30882,7 @@ snapshots:
       - '@mozilla/readability'
       - '@neondatabase/serverless'
       - '@nestjs/websockets'
+      - '@netlify/db'
       - '@notionhq/client'
       - '@op-engineering/op-sqlite'
       - '@opensearch-project/opensearch'
