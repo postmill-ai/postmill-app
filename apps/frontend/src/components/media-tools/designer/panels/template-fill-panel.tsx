@@ -6,6 +6,7 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { ColorSwatch } from '../controls';
 import { useMediaPicker } from '../../use-media-picker';
 import { useContentPackImport } from '../use-content-pack-import';
+import { pageChildren } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.pages';
 import {
   fillSlot,
   templateFields,
@@ -69,11 +70,17 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
           fileId: resolved.fileId,
         });
         if (!accepted) {
-          const frozen = state.doc.outputs[state.currentOutput]?.frozen === true;
+          const currentOutput = state.doc.outputs[state.currentOutput] as DesignerOutput | undefined;
+          const frozen = currentOutput?.frozen === true;
+          const targetPresent =
+            !!currentOutput &&
+            pageChildren(currentOutput, state.currentPage).some((el) => el.id === elementId);
           toaster.show(
             frozen
               ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
-              : t('designer_layer_locked', 'Layer is locked'),
+              : !targetPresent
+                ? t('designer_slot_layer_missing', "This slot's layer is no longer available.")
+                : t('designer_layer_locked', 'Layer is locked'),
             'warning'
           );
           return false;

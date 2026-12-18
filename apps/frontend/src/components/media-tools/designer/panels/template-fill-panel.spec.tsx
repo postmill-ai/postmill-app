@@ -154,6 +154,62 @@ describe('TemplateFillPanel image slots', () => {
     );
   });
 
+  it('rejects a fill whose target was removed by a peer during the content-pack import', async () => {
+    const store = storeWithImageSlot();
+    let resolveImport!: (value: Record<string, unknown>) => void;
+    mediaImportMocks.importStock.mockReturnValue(
+      new Promise((resolve) => {
+        resolveImport = resolve;
+      })
+    );
+    render(<TemplateFillPanel store={store} />);
+    const onSelect = openImageField();
+
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = onSelect({
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 1200, height: 800,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
+      });
+    });
+
+    const doc = store.getState().doc;
+    const source = doc.outputs[0];
+    store.getState().replaceDocTrusted({
+      ...doc,
+      outputs: [
+        {
+          ...source,
+          children: source.children.filter((el) => el.id !== 'hero'),
+        },
+      ],
+    });
+    const historyBefore = store.getState().history;
+    const labelsBefore = store.getState().historyLabels;
+    const indexBefore = store.getState().historyIndex;
+    const docBeforeResolve = store.getState().doc;
+
+    let outcome: unknown;
+    await act(async () => {
+      resolveImport({
+        source: 'file', url: '/uploads/licensed.png', fileId: 'licensed-1',
+        width: 1200, height: 800, type: 'image',
+      });
+      outcome = await pending;
+    });
+
+    expect(outcome).toBe(false);
+    expect(store.getState().history).toBe(historyBefore);
+    expect(store.getState().historyLabels).toBe(labelsBefore);
+    expect(store.getState().historyIndex).toBe(indexBefore);
+    expect(store.getState().doc).toBe(docBeforeResolve);
+    expect(store.getState().doc.outputs[0].children.some((el) => el.id === 'hero')).toBe(false);
+    expect(toasterMock.show).toHaveBeenCalledWith(
+      "This slot's layer is no longer available.",
+      'warning'
+    );
+  });
+
   it('stores a free stock image without an unnecessary import', async () => {
     const store = storeWithImageSlot();
     render(<TemplateFillPanel store={store} />);

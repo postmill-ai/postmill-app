@@ -4063,6 +4063,7 @@
   "designer_label_h": "A",
   "designer_locked": "Bloqueado",
   "designer_layer_locked": "A camada está bloqueada",
+  "designer_slot_layer_missing": "A camada deste slot não está mais disponível.",
   "designer_unlocked": "Desbloqueado",
   "designer_label_lock": "Bloquear",
   "designer_label_flip": "Espelhar",
