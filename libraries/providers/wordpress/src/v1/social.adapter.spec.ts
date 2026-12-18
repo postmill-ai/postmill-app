@@ -154,6 +154,33 @@ describe('WordpressProvider.createComment', () => {
     expect(err.message).toContain('Check WordPress before retrying');
   });
 
+  it('converts an HTTP 5xx BadBodyError after the POST into ambiguous check-before-retrying guidance and preserves status', async () => {
+    const provider = new WordpressProvider();
+    const upstream = new TestBadBodyError(
+      'wordpress',
+      '{"error":"upstream"}',
+      '{}',
+      'Unknown Error',
+      503,
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw upstream;
+    });
+
+    const err = await provider
+      .createComment('id', token, '123', 'hello', {
+        internalId: 'i',
+        name: 'N',
+        profile: 'p',
+      } as any)
+      .catch((e) => e);
+
+    expect(err).toBeInstanceOf(TestBadBodyError);
+    expect(err).not.toBe(upstream);
+    expect(err.message).toContain('Check WordPress before retrying');
+    expect(err.status).toBe(503);
+  });
+
   it('propagates a definitive provider API rejection unchanged', async () => {
     const provider = new WordpressProvider();
     const rejection = new TestBadBodyError(
