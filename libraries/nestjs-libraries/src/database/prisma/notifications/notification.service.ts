@@ -1163,6 +1163,8 @@ export class NotificationService {
       name?: string;
       path?: string;
       removed?: boolean;
+      /** Every untracked path left behind when more than one remains. */
+      remainingPaths?: string[];
     }>;
     status?: number;
     detail?: string;
@@ -1174,11 +1176,24 @@ export class NotificationService {
       )
       .map((name) => name.slice(0, 255));
     const refused = (params.refused ?? [])
-      .map((item) => ({
-        name: (item.name || 'file').slice(0, 255),
-        path: (item.path || '').slice(0, 1024),
-        removed: Boolean(item.removed),
-      }))
+      .map((item) => {
+        const removed = Boolean(item.removed);
+        const remainingPaths = removed
+          ? []
+          : (item.remainingPaths ?? [])
+              .filter(
+                (part): part is string =>
+                  typeof part === 'string' && part.trim().length > 0
+              )
+              .map((part) => part.slice(0, 1024));
+        const path = (item.path || remainingPaths[0] || '').slice(0, 1024);
+        return {
+          name: (item.name || 'file').slice(0, 255),
+          path,
+          removed,
+          ...(remainingPaths.length > 1 ? { remainingPaths } : {}),
+        };
+      })
       .filter((item) => Boolean(item.name || item.path));
     if (saved.length === 0 && refused.length === 0) return;
 
@@ -1198,8 +1213,14 @@ export class NotificationService {
           if (item.removed) {
             return `${label} (removed from storage)`;
           }
-          return item.path
-            ? `${label} (remains in storage at ${escape(item.path)})`
+          const remaining =
+            item.remainingPaths && item.remainingPaths.length > 0
+              ? item.remainingPaths
+              : item.path
+                ? [item.path]
+                : [];
+          return remaining.length > 0
+            ? `${label} (remains in storage at ${remaining.map(escape).join(', ')})`
             : `${label} (could not be removed from storage)`;
         })
         .join('; ');

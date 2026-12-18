@@ -1594,6 +1594,35 @@ describe('NotificationService', () => {
       expect(notifySpy).not.toHaveBeenCalled();
     });
 
+    it('names every remaining path when both source and copy cleanup failed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+      const sourcePath = 'https://app.example.com/uploads/org-1/a.png';
+      const copiedPath = 'https://byo.example.com/org-1/copied.png';
+
+      await service.notifyMediaBulkSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        saved: [],
+        refused: [
+          {
+            name: 'a.png',
+            path: sourcePath,
+            removed: false,
+            remainingPaths: [sourcePath, copiedPath],
+          },
+        ],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain(
+        'remains in storage at https&#58;//app.example.com/uploads/org-1/a.png, https&#58;//byo.example.com/org-1/copied.png'
+      );
+      expect(options.metadata.refused[0].remainingPaths).toEqual([
+        sourcePath,
+        copiedPath,
+      ]);
+    });
+
     it('caps visible saved and refused names while keeping the full metadata', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
 

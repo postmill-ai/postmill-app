@@ -291,7 +291,9 @@ are independent, so `bulkSaveWithOutcomes` returns the committed rows alongside 
 indexes; `FilesController` persists one in-app-only `media` notice (link `/files`; email, push, and
 comms off; `targetUserIds` and `inAppTargetUserId` limited to the uploader) naming the saved rows
 and every refused export with whether best-effort cleanup removed its stored object or it remains
-in storage. File names, paths, and refusal details are HTML-escaped with URL schemes defused before
+in storage (including a copied destination object when cross-provider cleanup failed, so the
+reported `removed` flag is true only when no untracked path remains). File names, paths, and refusal
+details are HTML-escaped with URL schemes defused before
 interpolation. The controller runs this after cleanup in its catch block, treats a notification
 failure as a logged warning, and always rethrows the original save refusal.
 
