@@ -297,6 +297,8 @@ const mockRepo = {
   getOrgRagEnabled: vi.fn().mockResolvedValue(null),
   setOrgRagEnabled: vi.fn(),
   getOrgContentIndexEntries: vi.fn().mockResolvedValue([]),
+  getOrgContentIndexItemsPage: vi.fn().mockResolvedValue([]),
+  countOrgContentIndexItems: vi.fn().mockResolvedValue(0),
   deleteContentIndexEntries: vi.fn(),
 };
 
@@ -432,6 +434,8 @@ describe('RagService', () => {
     mockRepo.findTopPerformingPosts.mockResolvedValue([]);
     mockRepo.getOrgRagEnabled.mockResolvedValue(null);
     mockRepo.getOrgContentIndexEntries.mockResolvedValue([]);
+    mockRepo.getOrgContentIndexItemsPage.mockResolvedValue([]);
+    mockRepo.countOrgContentIndexItems.mockResolvedValue(0);
     mockBrands.getBrandStrict.mockResolvedValue({ id: 'brand-1', enabled: true });
     mockBrands.getBrandOwnedStrict.mockResolvedValue({ id: 'brand-1', enabled: true });
     mockPgVectorAdapter.hasSourceVectors.mockResolvedValue(true);

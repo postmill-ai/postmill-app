@@ -2405,48 +2405,31 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     const parsedOffset = Math.max(0, params.offset ?? 0);
     const parsedLimit = Math.min(100, Math.max(1, params.limit ?? 20));
 
-    const entries = await this._aiRagRepository.getOrgContentIndexEntries(
-      organizationId,
-      params.brandProfileId,
-      params.unassigned,
-    );
+    const filter = {
+      sourceType: params.sourceType,
+      brandProfileId: params.brandProfileId,
+      unassigned: params.unassigned,
+    };
+    const [rows, total] = await Promise.all([
+      this._aiRagRepository.getOrgContentIndexItemsPage(organizationId, {
+        ...filter,
+        offset: parsedOffset,
+        limit: parsedLimit,
+      }),
+      this._aiRagRepository.countOrgContentIndexItems(organizationId, filter),
+    ]);
 
-    const filtered = params.sourceType
-      ? entries.filter((e) => e.sourceType === params.sourceType)
-      : entries;
-
-    const grouped = new Map<
-      string,
-      { sourceId: string; sourceType: string; indexedDate: string; chunkCount: number; charCount: number }
-    >();
-
-    for (const entry of filtered) {
-      const key = `${entry.sourceType}:${entry.sourceId}`;
-      if (!grouped.has(key)) {
-        grouped.set(key, {
-          sourceId: entry.sourceId,
-          sourceType: entry.sourceType,
-          indexedDate: entry.createdAt.toISOString(),
-          chunkCount: 0,
-          charCount: 0,
-        });
-      }
-      const group = grouped.get(key)!;
-      group.chunkCount++;
-      group.charCount += entry.chunk?.length || 0;
-      if (new Date(entry.createdAt) > new Date(group.indexedDate)) {
-        group.indexedDate = entry.createdAt.toISOString();
-      }
-    }
-
-    const items = Array.from(grouped.values());
-    const total = items.length;
-    const paged = items.slice(parsedOffset, parsedOffset + parsedLimit).map((item) => ({
-      ...item,
-      sourceId: this._publicSourceId(item.sourceId, params.brandProfileId),
+    const items = rows.map((row) => ({
+      sourceId: this._publicSourceId(row.sourceId, params.brandProfileId),
+      sourceType: row.sourceType,
+      indexedDate: (row.indexedDate instanceof Date
+        ? row.indexedDate
+        : new Date(row.indexedDate)).toISOString(),
+      chunkCount: Number(row.chunkCount),
+      charCount: Number(row.charCount),
     }));
 
-    return { items: paged, total, offset: parsedOffset, limit: parsedLimit };
+    return { items, total: Number(total), offset: parsedOffset, limit: parsedLimit };
   }
 
   async deleteItem(
