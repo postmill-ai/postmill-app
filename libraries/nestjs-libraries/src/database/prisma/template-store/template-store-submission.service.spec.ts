@@ -627,6 +627,60 @@ describe('TemplateStoreSubmissionService destination binding', () => {
     expect(allowance).not.toHaveBeenCalled();
     expect(f.video.enqueueRender).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['legacy unbound destination', { storeOrigin: null, storeAccountId: null }],
+    ['mismatched bound destination', { storeAccountId: 'store-account-2' }],
+  ])('refuses a failed handler_unavailable resume with a %s before queueing or reserving renders', async (_label, destination) => {
+    const sourceDoc = {
+      version: 17,
+      mode: 'video',
+      outputs: [{ id: 'output-1', durationMs: 1000, tracks: [] }],
+    };
+    const f = fixture({
+      mode: 'video',
+      status: 'failed',
+      errorCode: 'handler_unavailable',
+      errorMessage: 'The submission never started processing.',
+      archivePath: null,
+      sourceDoc,
+      renders: [{ outputId: 'output-1', status: 'pending' }],
+      ...destination,
+    });
+    f.video.enqueueRender.mockResolvedValue({ id: 'job-new' });
+    const allowance = vi.fn(async () => undefined);
+
+    await expect(f.service.retry({ id: 'org-1' } as any, f.submission.id, allowance)).rejects.toMatchObject({
+      response: { error: 'destination_mismatch' },
+    });
+
+    expect(f.submission.status).toBe('failed');
+    expect(f.submission.errorCode).toBe('destination_mismatch');
+    expect(f.repository.transitionSubmission).not.toHaveBeenCalled();
+    expect(f.repository.activeArtifactSubmissions).not.toHaveBeenCalled();
+    expect(allowance).not.toHaveBeenCalled();
+    expect(f.video.enqueueRender).not.toHaveBeenCalled();
+    expect(f.exports.buildBundleForDoc).not.toHaveBeenCalled();
+    expect(f.store.request).not.toHaveBeenCalled();
+    expect(inngestState.sent).toEqual([]);
+  });
+
+  it('resumes a failed handler_unavailable submission after its destination reconnects', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'failed',
+      errorCode: 'destination_mismatch',
+      errorMessage: 'The submission belongs to another store account.',
+      archivePath: null,
+    });
+
+    await f.service.retry({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('queued');
+    expect(f.submission.errorCode).toBeNull();
+    expect(f.submission.errorMessage).toBeNull();
+    expect(inngestState.sent).toHaveLength(1);
+  });
 });
 
 describe('TemplateStoreSubmissionService reviewed recovery', () => {

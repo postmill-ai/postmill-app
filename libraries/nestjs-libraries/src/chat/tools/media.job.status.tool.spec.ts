@@ -29,9 +29,9 @@ describe('MediaJobStatusTool', () => {
           createdAt: new Date(),
         },
       ]),
+      getJob: vi.fn(),
     };
-    const lifecycle = { getJob: vi.fn() };
-    const tool = new MediaJobStatusTool(mediaStudio as any, lifecycle as any);
+    const tool = new MediaJobStatusTool(mediaStudio as any);
 
     const result = await executeTool(tool, {
       inputData: { provider: 'runway' },
@@ -60,17 +60,17 @@ describe('MediaJobStatusTool', () => {
   });
 
   it('looks up a single job by id', async () => {
-    const mediaStudio = { listJobs: vi.fn() };
-    const lifecycle = {
+    const mediaStudio = {
+      listJobs: vi.fn(),
       getJob: vi.fn().mockResolvedValue({
         id: 'job-3',
         operation: 'image',
         status: 'failed',
+        fileId: null,
         error: 'Provider error',
-        organizationId: org.id,
       }),
     };
-    const tool = new MediaJobStatusTool(mediaStudio as any, lifecycle as any);
+    const tool = new MediaJobStatusTool(mediaStudio as any);
 
     const result = await executeTool(tool, {
       inputData: { jobId: 'job-3' },
@@ -79,7 +79,7 @@ describe('MediaJobStatusTool', () => {
       access: { mode: 'user' },
     });
 
-    expect(lifecycle.getJob).toHaveBeenCalledWith('job-3', org.id);
+    expect(mediaStudio.getJob).toHaveBeenCalledWith(org.id, 'job-3');
     expect(Array.isArray(result)).toBe(true);
     expect(result).toEqual([
       {
@@ -92,17 +92,44 @@ describe('MediaJobStatusTool', () => {
     ]);
   });
 
-  it('does not leak another tenant job (foreign organizationId → not found)', async () => {
-    const lifecycle = {
+  it('returns the resolved file id for a completed single job', async () => {
+    const mediaStudio = {
+      listJobs: vi.fn(),
       getJob: vi.fn().mockResolvedValue({
-        id: 'job-foreign',
+        id: 'job-4',
         operation: 'image',
-        status: 'failed',
-        error: 'Provider error',
-        organizationId: 'org-someone-else',
+        status: 'completed',
+        fileId: 'file-4',
+        error: null,
       }),
     };
-    const tool = new MediaJobStatusTool({ listJobs: vi.fn() } as any, lifecycle as any);
+    const tool = new MediaJobStatusTool(mediaStudio as any);
+
+    const result = await executeTool(tool, {
+      inputData: { jobId: 'job-4' },
+      organization: org,
+      user,
+      access: { mode: 'user' },
+    });
+
+    expect(mediaStudio.getJob).toHaveBeenCalledWith(org.id, 'job-4');
+    expect(result).toEqual([
+      {
+        id: 'job-4',
+        operation: 'image',
+        status: 'completed',
+        fileId: 'file-4',
+        error: null,
+      },
+    ]);
+  });
+
+  it('does not leak another tenant job (foreign job → not found)', async () => {
+    const mediaStudio = {
+      listJobs: vi.fn(),
+      getJob: vi.fn().mockResolvedValue(null),
+    };
+    const tool = new MediaJobStatusTool(mediaStudio as any);
 
     const result = await executeTool(tool, {
       inputData: { jobId: 'job-foreign' },
@@ -111,14 +138,15 @@ describe('MediaJobStatusTool', () => {
       access: { mode: 'user' },
     });
 
+    expect(mediaStudio.getJob).toHaveBeenCalledWith(org.id, 'job-foreign');
     expect(result).toEqual({ error: 'Job job-foreign not found' });
   });
 
   it('returns the same not-found error for a missing and a foreign job (no oracle)', async () => {
-    const missing = new MediaJobStatusTool(
-      { listJobs: vi.fn() } as any,
-      { getJob: vi.fn().mockResolvedValue(null) } as any
-    );
+    const missing = new MediaJobStatusTool({
+      listJobs: vi.fn(),
+      getJob: vi.fn().mockResolvedValue(null),
+    } as any);
     const result = await executeTool(missing, {
       inputData: { jobId: 'job-x' },
       organization: org,
@@ -129,10 +157,10 @@ describe('MediaJobStatusTool', () => {
   });
 
   it('returns an error when neither provider nor jobId is given', async () => {
-    const tool = new MediaJobStatusTool(
-      { listJobs: vi.fn() } as any,
-      { getJob: vi.fn() } as any
-    );
+    const tool = new MediaJobStatusTool({
+      listJobs: vi.fn(),
+      getJob: vi.fn(),
+    } as any);
 
     const result = await executeTool(tool, {
       inputData: {},
@@ -145,10 +173,10 @@ describe('MediaJobStatusTool', () => {
   });
 
   it('denies read without access context', async () => {
-    const tool = new MediaJobStatusTool(
-      { listJobs: vi.fn() } as any,
-      { getJob: vi.fn() } as any
-    );
+    const tool = new MediaJobStatusTool({
+      listJobs: vi.fn(),
+      getJob: vi.fn(),
+    } as any);
 
     await expect(
       executeTool(tool, {
