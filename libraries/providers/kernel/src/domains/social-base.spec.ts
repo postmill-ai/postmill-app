@@ -18,7 +18,8 @@ class TestBadBodyError extends Error {
     public identifier: string,
     public json: string,
     public body: any,
-    message: string
+    message: string,
+    public status?: number
   ) {
     super(message);
   }
@@ -146,6 +147,204 @@ describe('SocialAbstract.fetch', () => {
     expect(error.message.toLowerCase()).toContain('rate limit');
     // The initial attempt plus three in-transport retries.
     expect(undiciFetch).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['POST', 'post', 'PATCH'])(
+    'does not retry a non-idempotent %s after an ambiguous HTTP 500',
+    async (method) => {
+      const undiciFetch = vi.fn(
+        async () => new Response('{"errors":[{"message":"server error"}]}', { status: 500 })
+      );
+      setPorts(undiciFetch);
+
+      const error = await new TestProvider()
+        .fetch('https://gql.hashnode.com', {
+          method,
+          body: '{"query":"mutation AddComment"}',
+        })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  class MappedRetryProvider extends TestProvider {
+    override handleErrors(body: string) {
+      if (body.includes('Service Unavailable')) {
+        return { type: 'retry' as const, value: 'Service Unavailable' };
+      }
+      return undefined;
+    }
+  }
+
+  it.each(['POST', 'post', 'PATCH'])(
+    'does not retry a non-idempotent %s when a provider maps HTTP 500 to retry',
+    async (method) => {
+      const undiciFetch = vi.fn(
+        async () =>
+          new Response('{"message":"Service Unavailable"}', { status: 500 })
+      );
+      setPorts(undiciFetch);
+
+      const error = await new MappedRetryProvider()
+        .fetch('https://api.linkedin.com/rest/posts', {
+          method,
+          body: '{}',
+        })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['GET', 'PUT', 'DELETE'])(
+    'still retries an idempotent %s when a provider maps HTTP 500 to retry',
+    async (method) => {
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response('{"message":"Service Unavailable"}', { status: 500 })
+        )
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      setPorts(undiciFetch);
+
+      const result = await new MappedRetryProvider().fetch(
+        'https://api.example.com/x',
+        { method }
+      );
+
+      expect(result.status).toBe(200);
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it.each(['POST', 'post', 'PATCH'])(
+    'does not retry a non-idempotent %s on HTTP 500 with a rate-limit body',
+    async (method) => {
+      const undiciFetch = vi.fn(
+        async () =>
+          new Response('{"error":"rate limit exceeded"}', { status: 500 })
+      );
+      setPorts(undiciFetch);
+
+      const error = await new TestProvider()
+        .fetch('https://api.example.com/x', { method, body: '{}' })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBeInstanceOf(SocialRateLimitError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(['POST', 'PATCH'])(
+    'does not retry a non-idempotent %s on mapped HTTP 500 with a rate-limit body',
+    async (method) => {
+      class RateLimitedRetryProvider extends TestProvider {
+        override handleErrors(body: string) {
+          if (body.includes('RATE_LIMIT_EXCEEDED')) {
+            return { type: 'retry' as const, value: 'Rate limited by provider' };
+          }
+          return undefined;
+        }
+      }
+
+      const undiciFetch = vi.fn(
+        async () =>
+          new Response(
+            '{"error":{"code":"RATE_LIMIT_EXCEEDED","message":"Rate limited"}}',
+            { status: 500 }
+          )
+      );
+      setPorts(undiciFetch);
+
+      const error = await new RateLimitedRetryProvider()
+        .fetch('https://api.example.com/x', { method, body: '{}' })
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestBadBodyError);
+      expect(error).not.toBeInstanceOf(SocialRateLimitError);
+      expect((error as TestBadBodyError).status).toBe(500);
+      expect(undiciFetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('still retries an idempotent GET on HTTP 500 with a rate-limit body', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"error":"rate limit exceeded"}', { status: 500 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new TestProvider().fetch(
+      'https://api.example.com/x',
+      { method: 'GET' }
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('still retries a non-idempotent POST when a provider maps a non-500 response to retry', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"message":"Service Unavailable"}', { status: 503 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new MappedRetryProvider().fetch(
+      'https://api.linkedin.com/rest/posts',
+      { method: 'POST', body: '{}' }
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['GET', 'PUT', 'DELETE'])(
+    'still retries an idempotent %s after an HTTP 500',
+    async (method) => {
+      const undiciFetch = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{}', { status: 500 }))
+        .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      setPorts(undiciFetch);
+
+      const result = await new TestProvider().fetch(
+        'https://api.example.com/x',
+        { method }
+      );
+
+      expect(result.status).toBe(200);
+      expect(undiciFetch).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('still retries a POST after an explicit HTTP 429 rate limit', async () => {
+    const undiciFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('{"error":"rate limit exceeded"}', { status: 429 })
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    setPorts(undiciFetch);
+
+    const result = await new TestProvider().fetch(
+      'https://api.example.com/x',
+      { method: 'POST', body: '{}' }
+    );
+
+    expect(result.status).toBe(200);
+    expect(undiciFetch).toHaveBeenCalledTimes(2);
   });
 
   it('preserves non-2xx responses for SDK transports', async () => {

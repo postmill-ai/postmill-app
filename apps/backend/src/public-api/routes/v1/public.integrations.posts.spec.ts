@@ -11,6 +11,10 @@ import { DefaultNotConfiguredError } from '@postmill-ai/nestjs-libraries/ai/defa
 import { CapabilityNotAvailable } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.abstract';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import {
+  decodePublicPostsCursor,
+  encodePublicPostsCursor,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/public.posts.cursor';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
@@ -80,6 +84,7 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     makeWithPosts(
       Array.from({ length: count }, (_, i) => ({
         id: `p-${i}`,
+        publishDate: new Date(Date.UTC(2026, 5, 1, 9, 0, 0) + i * 60_000),
         integration: { id: 'int-1' },
       }))
     );
@@ -87,25 +92,42 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
   const query = (extra: Record<string, any> = {}) =>
     ({ startDate: 'x', endDate: 'y', ...extra }) as any;
 
-  it('caps the default response at the hard max and returns a next cursor', async () => {
-    const { ctrl } = make(250);
+  it('caps the default response at the hard max and returns a keyset cursor', async () => {
+    const { ctrl, all } = make(250);
     const res = await ctrl.getPosts(org, query());
     expect(res.posts).toHaveLength(100);
-    expect(res.cursor).toBe(100);
+    expect(typeof res.cursor).toBe('string');
+    expect(decodePublicPostsCursor(res.cursor)).toEqual({
+      publishDateMs: all[99].publishDate.getTime(),
+      id: all[99].id,
+    });
   });
 
   it('returns a next cursor when paging is explicitly requested', async () => {
     const { ctrl } = make(250);
     const res = await ctrl.getPosts(org, query({ limit: 100 }));
     expect(res.posts).toHaveLength(100);
-    expect(res.cursor).toBe(100);
+    expect(typeof res.cursor).toBe('string');
   });
 
-  it('honours limit + cursor and nulls the cursor on the last page', async () => {
-    const { ctrl, all } = make(250);
-    const res = await ctrl.getPosts(org, query({ limit: 50, cursor: 200 }));
+  it('returns only the requested page when the repository supplies one lookahead row', async () => {
+    const { ctrl, all, postsService } = make(51);
+    const cursor = encodePublicPostsCursor(all[5]);
+    const pageQuery = query({ limit: 50, cursor });
+
+    const res = await ctrl.getPosts(org, pageQuery);
+
     expect(res.posts).toHaveLength(50);
-    expect(res.posts[0].id).toBe(all[200].id);
+    expect(res.cursor).toBe(encodePublicPostsCursor(all[49]));
+    expect(postsService.getPosts).toHaveBeenCalledWith(org.id, pageQuery, {
+      complete: true,
+    });
+  });
+
+  it('nulls the cursor on the last page', async () => {
+    const { ctrl } = make(50);
+    const res = await ctrl.getPosts(org, query({ limit: 50 }));
+    expect(res.posts).toHaveLength(50);
     expect(res.cursor).toBeNull();
   });
 
@@ -116,14 +138,15 @@ describe('PublicIntegrationsController.getPosts — J2 pagination cap', () => {
     expect(res.cursor).toBeNull();
   });
 
-  it('pages beyond 1,000 posts using the complete-window repository path', async () => {
-    const { ctrl, all, postsService } = make(1001);
-    const pageQuery = query({ limit: 100, cursor: 1000 });
+  it('forwards the keyset cursor through the complete-window repository path', async () => {
+    const { ctrl, all, postsService } = make(101);
+    const cursor = encodePublicPostsCursor(all[0]);
+    const pageQuery = query({ limit: 100, cursor });
 
     const res = await ctrl.getPosts(org, pageQuery);
 
-    expect(res.posts).toEqual([all[1000]]);
-    expect(res.cursor).toBeNull();
+    expect(res.posts).toEqual(all.slice(0, 100));
+    expect(res.cursor).toBe(encodePublicPostsCursor(all[99]));
     expect(postsService.getPosts).toHaveBeenCalledWith(org.id, pageQuery, { complete: true });
   });
 

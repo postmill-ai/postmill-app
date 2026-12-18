@@ -20,7 +20,7 @@ vi.mock('@mastra/mcp', () => ({
   MCPServer: class MockMCPServer {},
 }));
 
-// The pinned @reaatech/media-pipeline-mcp-server (0.3.x) exposes start()/stop()
+// The pinned @reaatech/media-pipeline-mcp-server (0.4.x) exposes start()/stop()
 // and validateConfig(), not startHTTP(). `/media-mcp` must use the supported API.
 vi.mock('@reaatech/media-pipeline-mcp-server', () => ({
   MCPServer: class MockMediaMCPServer {

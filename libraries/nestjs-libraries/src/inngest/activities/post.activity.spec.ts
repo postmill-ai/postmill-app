@@ -1238,6 +1238,23 @@ describe('PostActivity provider acceptance guard', () => {
     await expect(
       activity.postSocial(integration, [post as any])
     ).rejects.toThrow('Kick rejected the chat message');
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('postSocial rejects a provider status failed response without emitting streak/start', async () => {
+    const { activity } = buildWithProvider('post', [
+      {
+        id: 'p1',
+        postId: '',
+        releaseURL: 'https://kick.com/channel',
+        status: 'failed',
+      },
+    ]);
+
+    await expect(
+      activity.postSocial(integration, [post as any])
+    ).rejects.toThrow('Provider kick did not publish the post (status: failed)');
+    expect(sendMock).not.toHaveBeenCalled();
   });
 
   it('postComment rejects a provider status failed response', async () => {

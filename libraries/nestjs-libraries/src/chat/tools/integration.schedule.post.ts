@@ -43,8 +43,46 @@ export class IntegrationSchedulePostTool implements AgentToolInterface {
   ) {}
   name = 'integrationSchedulePostTool';
 
+  /**
+   * Apply output guardrails without executing the tool. `CommsConfirmationGate`
+   * calls this before it summarizes and parks a scheduled post so the human
+   * approves the exact text that will be published, not the model's raw args.
+   * `execute` skips this pass when the parked action is already prepared.
+   */
+  private async _applyOutputGuardrails(
+    inputData: any,
+    userId: string,
+    organizationId: string
+  ) {
+    if (!Array.isArray(inputData?.socialPost)) return inputData;
+    const socialPost = [];
+    for (const post of inputData.socialPost) {
+      if (!post || !Array.isArray(post.postsAndComments)) {
+        socialPost.push(post);
+        continue;
+      }
+      const postsAndComments = [];
+      for (const item of post.postsAndComments) {
+        if (!item || typeof item.content !== 'string') {
+          postsAndComments.push(item);
+          continue;
+        }
+        postsAndComments.push({
+          ...item,
+          content: await guardOutbound(
+            this._guardrailService,
+            item.content,
+            { userId, orgId: organizationId }
+          ),
+        });
+      }
+      socialPost.push({ ...post, postsAndComments });
+    }
+    return { ...inputData, socialPost };
+  }
+
   run() {
-    return createTool({
+    const tool = createTool({
       id: 'schedulePostTool',
       mcp: {
         annotations: {
@@ -147,19 +185,16 @@ If the tools return errors, you would need to rerun it with the right parameters
         const userId = parseUser(toolContext).id;
         const finalOutput = [];
 
-        // Apply configured output guardrails to all outbound post/comment content.
-        for (const post of inputData.socialPost) {
-          for (const item of post.postsAndComments) {
-            item.content = await guardOutbound(
-              this._guardrailService,
-              item.content,
-              { userId, orgId: organizationId }
-            );
-          }
-        }
+        // Apply configured output guardrails to all outbound post/comment
+        // content. A parked action was already guarded before the approval
+        // summary was shown; do not transform that approved text a second time.
+        const guardedInput =
+          (context as any)?.confirmedAction?.approvalPrepared === true
+            ? inputData
+            : await this._applyOutputGuardrails(inputData, userId, organizationId);
 
         const integrations = {} as Record<string, Integration>;
-        for (const platform of inputData.socialPost) {
+        for (const platform of guardedInput.socialPost) {
           const resolved = await this._integrationService.getIntegrationById(
             organizationId,
             platform.integrationId
@@ -245,10 +280,10 @@ If the tools return errors, you would need to rerun it with the right parameters
         // and then fail, hiding the created ones from the caller.
         await this._postsService.enforcePostsBudget(
           organizationId,
-          inputData.socialPost.filter((post) => post.type !== 'draft').length
+          guardedInput.socialPost.filter((post) => post.type !== 'draft').length
         );
 
-        for (const post of inputData.socialPost) {
+        for (const post of guardedInput.socialPost) {
           const integration = integrations[post.integrationId];
 
           if (!integration) {
@@ -293,6 +328,13 @@ If the tools return errors, you would need to rerun it with the right parameters
         return {
           output: finalOutput,
         };
+      },
+    });
+    return Object.assign(tool, {
+      prepareApprovalArgs: async (inputData: any, context: any) => {
+        const org = parseOrg(context);
+        const userId = parseUser(context).id;
+        return this._applyOutputGuardrails(inputData, userId, org.id);
       },
     });
   }

@@ -29,6 +29,12 @@ const BASE = 'https://api.replicate.com/v1';
 // the admission lease is kept as a backstop instead of being released (KAN-2360).
 const SPEND_RECORD_ATTEMPTS = 3;
 
+// Bounded retry for persisting a provider reference after Replicate has
+// already accepted (and may bill for) the prediction. Retries are idempotent:
+// attach rewrites the same pending:// ref, and sync create reuses the same
+// pre-generated job id (P2002 means the earlier attempt committed).
+const PROVIDER_REFERENCE_PERSIST_ATTEMPTS = 3;
+
 // Same attribution the provider adapter uses (media.adapter.ts), so a
 // create-time 422 reaches the user verbatim through ProviderExceptionFilter
 // instead of a masked 500 "Replicate run failed".
@@ -219,6 +225,7 @@ export class ReplicateRunnerService {
     publicUrl: string;
     folderId: string | null;
     storageProviderId: string | null;
+    fileSize: number;
   } | null> {
     const file = await this._fileService.getFileById(orgId, fileId);
     if (!file || file.organizationId !== orgId) {
@@ -231,6 +238,7 @@ export class ReplicateRunnerService {
       publicUrl,
       folderId: file.folderId,
       storageProviderId: file.storageProviderId ?? null,
+      fileSize: file.fileSize ?? 0,
     };
   }
 
@@ -254,7 +262,12 @@ export class ReplicateRunnerService {
   private async _resolveFileId(
     fileId: string,
     orgId: string,
-  ): Promise<{ path: string; folderId: string | null; storageProviderId: string | null }> {
+  ): Promise<{
+    path: string;
+    folderId: string | null;
+    storageProviderId: string | null;
+    fileSize: number;
+  }> {
     if (!fileId) {
       throw new Error('fileId is required');
     }
@@ -269,6 +282,7 @@ export class ReplicateRunnerService {
       path: record.path,
       folderId: record.folderId,
       storageProviderId: record.storageProviderId,
+      fileSize: record.fileSize,
     };
   }
 
@@ -516,6 +530,76 @@ export class ReplicateRunnerService {
     return fn();
   }
 
+  // Persist the provider reference for an accepted async prediction. A failure
+  // here must not discard the accepted prediction id: retry the idempotent
+  // attach, and let the caller reconcile/charge if persistence stays down
+  // (KAN-2494).
+  private async _attachProviderJobWithRetry(
+    jobId: string,
+    providerJobId: string,
+    orgId: string,
+    modelId: string,
+  ): Promise<void> {
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= PROVIDER_REFERENCE_PERSIST_ATTEMPTS; attempt++) {
+      try {
+        await this._lifecycle.attachProviderJob(jobId, providerJobId, orgId);
+        return;
+      } catch (err) {
+        lastErr = err;
+        this._logger.warn(
+          `Replicate provider reference attach failed (attempt ${attempt}/${PROVIDER_REFERENCE_PERSIST_ATTEMPTS}) job=${jobId} prediction=${providerJobId} model=${modelId}: ${redactErrorForTelemetry(err, 500)}`,
+        );
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  }
+
+  // Create the pending job row for an accepted sync prediction. The id is
+  // pre-generated so retries after a commit-then-error are idempotent: a P2002
+  // duplicate means the row already landed, so read it back instead of
+  // creating a second tracked row or a second paid submission (KAN-2494).
+  private async _createSyncPendingJob(params: {
+    jobId: string;
+    orgId: string;
+    userId: string;
+    modelId: string;
+    creditType?: string;
+    resolvedInput: Record<string, unknown>;
+    providerJobId: string;
+  }): Promise<{ id: string }> {
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= PROVIDER_REFERENCE_PERSIST_ATTEMPTS; attempt++) {
+      try {
+        return await this._aiSettings.createMediaJob({
+          id: params.jobId,
+          organizationId: params.orgId,
+          // userId is an optional FK — an empty string would violate it, so coerce to undefined.
+          userId: params.userId || undefined,
+          provider: 'replicate',
+          operation: 'image',
+          status: 'pending',
+          creditType: params.creditType,
+          model: params.modelId,
+          inputJson: JSON.stringify(params.resolvedInput),
+          artifactUrl: `pending://${params.providerJobId}`,
+        });
+      } catch (err) {
+        if ((err as { code?: string })?.code === 'P2002') {
+          const existing = await this._aiSettings
+            .getMediaJobById(params.orgId, params.jobId)
+            .catch(() => null);
+          if (existing) return existing;
+        }
+        lastErr = err;
+        this._logger.warn(
+          `Replicate sync job create failed (attempt ${attempt}/${PROVIDER_REFERENCE_PERSIST_ATTEMPTS}) job=${params.jobId} prediction=${params.providerJobId} model=${params.modelId}: ${redactErrorForTelemetry(err, 500)}`,
+        );
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  }
+
   async runSync(
     orgId: string,
     userId: string,
@@ -581,18 +665,37 @@ export class ReplicateRunnerService {
         }
 
         providerAccepted = true;
-        const job = await this._aiSettings.createMediaJob({
-          organizationId: orgId,
-          // userId is an optional FK — an empty string would violate it, so coerce to undefined.
-          userId: userId || undefined,
-          provider: 'replicate',
-          operation: 'image',
-          status: 'pending',
-          creditType: opts?.creditType,
-          model: params.modelId,
-          inputJson: JSON.stringify(resolvedInput),
-          artifactUrl: `pending://${pred.id}`,
-        });
+        let job: { id: string };
+        try {
+          job = await this._createSyncPendingJob({
+            jobId: randomUUID(),
+            orgId,
+            userId,
+            modelId: params.modelId,
+            creditType: opts?.creditType,
+            resolvedInput,
+            providerJobId: pred.id,
+          });
+        } catch (persistErr) {
+          // Replicate accepted (and may bill for) the prediction even though
+          // the local job could not be created. Record the accepted charge so
+          // the budget reflects the remote side effect, and preserve the
+          // prediction id in the error for reconciliation. The finally block
+          // keeps the lease if even the charge could not be recorded.
+          this._logger.warn(
+            `Replicate accepted sync prediction ${pred.id} but creating the local job failed (org=${orgId} model=${params.modelId}): ${redactErrorForTelemetry(persistErr, 500)}`,
+          );
+          chargeRecorded = await this._recordSpend(
+            orgId,
+            userId,
+            params.modelId,
+            costUsd,
+            reservationId,
+          );
+          throw new Error(
+            `Replicate accepted prediction ${pred.id} but the local job could not be created; the run cannot be tracked`,
+          );
+        }
 
         // The provider accepted the run. Charge now under the job-keyed id the
         // reversal path looks up, and only then expose the cost on the job row.
@@ -697,8 +800,59 @@ export class ReplicateRunnerService {
 
         // Persist the provider reference immediately after acceptance, BEFORE the
         // charge/cost writes: a later cost-row failure is non-fatal, and the
-        // accepted job must remain pollable under the returned local id.
-        await this._lifecycle.attachProviderJob(job.id, pred.id, orgId);
+        // accepted job must remain pollable under the returned local id. If the
+        // attach cannot be persisted after retries, the prediction is still
+        // running remotely: record the accepted charge and terminate the local
+        // row without reversing it, preserving the prediction id for
+        // reconciliation (KAN-2494).
+        try {
+          await this._attachProviderJobWithRetry(
+            job.id,
+            pred.id,
+            orgId,
+            params.modelId,
+          );
+        } catch (attachErr) {
+          this._logger.warn(
+            `Replicate accepted async prediction ${pred.id} but attaching it to job ${job.id} failed (org=${orgId} model=${params.modelId}): ${redactErrorForTelemetry(attachErr, 500)}`,
+          );
+          chargeRecorded = await this._recordSpend(
+            orgId,
+            userId,
+            params.modelId,
+            costUsd,
+            reservationId,
+            `media-charge-${job.id}`,
+          );
+          if (chargeRecorded) {
+            await this._recordMediaJobCost(orgId, job.id, costUsd, params.modelId);
+          }
+          const message = `Replicate accepted prediction ${pred.id} but the job reference could not be saved; the run cannot be tracked`;
+          let failureMarked = false;
+          for (
+            let attempt = 1;
+            attempt <= PROVIDER_REFERENCE_PERSIST_ATTEMPTS;
+            attempt++
+          ) {
+            try {
+              await this._lifecycle.failJob(job, message, {
+                reverseSpend: false,
+              });
+              failureMarked = true;
+              break;
+            } catch (failErr) {
+              this._logger.warn(
+                `Replicate failed to mark untracked job ${job.id} failed (attempt ${attempt}/${PROVIDER_REFERENCE_PERSIST_ATTEMPTS}) prediction=${pred.id}: ${redactErrorForTelemetry(failErr, 500)}`,
+              );
+            }
+          }
+          if (!failureMarked) {
+            this._logger.warn(
+              `Replicate job ${job.id} could not be marked failed after untracked prediction ${pred.id}; reconciliation required`,
+            );
+          }
+          throw new Error(message);
+        }
 
         // The provider has accepted the submission — only now charge. The
         // job-keyed charge id is what the reversal path looks up; writing
