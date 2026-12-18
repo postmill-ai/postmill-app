@@ -1463,8 +1463,8 @@ importers:
         specifier: ^0.1.1
         version: 0.1.1
       '@reaatech/guardrail-chain':
-        specifier: ^0.1.0
-        version: 0.1.0
+        specifier: ^0.1.1
+        version: 0.1.1
       '@reaatech/guardrail-chain-observability':
         specifier: ^0.1.0
         version: 0.1.0
@@ -10066,8 +10066,8 @@ packages:
   '@reaatech/guardrail-chain-observability@0.1.0':
     resolution: {integrity: sha512-GpPEHKogbvfggrD1Z27Ixdg44mIGJdAI0S+3H4qQpsoYje3DskaWt3AG+DOCzdzMwnem39uZqCnTcgziMxqrOQ==}
 
-  '@reaatech/guardrail-chain@0.1.0':
-    resolution: {integrity: sha512-eXRSqdE/q4RrCjqYtmXvOEPTDL5Yiy5b1Z+4p6qXtg/PNN7dysdW9JhX9NtpoTUKL+p8uL3ipYQYBMBFgI4w9w==}
+  '@reaatech/guardrail-chain@0.1.1':
+    resolution: {integrity: sha512-7du4v4DN+4vextEqgrHLTPr5wYDM5HFc7ee57FOC0IPUtcTW/ErFZZaaqzZrWviuAry7H3ZzyGb4YxN1N5EybQ==}
 
   '@reaatech/hybrid-rag-embedding@0.1.0':
     resolution: {integrity: sha512-xttGAjbwfUpy8cQr54cx3Rb2mR3L+9z1KkScQyUggKvykWAbIpyOQvRekIIm02AVsle2eWdTGDJi09C2oxyW+w==}
@@ -30044,7 +30044,7 @@ snapshots:
       '@reaatech/agent-mesh-session': 1.1.1
       '@reaatech/agent-mesh-utils': 1.1.1
       '@reaatech/context-window-planner': 0.1.1
-      '@reaatech/guardrail-chain': 0.1.0
+      '@reaatech/guardrail-chain': 0.1.1
       '@reaatech/guardrail-chain-observability': 0.1.0
       '@reaatech/hybrid-rag': 0.1.0
       '@reaatech/hybrid-rag-embedding': 0.1.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
@@ -30393,7 +30393,7 @@ snapshots:
       '@reaatech/agent-mesh-session': 1.1.1
       '@reaatech/agent-mesh-utils': 1.1.1
       '@reaatech/context-window-planner': 0.1.1
-      '@reaatech/guardrail-chain': 0.1.0
+      '@reaatech/guardrail-chain': 0.1.1
       '@reaatech/guardrail-chain-observability': 0.1.0
       '@reaatech/hybrid-rag': 0.1.0
       '@reaatech/hybrid-rag-embedding': 0.1.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
@@ -30742,7 +30742,7 @@ snapshots:
       '@reaatech/agent-mesh-session': 1.1.1
       '@reaatech/agent-mesh-utils': 1.1.1
       '@reaatech/context-window-planner': 0.1.1
-      '@reaatech/guardrail-chain': 0.1.0
+      '@reaatech/guardrail-chain': 0.1.1
       '@reaatech/guardrail-chain-observability': 0.1.0
       '@reaatech/hybrid-rag': 0.1.0
       '@reaatech/hybrid-rag-embedding': 0.1.0(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
@@ -35238,7 +35238,7 @@ snapshots:
 
   '@reaatech/guardrail-chain-observability@0.1.0': {}
 
-  '@reaatech/guardrail-chain@0.1.0':
+  '@reaatech/guardrail-chain@0.1.1':
     dependencies:
       '@reaatech/guardrail-chain-observability': 0.1.0
 
