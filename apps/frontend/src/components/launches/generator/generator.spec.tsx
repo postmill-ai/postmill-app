@@ -53,6 +53,39 @@ function makeReader(lines: string[]) {
   };
 }
 
+function makeByteReader(chunks: Uint8Array[]) {
+  let i = 0;
+  return {
+    read: vi.fn().mockImplementation(async () => {
+      if (i < chunks.length) {
+        return { done: false, value: chunks[i++] };
+      }
+      return { done: true, value: undefined };
+    }),
+  };
+}
+
+// Splits encoded text at the given byte offsets so a record can cross reads.
+function makeSplitReader(text: string, splits: number[]) {
+  const bytes = new TextEncoder().encode(text);
+  const chunks: Uint8Array[] = [];
+  let start = 0;
+  for (const split of [...splits].sort((a, b) => a - b)) {
+    if (split > start && split < bytes.length) {
+      chunks.push(bytes.slice(start, split));
+      start = split;
+    }
+  }
+  chunks.push(bytes.slice(start));
+  return makeByteReader(chunks);
+}
+
+function byteOffsetOf(text: string, needle: string) {
+  const charIndex = text.indexOf(needle);
+  expect(charIndex).toBeGreaterThanOrEqual(0);
+  return new TextEncoder().encode(text.slice(0, charIndex)).length;
+}
+
 async function submit() {
   const textbox = screen.getByRole('textbox');
   fireEvent.change(textbox, { target: { value: 'write about anything at all' } });
@@ -188,6 +221,112 @@ describe('Generator wizard (1.3 — no infinite hang on error)', () => {
     await waitFor(() => expect(pushMock).toHaveBeenCalled());
     expect(showMock).not.toHaveBeenCalled();
     expect(pushMock.mock.calls[0][0]).toContain('/posts/post?');
+  });
+
+  describe('NDJSON records split across network reads', () => {
+    const outputLine =
+      JSON.stringify({
+        name: 'post-time',
+        data: {
+          output: {
+            content: [{ content: 'héllo 😀 日本語' }],
+            hook: 'Hé 🎯',
+            date: '2026-07-10T09:00:00.000Z',
+          },
+        },
+      }) + '\n';
+    const outputEmoji = byteOffsetOf(outputLine, '😀');
+    const outputSplitPoints = [
+      1,
+      byteOffsetOf(outputLine, 'héllo') + 2,
+      outputEmoji + 1,
+      outputEmoji + 2,
+      outputEmoji + 3,
+      new TextEncoder().encode(outputLine).length - 1,
+    ];
+
+    it.each(outputSplitPoints)(
+      'reassembles a split output record at byte boundary %i',
+      async (split) => {
+        const reader = makeSplitReader(outputLine, [split]);
+        fetchMock.mockResolvedValue({
+          ok: true,
+          body: { getReader: () => reader },
+        });
+
+        render(<GeneratorPopup />);
+        await submit();
+
+        await waitFor(() => expect(pushMock).toHaveBeenCalled());
+        expect(showMock).not.toHaveBeenCalled();
+        const url = new URL(pushMock.mock.calls[0][0], 'https://postmill.test');
+        expect(readGeneratorHandoff(url.searchParams.get('handoff'))).toEqual([
+          { content: 'Hé 🎯\nhéllo 😀 日本語', imageIds: [] },
+        ]);
+      }
+    );
+
+    const errorLine = JSON.stringify({ error: 'stream broke 😀' }) + '\n';
+    const errorEmoji = byteOffsetOf(errorLine, '😀');
+    const errorSplitPoints = [
+      1,
+      errorEmoji + 1,
+      errorEmoji + 2,
+      errorEmoji + 3,
+      new TextEncoder().encode(errorLine).length - 1,
+    ];
+
+    it.each(errorSplitPoints)(
+      'surfaces a split error record at byte boundary %i',
+      async (split) => {
+        const reader = makeSplitReader(errorLine, [split]);
+        fetchMock.mockResolvedValue({
+          ok: true,
+          body: { getReader: () => reader },
+        });
+
+        render(<GeneratorPopup />);
+        await submit();
+
+        await waitFor(() =>
+          expect(showMock).toHaveBeenCalledWith('stream broke 😀', 'warning')
+        );
+        expect(pushMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it('flushes the decoder and parses a final record without a trailing newline', async () => {
+      const finalRecord = JSON.stringify({
+        name: 'post-time',
+        data: {
+          output: {
+            content: [{ content: 'final é 😀' }],
+            hook: 'H',
+            date: '2026-07-10T09:00:00.000Z',
+          },
+        },
+      });
+      const emoji = byteOffsetOf(finalRecord, '😀');
+      const reader = makeSplitReader(finalRecord, [
+        emoji + 1,
+        emoji + 2,
+        emoji + 3,
+      ]);
+      fetchMock.mockResolvedValue({
+        ok: true,
+        body: { getReader: () => reader },
+      });
+
+      render(<GeneratorPopup />);
+      await submit();
+
+      await waitFor(() => expect(pushMock).toHaveBeenCalled());
+      expect(showMock).not.toHaveBeenCalled();
+      const url = new URL(pushMock.mock.calls[0][0], 'https://postmill.test');
+      expect(readGeneratorHandoff(url.searchParams.get('handoff'))).toEqual([
+        { content: 'H\nfinal é 😀', imageIds: [] },
+      ]);
+    });
   });
 
   it('carries generated pictures into the composer handoff', async () => {
