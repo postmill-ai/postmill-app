@@ -1176,10 +1176,10 @@ export const startMcp = async (app: INestApplication) => {
   // ── A2A bridge (§8) — DEFERRED, intentionally not mounted ──
   // The previous `/a2a` mount was dead code: it was written against an
   // `@reaatech/a2a-reference-mcp-bridge` API that does not exist in the installed
-  // 0.1.2. Verified against dist/index.d.ts: `McpToolAdapter` takes
+  // 0.2.0. Verified against dist/index.d.ts: `McpToolAdapter` takes
   // `{ mcpTransport, agentCardBase }` (it builds its surface from the transport,
   // so the passed agent facade + `{serverName, auth}` arg were inert),
-  // `A2aAsMcpServer` takes `{ a2aAgentUrl, ... }` and exposes `run()`/`close()`
+  // `A2aAsMcpServer` takes `{ a2aAgentUrl, ... }` and exposes `initialize()`/`run()`/`close()`
   // but NO `handleRequest` — so every `/a2a` request threw
   // `a2aServer.handleRequest is not a function` → a generic 500. No external A2A
   // client could ever have worked against it. Rather than ship a broken route,

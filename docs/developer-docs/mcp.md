@@ -26,7 +26,7 @@ Runtime governance is separate from the boot-time mount: `mcpsettings.enabled` a
 | `/.well-known/oauth-protected-resource` | Optional Bearer | OAuth resource metadata; enforces `mcp:read` when a token is present |
 | `/.well-known/oauth-authorization-server` | None | OAuth server metadata (public) |
 
-`/a2a` is intentionally **not mounted**. The previous implementation depended on an incompatible version of the A2A bridge package and returned 500 for every request. A correct A2A layer is tracked as a future feature.
+`/a2a` is intentionally **not mounted**. The previous implementation depended on an A2A bridge API the installed package (0.2.0) still does not provide (`A2aAsMcpServer` has no `handleRequest`) and returned 500 for every request. A correct A2A layer is tracked as a future feature.
 
 ## Authentication
 
