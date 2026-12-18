@@ -3175,10 +3175,10 @@ export const createDesignerStore = (
               cutOffsetMs,
               original.endMs - original.startMs
             );
-            // Clip-relative animation and timed text must be divided at the cut.
-            // Destructure the originals out so the spread cannot copy them back
-            // onto each half. Transitions are partitioned separately so their
-            // durations clamp to the shortened external edges.
+            // Clip-relative animation, timed text and beats must be divided at
+            // the cut. Destructure the originals out so the spread cannot copy
+            // them back onto each half. Transitions are partitioned separately
+            // so their durations clamp to the shortened external edges.
             const {
               fadeInMs: _fadeInMs,
               fadeOutMs: _fadeOutMs,
@@ -3188,6 +3188,7 @@ export const createDesignerStore = (
               textReveal: _textReveal,
               words: _words,
               wordsOffsetMs: _wordsOffsetMs,
+              beats: _beats,
               ...baseClip
             } = original;
             const animationSplit = splitClipAnimation(original, cutOffsetMs);

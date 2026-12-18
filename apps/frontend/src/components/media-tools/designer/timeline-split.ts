@@ -23,7 +23,7 @@ export const canSplitClipAt = (
     atMs <= clip.endMs - MIN_SPLIT_SIDE_MS;
 };
 
-/** Clip-relative animation and timed-text state that has to be divided at the cut. */
+/** Clip-relative animation, timed-text and beat state that has to be divided at the cut. */
 export type SplitClipAnimation = Pick<
   VideoClip,
   | 'fadeInMs'
@@ -34,7 +34,25 @@ export type SplitClipAnimation = Pick<
   | 'textReveal'
   | 'words'
   | 'wordsOffsetMs'
+  | 'beats'
 >;
+
+/**
+ * Partition clip-local beat times at `cutOffsetMs`. Beats are stored in
+ * milliseconds from their own clip's start (see `VideoClip.beats` and
+ * `timelineBeats`), so a beat before the cut stays on the first half and the
+ * second half keeps only the beats after it, rebased to its own start. A beat
+ * exactly on the cut belongs to the second half, where the audio resumes.
+ */
+export const splitClipBeats = (beats: number[], cutOffsetMs: number) => {
+  const first: number[] = [];
+  const second: number[] = [];
+  for (const beat of beats) {
+    if (beat < cutOffsetMs) first.push(beat);
+    else second.push(beat - cutOffsetMs);
+  }
+  return { first, second };
+};
 
 /**
  * Divide a clip's animation and timed-text state at a cut `cutOffsetMs` into
@@ -89,6 +107,12 @@ export const splitClipAnimation = (
   if (timedText.second.words) second.words = timedText.second.words;
   if (timedText.first.wordsOffsetMs) first.wordsOffsetMs = timedText.first.wordsOffsetMs;
   if (timedText.second.wordsOffsetMs) second.wordsOffsetMs = timedText.second.wordsOffsetMs;
+
+  if (Array.isArray(clip.beats)) {
+    const beats = splitClipBeats(clip.beats, cutOffsetMs);
+    first.beats = beats.first;
+    second.beats = beats.second;
+  }
 
   return { first, second };
 };

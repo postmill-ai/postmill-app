@@ -10,6 +10,7 @@ import { interpolateClipWithMotionPath } from '@postmill-ai/nestjs-libraries/med
 import { findTransitionWindows, getClipVisualState } from './video-preview';
 import { captionWordStates } from '@postmill-ai/nestjs-libraries/media/designer-doc/caption-styles';
 import { applyTextReveal, textRevealProgress } from '@postmill-ai/nestjs-libraries/media/designer-doc/text-reveal';
+import { timelineBeats } from './beat-sync';
 
 const videoStore = (patch: Partial<VideoClip> = {}) => {
   const store = createDesignerStore();
@@ -915,6 +916,29 @@ describe('video output actions', () => {
     }
   });
 
+
+  it('partitions an audio clip’s beat grid across first, hold, and resumed clips', () => {
+    const store = createDesignerStore();
+    store.getState().setMode('video');
+    store.getState().addTrack(0, 'audio');
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const trackId = output.tracks.find((track) => track.type === 'audio')!.id;
+    store.getState().addClip(0, trackId, {
+      id: 'source', startMs: 1000, endMs: 3000,
+      src: 'https://example.com/song.mp3', beats: [0, 250, 1000, 1750],
+    } as VideoClip);
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const updated = store.getState().doc.outputs[0] as VideoOutput;
+    const [first, hold, resumed] = updated.tracks.find((track) => track.id === trackId)!.clips;
+    expect(first).toMatchObject({ startMs: 1000, endMs: 1500, beats: [0, 250] });
+    expect(hold).toMatchObject({ startMs: 1500, endMs: 3500, speed: 0 });
+    expect(hold.beats).toBeUndefined();
+    expect(resumed).toMatchObject({ startMs: 3500, beats: [500, 1250] });
+    expect(timelineBeats(updated.tracks)).toEqual([1000, 1250, 4000, 4750]);
+  });
 
   it('holds caption states at the cut and resumes their timing', () => {
     const { store, trackId } = timedStore('caption');
