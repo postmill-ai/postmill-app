@@ -48,7 +48,9 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
     kinds: ['image'],
   });
 
-  const rejectionFor = (elementId: string): 'frozen' | 'locked' | null => {
+  const rejectionFor = (
+    elementId: string
+  ): 'frozen' | 'locked' | 'missing' | null => {
     const state = store.getState();
     const current = state.doc.outputs[state.currentOutput];
     if (state.doc.mode === 'video') {
@@ -57,13 +59,16 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
     if (!current || isOutputFrozen(current as DesignerOutput)) return 'frozen';
     const children = pageChildren(current as DesignerOutput, state.currentPage);
     const target = children.find((element) => element.id === elementId);
-    return target && isEffectivelyLocked(children, target) ? 'locked' : null;
+    if (!target) return 'missing';
+    return isEffectivelyLocked(children, target) ? 'locked' : null;
   };
 
-  const rejectionText = (reason: 'frozen' | 'locked') =>
+  const rejectionText = (reason: 'frozen' | 'locked' | 'missing') =>
     reason === 'frozen'
       ? t('designer_frozen_read_only', 'This format is frozen. Unfreeze it to edit.')
-      : t('designer_layer_locked', 'Layer is locked');
+      : reason === 'missing'
+        ? t('designer_slot_layer_missing', "This slot's layer is no longer available.")
+        : t('designer_layer_locked', 'Layer is locked');
 
   const chooseImage = (elementId: string) =>
     picker.openWith({
@@ -72,9 +77,9 @@ export const TemplateFillPanel: FC<TemplateFillPanelProps> = ({ store }) => {
       usageAction: 'replace',
       onSelect: async (item) => {
         if (item.type !== 'image') return false;
-        // Reject a frozen format or locked layer before minting a licensed
-        // content-pack download; the file would otherwise be stored in Files
-        // while the rejected slot write leaves it unused.
+        // Reject a frozen format, locked layer, or missing slot target before
+        // minting a licensed content-pack download; the file would otherwise
+        // be stored in Files while the rejected slot write leaves it unused.
         const blocked = rejectionFor(elementId);
         if (blocked) {
           toaster.show(rejectionText(blocked), 'warning');

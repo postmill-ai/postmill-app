@@ -444,6 +444,24 @@ describe('createDesignerStore', () => {
     expect(store.getState().history).toHaveLength(historyLength);
   });
 
+  it('refuses a write for a missing target without mutating or reporting success', () => {
+    const store = createDesignerStore();
+    store.getState().addElement({
+      id: 'present', type: 'shape', shape: 'rect', x: 10, y: 10, width: 40, height: 40,
+      rotation: 0, opacity: 1, locked: false, hidden: false,
+    });
+    const before = store.getState().doc;
+    const historyBefore = store.getState().history;
+    const labelsBefore = store.getState().historyLabels;
+    const indexBefore = store.getState().historyIndex;
+
+    expect(store.getState().updateElement('missing', { x: 40 })).toBe(false);
+    expect(store.getState().doc).toBe(before);
+    expect(store.getState().history).toBe(historyBefore);
+    expect(store.getState().historyLabels).toBe(labelsBefore);
+    expect(store.getState().historyIndex).toBe(indexBefore);
+  });
+
   it('refuses content and geometry writes on locked paths, including inherited locks', () => {
     const store = createDesignerStore();
     store.getState().addElement({

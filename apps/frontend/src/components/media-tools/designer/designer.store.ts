@@ -1028,7 +1028,8 @@ export const createDesignerStore = (
         // those two keys are the only writes a locked layer accepts.
         const source = activePageChildren();
         const target = source.find((el) => el.id === id);
-        if (target && isEffectivelyLocked(source, target)) {
+        if (!target) return false;
+        if (isEffectivelyLocked(source, target)) {
           const allowed = Object.keys(updates).every(
             (key) => key === 'locked' || key === 'hidden'
           );
