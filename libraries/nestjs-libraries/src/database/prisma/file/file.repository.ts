@@ -208,7 +208,7 @@ export class FileRepository {
    * partial lookup is reported so callers persist the unresolved guard
    * instead of a v4-complete identity missing its concrete bucket scope.
    */
-  private async #storageConfigMetadataFor(
+  async #storageConfigMetadataFor(
     org: string,
     providerIds: readonly (string | null | undefined)[],
   ): Promise<{
@@ -244,7 +244,7 @@ export class FileRepository {
     }
   }
 
-  private #identityMetadataMissing(
+  #identityMetadataMissing(
     loaded: {
       resolverAvailable: boolean;
       failed: boolean;
@@ -262,7 +262,7 @@ export class FileRepository {
     );
   }
 
-  private async #primaryIdentityOptions(
+  async #primaryIdentityOptions(
     org: string,
     storageProviderId: string | null | undefined,
   ): Promise<StoredStorageIdentityOptions> {
@@ -281,7 +281,7 @@ export class FileRepository {
     };
   }
 
-  private #identityOptionsForPaths(
+  #identityOptionsForPaths(
     primaryPath: string,
     primaryProviderId: string | null | undefined,
     secondaryPaths: readonly (string | null | undefined)[],
@@ -339,7 +339,7 @@ export class FileRepository {
    * ownership. Keeps a moved thumbnail/poster scoped to its source provider
    * across metadata/thumbnail updates.
    */
-  private #inferProviderFromStoredKeys(
+  #inferProviderFromStoredKeys(
     keys: readonly string[] | null | undefined,
     path: string | null | undefined,
   ): string | null | undefined {
