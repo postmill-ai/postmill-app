@@ -45,6 +45,24 @@ export type MetaDeletionStatus = {
   notes?: string[];
 };
 
+/**
+ * The organization/config scope proved by an OrgProviderConfiguration secret.
+ * A tenant-controlled app secret may only authorize mutations of channels in
+ * the same organization bound to that exact provider config.
+ */
+export type MetaCallbackScope = {
+  organizationId: string;
+  providerConfigId: string;
+  family?: MetaFamily;
+};
+
+type MetaSecretCandidate = {
+  family: MetaFamily;
+  secret: string;
+  source: string;
+  scope?: MetaCallbackScope;
+};
+
 // Which channel providers are backed by which Meta app (secret).
 const FAMILY_PROVIDERS: Record<MetaFamily, string[]> = {
   facebook: ['facebook', 'instagram'],
@@ -85,8 +103,8 @@ export class MetaCallbacksService {
   ) {}
 
   /** Every Meta app secret this deployment knows, with the family it proves. */
-  private async _secretCandidates(): Promise<Array<{ family: MetaFamily; secret: string; source: string }>> {
-    const candidates: Array<{ family: MetaFamily; secret: string; source: string }> = [];
+  private async _secretCandidates(): Promise<MetaSecretCandidate[]> {
+    const candidates: MetaSecretCandidate[] = [];
     const env = (family: MetaFamily, name: string) => {
       const value = process.env[name];
       if (value) candidates.push({ family, secret: value, source: name });
@@ -114,7 +132,12 @@ export class MetaCallbacksService {
     try {
       const configs = await this._prisma.orgProviderConfiguration.findMany({
         where: { identifier: { in: [...PROVIDER_FAMILIES.keys()] } },
-        select: { identifier: true, clientSecret: true },
+        select: {
+          id: true,
+          organizationId: true,
+          identifier: true,
+          clientSecret: true,
+        },
       });
       for (const config of configs) {
         if (!config.clientSecret) continue;
@@ -125,6 +148,11 @@ export class MetaCallbacksService {
             family,
             secret: this._encryption.decrypt(config.clientSecret),
             source: `OrgProviderConfiguration(${config.identifier})`,
+            scope: {
+              organizationId: config.organizationId,
+              providerConfigId: config.id,
+              family,
+            },
           });
         } catch {
           this._logger.warn(
@@ -145,7 +173,12 @@ export class MetaCallbacksService {
    */
   async parseSignedRequest(
     signedRequest: unknown,
-  ): Promise<{ family: MetaFamily; source: string; payload: MetaSignedPayload } | null> {
+  ): Promise<{
+    family: MetaFamily;
+    source: string;
+    payload: MetaSignedPayload;
+    scopes?: MetaCallbackScope[];
+  } | null> {
     if (typeof signedRequest !== 'string') return null;
     const [sigB64, payloadB64] = signedRequest.split('.');
     if (!sigB64 || !payloadB64) return null;
@@ -161,25 +194,92 @@ export class MetaCallbacksService {
     if (!payload.user_id) return null;
 
     const signature = base64UrlDecode(sigB64).toString('hex');
+    const scopedMatches: MetaSecretCandidate[] = [];
     for (const candidate of await this._secretCandidates()) {
       const expected = createHmac('sha256', candidate.secret).update(payloadB64).digest('hex');
-      if (timingSafeStringEqual(expected, signature)) {
+      if (!timingSafeStringEqual(expected, signature)) continue;
+      const verifiedPayload = { ...payload, user_id: String(payload.user_id) };
+      // Deployment env and Facebook SSO secrets are operator-controlled and
+      // keep their cross-organization lookup. Tenant-owned org config secrets
+      // are scoped to the organization/config they belong to.
+      if (!candidate.scope) {
         return {
           family: candidate.family,
           source: candidate.source,
-          payload: { ...payload, user_id: String(payload.user_id) },
+          payload: verifiedPayload,
         };
       }
+      scopedMatches.push(candidate);
     }
-    return null;
+    if (!scopedMatches.length) return null;
+    // Multiple org configs (for example named credential sets) may share one
+    // secret. Process every matching org/config scope rather than the first.
+    const scopes = new Map<string, MetaCallbackScope>();
+    for (const match of scopedMatches) {
+      if (!match.scope) continue;
+      const key = `${match.scope.organizationId}:${match.scope.providerConfigId}:${match.family}`;
+      if (!scopes.has(key)) scopes.set(key, match.scope);
+    }
+    const first = scopedMatches[0];
+    return {
+      family: first.family,
+      source: first.source,
+      payload: {
+        ...payload,
+        user_id: String(payload.user_id),
+      },
+      scopes: [...scopes.values()],
+    };
   }
 
-  findIntegrations(family: MetaFamily, userId: string, includeDeleted = false) {
-    return includeDeleted
-      ? this._integrationRepository.findByMetaUser(FAMILY_PROVIDERS[family], userId, {
-          includeDeleted: true,
-        })
-      : this._integrationRepository.findByMetaUser(FAMILY_PROVIDERS[family], userId);
+  findIntegrations(
+    family: MetaFamily,
+    userId: string,
+    includeDeleted = false,
+    scopes?: MetaCallbackScope[],
+  ) {
+    if (!scopes) {
+      return includeDeleted
+        ? this._integrationRepository.findByMetaUser(FAMILY_PROVIDERS[family], userId, {
+            includeDeleted: true,
+          })
+        : this._integrationRepository.findByMetaUser(FAMILY_PROVIDERS[family], userId);
+    }
+    // Explicitly scoped verification (tenant-owned org config): only channels
+    // in the verified organization bound to the verified config may match.
+    const uniqueScopes = new Map<string, MetaCallbackScope>();
+    for (const scope of scopes) {
+      if (!scope?.organizationId || !scope.providerConfigId) continue;
+      const scopeFamily = scope.family ?? family;
+      uniqueScopes.set(`${scope.organizationId}:${scope.providerConfigId}:${scopeFamily}`, {
+        organizationId: scope.organizationId,
+        providerConfigId: scope.providerConfigId,
+        family: scopeFamily,
+      });
+    }
+    if (!uniqueScopes.size) return Promise.resolve([]);
+    return Promise.all(
+      [...uniqueScopes.values()].map(async (scope) => {
+        const scopeFamily = scope.family ?? family;
+        return this._integrationRepository.findByMetaUser(
+          FAMILY_PROVIDERS[scopeFamily],
+          userId,
+          {
+            ...(includeDeleted ? { includeDeleted: true } : {}),
+            organizationId: scope.organizationId,
+            providerConfigId: scope.providerConfigId,
+          },
+        );
+      }),
+    ).then((lists) => {
+      const integrations = new Map<string, (typeof lists)[number][number]>();
+      for (const list of lists) {
+        for (const integration of list) {
+          if (!integrations.has(integration.id)) integrations.set(integration.id, integration);
+        }
+      }
+      return [...integrations.values()];
+    });
   }
 
   /**
@@ -187,8 +287,12 @@ export class MetaCallbacksService {
    * no longer publish, so mark them reconnect-needed (badge + notification,
    * same path as an expired token). Nothing is deleted.
    */
-  async deauthorize(family: MetaFamily, userId: string): Promise<{ channels: number }> {
-    const integrations = await this.findIntegrations(family, userId);
+  async deauthorize(
+    family: MetaFamily,
+    userId: string,
+    scopes?: MetaCallbackScope[],
+  ): Promise<{ channels: number }> {
+    const integrations = await this.findIntegrations(family, userId, false, scopes);
     if (!integrations.length) {
       this._logger.warn(`meta deauthorize (${family}): no channel matches user_id ${userId}`);
       return { channels: 0 };
@@ -223,6 +327,7 @@ export class MetaCallbacksService {
   async requestDeletion(
     family: MetaFamily,
     userId: string,
+    scopes?: MetaCallbackScope[],
   ): Promise<{ url: string; confirmation_code: string; status: MetaDeletionStatus }> {
     const code = this._confirmationCode();
     const requestedAt = new Date().toISOString();
@@ -230,7 +335,7 @@ export class MetaCallbacksService {
 
     // Include soft-deleted channels: imported snapshots are preserved when a
     // channel is deleted, and a legal deletion request must remove them too.
-    const integrations = await this.findIntegrations(family, userId, true);
+    const integrations = await this.findIntegrations(family, userId, true, scopes);
     if (!integrations.length) {
       this._logger.warn(`meta data-deletion (${family}): no channel matches user_id ${userId}`);
     }
