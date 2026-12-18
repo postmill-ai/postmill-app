@@ -4404,6 +4404,91 @@ describe('AIModelProvider', () => {
       expect(health.recordSuccess).toHaveBeenCalledWith('openai');
     });
 
+    it('applies input guardrail redactions to workflow message text parts before doGenerate', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      (guardrails.checkInput as any).mockImplementation(async (text: string) =>
+        text.replaceAll('person@example.com', '[REDACTED]'),
+      );
+      const filePart = {
+        type: 'file',
+        mediaType: 'image/png',
+        data: new URL('https://example.com/image.png'),
+      };
+      const messages = [
+        { role: 'system', content: 'You are a helpful assistant' },
+        { role: 'user', content: 'Email person@example.com about the launch' },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Forward person@example.com' },
+            filePart,
+            { type: 'text', text: 'No PII in this part' },
+          ],
+        },
+      ];
+
+      await provider.generateTextWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { messages });
+
+      const prompt = mockDoGenerate.mock.calls.at(-1)![0].prompt;
+      expect(prompt).toEqual([
+        { role: 'system', content: 'You are a helpful assistant' },
+        { role: 'user', content: 'Email [REDACTED] about the launch' },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Forward [REDACTED]' },
+            filePart,
+            { type: 'text', text: 'No PII in this part' },
+          ],
+        },
+      ]);
+      expect(JSON.stringify(prompt)).not.toContain('person@example.com');
+      // Guardrails must not mutate caller-owned messages.
+      expect(messages[1].content).toBe('Email person@example.com about the launch');
+      expect(messages[2].content[0].text).toBe('Forward person@example.com');
+      (guardrails.checkInput as any).mockImplementation(async (text: string) => text);
+    });
+
+    it('applies input guardrail redactions to object-call message text parts before doGenerate', async () => {
+      mockGetByIdentifier.mockResolvedValue({
+        credentials: { apiKey: 'sk-test' },
+      });
+      mockDoGenerate.mockResolvedValueOnce({
+        content: [{ type: 'text', text: '{"title": "test"}' }],
+        usage: { inputTokens: 10, outputTokens: 20 },
+        finishReason: 'stop',
+      });
+      (guardrails.checkInput as any).mockImplementation(async (text: string) =>
+        text.replaceAll('person@example.com', '[REDACTED]'),
+      );
+      const messages = [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Extract a title from person@example.com' },
+            { type: 'file', mediaType: 'image/png', data: 'abc' },
+          ],
+        },
+      ];
+
+      await provider.generateObjectWithModel('org-123', 'openai', 'v1', 'gpt-4.1', { messages });
+
+      const prompt = mockDoGenerate.mock.calls.at(-1)![0].prompt;
+      expect(prompt).toEqual([
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Extract a title from [REDACTED]' },
+            { type: 'file', mediaType: 'image/png', data: 'abc' },
+          ],
+        },
+      ]);
+      expect(JSON.stringify(prompt)).not.toContain('person@example.com');
+      (guardrails.checkInput as any).mockImplementation(async (text: string) => text);
+    });
+
     it('records usage and still throws when an output guardrail blocks generateTextWithModel', async () => {
       mockGetByIdentifier.mockResolvedValue({
         credentials: { apiKey: 'sk-test' },
