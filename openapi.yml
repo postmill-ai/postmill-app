@@ -3131,10 +3131,9 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque offset cursor returned by a previous page (public API). Start of the next slice.
+          description: Opaque keyset cursor returned by a previous page (public API). Numeric offsets from older clients are still accepted.
           schema:
-            minimum: 0
-            type: number
+            type: string
         - name: display
           required: false
           in: query
@@ -10361,10 +10360,9 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque offset cursor returned by a previous page (public API). Start of the next slice.
+          description: Opaque keyset cursor returned by a previous page (public API). Numeric offsets from older clients are still accepted.
           schema:
-            minimum: 0
-            type: number
+            type: string
         - name: display
           required: false
           in: query
@@ -10372,7 +10370,7 @@ paths:
             type: string
       responses:
         "200":
-          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is the offset for the next page; it is null when the last page is reached.
+          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is an opaque keyset cursor for the next page; it is null when the last page is reached.
       security:
         - bearer: []
         - api-key: []
