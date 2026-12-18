@@ -100,7 +100,7 @@
     "@reaatech/media-pipeline-mcp-server": "^0.3.0",
     "@reaatech/media-pipeline-mcp-stability": "^0.3.0",
     "@reaatech/media-pipeline-mcp-storage": "^0.3.0",
-    "@reaatech/structured-repair-core": "^1.1.0",
+    "@reaatech/structured-repair-core": "^2.0.0",
     "@sendgrid/eventwebhook": "8.0.0",
     "@sendgrid/mail": "8.0.0",
     "@sentry/core": "10.76.2",

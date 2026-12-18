@@ -1553,8 +1553,8 @@ importers:
         specifier: ^0.3.0
         version: 0.3.0
       '@reaatech/structured-repair-core':
-        specifier: ^1.1.0
-        version: 1.1.0(zod@4.6.7)
+        specifier: ^2.0.0
+        version: 2.0.0(zod@4.6.7)
       '@sendgrid/eventwebhook':
         specifier: 8.0.0
         version: 8.0.0
@@ -10116,11 +10116,11 @@ packages:
   '@reaatech/media-pipeline-mcp-video-gen@0.3.0':
     resolution: {integrity: sha512-x/WwssOjFHsIYNvJYmj0E3YeoPVvp8KY6U6FWWvRWSBYqnDBgCYqCAvX1vvlzwGNadFSaDGwcIIGR9/ZQFamlQ==}
 
-  '@reaatech/structured-repair-core@1.1.0':
-    resolution: {integrity: sha512-yxC2j82x2pF8fCWK6YJdniR0zKjOocc3tmR28ErOd3isYdiox4dOSH17tNSHdSXLH5+u59ffu98itXbPE1hbQQ==}
+  '@reaatech/structured-repair-core@2.0.0':
+    resolution: {integrity: sha512-hvqgYxWJghpM+ei4vpWDpPTy5/nj9mJytLXXEPa03Et6mFh+VtmpJUlgiTM1gj+fc1qBkjR0X0JpFA7f/0ZqJw==}
     engines: {node: '>=20'}
     peerDependencies:
-      zod: ^3.23.0 || ^4.4.0
+      zod: ^4.6.6
 
   '@react-aria/focus@3.21.5':
     resolution: {integrity: sha512-V18fwCyf8zqgJdpLQeDU5ZRNd9TeOfBbhLgmX77Zr5ae9XwaoJ1R3SFJG1wCJX60t34AW+aLZSEEK+saQElf3Q==}
@@ -29545,7 +29545,7 @@ snapshots:
       '@reaatech/media-pipeline-mcp-server': 0.3.1(@aws-sdk/client-secrets-manager@3.1062.0)(@cfworker/json-schema@4.1.1)(@google-cloud/secret-manager@5.6.0)(bufferutil@4.1.0)(ioredis@5.11.1)(sharp@0.35.5(@types/node@26.6.5))(utf-8-validate@6.0.6)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))
       '@reaatech/media-pipeline-mcp-stability': 0.3.0
       '@reaatech/media-pipeline-mcp-storage': 0.3.0
-      '@reaatech/structured-repair-core': 1.1.0(zod@4.6.7)
+      '@reaatech/structured-repair-core': 2.0.0(zod@4.6.7)
       '@sendgrid/eventwebhook': 8.0.0
       '@sendgrid/mail': 8.0.0
       '@sentry/core': 10.76.2
@@ -29894,7 +29894,7 @@ snapshots:
       '@reaatech/media-pipeline-mcp-server': 0.3.1(@aws-sdk/client-secrets-manager@3.1062.0)(@cfworker/json-schema@4.1.1)(@google-cloud/secret-manager@5.6.0)(bufferutil@4.1.0)(ioredis@5.11.1)(sharp@0.35.5(@types/node@26.6.5))(utf-8-validate@6.0.6)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))
       '@reaatech/media-pipeline-mcp-stability': 0.3.0
       '@reaatech/media-pipeline-mcp-storage': 0.3.0
-      '@reaatech/structured-repair-core': 1.1.0(zod@4.6.7)
+      '@reaatech/structured-repair-core': 2.0.0(zod@4.6.7)
       '@sendgrid/eventwebhook': 8.0.0
       '@sendgrid/mail': 8.0.0
       '@sentry/core': 10.76.2
@@ -34652,7 +34652,7 @@ snapshots:
       - encoding
       - supports-color
 
-  '@reaatech/structured-repair-core@1.1.0(zod@4.6.7)':
+  '@reaatech/structured-repair-core@2.0.0(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 
