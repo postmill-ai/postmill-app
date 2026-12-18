@@ -1372,8 +1372,65 @@ describe('discounts, add-ons, charges', () => {
     await adapter.upsertAddon('cus_1', addon, 1);
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
       { customer: 'cus_1', items: [{ price: 'price_addon', quantity: 1 }], metadata: { service: 'postmill', addon: 'storage' } },
-      { idempotencyKey: expect.stringMatching(/^postmill-addon:cus_1:storage:\d+$/) },
+      { idempotencyKey: 'postmill-addon:cus_1:storage:initial' },
     );
+  });
+
+  it('keeps the add-on create idempotency key stable across retries and rotates it after cancellation', async () => {
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+    let terminalSubscriptions: any[] = [];
+    mockStripe.subscriptions.list.mockImplementation(async (params: { status?: string }) => {
+      if (params.status === 'all') return { data: terminalSubscriptions };
+      return { data: [] };
+    });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      ],
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    try {
+      await adapter.upsertAddon('cus_1', addon, 1);
+      // A retry after the lock's 120s TTL crosses a minute boundary; the key must not.
+      now.mockReturnValue(1_700_000_600_000);
+      await adapter.upsertAddon('cus_1', addon, 1);
+      expect(
+        mockStripe.subscriptions.create.mock.calls.map((call: any[]) => call[1].idempotencyKey),
+      ).toEqual([
+        'postmill-addon:cus_1:storage:initial',
+        'postmill-addon:cus_1:storage:initial',
+      ]);
+
+      terminalSubscriptions = [
+        {
+          id: 'sub_old',
+          status: 'canceled',
+          created: 1_699_999_000,
+          metadata: { service: 'postmill', addon: 'storage' },
+          items: { data: [] },
+        },
+      ];
+      await adapter.upsertAddon('cus_1', addon, 1);
+      expect(mockStripe.subscriptions.create).toHaveBeenLastCalledWith(expect.anything(), {
+        idempotencyKey: 'postmill-addon:cus_1:storage:sub_old',
+      });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('cancelAddon schedules every matching subscription for cancellation', async () => {
@@ -1421,7 +1478,7 @@ describe('discounts, add-ons, charges', () => {
     );
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
       expect.objectContaining({ items: [{ price: 'price_addon_usd', quantity: 1 }] }),
-      { idempotencyKey: expect.stringMatching(/^postmill-addon:cus_1:storage:\d+$/) },
+      { idempotencyKey: 'postmill-addon:cus_1:storage:initial' },
     );
   });
 
@@ -1462,7 +1519,7 @@ describe('discounts, add-ons, charges', () => {
     );
     expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
       expect.objectContaining({ items: [{ price: 'price_addon_new', quantity: 1 }] }),
-      { idempotencyKey: expect.stringMatching(/^postmill-addon:cus_1:storage:\d+$/) },
+      { idempotencyKey: 'postmill-addon:cus_1:storage:initial' },
     );
   });
 

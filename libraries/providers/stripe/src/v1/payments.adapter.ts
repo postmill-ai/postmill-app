@@ -1033,12 +1033,30 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   /**
    * Stripe deduplicates identical creates with the same key (and retries the
-   * same key automatically). The minute bucket keeps a concurrent first-purchase
-   * burst on one key while ensuring a later re-purchase after cancellation is
-   * not mistaken for the original attempt (Stripe retains keys for 24h).
+   * same key automatically). The key is stable for a purchase generation derived
+   * from the latest terminal add-on subscription (or `initial` before any
+   * purchase), not wall-clock time: a retry after the orchestrator lock expired
+   * still dedupes against the first attempt, while a later re-purchase after the
+   * previous add-on was canceled gets a new key so Stripe's 24h idempotency
+   * window cannot return the canceled subscription.
    */
-  private _addonCreateIdempotencyKey(customerRef: string, type: string): string {
-    return `postmill-addon:${customerRef}:${type}:${Math.floor(Date.now() / 60_000)}`;
+  private async _addonPurchaseGeneration(customer: string, type: string): Promise<string> {
+    const terminal = (await this._listSubscriptions(customer, { status: 'all' }))
+      .filter(
+        (sub) =>
+          sub.metadata?.addon === type &&
+          (sub.status === 'canceled' || sub.status === 'incomplete_expired'),
+      )
+      .sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || b.id.localeCompare(a.id));
+    return terminal[0]?.id ?? 'initial';
+  }
+
+  private async _addonCreateIdempotencyKey(
+    customerRef: string,
+    type: string,
+  ): Promise<string> {
+    const generation = await this._addonPurchaseGeneration(customerRef, type);
+    return `postmill-addon:${customerRef}:${type}:${generation}`;
   }
 
   async upsertAddon(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void> {
@@ -1062,13 +1080,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       return;
     }
     const price = await this._getOrCreateAddonPrice(addon);
+    const idempotencyKey = await this._addonCreateIdempotencyKey(customerRef, addon.type);
     await this.stripe.subscriptions.create(
       {
         customer: customerRef,
         items: [{ price: price.id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
       },
-      { idempotencyKey: this._addonCreateIdempotencyKey(customerRef, addon.type) },
+      { idempotencyKey },
     );
   }
 
