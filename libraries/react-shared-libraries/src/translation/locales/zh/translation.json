@@ -5133,6 +5133,7 @@
   "comment_inbox.no_filtered_results": "没有符合这些筛选条件的内容",
   "comment_inbox.clear_filters": "清除筛选条件",
   "comment_inbox.load_more": "加载更多",
+  "comment_inbox.load_more_failed": "无法加载更多评论",
   "comment_inbox.mark_handled": "标记为已处理",
   "comment_inbox.filter_all": "全部",
   "comment_inbox.filter_needs_reply": "需要回复",

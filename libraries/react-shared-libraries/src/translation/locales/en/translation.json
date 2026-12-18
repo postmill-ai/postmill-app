@@ -5150,6 +5150,7 @@
   "comment_inbox.no_filtered_results": "Nothing matches these filters",
   "comment_inbox.clear_filters": "Clear filters",
   "comment_inbox.load_more": "Load more",
+  "comment_inbox.load_more_failed": "Couldn't load more comments",
   "comment_inbox.mark_handled": "Mark handled",
   "comment_inbox.filter_all": "All",
   "comment_inbox.filter_needs_reply": "Needs Reply",

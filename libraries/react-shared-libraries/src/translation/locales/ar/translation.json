@@ -5229,6 +5229,7 @@
   "comment_inbox.no_filtered_results": "لا شيء يطابق عوامل التصفية هذه",
   "comment_inbox.clear_filters": "مسح عوامل التصفية",
   "comment_inbox.load_more": "تحميل المزيد",
+  "comment_inbox.load_more_failed": "تعذّر تحميل المزيد من التعليقات",
   "comment_inbox.mark_handled": "وضع علامة كتمت معالجته",
   "comment_inbox.filter_all": "الكل",
   "comment_inbox.filter_needs_reply": "يحتاج إلى رد",

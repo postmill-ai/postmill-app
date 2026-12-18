@@ -5133,6 +5133,7 @@
   "comment_inbox.no_filtered_results": "Tidak ada yang cocok dengan filter ini",
   "comment_inbox.clear_filters": "Hapus filter",
   "comment_inbox.load_more": "Muat lebih banyak",
+  "comment_inbox.load_more_failed": "Tidak dapat memuat lebih banyak komentar",
   "comment_inbox.mark_handled": "Tandai telah ditangani",
   "comment_inbox.filter_all": "Semua",
   "comment_inbox.filter_needs_reply": "Perlu Balasan",

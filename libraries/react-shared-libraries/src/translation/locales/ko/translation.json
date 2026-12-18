@@ -5133,6 +5133,7 @@
   "comment_inbox.no_filtered_results": "이 필터와 일치하는 항목이 없습니다",
   "comment_inbox.clear_filters": "필터 지우기",
   "comment_inbox.load_more": "더 불러오기",
+  "comment_inbox.load_more_failed": "댓글을 더 불러오지 못했습니다",
   "comment_inbox.mark_handled": "처리됨으로 표시",
   "comment_inbox.filter_all": "전체",
   "comment_inbox.filter_needs_reply": "답변 필요",

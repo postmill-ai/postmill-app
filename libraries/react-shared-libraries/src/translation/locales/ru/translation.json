@@ -5181,6 +5181,7 @@
   "comment_inbox.no_filtered_results": "Ничего не соответствует этим фильтрам",
   "comment_inbox.clear_filters": "Очистить фильтры",
   "comment_inbox.load_more": "Загрузить ещё",
+  "comment_inbox.load_more_failed": "Не удалось загрузить дополнительные комментарии",
   "comment_inbox.mark_handled": "Отметить как обработанное",
   "comment_inbox.filter_all": "Все",
   "comment_inbox.filter_needs_reply": "Требуется ответ",

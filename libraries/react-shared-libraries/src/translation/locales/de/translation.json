@@ -5133,6 +5133,7 @@
   "comment_inbox.no_filtered_results": "Keine Ergebnisse für diese Filter",
   "comment_inbox.clear_filters": "Filter zurücksetzen",
   "comment_inbox.load_more": "Mehr laden",
+  "comment_inbox.load_more_failed": "Weitere Kommentare konnten nicht geladen werden",
   "comment_inbox.mark_handled": "Als erledigt markieren",
   "comment_inbox.filter_all": "Alle",
   "comment_inbox.filter_needs_reply": "Antwort erforderlich",

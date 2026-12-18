@@ -5193,6 +5193,7 @@
   "comment_inbox.no_filtered_results": "Nic nie pasuje do tych filtrów",
   "comment_inbox.clear_filters": "Wyczyść filtry",
   "comment_inbox.load_more": "Załaduj więcej",
+  "comment_inbox.load_more_failed": "Nie udało się załadować więcej komentarzy",
   "comment_inbox.mark_handled": "Oznacz jako obsłużone",
   "comment_inbox.filter_all": "Wszystkie",
   "comment_inbox.filter_needs_reply": "Wymaga odpowiedzi",
