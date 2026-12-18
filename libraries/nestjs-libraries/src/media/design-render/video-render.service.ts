@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
 import * as Sentry from '@sentry/nestjs';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import {
   FfmpegVideoEncoderService,
@@ -843,6 +843,14 @@ export class VideoRenderService {
       }
       return completionOwned;
     } catch (err) {
+      if (err instanceof UnknownCompletionError) {
+        // Completion is ambiguous: the row may already be completed or left in
+        // landing for stale-landing recovery. Never overwrite it with failed.
+        this.logger.warn(
+          `Render job ${jobId} completion state unknown; leaving it for reconciliation: ${err.message}`,
+        );
+        return false;
+      }
       const error = this.renderFailure(jobId, err);
       const latest = await this._aiSettings.getMediaJobById(orgId, jobId);
       if (latest?.status === 'completed') {
@@ -980,6 +988,12 @@ export class VideoRenderService {
       completionOwned = completion === 'completed';
       return completionOwned;
     } catch (err) {
+      if (err instanceof UnknownCompletionError) {
+        this.logger.warn(
+          `Merge job ${jobId} completion state unknown; leaving it for reconciliation: ${err.message}`,
+        );
+        return false;
+      }
       const error = this.renderFailure(jobId, err, 'merge');
       const latest = await this._aiSettings.getMediaJobById(orgId, jobId);
       if (latest?.status === 'completed') return false;

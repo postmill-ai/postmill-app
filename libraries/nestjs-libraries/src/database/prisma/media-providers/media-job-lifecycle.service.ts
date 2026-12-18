@@ -177,6 +177,17 @@ export class TransientArtifactError extends Error {
   }
 }
 
+// A terminal completion write ended in an ambiguous state (the write threw or
+// the fresh confirmation read failed). The row may already be `completed` and
+// own the stored artifact, or it may still be `landing` and recoverable, so
+// callers must NOT run their normal failure path (failJob / status overwrite).
+export class UnknownCompletionError extends Error {
+  constructor(readonly originalError: unknown) {
+    super(originalError instanceof Error ? originalError.message : String(originalError));
+    this.name = 'UnknownCompletionError';
+  }
+}
+
 function isTransientHttpStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
@@ -1307,18 +1318,27 @@ export class MediaJobLifecycleService {
         if (state === 'landed') {
           return this._afterBufferCompletion(current, options, stored.mediaId);
         }
-        if (state === 'unknown') {
-          // We cannot prove the terminal write did not land, so keep the artifact
-          // and leave the claimed row for stale-landing recovery instead of failing
-          // it or deleting bytes a completed row may already reference.
-          throw err;
-        }
       }
       // The sweep may have completed this job from the artifact while the live run
       // was still saving ancillary state. Never overwrite a completed row with a
       // failure (or re-notify) in that window. Check this before discarding the
       // stored media, or the sweep's completed artifact would be deleted.
-      const latest = await this.getJob(current.id, current.organizationId);
+      //
+      // This confirmation is also the fallback when the first fresh read failed:
+      // a successful read still proves the row is either completed (preserve it)
+      // or did not complete (only then is compensation safe). If this read fails
+      // too, the completion state remains unknown: keep the File rows/objects and
+      // surface a typed error so direct callers never call failJob on a possible
+      // success; stale-landing recovery re-drives the claimed row.
+      let latest: AIMediaJob | null;
+      try {
+        latest = await this.getJob(current.id, current.organizationId);
+      } catch (readErr) {
+        this._logger.warn(
+          `Could not confirm completion state for media job ${current.id} before failing; preserving its stored artifact: ${(readErr as Error).message}`,
+        );
+        throw new UnknownCompletionError(err);
+      }
       if (latest?.status === 'completed') return 'lost';
       // Compensation: the job is about to become terminally failed, so the
       // objects and File rows written above have no owning job and must not
@@ -1393,7 +1413,12 @@ export class MediaJobLifecycleService {
           return this._afterJobCompletion(job, stored, options);
         }
         if (state === 'unknown') {
-          return this._handleUnknownCompletion(job, err, options);
+          return this._handleUnknownCompletion(
+            job,
+            err,
+            { ...options, extraArtifactMetadata: metadata },
+            stored,
+          );
         }
         // The artifact was written but the terminal completion did not land. A
         // retry will store the artifact again, so remove this attempt's File row
@@ -1407,21 +1432,96 @@ export class MediaJobLifecycleService {
 
   // Completion state could not be confirmed because the fresh read failed. Never
   // delete the stored artifact in that case: the terminal write may have committed
-  // and the completed row may already reference it. Retryable callers leave the
-  // row for retry/stale-landing reconciliation; direct callers surface the original
-  // error so the caller can reconcile instead of overwriting a possible success.
+  // and the completed row may already reference it. For a multi-artifact batch,
+  // make the paid extras durable independently of the failed terminal write so a
+  // reclaimed primary still lands them. If that plan write also fails, a retryable
+  // caller falls back to the poll path (with the provider reference intact); direct
+  // callers receive a typed error so their catch blocks do not fail/refund a
+  // possible success.
   private async _handleUnknownCompletion(
     job: AIMediaJob,
     err: unknown,
-    options?: { retryable?: boolean },
+    options?: {
+      retryable?: boolean;
+      extraArtifactUrls?: string[];
+      extraArtifactMetadata?: MediaArtifactMetadata;
+    },
+    stored?: StoredArtifact,
   ): Promise<boolean> {
+    if (options?.extraArtifactUrls?.length) {
+      const persisted = await this._persistExtraArtifactPlanForUnknown(
+        job,
+        options.extraArtifactUrls,
+        options.extraArtifactMetadata,
+      );
+      if (!persisted && options.retryable) {
+        await this._deferUnknownCompletionForRetry(job, stored);
+      }
+    }
     if (options?.retryable) {
       this._logger.warn(
         `Media job ${job.id} completion state unknown; keeping its stored artifact for reconciliation`,
       );
       return false;
     }
-    throw err;
+    throw new UnknownCompletionError(err);
+  }
+
+  // A completion update with extras failed ambiguously before the terminal row
+  // could be confirmed. Persist the batch plan on its own so stale-landing recovery
+  // of the primary still finds every paid extra. Best-effort: the caller decides
+  // whether a failure here can fall back to the poll retry path.
+  private async _persistExtraArtifactPlanForUnknown(
+    job: AIMediaJob,
+    urls: string[],
+    metadata?: MediaArtifactMetadata,
+  ): Promise<boolean> {
+    try {
+      await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
+        extraArtifactsJson: serializeExtraArtifactBatch(urls, metadata),
+        extraBatchPending: true,
+      });
+      this._logger.warn(
+        `Persisted extra-artifact plan for media job ${job.id} after an unknown completion`,
+      );
+      return true;
+    } catch (err) {
+      this._logger.warn(
+        `Could not persist extra-artifact plan for media job ${job.id} after an unknown completion: ${(err as Error).message}`,
+      );
+      return false;
+    }
+  }
+
+  // Fallback when the extra-artifact plan could not be persisted: move the claimed
+  // row back onto the poll path only if it is still claimable. A successful
+  // conditional claim proves the terminal write did not land, so removing this
+  // attempt's unreferenced File row is safe and the retry does not duplicate it.
+  // A lost claim means the row already completed (whose terminal update carried
+  // the plan atomically), so the stored artifact is preserved.
+  private async _deferUnknownCompletionForRetry(
+    job: AIMediaJob,
+    stored?: StoredArtifact,
+  ): Promise<void> {
+    try {
+      const moved = await this._aiSettings.claimMediaJobStatus(
+        job.organizationId,
+        job.id,
+        ['landing', 'pending', 'processing'],
+        'processing',
+      );
+      if (moved !== 1) return;
+      if (stored) {
+        await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+      }
+      this._logger.warn(
+        `Media job ${job.id} extra-artifact plan not durable; returned to the poll retry path`,
+      );
+    } catch (err) {
+      this._logger.warn(
+        `Could not return media job ${job.id} to the poll retry path: ${(err as Error).message}`,
+      );
+    }
   }
 
   // Terminal artifact failures (expired/gone URL, invalid payload, oversize) are
@@ -1632,6 +1732,25 @@ export class MediaJobLifecycleService {
     error: string,
     options?: { notify?: boolean; kind?: UpstreamErrorKind; reverseSpend?: boolean },
   ): Promise<void> {
+    // Never overwrite a possible success with a failure. A completion update can
+    // commit and still throw; callers' catch blocks then call failJob with a stale
+    // job object. Read the row fresh first: a completed row is refused, and a
+    // failed read leaves the row/artifact untouched for stale-landing recovery.
+    let current: AIMediaJob | null;
+    try {
+      current = await this.getJob(job.id, job.organizationId);
+    } catch (err) {
+      this._logger.warn(
+        `Could not confirm media job ${job.id} state before failing; preserving it for reconciliation: ${(err as Error).message}`,
+      );
+      return;
+    }
+    if (current?.status === 'completed') {
+      this._logger.warn(
+        `Refusing to fail media job ${job.id} because it is already completed`,
+      );
+      return;
+    }
     const attributedKind = options?.kind ?? upstreamKindFromText(error);
     const kind = attributedKind ?? 'unknown';
     const canonicalMessage = canonicalTerminalMessage(error);
@@ -1645,11 +1764,35 @@ export class MediaJobLifecycleService {
           settingsUrl: '/settings/content/ai-media',
         })
       : error;
-    await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-      status: 'failed',
+    const failurePatch = {
       error: stored.slice(0, 1000),
       ...(this.providerJobRef(job) ? { artifactUrl: null } : {}),
-    });
+    };
+    if (current) {
+      // Conditional transition from the freshly read status: if a concurrent
+      // completion moved the row to `completed` after the read, count is 0 and we
+      // leave that terminal success (and its charge/notification) untouched.
+      const claimed = await this._aiSettings.claimMediaJobStatus(
+        job.organizationId,
+        job.id,
+        [current.status],
+        'failed',
+        failurePatch,
+      );
+      if (claimed !== 1) {
+        this._logger.warn(
+          `Media job ${job.id} changed state while failing; preserving it for reconciliation`,
+        );
+        return;
+      }
+    } else {
+      // No row was returned (e.g. a missing/legacy row in unit fakes); keep the
+      // existing update contract so a real missing row still fails loudly.
+      await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
+        status: 'failed',
+        ...failurePatch,
+      });
+    }
     // An accepted job is charged when the provider takes the submission
     // (KAN-1440). If it then fails or times out, no artifact was delivered, so
     // give the spend back. Storage failures after provider completion pass

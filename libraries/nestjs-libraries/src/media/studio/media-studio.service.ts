@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { AIMediaJob } from '@prisma/client';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
@@ -353,6 +353,15 @@ export class MediaStudioService {
         preserveCharge = true;
         return { jobId: job.id };
       } catch (err) {
+        if (err instanceof UnknownCompletionError) {
+          // The terminal completion is ambiguous (the row may already be completed
+          // or recoverable from its stored artifact). Never fail/refund it here;
+          // return the job id so the caller can observe the reconciled state.
+          this._logger.warn(
+            `Media studio job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+          );
+          return { jobId: job.id };
+        }
         const original = err as Error;
         // completeJob already failed the job before rethrowing the storage 402;
         // failing it again would only overwrite the same row.

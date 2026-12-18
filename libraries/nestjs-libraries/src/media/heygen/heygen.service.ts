@@ -3,7 +3,7 @@ import { AIMediaJob } from '@prisma/client';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
@@ -417,6 +417,12 @@ export class HeyGenService {
         );
         return { jobId: job.id };
       } catch (err) {
+        if (err instanceof UnknownCompletionError) {
+          this._logger.warn(
+            `HeyGen voiceover job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+          );
+          return { jobId: job.id };
+        }
         await this._lifecycle.failJob(job, (err as Error).message, {
           notify: false,
           ...(accepted ? { reverseSpend: false } : {}),
