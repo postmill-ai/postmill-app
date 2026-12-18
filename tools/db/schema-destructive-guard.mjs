@@ -843,6 +843,164 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
   return { code, map, end: i };
 }
 
+// The previous significant token before `index` in `chars`, skipping whitespace
+// (masked comments and literals are whitespace). Quoted identifiers are
+// returned whole; words are upper-cased; other punctuation is one character.
+function previousToken(chars, index) {
+  let end = index;
+  while (end > 0 && /\s/.test(chars[end - 1])) end--;
+  if (end === 0) return null;
+  if (chars[end - 1] === '"') {
+    let start = end - 1;
+    while (start > 0) {
+      start--;
+      if (chars[start] === '"') {
+        if (start > 0 && chars[start - 1] === '"') start--;
+        else break;
+      }
+    }
+    return { kind: 'quoted', token: '"', start, end };
+  }
+  let start = end;
+  while (start > 0 && IDENTIFIER_CHAR.test(chars[start - 1])) start--;
+  if (start < end) {
+    return {
+      kind: 'word',
+      token: chars.slice(start, end).join('').toUpperCase(),
+      start,
+      end,
+    };
+  }
+  return { kind: 'punct', token: chars[end - 1], start: end - 1, end };
+}
+
+// True when the token before `index` can start a plpgsql statement: the start
+// of a body, a semicolon, or the keyword that introduces a nested statement.
+function isStatementBoundaryBefore(chars, index) {
+  const token = previousToken(chars, index);
+  if (!token) return true;
+  if (token.kind === 'punct' && token.token === ';') return true;
+  if (
+    token.kind === 'word' &&
+    (token.token === 'BEGIN' ||
+      token.token === 'THEN' ||
+      token.token === 'ELSE' ||
+      token.token === 'LOOP')
+  ) {
+    return true;
+  }
+  // Labels can be stacked (`<<outer>><<inner>> EXECUTE ...`).
+  return token.kind === 'punct' && token.token === '>' && hasLabelBefore(chars, index);
+}
+
+// True when `index` follows a plpgsql statement label (`<<label>>`), with
+// optional whitespace between the label and the statement.
+function hasLabelBefore(chars, index) {
+  let end = index;
+  while (end > 0 && /\s/.test(chars[end - 1])) end--;
+  if (end < 4 || chars[end - 1] !== '>' || chars[end - 2] !== '>') return false;
+  const label = previousToken(chars, end - 2);
+  if (!label || (label.kind !== 'word' && label.kind !== 'quoted')) return false;
+  let before = label.start;
+  while (before > 0 && /\s/.test(chars[before - 1])) before--;
+  if (before < 2 || chars[before - 1] !== '<' || chars[before - 2] !== '<') return false;
+  return isStatementBoundaryBefore(chars, before - 2);
+}
+
+function isIdentifierLike(token) {
+  return token != null && (token.kind === 'word' || token.kind === 'quoted');
+}
+
+// True when the `IN` token at `inToken` is the target-list separator of a
+// plpgsql `FOR target [, ...] IN ...` loop (`FOR r IN EXECUTE ...`). A SQL
+// predicate such as `WHERE a IN execute` has an expression before `IN` (for
+// example a WHERE keyword before the column) rather than a bare target list,
+// so its `execute` is a column identifier and not the dynamic EXECUTE keyword.
+function isForLoopTargetIn(chars, inToken) {
+  let cursor = inToken.start;
+  let token = previousToken(chars, cursor);
+  if (!isIdentifierLike(token)) return false;
+  cursor = token.start;
+  for (;;) {
+    token = previousToken(chars, cursor);
+    if (!token) return false;
+    if (token.kind === 'word' && token.token === 'FOR') return true;
+    if (!(token.kind === 'punct' && token.token === ',')) return false;
+    const target = previousToken(chars, token.start);
+    if (!isIdentifierLike(target)) return false;
+    cursor = target.start;
+  }
+}
+
+// True when the `FOR` token at `forToken` belongs to `OPEN cursor FOR ...`
+// (`OPEN c FOR EXECUTE ...`), optionally with cursor arguments or a scroll
+// specification between the cursor name and FOR / OPEN.
+function isOpenCursorFor(chars, forToken) {
+  let cursor = forToken.start;
+  let token = previousToken(chars, cursor);
+  if (!token) return false;
+  if (token.kind === 'word' && token.token === 'SCROLL') {
+    cursor = token.start;
+    token = previousToken(chars, cursor);
+    if (token && token.kind === 'word' && token.token === 'NO') {
+      cursor = token.start;
+      token = previousToken(chars, cursor);
+    }
+  }
+  if (token && token.kind === 'punct' && token.token === ')') {
+    let depth = 0;
+    while (token) {
+      if (token.kind === 'punct' && token.token === ')') depth++;
+      else if (token.kind === 'punct' && token.token === '(') depth--;
+      cursor = token.start;
+      if (depth === 0) break;
+      token = previousToken(chars, cursor);
+    }
+    if (depth !== 0) return false;
+    token = previousToken(chars, cursor);
+  }
+  if (!isIdentifierLike(token)) return false;
+  cursor = token.start;
+  token = previousToken(chars, cursor);
+  return token != null && token.kind === 'word' && token.token === 'OPEN';
+}
+
+// True when the EXECUTE at `index` is the plpgsql statement keyword rather than
+// an identifier (table, column, variable, label, etc.). A statement keyword
+// starts a code body or follows a semicolon, a block/control keyword, a label,
+// or one of the valid dynamic-command heads (`RETURN QUERY EXECUTE`,
+// `FOR ... IN EXECUTE`, `OPEN ... FOR EXECUTE`). In a SQL query inside a code
+// body, a column named execute after `IN` (for example in an OPEN cursor query
+// or FOR loop query) is a predicate operand, not a dynamic command.
+function isExecuteStatementStart(chars, index) {
+  const previous = previousToken(chars, index);
+  if (!previous) return true;
+  if (previous.kind === 'punct' && previous.token === ';') return true;
+  if (previous.kind === 'punct' && previous.token === '>') {
+    return hasLabelBefore(chars, index);
+  }
+  if (previous.kind !== 'word') return false;
+  if (
+    previous.token === 'BEGIN' ||
+    previous.token === 'THEN' ||
+    previous.token === 'ELSE' ||
+    previous.token === 'LOOP'
+  ) {
+    return true;
+  }
+  if (previous.token === 'QUERY') {
+    const beforeQuery = previousToken(chars, previous.start);
+    return beforeQuery != null && beforeQuery.kind === 'word' && beforeQuery.token === 'RETURN';
+  }
+  if (previous.token === 'IN') {
+    return isForLoopTargetIn(chars, previous);
+  }
+  if (previous.token === 'FOR') {
+    return isOpenCursorFor(chars, previous);
+  }
+  return false;
+}
+
 // Mask comments and quoted literals for rename parsing. Unlike
 // maskCommentsAndQuotes, quoted identifiers stay visible because their
 // punctuation (a hyphen, say) must not split a statement or action, and only
@@ -859,10 +1017,16 @@ function maskForRenameScan(sql, inCodeBody = false) {
 
     // A plpgsql EXECUTE runs its command string at migration time. Handle the
     // whole expression here so `format(...)`, parentheses and `||`
-    // concatenation are flattened before the literals are masked.
-    if (inCodeBody && /[\p{L}_]/u.test(char) && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
+    // concatenation are flattened before the literals are masked. Only treat
+    // EXECUTE as the statement keyword in a statement position; a table, column
+    // or variable named execute stays ordinary code.
+    if (
+      inCodeBody &&
+      /[\p{L}_]/u.test(char) &&
+      !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')
+    ) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
-      if (word && word[0].toUpperCase() === 'EXECUTE') {
+      if (word && word[0].toUpperCase() === 'EXECUTE' && isExecuteStatementStart(chars, i)) {
         const expression = readExecuteExpression(sql, i + word[0].length);
         if (expression.code.trim()) bodies.push({ synthetic: true, ...expression });
         for (let j = i + word[0].length; j < expression.end; j++) {

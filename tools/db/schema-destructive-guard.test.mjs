@@ -856,6 +856,68 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('treats execute as a column identifier in OPEN and FOR loop queries', () => {
+  // Regression for KAN-2661: a column named execute after IN is a predicate
+  // operand, not the plpgsql EXECUTE keyword. The query literal is data, and a
+  // FOR loop body's real rename must stay visible to the rename scan.
+  const openQuery =
+    "DO $$ BEGIN OPEN c FOR SELECT * FROM t WHERE a IN execute AND b = 'ALTER TABLE x RENAME TO y'; END $$;";
+  const openResult = runGuard(openQuery);
+  assert.equal(openResult.status, 0, openResult.stderr);
+
+  const forQuery =
+    "DO $$\nBEGIN\n  FOR r IN SELECT * FROM t WHERE a IN execute AND b = 'ALTER TABLE x RENAME TO y' LOOP\n    ALTER TABLE victim RENAME TO renamed;\n  END LOOP;\nEND $$;";
+  const forResult = runGuard(forQuery);
+  assert.equal(forResult.status, 1, forResult.stderr);
+  assert.match(forResult.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.doesNotMatch(forResult.stderr, /\(line 3\)/);
+
+  const safeForQuery =
+    'DO $$ BEGIN FOR r IN SELECT * FROM t WHERE a IN execute LOOP NULL; END LOOP; END $$;';
+  const safeForResult = runGuard(safeForQuery);
+  assert.equal(safeForResult.status, 0, safeForResult.stderr);
+});
+
+test('does not treat execute identifiers in query expressions as dynamic EXECUTE', () => {
+  const sql =
+    "DO $$ BEGIN OPEN c FOR SELECT execute FROM t WHERE b = 'ALTER TABLE x RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN FOR r IN SELECT a FROM t WHERE execute = 'ALTER TABLE x RENAME TO y' LOOP NULL; END LOOP; END $$;\n" +
+    "DO $$ BEGIN PERFORM execute FROM t WHERE b = 'ALTER TABLE x RENAME TO y'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('keeps detecting dynamic EXECUTE in plpgsql command contexts', () => {
+  // Valid dynamic-command forms still find the executed rename, while
+  // unquoted identifiers named execute stay visible to the rename scan.
+  const sql =
+    'CREATE FUNCTION f() RETURNS SETOF text AS $$\n' +
+    'BEGIN\n' +
+    "  RETURN QUERY EXECUTE 'ALTER TABLE a RENAME TO b';\n" +
+    'END $$ LANGUAGE plpgsql;\n' +
+    'DO $$\n' +
+    'BEGIN\n' +
+    "  FOR r IN EXECUTE 'ALTER TABLE c RENAME TO d' LOOP\n" +
+    '    NULL;\n' +
+    '  END LOOP;\n' +
+    "  OPEN c FOR EXECUTE 'ALTER TABLE e RENAME TO f';\n" +
+    "  <<lbl>> EXECUTE 'ALTER TABLE g RENAME TO h';\n" +
+    '  ALTER TABLE execute RENAME TO y;\n' +
+    'END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 10\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 11\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 12\)/);
+});
+
 test('flags renames whose table name comes from a function call or subquery', () => {
   // A function call or scalar subquery supplies the relation name at run time.
   // Its arguments are values, so the call must flatten to one identifier token
