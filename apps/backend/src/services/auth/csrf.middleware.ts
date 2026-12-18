@@ -37,12 +37,20 @@ export class CsrfMiddleware implements NestMiddleware {
     // Determine auth source: only enforce when auth came from cookie
     const authFromCookie = !!req.cookies?.auth;
     const authFromHeader = !!req.headers?.auth;
+    // The public API authenticates header credentials via `Authorization`
+    // (API key or OAuth bearer) in PublicAuthMiddleware, which runs first and
+    // stamps `authSource`. An ambient dashboard `auth` cookie must not force
+    // CSRF proof on a request that selected a header credential instead.
+    const authSource = (req as Request & { authSource?: string }).authSource;
+    const authFromPublicHeader =
+      authSource === 'api-key' || authSource === 'oauth';
 
-    // Exempt: header/API-key auth, or no cookie auth. Body fields are NOT an auth
-    // source — no CSRF-covered route authenticates via body (auth.middleware reads
-    // only headers.auth || cookies.auth; the sole body-`jwt` consumer is a no-auth
-    // route), and the frontend always attaches `x-csrf-token`.
-    if (!authFromCookie || authFromHeader) {
+    // Exempt: header/API-key/OAuth auth, or no cookie auth. Body fields are NOT
+    // an auth source — no CSRF-covered route authenticates via body
+    // (`auth.middleware` reads only headers.auth || cookies.auth and public
+    // routes use PublicAuthMiddleware; the sole body-`jwt` consumer is a
+    // no-auth route), and the frontend always attaches `x-csrf-token`.
+    if (!authFromCookie || authFromHeader || authFromPublicHeader) {
       next();
       return;
     }
