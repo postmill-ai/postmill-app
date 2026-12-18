@@ -26,6 +26,7 @@ import { Rules } from '@postmill-ai/provider-kernel';
 import { Logger } from '@nestjs/common';
 import {
   isMetaGraphTokenError,
+  redactError,
   runSocialDelete,
 } from '@postmill-ai/provider-kernel';
 
@@ -1012,7 +1013,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ message }),
-        }
+        },
+        this.identifier
       );
 
       const json = await response.json() as any;
@@ -1031,7 +1033,10 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       };
     } catch (err) {
       this.logger.error(
-        `Facebook replyToComment error: ${(err as Error)?.message || 'unknown'}`
+        `Facebook replyToComment error: ${redactError(
+          (err as Error)?.message || 'unknown',
+          500
+        )}`
       );
       return {
         platformCommentId: '',
@@ -1059,19 +1064,24 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       if (like) {
         await this.fetch(
           `https://graph.facebook.com/v20.0/${commentId}/likes?access_token=${accessToken}`,
-          { method: 'POST' }
+          { method: 'POST' },
+          this.identifier
         );
         return { liked: true };
       } else {
         await this.fetch(
           `https://graph.facebook.com/v20.0/${commentId}/likes?access_token=${accessToken}`,
-          { method: 'DELETE' }
+          { method: 'DELETE' },
+          this.identifier
         );
         return { liked: false };
       }
     } catch (err) {
       this.logger.error(
-        `Facebook likeComment error: ${(err as Error)?.message || 'unknown'}`
+        `Facebook likeComment error: ${redactError(
+          (err as Error)?.message || 'unknown',
+          500
+        )}`
       );
       throw err;
     }

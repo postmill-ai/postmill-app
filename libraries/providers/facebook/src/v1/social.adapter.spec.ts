@@ -509,3 +509,57 @@ describe('FacebookProvider — KAN-2467 credential-free fetch identifiers', () =
     expect(identifier).toBe('facebook');
   });
 });
+
+describe('FacebookProvider — comment timeout redaction (KAN-2467)', () => {
+  function timeoutPorts() {
+    setupPorts(() => {
+      throw Object.assign(new Error('The operation was aborted'), {
+        name: 'TimeoutError',
+      });
+    });
+  }
+
+  it('replyToComment timeout names facebook and omits the access token from logs', async () => {
+    const provider = new FacebookProvider();
+    const logError = vi
+      .spyOn((provider as any).logger, 'error')
+      .mockImplementation(() => {});
+    timeoutPorts();
+
+    const result = await provider.replyToComment(
+      'page-1',
+      'secret-token',
+      'post-1',
+      'comment-1',
+      'hello',
+      {} as any
+    );
+
+    expect(result.platformCommentId).toBe('');
+    const logged = String(logError.mock.calls[0][0]);
+    expect(logged).toContain('Outbound request to facebook timed out');
+    expect(logged).not.toContain('secret-token');
+  });
+
+  it.each([true, false])(
+    'likeComment(%s) timeout names facebook and omits the access token from logs and errors',
+    async (like) => {
+      const provider = new FacebookProvider();
+      const logError = vi
+        .spyOn((provider as any).logger, 'error')
+        .mockImplementation(() => {});
+      timeoutPorts();
+
+      const err = await provider
+        .likeComment('page-1', 'secret-token', 'post-1', 'comment-1', like, {} as any)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(Error);
+      expect(err.message).toContain('Outbound request to facebook timed out');
+      expect(err.message).not.toContain('secret-token');
+      const logged = String(logError.mock.calls[0][0]);
+      expect(logged).toContain('Outbound request to facebook timed out');
+      expect(logged).not.toContain('secret-token');
+    }
+  );
+});
