@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 import { InstagramStandaloneProvider } from './social.adapter';
 
 // Instagram Login exposes two ids on /me: `user_id` (professional account id,
@@ -50,5 +51,135 @@ describe('InstagramStandaloneProvider identities', () => {
     (provider as any).fetch = mockFetch();
     const result = await provider.refreshToken('old');
     expect(result).toMatchObject({ id: '17841400000000001', rootId: '9876543210', accessToken: 'refreshed' });
+  });
+});
+
+describe('InstagramStandaloneProvider credentialed fetch identifiers', () => {
+  const saved = process.env.FRONTEND_URL;
+  const credentials = {
+    client_id: 'CLIENT_ID',
+    client_secret: 'CLIENT_SECRET',
+  };
+  const permissions = [
+    'instagram_business_basic',
+    'instagram_business_content_publish',
+    'instagram_business_manage_comments',
+    'instagram_business_manage_insights',
+  ].join(',');
+
+  type Handler = (url: string, callIndex: number) => Promise<any> | any;
+
+  function setupPorts(handler: Handler) {
+    let callIndex = 0;
+    const undiciFetch = vi.fn(async (input: any) => {
+      const current = callIndex++;
+      return handler(String(input), current);
+    });
+    setSocialFetchPorts({
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: undefined,
+      isSafePublicHttpsUrl: async () => true,
+      undiciFetch,
+      RefreshTokenError: class extends Error {},
+      BadBodyError: class extends Error {},
+      timer: async () => undefined,
+      sharp: () => ({ metadata: async () => ({}) }),
+      readOrFetch: async () => Buffer.from(''),
+      safeFetch: undiciFetch as any,
+    } as any);
+    return undiciFetch;
+  }
+
+  function respond(body: unknown) {
+    return {
+      status: 200,
+      json: async () => body,
+    };
+  }
+
+  function timeout() {
+    const err = new Error('request timed out');
+    err.name = 'TimeoutError';
+    throw err;
+  }
+
+  async function expectCredentialFreeTimeout(run: () => Promise<unknown>) {
+    let error: Error | undefined;
+    try {
+      await run();
+    } catch (err) {
+      error = err as Error;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(error!.message).toBe(
+      'Outbound request to instagram-standalone timed out after 30000ms'
+    );
+    expect(error!.message).not.toMatch(
+      /https?:\/\/|client_secret|CLIENT_SECRET|SHORT_TOKEN|LONG_TOKEN|REFRESH_SECRET|access_token/
+    );
+  }
+
+  beforeEach(() => {
+    process.env.FRONTEND_URL = 'https://app.example';
+  });
+
+  afterEach(() => {
+    if (saved === undefined) delete process.env.FRONTEND_URL;
+    else process.env.FRONTEND_URL = saved;
+  });
+
+  it('names the provider when refresh_access_token times out', async () => {
+    setupPorts(() => timeout());
+    const provider = new InstagramStandaloneProvider();
+    await expectCredentialFreeTimeout(() => provider.refreshToken('REFRESH_SECRET'));
+  });
+
+  it('names the provider when refreshToken /me times out', async () => {
+    setupPorts((_url, callIndex) => {
+      if (callIndex === 0) return respond({ access_token: 'LONG_TOKEN' });
+      return timeout();
+    });
+    const provider = new InstagramStandaloneProvider();
+    await expectCredentialFreeTimeout(() => provider.refreshToken('REFRESH_SECRET'));
+  });
+
+  it('names the provider when the OAuth access_token POST times out', async () => {
+    setupPorts(() => timeout());
+    const provider = new InstagramStandaloneProvider();
+    await expectCredentialFreeTimeout(() =>
+      provider.authenticate(
+        { code: 'CODE', codeVerifier: 'v', refresh: '' },
+        credentials as any
+      )
+    );
+  });
+
+  it('names the provider when the token exchange times out', async () => {
+    setupPorts((_url, callIndex) => {
+      if (callIndex === 0) return respond({ access_token: 'SHORT_TOKEN', permissions });
+      return timeout();
+    });
+    const provider = new InstagramStandaloneProvider();
+    await expectCredentialFreeTimeout(() =>
+      provider.authenticate(
+        { code: 'CODE', codeVerifier: 'v', refresh: '' },
+        credentials as any
+      )
+    );
+  });
+
+  it('names the provider when authenticate /me times out', async () => {
+    setupPorts((_url, callIndex) => {
+      if (callIndex === 0) return respond({ access_token: 'SHORT_TOKEN', permissions });
+      if (callIndex === 1) return respond({ access_token: 'LONG_TOKEN', expires_in: 5184000 });
+      return timeout();
+    });
+    const provider = new InstagramStandaloneProvider();
+    await expectCredentialFreeTimeout(() =>
+      provider.authenticate(
+        { code: 'CODE', codeVerifier: 'v', refresh: '' },
+        credentials as any
+      )
+    );
   });
 });
