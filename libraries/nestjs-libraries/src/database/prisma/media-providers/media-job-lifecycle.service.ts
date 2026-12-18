@@ -312,6 +312,9 @@ export interface StoredArtifact {
 @Injectable()
 export class MediaJobLifecycleService {
   private readonly _logger = new Logger(MediaJobLifecycleService.name);
+  // Jobs whose retryable async completion could not be confirmed OR finalized;
+  // the post-failure result read reconciles their ready notice/thumbnail once.
+  private readonly _uncertainCompletions = new WeakSet<AIMediaJob>();
 
   constructor(
     private _aiSettings: AiSettingsService,
@@ -1375,18 +1378,45 @@ export class MediaJobLifecycleService {
         extraArtifactMetadata: metadata,
       });
     } catch (err) {
-      // The update can commit and still throw (e.g. the connection drops before
-      // the reply arrives). If the job row already points at this artifact, the
-      // completion landed: keep the File row/object and finish the success path.
-      if (stored && (await this._completionLanded(job, stored))) {
-        return this._afterJobCompletion(job, stored, options);
-      }
-      // The artifact was written but the terminal completion did not land. A
-      // retry will store the artifact again, so remove this attempt's File row
-      // and storage object before deferring/failing — otherwise the retry
-      // leaves a second, unowned copy in the library and quota.
       if (stored) {
-        await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+        const state = await this._completionState(job, stored);
+        // The update can commit and still throw (e.g. the connection drops before
+        // the reply arrives). If the job row already points at this artifact, the
+        // completion landed: keep the File row/object and finish the success path.
+        if (state === 'landed') {
+          return this._afterJobCompletion(job, stored, options);
+        }
+        if (state === 'unknown' && options?.retryable) {
+          const recovered = await this._recoverUnknownCompletion(
+            job,
+            stored,
+            metadata,
+            options.extraArtifactUrls,
+          );
+          if (recovered === 'landed') {
+            return this._afterJobCompletion(job, stored, options);
+          }
+          if (recovered === 'unresolved') {
+            // The completion read and conditional finalize both failed. Keep the
+            // stored artifact: the completed write may have committed, and the
+            // post-failure result read reconciles it from that artifact instead of
+            // failing it.
+            this._uncertainCompletions.add(job);
+            this._logger.warn(
+              `Media job ${job.id} completion state remains unknown; keeping its stored artifact for reconciliation`,
+            );
+            return false;
+          }
+          // A retry of the fresh read proved completion did not land.
+          await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+        } else if (state !== 'landed') {
+          // A successful fresh read proved completion did not land (or the caller
+          // has no retry contract). A retry will store the artifact again, so
+          // remove this attempt's File row and storage object before
+          // deferring/failing — otherwise the retry leaves a second, unowned copy
+          // in the library and quota.
+          await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+        }
       }
       return this._handleCompletionFailure(job, err, options);
     }
@@ -1475,7 +1505,9 @@ export class MediaJobLifecycleService {
 
   // Map the post-failure row state to processJob's result: a deferred job stays
   // pending, a terminal failure is failed, and another worker may already have
-  // completed it in the meantime.
+  // completed it in the meantime. A completed row reached through an unknown
+  // completion still owes its ready notice/thumbnail, so reconcile it here when
+  // the earlier completion could not run the post-completion side effects.
   private async _resultAfterFailedCompletion(
     job: AIMediaJob,
   ): Promise<'pending' | 'completed' | 'failed'> {
@@ -1483,7 +1515,119 @@ export class MediaJobLifecycleService {
     if (!latest || (latest.status !== 'failed' && this.providerJobRef(latest))) {
       return 'pending';
     }
-    return latest.status === 'completed' ? 'completed' : 'failed';
+    if (latest.status === 'completed') {
+      if (this._uncertainCompletions.has(job)) {
+        this._uncertainCompletions.delete(job);
+        await this._reconcileCompletedJob(job, latest);
+      }
+      return 'completed';
+    }
+    return 'failed';
+  }
+
+  // Run the post-completion side effects (ready notice + video thumbnail enqueue)
+  // for a completed row reached through an unknown completion. The completion
+  // write landed but its confirmation failed, so the normal after-completion path
+  // never ran.
+  private async _reconcileCompletedJob(
+    job: AIMediaJob,
+    latest: AIMediaJob,
+  ): Promise<void> {
+    try {
+      const artifact = await this._fileService.findGeneratedMediaByJobId(
+        job.organizationId,
+        job.id,
+        'ai-media',
+      );
+      if (artifact && (!latest.artifactUrl || latest.artifactUrl === artifact.path)) {
+        await this._afterJobCompletion(latest, {
+          mediaId: artifact.id,
+          path: artifact.path,
+          fileSize: 0,
+          mediaType: artifact.type,
+        });
+        return;
+      }
+    } catch (err) {
+      this._logger.warn(
+        `Could not reconcile completed media job ${job.id} from its artifact: ${(err as Error).message}`,
+      );
+    }
+    // No artifact lookup was available; still deliver the ready notice the
+    // completed row is owed (the thumbnail path already ran if the file exists).
+    await this.notifyMediaJob(
+      latest,
+      `AI ${latest.operation} ready`,
+      `Your generated ${latest.operation} is ready in the media library.`,
+    );
+  }
+
+  // Did the terminal `completed` write land? A failed read is UNKNOWN, not proof
+  // of non-completion: callers must preserve the stored artifact rather than
+  // discard bytes a completed row may already reference.
+  private async _completionState(
+    job: AIMediaJob,
+    stored: StoredArtifact,
+  ): Promise<'landed' | 'not_landed' | 'unknown'> {
+    let latest: AIMediaJob | null;
+    try {
+      latest = await this.getJob(job.id, job.organizationId);
+    } catch (err) {
+      this._logger.warn(
+        `Could not confirm completion state for media job ${job.id}: ${(err as Error).message}`,
+      );
+      return 'unknown';
+    }
+    if (!latest) return 'unknown';
+    return latest.status === 'completed' && latest.artifactUrl === stored.path
+      ? 'landed'
+      : 'not_landed';
+  }
+
+  // Recover a retryable async completion whose confirmation read failed. Retry
+  // the read once; if it still fails, force the terminal state with a conditional
+  // write so post-completion (notice + thumbnail) can safely run exactly once.
+  // Returning `unresolved` means the database could not confirm or write: keep the
+  // stored artifact so a later pass can reconcile from it.
+  private async _recoverUnknownCompletion(
+    job: AIMediaJob,
+    stored: StoredArtifact,
+    metadata?: MediaArtifactMetadata,
+    extraArtifactUrls?: string[],
+  ): Promise<'landed' | 'not_landed' | 'unresolved'> {
+    const retried = await this._completionState(job, stored);
+    if (retried !== 'unknown') return retried;
+
+    const extraArtifactsJson = extraArtifactUrls?.length
+      ? serializeExtraArtifactBatch(extraArtifactUrls, metadata)
+      : undefined;
+    try {
+      const finalized = await this._aiSettings.completeMediaJobFromArtifact(
+        job.organizationId,
+        job.id,
+        ['landing', 'pending', 'processing'],
+        stored.path,
+        extraArtifactsJson
+          ? { extraArtifactsJson, extraBatchPending: true }
+          : undefined,
+      );
+      if (finalized === 1) return 'landed';
+
+      // Nothing was updated because the row was not in a non-completed state. Read
+      // it once more to distinguish our committed completion from another state;
+      // if the read still fails, the write we already confirmed did not land in
+      // landing/pending/processing, so treat the preserved artifact as landed.
+      const latest = await this._latestJobOrNull(job);
+      if (!latest) return 'landed';
+      return latest.status === 'completed' && latest.artifactUrl === stored.path
+        ? 'landed'
+        : 'not_landed';
+    } catch (err) {
+      this._logger.warn(
+        `Could not finalize uncertain media job ${job.id}: ${(err as Error).message}`,
+      );
+      return 'unresolved';
+    }
   }
 
   private async _completeSlideshowJob(
@@ -1510,13 +1654,29 @@ export class MediaJobLifecycleService {
       });
       return await this._finishJobCompletion(job, stored);
     } catch (err) {
-      // Same compensation as the URL-artifact path, and the same commit-then-throw
-      // guard: if the row already points at this artifact, completion landed.
-      if (stored && (await this._completionLanded(job, stored))) {
-        return this._afterJobCompletion(job, stored);
-      }
       if (stored) {
-        await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+        const state = await this._completionState(job, stored);
+        // Same commit-then-throw guard as the URL-artifact path: if the row already
+        // points at this artifact, completion landed.
+        if (state === 'landed') {
+          return this._afterJobCompletion(job, stored);
+        }
+        if (state === 'unknown' && options?.retryable) {
+          const recovered = await this._recoverUnknownCompletion(job, stored, metadata);
+          if (recovered === 'landed') {
+            return this._afterJobCompletion(job, stored);
+          }
+          if (recovered === 'unresolved') {
+            this._uncertainCompletions.add(job);
+            this._logger.warn(
+              `Media job ${job.id} slideshow completion state remains unknown; keeping its stored artifact for reconciliation`,
+            );
+            return false;
+          }
+          await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+        } else if (state !== 'landed') {
+          await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
+        }
       }
       return this._handleCompletionFailure(job, err, options);
     }

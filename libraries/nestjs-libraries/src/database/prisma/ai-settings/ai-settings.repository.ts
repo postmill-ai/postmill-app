@@ -655,10 +655,19 @@ export class AiSettingsRepository {
     id: string,
     from: string[],
     artifactUrl: string,
+    patch?: {
+      extraArtifactsJson?: string;
+      extraBatchPending?: boolean;
+    },
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { id, organizationId, status: { in: from } },
-      data: { status: 'completed', artifactUrl, error: null },
+      data: {
+        status: 'completed',
+        artifactUrl,
+        error: null,
+        ...(patch ?? {}),
+      },
     });
     return res.count;
   }

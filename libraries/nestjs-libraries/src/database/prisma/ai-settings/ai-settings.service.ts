@@ -774,8 +774,18 @@ export class AiSettingsService {
     id: string,
     from: string[],
     artifactUrl: string,
+    patch?: {
+      extraArtifactsJson?: string;
+      extraBatchPending?: boolean;
+    },
   ) {
-    return this._repository.completeMediaJobFromArtifact(organizationId, id, from, artifactUrl);
+    return this._repository.completeMediaJobFromArtifact(
+      organizationId,
+      id,
+      from,
+      artifactUrl,
+      patch,
+    );
   }
 
   // §3.1 crash-recovery: atomically fail a stale landing row that cannot be resumed.

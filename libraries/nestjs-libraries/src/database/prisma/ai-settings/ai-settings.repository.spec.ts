@@ -719,6 +719,29 @@ describe('AiSettingsRepository', () => {
         await repository.completeMediaJobFromArtifact('org-1', 'mj1', ['landing'], '/x.mp4'),
       ).toBe(0);
     });
+
+    it('writes an optional extra-artifact plan with the terminal transition', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.completeMediaJobFromArtifact(
+        'org-1',
+        'mj1',
+        ['landing', 'processing'],
+        '/uploads/org-1/render.mp4',
+        { extraArtifactsJson: '{"urls":["https://cdn.test/a.png"]}', extraBatchPending: true },
+      );
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['landing', 'processing'] } },
+        data: {
+          status: 'completed',
+          artifactUrl: '/uploads/org-1/render.mp4',
+          error: null,
+          extraArtifactsJson: '{"urls":["https://cdn.test/a.png"]}',
+          extraBatchPending: true,
+        },
+      });
+    });
   });
 
   describe('failMediaJobFromStatuses (§3.1 crash-recovery)', () => {
