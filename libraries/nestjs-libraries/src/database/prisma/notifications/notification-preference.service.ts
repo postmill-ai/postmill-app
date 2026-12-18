@@ -416,9 +416,15 @@ export class NotificationPreferenceService {
           },
           // The instant sweep only needs users with queued rows. Filtering in
           // the preference query keeps the daily cron from loading every
-          // instant-frequency account on the instance.
+          // instant-frequency account on the instance. Claimed batches live
+          // in NotificationDigestDelivery while retries/cleanup are pending.
           ...(options.requirePendingQueue
-            ? { notificationDigestQueues: { some: {} } }
+            ? {
+                OR: [
+                  { notificationDigestQueues: { some: {} } },
+                  { notificationDigestDeliveries: { some: {} } },
+                ],
+              }
             : {}),
         },
       },

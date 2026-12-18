@@ -123,6 +123,7 @@ describe('proxyMediaMcpRequest (KAN-1437)', () => {
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',
           Authorization: 'Bearer postmill-secret',
+          Origin: 'http://localhost:4200',
           [MEDIA_MCP_TENANT_HEADER]: 'org-spoofed',
         },
         body,
@@ -136,6 +137,8 @@ describe('proxyMediaMcpRequest (KAN-1437)', () => {
       expect(upstream.body).toBe(body);
       expect(upstream.headers?.[MEDIA_MCP_TENANT_HEADER]).toBe('org-authenticated');
       expect(upstream.headers?.authorization).toBeUndefined();
+      // KAN-2484: 0.4 rejects unknown browser Origins; Postmill already did CORS.
+      expect(upstream.headers?.origin).toBeUndefined();
       expect(upstream.headers?.['x-forwarded-for']).toBe('203.0.113.9');
       expect(upstream.headers?.host).toBe(`127.0.0.1:${upstreamPort}`);
     } finally {
@@ -152,7 +155,7 @@ describe('proxyMediaMcpRequest (KAN-1437)', () => {
       resolvedTenant?: string;
     } = {};
 
-    // Mimic the pinned server (0.3.1): it copies `_meta.tenantId` into the
+    // Mimic the pinned server (0.4.x): it copies `_meta.tenantId` into the
     // `x-tenant-id` header before resolving the tenant. The proxy's resolver
     // must read a different, client-unwritable header so the body cannot win.
     const upstreamServer = http.createServer((req, res) => {
@@ -461,4 +464,48 @@ describe.runIf(pinnedServer)('pinned media server tenant isolation (KAN-1437)', 
       await fs.rm(artifactsPath, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it.each([
+    ['without an Origin header', undefined],
+    ['with a browser Origin header', 'http://localhost:4200'],
+  ])(
+    'serves authenticated initialize and tools/list through the proxy %s (KAN-2484)',
+    async (_label, origin) => {
+      const port = await findFreeMediaMcpPort();
+      const artifactsPath = `tmp/media-mcp-proxy-${process.pid}-${Date.now()}-${origin ? 'origin' : 'plain'}`;
+      const { MCPServer, validateConfig } = pinnedServer as any;
+      const server = new MCPServer(
+        buildMediaMcpServerConfig({ port, validateConfig, artifactsPath }),
+      );
+      await server.start();
+
+      const app = express();
+      app.all('/media-mcp', (req, res) => {
+        void proxyMediaMcpRequest({ port, req, res, tenantId: 'org-a' });
+      });
+      const proxyServer = app.listen(0, '127.0.0.1');
+      await new Promise<void>((resolve) => proxyServer.once('listening', () => resolve()));
+      const proxyPort = (proxyServer.address() as AddressInfo).port;
+
+      const transport = new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${proxyPort}/media-mcp`),
+        {
+          requestInit: { headers: origin ? { Origin: origin } : {} },
+        },
+      );
+      const client = new Client({ name: 'media-mcp-proxy-test', version: '1.0.0' });
+
+      try {
+        await client.connect(transport);
+        const { tools } = await client.listTools();
+        expect(tools.map((tool) => tool.name)).toContain('media.pipeline.define');
+      } finally {
+        await client.close().catch(() => undefined);
+        await new Promise<void>((resolve) => proxyServer.close(() => resolve()));
+        await server.stop().catch(() => undefined);
+        await fs.rm(artifactsPath, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 });

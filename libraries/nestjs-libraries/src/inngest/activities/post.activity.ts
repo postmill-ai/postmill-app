@@ -821,6 +821,14 @@ export class PostActivity {
       throw err;
     }
 
+    // Validate the provider response before any success-side effect. A provider
+    // can return HTTP 200 with an error/failed status (Kick/Twitch chat drops);
+    // rejecting here keeps a failed publish from emitting streak/start.
+    const accepted = this._assertPostResponsesAccepted(
+      postNow,
+      integration.providerIdentifier
+    );
+
     // KAN-912: the provider has already accepted the post, so nothing here may
     // fail the step — a retry would publish it again. The streak event is
     // best-effort; a failed send must not surface as a publish failure.
@@ -845,10 +853,7 @@ export class PostActivity {
       );
     }
 
-    return this._assertPostResponsesAccepted(
-      postNow,
-      integration.providerIdentifier
-    );
+    return accepted;
   }
 
   async notifyChannelError(

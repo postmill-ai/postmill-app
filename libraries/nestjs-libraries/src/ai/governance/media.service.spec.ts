@@ -906,6 +906,9 @@ describe('AiMediaService', () => {
         outputIndex: 0,
         trackId: 'track-1',
         clipId: 'clip-1',
+        sourceFingerprint: '0123456789abcdef',
+        sourceSrc: '/uploads/clip.mp4',
+        sourceFileId: 'file-1',
       };
 
       await service.generateVideo('a sunset', {

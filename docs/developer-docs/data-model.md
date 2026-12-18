@@ -1,6 +1,6 @@
 # Data Model
 
-108 Prisma models and 9 enums in a single schema at `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. This page lists every model grouped by domain with a one-line purpose and key relationships.
+109 Prisma models and 9 enums in a single schema at `libraries/nestjs-libraries/src/database/prisma/schema.prisma`. This page lists every model grouped by domain with a one-line purpose and key relationships.
 
 ---
 
@@ -32,7 +32,8 @@
 | `NotificationDelivery` | Per-recipient delivery, read and dismissal state for notification feed entries (nullable `readAt` / `deletedAt`) | Unique on `(notificationId, userId)`; FK → `Notifications`, `User` (both cascade) |
 | `NotificationRead` | Legacy per-user read/dismissal marker table for notification feed entries | Unique on `(notificationId, userId)`; FK → `Notifications`, `User` (both cascade) |
 | `NotificationPreference` | Per-user master channel toggles + category toggles for Notifications V2 | FK → `User` (unique) |
-| `NotificationDigestQueue` | Queued digest entries waiting to be flushed | FK → `User`, `Organization` |
+| `NotificationDigestQueue` | Unclaimed digest entries waiting to be flushed (kept readable by v1.7.0 workers) | FK → `User`, `Organization` |
+| `NotificationDigestDelivery` | Claimed digest batches staged out of the legacy queue for single-owner delivery and mixed-version safety | FK → `User`, `Organization` |
 | `PushToken` | Mobile/push notification tokens per user | FK → `User` |
 | `Errors` | Post-publish errors with platform and message | FK → `Organization`, `Post` |
 | `Announcement` | System-wide announcements (info/warning/error) | Standalone |
@@ -291,7 +292,7 @@ client-approval/publish/repeat/resume fields and `additionalReleases`, `SocialCo
 `handledAt`, `Organization.pausedAt` / `pausedById` and digest/resume stamps, `Post.pausedAt`,
 `Campaign.brandId` and copy-idempotency fields, `AIBrandProfile.timezone`,
 `Integration.commentsRefreshNeeded`, `OAuthAuthorization.previousRefreshToken`,
-`NotificationDigestQueue` delivery/claim-lease fields,
+`NotificationDigestQueue` delivery/claim-lease fields, the staged `NotificationDigestDelivery` claim table,
 `TemplateStoreSubmission` cleanup/destination/reserved fields, `Notifications.targetUserId`,
 `Subscription.providerSubscriptionRef`,
 `Subscription.staleStripeCheckedAt`, `Subscription.pendingPeriod` / `pendingApprovalTier` /
