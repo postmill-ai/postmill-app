@@ -45,7 +45,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `analytics-collection` | `TZ=UTC 0 2 * * *` | 1 | Daily sweep: fans out `analytics/sync-org` per org, then prunes email logs. |
 | `analytics-sync-org`* | event | 5 | *(event-triggered, listed below)* |
 | `comments-collection` | `TZ=UTC * * * * *` (minutely) | 1 | Fans out `comments/sync-org` per org; function-wide `rateLimit: { limit: 1, period: '${intervalMinutes}m' }` discards redundant cron runs. Sleeping does not hold a concurrency slot and must not be used as a sweep throttle. |
-| `missing-post-finder` | `TZ=UTC 0 * * * *` (hourly) | 1 | Finds posts stuck in QUEUE and re-emits publish events. Only QUEUE posts under 2 days overdue are dispatched; older ones are flagged retryable `ERROR` (KAN-1084). Also recovers stale `PUBLISHING` rows: never-attempted rows within the 2-day floor reset to QUEUE, attempted/unstamped rows and rows older than 2 days that have not been updated for 3 h are flagged `ERROR`. Recovery state writes are memoized in a durable step; each flagged row's `post/cancel` and review notice run in later retriable steps from that memoized list (KAN-2371) — see §3.5. |
+| `missing-post-finder` | `TZ=UTC 0 * * * *` (hourly) | 1 | Finds posts stuck in QUEUE and re-emits publish events. Only QUEUE posts under 2 days overdue are dispatched; older ones are flagged retryable `ERROR` (KAN-1084). Also recovers stale `PUBLISHING` rows: never-attempted rows within the 2-day floor reset to QUEUE, attempted/unstamped rows and rows older than 2 days that have not been updated for 3 h are flagged `ERROR`. Each sweep claims at most `STALE_PUBLISHING_BATCH_SIZE` (50) stale rows oldest-first so a large outage backlog drains across hourly runs (KAN-2598). Recovery state writes are memoized in a durable step; each flagged row's `post/cancel` and review notice run in later retriable steps from that memoized list (KAN-2371), with at most `STALE_PUBLISHING_NOTIFY_CONCURRENCY` (5) side-effect steps in flight at once (KAN-2598) — see §3.5. |
 | `media-jobs-poll` | `TZ=UTC * * * * *` (minutely) | 1 | Polls pending media-generation jobs; fans out `media/poll-job` per job. Also reclaims jobs stranded in the transient `landing` state and resumes unfinished extra-artifact batches (`resumePendingExtraArtifactBatches`) whose fan-out died mid-loop — their primary is already `completed`, so the pending-only pass below could never finish them. Also reconciles completed chargeable local renders that still carry `creditDueAt` after a `video_export` credit insert never committed (idempotent per `Credits.jobId`) and drives template-store submission recovery by re-dispatching `template-store/submit`. Selling requires working Inngest (`USE_INNGEST=true` and an engine that can reach `/api/inngest`); there is no Nest inline cron fallback. |
 | `digest-email-daily` | `TZ=America/New_York 0 9 * * *` | — | Fans out `digest/send-one` per opted-in user (id `digest:daily:{userId}:{orgId}:{today}`). Also sweeps instant users with leftover queued rows as one-off digests (id `digest:instant:{userId}:{orgId}:{today}`) for KAN-1598. |
 | `digest-email-weekly` | `TZ=America/New_York 0 9 * * 1` | — | Same, weekly (id `digest:weekly:...`); does not sweep instant leftovers. |
@@ -172,7 +172,13 @@ its own `step.run` from that memoized list (KAN-2371), so a failed send retries 
 being skipped after the rows have already left `PUBLISHING`. Those per-row steps are started
 independently and allowed to settle before any failure is re-thrown (KAN-2410), so one row
 that keeps failing cannot block later rows from receiving their cancel event and notice;
-completed rows stay memoized on replay while failed rows retry. It partitions stale rows:
+completed rows stay memoized on replay while failed rows retry. KAN-2598 bounds this sweep:
+`recoverStalePublishing` selects at most `STALE_PUBLISHING_BATCH_SIZE` (50) stale rows per
+hourly run, oldest first, and only moves that batch out of `PUBLISHING` — remaining rows stay
+eligible for later sweeps (the state transition is the cursor), and the side-effect steps run
+through a pool capped at `STALE_PUBLISHING_NOTIFY_CONCURRENCY` (5) in flight. A large outage
+backlog therefore cannot exceed Inngest step capacity or flood cancel events / notifications.
+It partitions stale rows:
 
 - **claimed but never attempted** (`publishClaimedAt` set, `publishAttemptedAt` null) — the
   run died before reaching the provider (for example in `get-posts-list`, a pause check or a
