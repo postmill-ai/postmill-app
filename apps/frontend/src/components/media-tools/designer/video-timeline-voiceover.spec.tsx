@@ -72,6 +72,8 @@ afterEach(() => {
   fetchMock.mockReset();
   showMock.mockReset();
   openModal.mockReset();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const okJson = (body: unknown) =>
@@ -149,6 +151,61 @@ describe('VideoTimeline generateVoiceover design switch', () => {
       'Voiceover saved to Files — it was not added because you switched designs',
       'warning'
     );
+  }, 10_000);
+
+  it('marks a microphone voiceover upload for a persistent Files notice when the timeline unmounts mid-upload', async () => {
+    vi.stubGlobal('MediaRecorder', class {});
+    const originalCreate = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string, ...rest: any[]) => {
+      const el = originalCreate(tag, ...(rest as []));
+      if (tag === 'audio') {
+        Object.defineProperty(el, 'duration', { value: 2 });
+        Object.defineProperty(el, 'src', {
+          set: () => setTimeout(() => el.onloadedmetadata?.(new Event('loadedmetadata')), 0),
+        });
+      }
+      return el;
+    });
+    const store = makeStore();
+    const gate = deferred();
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.startsWith('/dashboard/media-jobs')) return Promise.resolve(okJson({ jobs: [] }));
+      if (url === '/files/upload-simple' && init?.method === 'POST') return gate.promise;
+      return Promise.resolve(okJson({}));
+    });
+
+    const { unmount } = render(<VideoTimeline store={store} />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/dashboard/media-jobs?designId=design-a')
+    ));
+
+    fireEvent.click(screen.getByRole('button', { name: '● Record' }));
+    const onAdd = openModal.mock.calls[0][0].children.props.onAdd as (
+      blob: Blob,
+      mimeType: string
+    ) => Promise<void>;
+
+    let adding!: Promise<void>;
+    await act(async () => {
+      adding = onAdd(new Blob(['recorded-bytes'], { type: 'audio/webm' }), 'audio/webm');
+    });
+
+    const uploadCall = fetchMock.mock.calls.find(
+      ([url, init]: [string, RequestInit]) =>
+        url === '/files/upload-simple' && init?.method === 'POST'
+    );
+    expect(uploadCall).toBeTruthy();
+    const body = uploadCall![1].body as FormData;
+    expect(body.get('voiceoverRecording')).toBe('true');
+    expect(body.get('file')).toBeTruthy();
+
+    unmount();
+    await act(async () => {
+      gate.resolve(okJson({ id: 'file-rec', path: '/recorded.webm' }));
+      await adding;
+    });
+
+    expect(showMock).not.toHaveBeenCalledWith('Voiceover added to timeline', 'success');
   }, 10_000);
 
   it('toasts localized budget copy with a settings link on 429 BudgetExceeded', async () => {

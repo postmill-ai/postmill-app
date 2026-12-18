@@ -13580,6 +13580,8 @@ components:
           type: string
         preventSave:
           type: boolean
+        voiceoverRecording:
+          type: boolean
         internal:
           type: string
           enum:
