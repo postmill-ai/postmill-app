@@ -147,7 +147,6 @@ import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/pris
 import { CampaignTagService } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
-import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 
