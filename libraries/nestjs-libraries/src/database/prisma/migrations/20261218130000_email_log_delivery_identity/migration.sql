@@ -8,12 +8,13 @@
 -- stay distinct.
 LOCK TABLE "EmailLog" IN SHARE ROW EXCLUSIVE MODE;
 
--- Legacy sends without a provider id used the synthetic sentinel 'no-id'.
--- Nulling it keeps those rows out of the delivery-identity unique index, which
+-- Legacy sends without a provider id used synthetic sentinels: 'no-id' in the
+-- send pipeline and Mailgun's 'Queued. Thank you.' response message. Nulling
+-- them keeps those rows out of the delivery-identity unique index, which
 -- permits multiple NULL message ids while still matching real provider ids.
 UPDATE "EmailLog"
 SET "providerMessageId" = NULL
-WHERE "providerMessageId" = 'no-id';
+WHERE "providerMessageId" IN ('no-id', 'Queued. Thank you.');
 
 CREATE TEMP TABLE "_EmailLog_delivery_ranked" AS
 SELECT
