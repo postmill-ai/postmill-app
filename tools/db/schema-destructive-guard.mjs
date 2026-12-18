@@ -640,17 +640,24 @@ function splitArgumentSpans(sql, start, end) {
 // wrapped in `format(...)` / parentheses, still be scanned as one statement.
 // A function call or subquery that supplies a run-time value (e.g.
 // `quote_ident('x')`, `lower('X')`, `(SELECT 'x')`) is flattened to a single
-// identifier placeholder; the arguments of a non-`format` call are data, while
+// identifier placeholder; `concat()` joins all of its arguments as command text,
 // a `format` format string stays visible so its `%I`/`%L`/`%s` placeholders
-// stand in for the identifiers and values it interpolates. A trailing
-// `INTO`/`USING` clause is not part of the command string.
-// Returns { code, map, end }, where map[i] is the source offset of code[i].
+// stand in for the identifiers and values it interpolates, and any other call
+// argument or scalar subquery is scanned as its own execution scope so string
+// literals inside it are not silently dropped. A trailing `INTO`/`USING` clause
+// is not part of the command string.
+// Returns { code, map, end, unresolved, extraBodies }, where map[i] is the
+// source offset of code[i], `unresolved` is true when the expression depends on
+// a variable or other run-time value, and extraBodies are nested execution
+// scopes discovered in skipped call arguments or scalar subqueries.
 function readExecuteExpression(sql, start, limit = sql.length, { argument = false } = {}) {
   let i = start;
   let depth = 0;
   let code = '';
   const map = [];
   let pending = -1;
+  let unresolved = false;
+  const extraBodies = [];
 
   const flush = (at = i) => {
     if (pending === -1) return;
@@ -659,6 +666,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
       // A function call, variable or quoted identifier supplies a run-time
       // value (e.g. `format(...)`, `quote_ident(name)`); keep it as one token so
       // the surrounding literals stay separate words.
+      unresolved = true;
       for (const ch of [' ', 'x', ' ']) {
         code += ch;
         map.push(pending);
@@ -789,21 +797,52 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
         const callOpen = skipWhitespaceAndComments(sql, i + word[0].length);
         if (callOpen < limit && sql[callOpen] === '(') {
           const callEnd = Math.min(matchingParenEnd(sql, callOpen), limit);
-          if (word[0].toUpperCase() === 'FORMAT') {
+          const functionName = word[0].toUpperCase();
+          if (functionName === 'FORMAT') {
             // The format string is SQL text with placeholders; only that
             // argument is scanned, the remaining arguments are values.
             pending = -1;
             const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
             if (args.length > 0 && args[0].start < args[0].end) {
-              appendResult(
-                readExecuteExpression(sql, args[0].start, args[0].end, { argument: true })
-              );
+              const formatArg = readExecuteExpression(sql, args[0].start, args[0].end, {
+                argument: true,
+              });
+              appendResult(formatArg);
+              if (formatArg.unresolved) unresolved = true;
+              extraBodies.push(...formatArg.extraBodies);
             } else {
               emitPlaceholder(i);
+            }
+          } else if (functionName === 'CONCAT') {
+            // concat() joins all of its arguments into the command string, so
+            // flatten each argument into the same statement scope (including
+            // pieces split across literals).
+            pending = -1;
+            const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
+            for (const arg of args) {
+              if (arg.start >= arg.end) continue;
+              const argResult = readExecuteExpression(sql, arg.start, arg.end, { argument: true });
+              appendResult(argResult);
+              if (argResult.unresolved) unresolved = true;
+              extraBodies.push(...argResult.extraBodies);
             }
           } else {
             emitPlaceholder(pending === -1 ? i : pending);
             pending = -1;
+            // Other function arguments supply run-time values, so they do not
+            // belong in the command-string head. A string literal argument can
+            // still contain the executed SQL (a custom builder), so keep each
+            // argument as its own execution scope instead of dropping it.
+            const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
+            for (const arg of args) {
+              if (arg.start >= arg.end) continue;
+              const argResult = readExecuteExpression(sql, arg.start, arg.end, { argument: true });
+              if (argResult.unresolved) unresolved = true;
+              extraBodies.push(...argResult.extraBodies);
+              if (argResult.code.trim()) {
+                extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+              }
+            }
           }
           i = callEnd;
           continue;
@@ -822,6 +861,18 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
         flush();
         const end = Math.min(matchingParenEnd(sql, i), limit);
         emitPlaceholder(i);
+        // A scalar subquery supplies a run-time value, so keep its SELECT list
+        // out of the command-string head. Its string literals are still an
+        // execution scope of their own and an unresolved subquery must not
+        // turn the literals into data.
+        const subquery = readExecuteExpression(sql, i + 1, Math.max(i + 1, end - 1), {
+          argument: true,
+        });
+        if (subquery.unresolved) unresolved = true;
+        extraBodies.push(...subquery.extraBodies);
+        if (subquery.code.trim()) {
+          extraBodies.push({ synthetic: true, code: subquery.code, map: subquery.map });
+        }
         i = end;
         continue;
       }
@@ -840,7 +891,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
   }
 
   flush();
-  return { code, map, end: i };
+  return { code, map, end: i, unresolved, extraBodies };
 }
 
 // Mask comments and quoted literals for executable-code scanning (renames and
@@ -852,24 +903,54 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
 function maskForRenameScan(sql, inCodeBody = false) {
   const chars = sql.split('');
   const bodies = [];
+  const dataBodies = [];
+  let hasUnresolvedExecute = false;
+  let atStatementStart = inCodeBody;
   let i = 0;
 
   while (i < sql.length) {
     const char = sql[i];
     const next = sql[i + 1];
 
-    // A plpgsql EXECUTE runs its command string at migration time. Handle the
-    // whole expression here so `format(...)`, parentheses and `||`
-    // concatenation are flattened before the literals are masked.
-    if (inCodeBody && /[\p{L}_]/u.test(char) && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
+    if (inCodeBody && char === ';') {
+      atStatementStart = true;
+      i++;
+      continue;
+    }
+
+    // Inside a code body, words also track whether the next word can start a
+    // plpgsql statement. EXECUTE is dynamic SQL only at statement position; as
+    // an unquoted identifier in ADD/ALTER/TABLE/RENAME position it is ordinary
+    // SQL, and only a run-time/unknown EXECUTE expression needs the data-literal
+    // fallback below.
+    if (inCodeBody && /[\p{L}_]/u.test(char) && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
-      if (word && word[0].toUpperCase() === 'EXECUTE') {
-        const expression = readExecuteExpression(sql, i + word[0].length);
-        if (expression.code.trim()) bodies.push({ synthetic: true, ...expression });
-        for (let j = i + word[0].length; j < expression.end; j++) {
-          if (sql[j] !== '\n') chars[j] = ' ';
+      if (word) {
+        const keyword = word[0].toUpperCase();
+        if (atStatementStart && keyword === 'EXECUTE') {
+          // A plpgsql EXECUTE runs its command string at migration time.
+          // Handle the whole expression here so `format(...)`, concat() and
+          // `||` concatenation are flattened before the literals are masked.
+          const expression = readExecuteExpression(sql, i + word[0].length);
+          if (expression.code.trim()) {
+            bodies.push({
+              synthetic: true,
+              code: expression.code,
+              map: expression.map,
+              end: expression.end,
+            });
+          }
+          bodies.push(...expression.extraBodies);
+          if (expression.unresolved) hasUnresolvedExecute = true;
+          for (let j = i + word[0].length; j < expression.end; j++) {
+            if (sql[j] !== '\n') chars[j] = ' ';
+          }
+          i = expression.end;
+          atStatementStart = false;
+          continue;
         }
-        i = expression.end;
+        atStatementStart = ['BEGIN', 'THEN', 'ELSE', 'LOOP'].includes(keyword);
+        i += word[0].length;
         continue;
       }
     }
@@ -918,6 +999,7 @@ function maskForRenameScan(sql, inCodeBody = false) {
           i++;
         }
       }
+      if (inCodeBody) atStatementStart = false;
       continue;
     }
     const tag = dollarTagAt(sql, i);
@@ -928,11 +1010,14 @@ function maskForRenameScan(sql, inCodeBody = false) {
       const endExclusive = close === -1 ? sql.length : close + tag[0].length;
       if (opensCodeBody(chars, i)) {
         bodies.push({ start: bodyStart, end: bodyEnd, stringLiteral: false });
+      } else if (inCodeBody) {
+        dataBodies.push({ start: bodyStart, end: bodyEnd, stringLiteral: false });
       }
       for (let j = i; j < endExclusive; j++) {
         if (sql[j] !== '\n') chars[j] = ' ';
       }
       i = endExclusive;
+      if (inCodeBody) atStatementStart = false;
       continue;
     }
     if (char === "'") {
@@ -964,16 +1049,21 @@ function maskForRenameScan(sql, inCodeBody = false) {
       const bodyEnd = Math.min(j, sql.length);
       if (opensCodeBody(chars, prefixStart)) {
         bodies.push({ start: i + 1, end: bodyEnd, stringLiteral: true, escapes });
+      } else if (inCodeBody) {
+        dataBodies.push({ start: i + 1, end: bodyEnd, stringLiteral: true, escapes });
       }
       for (let k = prefixStart; k <= bodyEnd && k < sql.length; k++) {
         if (sql[k] !== '\n') chars[k] = ' ';
       }
       i = bodyEnd + 1;
+      if (inCodeBody) atStatementStart = false;
       continue;
     }
+    if (inCodeBody && !/\s/.test(char)) atStatementStart = false;
     i++;
   }
 
+  if (hasUnresolvedExecute) bodies.push(...dataBodies);
   return { masked: chars.join(''), bodies };
 }
 

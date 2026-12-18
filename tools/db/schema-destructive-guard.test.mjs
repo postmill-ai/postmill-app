@@ -303,6 +303,46 @@ test('keeps non-executed literals as data for required-column checks', () => {
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('does not mistake an unquoted execute identifier for dynamic SQL', () => {
+  // Regression for KAN-2627 review: the word `execute` in ADD/ALTER/TABLE/RENAME
+  // position is an ordinary identifier, not a plpgsql EXECUTE statement.
+  const sql =
+    `DO $$ BEGIN ALTER TABLE "X" ADD COLUMN execute TEXT NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "X" ALTER COLUMN execute SET NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE execute ADD COLUMN c TEXT NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE execute ALTER COLUMN c SET NOT NULL; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "X" RENAME execute TO y; END $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "X" ADD COLUMN "execute" TEXT NOT NULL; END $$;\n` +
+    `CREATE FUNCTION f() RETURNS void AS $$ BEGIN ALTER TABLE "X" ADD COLUMN execute TEXT NOT NULL; END $$ LANGUAGE plpgsql;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 4, result.stderr);
+  assert.equal((result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? []).length, 2, result.stderr);
+  assert.match(result.stderr, /ADD COLUMN execute TEXT NOT NULL/);
+  assert.match(result.stderr, /ALTER COLUMN execute SET NOT NULL/);
+  assert.match(result.stderr, /ADD COLUMN "execute" TEXT NOT NULL/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 5\)/);
+});
+
+test('blocks required-column clauses hidden behind unresolved EXECUTE expressions', () => {
+  // Regression for KAN-2627 review: variable-executed SQL, concat() arguments
+  // and scalar subqueries must not be flattened to placeholders or treated as
+  // non-executed data.
+  const sql =
+    `DO $$ DECLARE stmt text := 'ALTER TABLE x ADD COLUMN c TEXT NOT NULL'; BEGIN EXECUTE stmt; END $$;\n` +
+    `DO $$ DECLARE stmt text; BEGIN stmt := 'ALTER TABLE x ALTER COLUMN c SET NOT NULL'; EXECUTE stmt; END $$;\n` +
+    `DO $$ BEGIN EXECUTE concat('ALTER TABLE x ADD COLUMN c TEXT NOT ', 'NULL'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE (SELECT 'ALTER TABLE x ALTER COLUMN c SET NOT NULL'); END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 2, result.stderr);
+  assert.equal((result.stderr.match(/ALTER COLUMN SET NOT NULL/g) ?? []).length, 2, result.stderr);
+});
+
 test('a doubled quote inside a dollar body does not hide a later unsafe clause', () => {
   // The dollar-quoted body is literal code: its inner `''` must stay a SQL
   // escape, not be decoded before the body is scanned.
