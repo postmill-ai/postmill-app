@@ -1612,10 +1612,6 @@ export class SocialCommentsService {
       }
     }
 
-    // Persisted before acknowledging: storing the cursor is what confirms this
-    // batch to Telegram on the next read. A failure here only replays the batch.
-    await this._storeCommentUpdateCursor(cursorKey, nextCursor);
-
     for (const affected of affectedPosts.values()) {
       const count = await this._socialCommentsRepository.countComments(
         affected.postId,
@@ -1627,6 +1623,11 @@ export class SocialCommentsService {
         affected.organizationId
       );
     }
+
+    // Persisted last, before acknowledging: storing the cursor is what confirms
+    // this batch to Telegram on the next read. A count failure must reject
+    // before the cursor advances so the retry repairs the stale count.
+    await this._storeCommentUpdateCursor(cursorKey, nextCursor);
     return newCommentIds;
   }
 

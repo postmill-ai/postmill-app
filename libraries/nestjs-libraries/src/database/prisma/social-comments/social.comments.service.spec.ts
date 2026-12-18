@@ -3316,6 +3316,73 @@ describe('SocialCommentsService — controller-moved logic', () => {
         expect(syncRepository.softDeleteCommentsByIds).not.toHaveBeenCalled();
       });
 
+      it.each(['countComments', 'updateCommentCount'])(
+        'keeps the cursor unset when %s fails and retries without duplicates',
+        async (failingStep) => {
+          const fetchCommentUpdates = vi.fn().mockResolvedValue({
+            updates: [makeUpdate('-1001', '42', '101', 'hello')],
+            nextCursor: '101',
+          });
+          syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
+            {
+              id: 'post-1',
+              releaseId: '42',
+              integrationId: 'integration-1',
+              organizationId: 'org-1',
+              integration: { token: '-1001' },
+            },
+          ]);
+          const storedCommentIds = new Set<string>();
+          syncRepository.getKnownCommentIds.mockImplementation(async () =>
+            [...storedCommentIds].map((platformCommentId) => ({
+              platformCommentId,
+            }))
+          );
+          syncRepository.upsertComment.mockImplementation(async (data: any) => {
+            storedCommentIds.add(data.platformCommentId);
+          });
+          syncRepository.countComments.mockResolvedValue(1);
+          if (failingStep === 'countComments') {
+            syncRepository.countComments.mockRejectedValueOnce(
+              new Error('count failed')
+            );
+          } else {
+            syncPostsService.updateCommentCount.mockRejectedValueOnce(
+              new Error('count update failed')
+            );
+          }
+          const webhooks = {
+            dispatchEvent: vi.fn().mockResolvedValue(undefined),
+          };
+          const queuedService = makeQueuedService(fetchCommentUpdates, webhooks);
+
+          await expect(
+            queuedService.syncComments('org-1', telegramPost)
+          ).rejects.toThrow('count');
+          expect(mockRedisSet).not.toHaveBeenCalled();
+          expect(storedCommentIds.size).toBe(1);
+          expect(webhooks.dispatchEvent).toHaveBeenCalledTimes(1);
+
+          await queuedService.syncComments('org-1', telegramPost);
+
+          expect(syncRepository.countComments).toHaveBeenCalledTimes(2);
+          expect(syncPostsService.updateCommentCount).toHaveBeenLastCalledWith(
+            'post-1',
+            1,
+            'org-1'
+          );
+          expect(storedCommentIds.size).toBe(1);
+          expect(syncRepository.upsertComment).toHaveBeenCalledTimes(2);
+          expect(webhooks.dispatchEvent).toHaveBeenCalledTimes(1);
+          expect(mockRedisSet).toHaveBeenCalledWith(
+            expect.stringContaining('comments:update-cursor:telegram:'),
+            '101',
+            'EX',
+            expect.any(Number)
+          );
+        }
+      );
+
       it('persists replies handed over by the connect poll before acknowledging', async () => {
         syncRepository.getPostsByCommentQueueTargets.mockResolvedValue([
           {
