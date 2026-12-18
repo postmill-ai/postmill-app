@@ -570,6 +570,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `doGenerate` and `doStream` (`apps/backend/src/api/routes/copilot.controller.ts` `_chatModel`).
   Guardrails honour the `GuardrailService` master switch: `guardrailSettings.enabled === false`
   disables all input and output guardrails (unset/`true` keeps per-guardrail flags authoritative).
+  The guardrail chain's latency budget (`budget.maxLatencyMs`, default 500ms) also sets each
+  guardrail's timeout; `@reaatech/guardrail-chain` 0.1.1 charges measured wall-clock latency
+  and honours `skipSlowGuardrailsUnderPressure: false` (previously ignored by the builder).
   **No CopilotKit service
   adapter**: since `@copilotkit/runtime` 1.69 the single-route transport never calls
   `serviceAdapter.process()`, so any gate wrapped around it is dead code (Sentry

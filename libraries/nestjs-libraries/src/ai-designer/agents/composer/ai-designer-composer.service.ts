@@ -8,6 +8,7 @@ import {
 import type { AgentResponse } from '@reaatech/agent-mesh';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
+import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { aiDesignerFailureLog } from '../../conductor/failure-recovery';
 import { AiDefaultsService } from '@postmill-ai/nestjs-libraries/ai/defaults/ai-defaults.service';
 import { CHANNEL_PRESETS } from '@postmill-ai/nestjs-libraries/integrations/social/channel-presets';
@@ -512,7 +513,10 @@ export class AiDesignerComposerService implements OnModuleInit {
     // Only used by `applySubjectFocalPoints`, and only for crops that risk
     // losing the subject — optional so the common compose path (and every
     // unit test) needs no vision provider at all.
-    @Optional() private readonly _aiDefaults?: AiDefaultsService
+    @Optional() private readonly _aiDefaults?: AiDefaultsService,
+    // Used by `_applySubjectKnockouts` to bring a provider-hosted cut-out under
+    // platform storage (and quota), mirroring every other composer/asset file.
+    @Optional() private readonly _fileService?: FileService
   ) {}
 
   onModuleInit() {
@@ -541,7 +545,15 @@ export class AiDesignerComposerService implements OnModuleInit {
         workflow_complete: false,
       };
     }
-    const { doc, usedFallback } = await this._composeTracked(payload, signal);
+    const sessionId =
+      context.metadata && typeof context.metadata.sessionId === 'string'
+        ? context.metadata.sessionId
+        : undefined;
+    const { doc, usedFallback } = await this._composeTracked(
+      payload,
+      sessionId,
+      signal
+    );
     return {
       content: JSON.stringify({
         type: 'doc',
@@ -567,6 +579,7 @@ export class AiDesignerComposerService implements OnModuleInit {
    */
   private async _composeTracked(
     input: ComposerInput,
+    sessionId?: string,
     signal?: AbortSignal
   ): Promise<{ doc: DesignerDoc; usedFallback: boolean }> {
     const { plan, copy, assets, outputs, rawOps } = input;
@@ -607,6 +620,7 @@ export class AiDesignerComposerService implements OnModuleInit {
         sanitized,
         plan,
         input.orgId,
+        sessionId,
         signal
       );
       throwIfAborted(signal);
@@ -6533,11 +6547,13 @@ export class AiDesignerComposerService implements OnModuleInit {
     doc: DesignerDoc,
     plan: DesignPlan,
     orgId?: string,
+    sessionId?: string,
     signal?: AbortSignal
   ): Promise<DesignerDoc> {
     throwIfAborted(signal);
     const media = this._aiDefaults;
-    if (!media || typeof (media as { removeBackground?: unknown }).removeBackground !== 'function') {
+    const fileService = this._fileService;
+    if (!media || typeof media.imageBgRemove !== 'function') {
       return doc;
     }
 
@@ -6560,15 +6576,28 @@ export class AiDesignerComposerService implements OnModuleInit {
     }
     if (!uniqueRequests.length) return doc;
 
+    if (!fileService || !orgId) {
+      this._logger.warn(
+        `Subject knockout skipped — platform file storage is unavailable; using the photograph as supplied.`,
+        AiDesignerComposerService.name
+      );
+      return doc;
+    }
+
     let changed = false;
     const patches = await applyKnockouts(
       uniqueRequests,
       {
-        removeBackground: (url, org) =>
-          (media as unknown as {
-            removeBackground(u: string, o?: { orgId?: string }): Promise<string | undefined>;
-          }).removeBackground(url, { orgId: org }),
-        importFromUrl: async (url) => ({ path: url }),
+        removeBackground: (url, org) => media.imageBgRemove(org ?? orgId, url),
+        importFromUrl: async (url) => {
+          const file = await fileService.importFromUrl(orgId, {
+            url,
+            name: 'subject-knockout',
+            aiDesigner: 'asset',
+            ...(sessionId ? { aiDesignerSessionId: sessionId } : {}),
+          });
+          return { path: file.path, id: file.id };
+        },
         warn: (message) => this._logger.warn(message, AiDesignerComposerService.name),
       },
       orgId,

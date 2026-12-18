@@ -47,10 +47,10 @@ export const knockoutRequests = (
 };
 
 export interface KnockoutDeps {
-  /** `AiMediaService.removeBackground`, or whatever stands in for it. */
+  /** `AiDefaultsService.imageBgRemove` (gated media background removal), or whatever stands in for it. */
   removeBackground(url: string, orgId?: string): Promise<string | undefined>;
   /** Bring the cut-out back under our own storage, as every other asset is. */
-  importFromUrl(url: string, orgId?: string): Promise<{ path: string; id?: string } | undefined>;
+  importFromUrl(url: string, orgId?: string): Promise<{ path: string; id: string } | undefined>;
   warn(message: string): void;
 }
 
@@ -102,7 +102,7 @@ export const applyKnockouts = async (
         signal
       );
       throwIfAborted(signal);
-      if (!imported?.path) {
+      if (!imported?.path || !imported.id) {
         deps.warn(
           `Subject knockout for "${request.slot.id}" could not be stored; using the photograph as supplied.`
         );

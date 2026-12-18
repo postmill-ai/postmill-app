@@ -40,15 +40,22 @@ const SQUARE = { formatId: 'ig-square', width: 1080, height: 1080, name: 'Square
 
 const makeService = () => {
   const aiDefaults = {
-    removeBackground: vi.fn(),
+    imageBgRemove: vi.fn(),
     imageFocalPoint: vi.fn(),
+  };
+  const fileService = {
+    importFromUrl: vi.fn(async () => ({
+      id: 'cut-file',
+      path: '/uploads/cut.png',
+    })),
   };
   const service = new AiDesignerComposerService(
     new DesignerDocService() as any,
     { generateText: vi.fn() } as any,
-    aiDefaults as any
+    aiDefaults as any,
+    fileService as any
   );
-  return { service, aiDefaults };
+  return { service, aiDefaults, fileService };
 };
 
 const input = (
@@ -99,7 +106,7 @@ describe('AiDesignerComposerService in-process handler abort', () => {
     ).rejects.toThrow('Cancelled');
 
     expect(mockResolveIcon).not.toHaveBeenCalled();
-    expect(aiDefaults.removeBackground).not.toHaveBeenCalled();
+    expect(aiDefaults.imageBgRemove).not.toHaveBeenCalled();
     expect(aiDefaults.imageFocalPoint).not.toHaveBeenCalled();
   });
 
@@ -115,7 +122,7 @@ describe('AiDesignerComposerService in-process handler abort', () => {
       )
     ).rejects.toThrow('Cancelled');
 
-    expect(aiDefaults.removeBackground).not.toHaveBeenCalled();
+    expect(aiDefaults.imageBgRemove).not.toHaveBeenCalled();
     expect(aiDefaults.imageFocalPoint).not.toHaveBeenCalled();
   });
 
@@ -149,14 +156,14 @@ describe('AiDesignerComposerService in-process handler abort', () => {
     await expect(pending).rejects.toThrow('Cancelled');
     expect(mockResolveIcon).toHaveBeenCalledTimes(1);
     expect(mockResolveIcon).toHaveBeenCalledWith('mdi:one');
-    expect(aiDefaults.removeBackground).not.toHaveBeenCalled();
+    expect(aiDefaults.imageBgRemove).not.toHaveBeenCalled();
     expect(aiDefaults.imageFocalPoint).not.toHaveBeenCalled();
   });
 
   it('stops further knockout and focal-point lookups when aborted mid-knockout', async () => {
     const { service, aiDefaults } = makeService();
     const controller = new AbortController();
-    aiDefaults.removeBackground.mockImplementationOnce(
+    aiDefaults.imageBgRemove.mockImplementationOnce(
       () => new Promise(() => undefined)
     );
     const plan = makePlan({
@@ -176,11 +183,11 @@ describe('AiDesignerComposerService in-process handler abort', () => {
       undefined,
       controller.signal
     );
-    await vi.waitFor(() => expect(aiDefaults.removeBackground).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(aiDefaults.imageBgRemove).toHaveBeenCalledTimes(1));
     controller.abort();
 
     await expect(pending).rejects.toThrow('Cancelled');
-    expect(aiDefaults.removeBackground).toHaveBeenCalledTimes(1);
+    expect(aiDefaults.imageBgRemove).toHaveBeenCalledTimes(1);
     expect(aiDefaults.imageFocalPoint).not.toHaveBeenCalled();
   });
 
