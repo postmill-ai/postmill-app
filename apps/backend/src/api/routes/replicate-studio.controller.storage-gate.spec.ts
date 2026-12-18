@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import 'reflect-metadata';
 import { HttpException } from '@nestjs/common';
+import { StorageProviderType } from '@prisma/client';
 
 import { CHECK_POLICIES_KEY } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import {
@@ -8,6 +9,7 @@ import {
   Sections,
   SubscriptionException,
 } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
+import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { ReplicateStudioController } from './replicate-studio.controller';
 
 const org = { id: 'org-1', createdAt: new Date() } as any;
@@ -26,6 +28,50 @@ interface MakeControllerOptions {
   capped?: boolean;
   providerStorageId?: string | null;
   folderConfigId?: string | null;
+  storageService?: any;
+}
+
+function makeUnmountedStorageService() {
+  const adapter = {
+    type: StorageProviderType.CLOUDFLARE_R2,
+    uploadFile: vi.fn(),
+    removeFile: vi.fn(),
+  };
+  const repo = {
+    findFolderWithProvider: vi.fn().mockResolvedValue({
+      id: 'root-1',
+      organizationId: 'org-1',
+      parentId: null,
+      storageProviderId: 'r2-1',
+    }),
+    findById: vi.fn().mockResolvedValue({
+      id: 'r2-1',
+      organizationId: 'org-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      version: 'v1',
+      name: 'BYO R2',
+      credentials: null,
+      region: 'auto',
+      bucket: 'byo-bucket',
+      endpoint: 'https://account.r2.cloudflarestorage.com',
+      publicUrl: null,
+      // Non-empty mount root stays attached to the config after unmount.
+      mounted: false,
+      quotaBytes: null,
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+    }),
+  };
+  const resolution = { resolveStorage: vi.fn().mockReturnValue(adapter) };
+  return new StorageService(
+    repo as any,
+    { create: vi.fn() } as any,
+    { encrypt: vi.fn(), decrypt: vi.fn() } as any,
+    resolution as any,
+    {} as any,
+    { getStorageBytes: vi.fn().mockResolvedValue(0) } as any,
+    { clearStorageBindings: vi.fn() } as any
+  );
 }
 
 function makeController(opts: MakeControllerOptions = {}) {
@@ -40,20 +86,22 @@ function makeController(opts: MakeControllerOptions = {}) {
   const permissions = {
     check: vi.fn().mockResolvedValue(ability(opts.storage ?? true)),
   };
-  const storage = {
-    resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
-      adapter: {},
-      configId: opts.folderConfigId ?? null,
-    }),
-    assertHostedStorageHeadroom: vi.fn().mockImplementation(async () => {
-      if (opts.capped) {
-        throw new HttpException(
-          'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
-          402
-        );
-      }
-    }),
-  };
+  const storage =
+    opts.storageService ??
+    {
+      resolveAdapterForFolderWithConfigId: vi.fn().mockResolvedValue({
+        adapter: {},
+        configId: opts.folderConfigId ?? null,
+      }),
+      assertHostedStorageHeadroom: vi.fn().mockImplementation(async () => {
+        if (opts.capped) {
+          throw new HttpException(
+            'Hosted storage limit reached. Buy a storage add-on or upgrade your plan.',
+            402
+          );
+        }
+      }),
+    };
   const orgSettings = {
     getConfigForProvider: vi.fn().mockResolvedValue(
       opts.providerStorageId === undefined
@@ -199,13 +247,39 @@ describe('ReplicateStudioController — paid run storage gate', () => {
     expect(result).toMatchObject({ status: 'succeeded', kind: 'image' });
     expect(storage.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(
       'byo-folder',
-      'org-1'
+      'org-1',
+      { forWrite: true }
     );
     expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith(
       'org-1',
       's3-1'
     );
     expect(runner.runSync).toHaveBeenCalled();
+  });
+
+  it('refuses an image run into an unmounted BYO folder before the paid call', async () => {
+    const storageService = makeUnmountedStorageService();
+    const headroom = vi.spyOn(storageService, 'assertHostedStorageHeadroom');
+    const { controller, runner } = makeController({ storageService });
+
+    await expect(
+      controller.runSync(
+        {
+          modelId: 'black-forest-labs/flux-dev',
+          input: { prompt: 'a cat' },
+          operation: 'image',
+          folderId: 'root-1',
+        } as any,
+        org,
+        user
+      )
+    ).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringContaining('unmounted'),
+    });
+
+    expect(headroom).not.toHaveBeenCalled();
+    expect(runner.runSync).not.toHaveBeenCalled();
   });
 
   it('refuses an over-cap platform async run before the provider call', async () => {
