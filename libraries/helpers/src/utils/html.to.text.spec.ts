@@ -144,6 +144,8 @@ describe('htmlToText', () => {
     expect(htmlToText('safe &lt;script')).toBe('safe script');
     expect(htmlToText('&lt;style&gt;p{}&lt;/style&gt;ok')).toBe('ok');
     expect(htmlToText('&lt;img src=x onerror=alert(1)&gt;ok')).toBe('ok');
+    expect(htmlToText('&lt;input disabled checked&gt;ok')).toBe('ok');
+    expect(htmlToText('&lt;img alt="a &gt; b" src=x&gt;ok')).toBe('ok');
     expect(htmlToText('&lt;b&gt;bold&lt;/b&gt;')).toBe('bold');
   });
 
@@ -195,6 +197,17 @@ describe('htmlToText', () => {
     }
   });
 
+  it('preserves decoded comparisons containing multiple less-than signs', () => {
+    expect(htmlToText('if a &lt;b and c &lt;d')).toBe('if a <b and c <d');
+    expect(htmlToText('x &lt;y and z &lt;w')).toBe('x <y and z <w');
+  });
+
+  it('neutralizes an unbalanced dangerous split tag without truncating text', () => {
+    const result = htmlToText('&lt;scr&lt;b&gt;ipt&gt;');
+    expect(result).not.toContain('<');
+    expect(result).not.toMatch(/script/i);
+  });
+
   it('preserves raw plain-text less-than characters that are not markup', () => {
     expect(htmlToText('I <3 this')).toBe('I <3 this');
     expect(htmlToText('1 < 2')).toBe('1 < 2');
@@ -206,6 +219,8 @@ describe('htmlToText', () => {
       '<script'.repeat(14_000),
       '<script>'.repeat(11_000),
       '<a>'.repeat(25_000),
+      '&lt;a"'.repeat(14_000),
+      '&lt;img alt="'.repeat(7_000),
     ];
     const start = performance.now();
     for (const input of inputs) {

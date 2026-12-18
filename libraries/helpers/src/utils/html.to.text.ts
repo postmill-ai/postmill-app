@@ -351,12 +351,6 @@ function parseTagTail(rest: string): ParsedTagTail {
         }
         if (pos === valueStart) return INVALID_TAG_TAIL;
       }
-    } else if (
-      pos < rest.length &&
-      rest[pos] !== '/' &&
-      !isHtmlSpace(rest[pos])
-    ) {
-      return INVALID_TAG_TAIL;
     }
   }
   return { valid: true, selfClosing, hasAttribute, hasValuedAttribute };
@@ -396,22 +390,32 @@ function shouldStripDecodedTag(
   return !genericContext;
 }
 
+function isTagFragment(fragment: string): boolean {
+  // A malformed split tag's first fragment is the tag-name prefix (or an
+  // incomplete closing/declaration marker) before the next `<`. Plain-text
+  // comparisons such as `<b and c <d` contain other characters and are not
+  // tag fragments.
+  return (
+    /^\/?[A-Za-z][A-Za-z0-9:-]*$/.test(fragment) || /^[!?/]$/.test(fragment)
+  );
+}
+
 function isDangerousTagFragment(fragment: string): boolean {
-  const match = /^\/?([A-Za-z][A-Za-z0-9:-]*)/.exec(fragment);
+  const match = /^\/?([A-Za-z][A-Za-z0-9:-]*)$/.exec(fragment);
   if (!match) return false;
   const lower = match[1].toLowerCase();
   return 'script'.startsWith(lower) || 'style'.startsWith(lower);
 }
 
 /**
- * Drop a malformed nested opener sequence such as `<scr<b...>>>>ipt>` as one
- * balanced angle-bracket run. This prevents fragment reassembly from producing
- * markup after several sanitization passes without scanning quadratically.
+ * Find the end of a balanced malformed nested opener sequence such as
+ * `<scr<b...>>>>ipt>`, or `-1` when the angle brackets never balance. This
+ * prevents fragment reassembly from producing markup without deleting the rest
+ * of the input for an unbalanced plain-text comparison.
  */
 function findAngleRunEnd(input: string, start: number): number {
   let depth = 0;
-  let pos = start;
-  while (pos < input.length) {
+  for (let pos = start; pos < input.length; pos++) {
     const code = input.charCodeAt(pos);
     if (code === 60) {
       depth++;
@@ -419,9 +423,8 @@ function findAngleRunEnd(input: string, start: number): number {
       depth--;
       if (depth === 0) return pos + 1;
     }
-    pos++;
   }
-  return input.length;
+  return -1;
 }
 
 /**
@@ -435,13 +438,26 @@ function stripDecodedHtmlTagsOnce(input: string): string {
   const lastClosingTagEnds = collectLastClosingTagEnds(input);
   let copyFrom = 0;
   let pos = 0;
+  let lastFlushedCode = -1;
+
+  const stripRange = (start: number, endExclusive: number) => {
+    const kept = input.slice(copyFrom, start);
+    if (kept) {
+      parts.push(kept);
+      lastFlushedCode = kept.charCodeAt(kept.length - 1);
+    }
+    copyFrom = endExclusive;
+    pos = endExclusive;
+  };
+
   while (pos < input.length) {
     if (input.charCodeAt(pos) !== 60) {
       pos++;
       continue;
     }
-    const genericContext =
-      pos > 0 && isIdentifierChar(input.charCodeAt(pos - 1));
+    const previousCode =
+      pos > copyFrom ? input.charCodeAt(pos - 1) : lastFlushedCode;
+    const genericContext = previousCode >= 0 && isIdentifierChar(previousCode);
     let end = pos + 1;
     let closed = false;
     let nested = false;
@@ -455,20 +471,32 @@ function stripDecodedHtmlTagsOnce(input: string): string {
         nested = true;
         break;
       }
+      if (code === 34 || code === 39) {
+        const closingQuote = input.indexOf(input[end], end + 1);
+        if (closingQuote === -1) {
+          end = input.length;
+          break;
+        }
+        end = closingQuote + 1;
+        continue;
+      }
       end++;
     }
     if (nested) {
       const fragment = input.slice(pos + 1, end);
-      const startsTagFragment = /^[A-Za-z/!?]/.test(fragment);
-      if (
-        startsTagFragment &&
-        (!genericContext || isDangerousTagFragment(fragment))
-      ) {
+      const dangerous = isDangerousTagFragment(fragment);
+      if (isTagFragment(fragment) && (!genericContext || dangerous)) {
         const runEnd = findAngleRunEnd(input, pos);
-        parts.push(input.slice(copyFrom, pos));
-        pos = runEnd;
-        copyFrom = pos;
-        continue;
+        if (runEnd !== -1) {
+          stripRange(pos, runEnd);
+          continue;
+        }
+        if (dangerous) {
+          // Unbalanced dangerous split opener: drop only this opener fragment
+          // and keep scanning the remainder instead of truncating the input.
+          stripRange(pos, end);
+          continue;
+        }
       }
       pos++;
       continue;
@@ -480,18 +508,14 @@ function stripDecodedHtmlTagsOnce(input: string): string {
           content
         )?.[1];
         if (closingName && isHtmlTagName(closingName)) {
-          parts.push(input.slice(copyFrom, pos));
-          pos = end + 1;
-          copyFrom = pos;
+          stripRange(pos, end + 1);
           continue;
         }
         pos = end + 1;
         continue;
       }
       if (content.startsWith('!') || content.startsWith('?')) {
-        parts.push(input.slice(copyFrom, pos));
-        pos = end + 1;
-        copyFrom = pos;
+        stripRange(pos, end + 1);
         continue;
       }
       const name = /^([A-Za-z][A-Za-z0-9:-]*)/.exec(content)?.[1];
@@ -507,9 +531,7 @@ function stripDecodedHtmlTagsOnce(input: string): string {
           lastClosingTagEnds
         )
       ) {
-        parts.push(input.slice(copyFrom, pos));
-        pos = end + 1;
-        copyFrom = pos;
+        stripRange(pos, end + 1);
         continue;
       }
       pos = end + 1;
@@ -524,9 +546,7 @@ function stripDecodedHtmlTagsOnce(input: string): string {
         (!genericContext ||
           DANGEROUS_TAG_NAMES.has(incompleteName.toLowerCase()))
       ) {
-        parts.push(input.slice(copyFrom, pos));
-        pos++;
-        copyFrom = pos;
+        stripRange(pos, pos + 1);
         continue;
       }
     }
