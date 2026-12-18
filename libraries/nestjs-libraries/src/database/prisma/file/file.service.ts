@@ -1551,8 +1551,10 @@ export class FileService {
       storageConfigId?: string | null;
       /** User-facing notice explaining a fallback destination. */
       notice?: string;
-      /** Remove a cross-provider copy if this item's row cannot be saved. */
-      cleanup?: () => Promise<void>;
+      /** Remove a cross-provider copy if this item's row cannot be saved.
+       * Accepts ImportFromPathResult.cleanup's boolean outcome; false means
+       * the copied object could not be removed and remains in storage. */
+      cleanup?: () => Promise<boolean | void>;
       /** Remove the source export after this item's row is committed. */
       removeSource?: () => Promise<void>;
     }>
