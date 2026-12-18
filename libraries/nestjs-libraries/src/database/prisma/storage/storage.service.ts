@@ -21,7 +21,12 @@ import { isSafePublicHttpsUrl } from '@postmill-ai/nestjs-libraries/dtos/webhook
 import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import {
   canonicalizeStoragePrefix,
+  generatedPosterUrlFromMetadata,
   storagePathForLog,
+  storageProviderTypeUsesFlatKey,
+  type StorageConfigIdentityMetadata,
+  type StoredStorageIdentityOptions,
+  type StoredStorageObjectIdentityOptions,
 } from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import { storageProviderTypeToKernelId } from '@postmill-ai/helpers/utils/storage-provider-id';
 
@@ -1322,13 +1327,135 @@ export class StorageService {
           throw new Error('Target verification failed (size mismatch)');
         }
 
-        await this._storageRepository.updateMediaLocation(
-          orgId,
-          media.id,
-          newPath,
-          targetFolderId,
-          targetStorageProviderId
-        );
+        const poster = generatedPosterUrlFromMetadata(media.metadata);
+        const secondaryPaths = [
+          ...new Set(
+            [media.thumbnail, poster].filter(
+              (path): path is string => typeof path === 'string' && !!path
+            )
+          ),
+        ].filter((path) => path !== media.path && path !== newPath);
+        let identityOptions: StoredStorageIdentityOptions | undefined;
+        if (secondaryPaths.length) {
+          let secondaryOwners = new Map<string, string | null>();
+          let unresolvedIdentity = false;
+          if (typeof this.resolveStorageConfigIdsForPaths === 'function') {
+            try {
+              secondaryOwners = await this.resolveStorageConfigIdsForPaths(
+                orgId,
+                secondaryPaths
+              );
+            } catch (err) {
+              unresolvedIdentity = true;
+              this._logger.warn(
+                `Storage migration: could not resolve secondary storage owners for media ${media.id}; persisting the unresolved guard: ${(err as Error).message}`
+              );
+            }
+          }
+          const ownerIds = [
+            ...new Set(
+              [
+                targetStorageProviderId,
+                media.storageProviderId,
+                ...secondaryPaths.map((path) =>
+                  secondaryOwners.has(path)
+                    ? secondaryOwners.get(path) ?? null
+                    : media.storageProviderId
+                ),
+              ].filter((id): id is string => typeof id === 'string' && !!id)
+            ),
+          ];
+          let identityMetadata = new Map<string, StorageConfigIdentityMetadata>();
+          if (
+            !unresolvedIdentity &&
+            ownerIds.length &&
+            typeof this.getStorageIdentityMetadataForConfigs === 'function'
+          ) {
+            try {
+              identityMetadata =
+                await this.getStorageIdentityMetadataForConfigs(
+                  orgId,
+                  ownerIds
+                );
+            } catch (err) {
+              unresolvedIdentity = true;
+              this._logger.warn(
+                `Storage migration: could not resolve storage identity metadata for media ${media.id}; persisting the unresolved guard: ${(err as Error).message}`
+              );
+            }
+            if (
+              !unresolvedIdentity &&
+              ownerIds.some((id) => !identityMetadata.has(id))
+            ) {
+              unresolvedIdentity = true;
+              this._logger.warn(
+                `Storage migration: storage identity metadata is missing for media ${media.id}; persisting the unresolved guard`
+              );
+            }
+          }
+          if (unresolvedIdentity) {
+            identityOptions = { unresolved: true };
+          } else {
+            const makeIdentityOptions = (
+              providerId: string | null | undefined
+            ): StoredStorageObjectIdentityOptions => {
+              const resolvedProviderId = providerId ?? null;
+              const config = resolvedProviderId
+                ? identityMetadata.get(resolvedProviderId) ?? null
+                : null;
+              return {
+                storageProviderId: resolvedProviderId,
+                storageConfig: config,
+                flatKey: resolvedProviderId
+                  ? storageProviderTypeUsesFlatKey(
+                      config?.type,
+                      resolvedProviderId
+                    )
+                  : false,
+              };
+            };
+            const objectOptions = new Map<
+              string,
+              StoredStorageObjectIdentityOptions
+            >();
+            objectOptions.set(
+              newPath,
+              makeIdentityOptions(targetStorageProviderId)
+            );
+            for (const path of secondaryPaths) {
+              objectOptions.set(
+                path,
+                makeIdentityOptions(
+                  secondaryOwners.has(path)
+                    ? secondaryOwners.get(path) ?? null
+                    : media.storageProviderId
+                )
+              );
+            }
+            identityOptions = {
+              ...makeIdentityOptions(targetStorageProviderId),
+              objectOptions,
+            };
+          }
+        }
+        if (identityOptions) {
+          await this._storageRepository.updateMediaLocation(
+            orgId,
+            media.id,
+            newPath,
+            targetFolderId,
+            targetStorageProviderId,
+            identityOptions
+          );
+        } else {
+          await this._storageRepository.updateMediaLocation(
+            orgId,
+            media.id,
+            newPath,
+            targetFolderId,
+            targetStorageProviderId
+          );
+        }
       } catch (err: any) {
         // Any target object written before the row was repointed is untracked;
         // remove it so retries don't accumulate duplicate copies.
@@ -1349,16 +1476,64 @@ export class StorageService {
       // The row now points at newPath. Another File row (in this org or another
       // tenant sharing the bucket) may share the source object through its
       // path, thumbnail, poster, or an equivalent storage identity alias.
-      // Never remove bytes that are still referenced; fail closed if the guard
-      // cannot be evaluated. A source-delete failure is post-commit and
-      // warn-only: the move itself already succeeded.
+      // Resolve the source object's concrete provider and bucket metadata
+      // before running the global guard so its flat-key identity matches the
+      // v4 identity persisted on rows in any organization. Never remove bytes
+      // that are still referenced; fail closed if metadata or the guard cannot
+      // be resolved. A source-delete failure is post-commit and warn-only: the
+      // move itself already succeeded.
       let sourceStillReferenced = true;
       try {
+        const sourceIsPlatformLocal =
+          source.type === StorageProviderType.LOCAL &&
+          getPlatformStorageConfig().provider !== 's3';
+        const sourceStorageProviderId =
+          media.storageProviderId ??
+          (sourceIsPlatformLocal ? null : source.id);
+        let sourceConfigMetadata: StorageConfigIdentityMetadata | null = null;
+        if (sourceStorageProviderId) {
+          const metadataByConfig =
+            await this.getStorageIdentityMetadataForConfigs(orgId, [
+              sourceStorageProviderId,
+            ]);
+          sourceConfigMetadata =
+            metadataByConfig instanceof Map
+              ? metadataByConfig.get(sourceStorageProviderId) ?? null
+              : null;
+          if (!sourceConfigMetadata) {
+            throw new Error(
+              `storage config metadata unavailable for config ${sourceStorageProviderId}`
+            );
+          }
+        }
+        const pathIdentities = new Map<
+          string,
+          {
+            flatKey: boolean;
+            storageProviderId: string | null;
+            storageConfig: StorageConfigIdentityMetadata | null;
+          }
+        >([
+          [
+            media.path,
+            {
+              flatKey: sourceStorageProviderId
+                ? storageProviderTypeUsesFlatKey(
+                    sourceConfigMetadata?.type,
+                    sourceStorageProviderId
+                  )
+                : false,
+              storageProviderId: sourceStorageProviderId,
+              storageConfig: sourceConfigMetadata,
+            },
+          ],
+        ]);
         const references =
           await this._fileRepository.findReferencedStoragePaths(
             orgId,
             media.id,
-            [media.path]
+            [media.path],
+            { pathIdentities }
           );
         sourceStillReferenced =
           references.guard !== null ||
@@ -1733,6 +1908,32 @@ export class StorageService {
       const match = this.#matchStoragePathOwner(owners, filePath);
       if (!match) continue;
       resolved.set(filePath, match.config?.id ?? null);
+    }
+    return resolved;
+  }
+
+  /**
+   * Concrete bucket/endpoint metadata for the requested storage configs in an
+   * organization, used to persist and resolve bucket-scoped flat-key
+   * identities without exposing credentials.
+   */
+  async getStorageIdentityMetadataForConfigs(
+    orgId: string,
+    providerIds: readonly string[]
+  ): Promise<Map<string, StorageConfigIdentityMetadata>> {
+    const ids = new Set(providerIds.filter((id) => typeof id === 'string' && !!id));
+    const resolved = new Map<string, StorageConfigIdentityMetadata>();
+    if (!ids.size) return resolved;
+    const configs = await this._storageRepository.findByOrg(orgId);
+    for (const config of configs) {
+      if (!ids.has(config.id)) continue;
+      resolved.set(config.id, {
+        type: config.type,
+        bucket: config.bucket,
+        endpoint: config.endpoint,
+        publicUrl: config.publicUrl,
+        region: config.region,
+      });
     }
     return resolved;
   }

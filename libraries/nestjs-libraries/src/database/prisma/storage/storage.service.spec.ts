@@ -34,6 +34,11 @@ vi.mock(
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
 import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
 import { StorageService } from './storage.service';
+import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import {
+  generatedPosterUrlFromMetadata,
+  storedFileStorageIdentityKeys,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import type { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audit/audit.service';
 import medialockerModules from '@postmill-ai/provider-medialocker';
 import type { ProviderRuntimeContext } from '@postmill-ai/provider-kernel';
@@ -62,7 +67,8 @@ function makeStorageService(
   repo: any,
   auditService?: AuditService,
   resolution?: ProviderResolutionService,
-  mediaProviderSettingsRepository?: { clearStorageBindings: ReturnType<typeof vi.fn> }
+  mediaProviderSettingsRepository?: { clearStorageBindings: ReturnType<typeof vi.fn> },
+  fileRepository: any = mockFileRepository
 ) {
   return new StorageService(
     repo,
@@ -70,7 +76,7 @@ function makeStorageService(
     encryption,
     resolution ?? makeResolution(),
     mockSubscriptionService as any,
-    mockFileRepository as any,
+    fileRepository,
     (mediaProviderSettingsRepository ?? {
       clearStorageBindings: vi.fn().mockResolvedValue({ count: 0 }),
     }) as any,
@@ -580,8 +586,86 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
         .mockImplementation((_orgId: string, id: string) =>
           Promise.resolve(id === 'src' ? source : target)
         ),
+      findByOrg: vi.fn().mockResolvedValue([source, target]),
       findSourceMediaPage: vi.fn().mockResolvedValue(page),
     });
+  }
+
+  function makeGuardFileRepository(
+    rows: Array<{
+      id: string;
+      organizationId: string;
+      path?: string | null;
+      thumbnail?: string | null;
+      metadata?: unknown;
+      storageProviderId?: string | null;
+      storageConfig?: {
+        type?: string | null;
+        bucket?: string | null;
+        endpoint?: string | null;
+        publicUrl?: string | null;
+        region?: string | null;
+      } | null;
+    }>
+  ) {
+    const model = {
+      file: {
+        findFirst: vi.fn(async (args: any) => {
+          const where = args?.where ?? {};
+          if (where.NOT) return null;
+          if (!where.OR) return undefined;
+          const excludeId = where.id?.not;
+          const identityKeys = new Set<string>();
+          const rawPaths = new Set<string>();
+          for (const clause of where.OR as any[]) {
+            if (clause?.storageIdentityKeys?.hasSome) {
+              for (const key of clause.storageIdentityKeys.hasSome) {
+                identityKeys.add(key);
+              }
+            }
+            const values = [
+              ...(Array.isArray(clause?.path?.in) ? clause.path.in : []),
+              ...(Array.isArray(clause?.thumbnail?.in)
+                ? clause.thumbnail.in
+                : []),
+              ...(clause?.metadata?.path?.[0] === 'generatedPosterUrl' &&
+              typeof clause.metadata.equals === 'string'
+                ? [clause.metadata.equals]
+                : []),
+            ];
+            for (const value of values) rawPaths.add(value);
+          }
+          const match = rows.find((row) => {
+            if (row.id === excludeId) return false;
+            const poster = generatedPosterUrlFromMetadata(row.metadata);
+            const references = [row.path, row.thumbnail, poster].filter(
+              (value): value is string =>
+                typeof value === 'string' && !!value
+            );
+            if (references.some((reference) => rawPaths.has(reference))) {
+              return true;
+            }
+            const keys = storedFileStorageIdentityKeys(
+              row.organizationId,
+              row.path,
+              row.thumbnail,
+              poster,
+              {
+                ...(row.storageProviderId
+                  ? { storageProviderId: row.storageProviderId }
+                  : {}),
+                ...(row.storageConfig !== undefined
+                  ? { storageConfig: row.storageConfig }
+                  : {}),
+              }
+            );
+            return keys.some((key) => identityKeys.has(key));
+          });
+          return match ? { id: match.id } : null;
+        }),
+      },
+    };
+    return new FileRepository({ model } as any, { model } as any);
   }
 
   it('rejects a same-provider migration as a 400 before lookup', async () => {
@@ -614,9 +698,164 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(mockFileRepository.findReferencedStoragePaths).toHaveBeenCalledWith(
       'org-1',
       'm1',
-      ['p1']
+      ['p1'],
+      expect.objectContaining({ pathIdentities: expect.any(Map) })
     );
+    const pathIdentities =
+      mockFileRepository.findReferencedStoragePaths.mock.calls[0][3]
+        .pathIdentities;
+    expect(pathIdentities.get('p1')).toEqual({
+      flatKey: true,
+      storageProviderId: 'src',
+      storageConfig: {
+        type: source.type,
+        bucket: source.bucket,
+        endpoint: source.endpoint,
+        publicUrl: source.publicUrl,
+        region: source.region,
+      },
+    });
     expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
+  });
+
+  it('keeps a cross-organization flat-key alias from another origin using source metadata', async () => {
+    const endpoint = 'https://acct.r2.cloudflarestorage.com';
+    const sourcePath = `${endpoint}/shared-bucket/dir-a/shared.png`;
+    const foreignPath = `${endpoint}/shared-bucket/dir-b/shared.png`;
+    const sharedConfig = {
+      type: StorageProviderType.S3,
+      bucket: 'shared-bucket',
+      endpoint,
+      publicUrl: null,
+      region: null,
+    };
+    const sourceWithSharedBucket = {
+      ...source,
+      bucket: 'shared-bucket',
+      endpoint,
+    };
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'src' ? sourceWithSharedBucket : target)
+      ),
+      findByOrg: vi.fn().mockResolvedValue([sourceWithSharedBucket, target]),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        {
+          id: 'm1',
+          name: 'shared.png',
+          path: sourcePath,
+          type: 'image',
+          fileSize: 10,
+          storageProviderId: 'src',
+        },
+      ]),
+    });
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10))
+      .mockResolvedValueOnce(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const guardRepo = makeGuardFileRepository([
+      {
+        id: 'foreign-row',
+        organizationId: 'org-2',
+        path: foreignPath,
+        storageProviderId: 'Q2',
+        storageConfig: sharedConfig,
+      },
+    ]);
+    const service = makeStorageService(
+      repo,
+      undefined,
+      undefined,
+      undefined,
+      guardRepo
+    );
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith(sourcePath);
+  });
+
+  it('preserves the source object when source identity metadata cannot be resolved', async () => {
+    const s3Target = {
+      ...target,
+      type: StorageProviderType.S3,
+      name: 'Target S3',
+      credentials: 'enc:{}',
+      region: 'us-east-1',
+      bucket: 'tgt-bucket',
+    };
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'src' ? source : s3Target)
+      ),
+      findByOrg: vi.fn().mockRejectedValue(new Error('metadata unavailable')),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+      ]),
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'target-folder' }),
+    });
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10))
+      .mockResolvedValueOnce(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'new-path',
+      'target-folder',
+      'tgt'
+    );
+    expect(mockFileRepository.findReferencedStoragePaths).not.toHaveBeenCalled();
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
+  });
+
+  it('preserves the source object when source identity metadata is missing', async () => {
+    const s3Target = {
+      ...target,
+      type: StorageProviderType.S3,
+      name: 'Target S3',
+      credentials: 'enc:{}',
+      region: 'us-east-1',
+      bucket: 'tgt-bucket',
+    };
+    const repo = makeRepo({
+      findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
+        Promise.resolve(id === 'src' ? source : s3Target)
+      ),
+      findByOrg: vi.fn().mockResolvedValue([]),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+      ]),
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'target-folder' }),
+    });
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10))
+      .mockResolvedValueOnce(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'new-path',
+      'target-folder',
+      'tgt'
+    );
+    expect(mockFileRepository.findReferencedStoragePaths).not.toHaveBeenCalled();
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
   });
 
   it('preserves a source object still referenced by another row in the same org', async () => {
@@ -641,7 +880,8 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(mockFileRepository.findReferencedStoragePaths).toHaveBeenCalledWith(
       'org-1',
       'm1',
-      ['p1']
+      ['p1'],
+      expect.objectContaining({ pathIdentities: expect.any(Map) })
     );
     expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
   });
@@ -868,6 +1108,7 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
       findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
         Promise.resolve(id === 'src' ? source : cloudTarget)
       ),
+      findByOrg: vi.fn().mockResolvedValue([source, cloudTarget]),
       findSourceMediaPage: vi
         .fn()
         .mockImplementation(() => Promise.resolve(pages.shift())),
@@ -976,6 +1217,7 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
               : undefined
         )
       ),
+      findByOrg: vi.fn().mockResolvedValue([cloudSource, cloudTarget]),
       findSourceMediaPage: vi.fn().mockImplementation(
         (_orgId: string, sourceConfig: { id: string }) =>
           Promise.resolve(
@@ -1054,6 +1296,7 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
       findById: vi.fn().mockImplementation((id: string) =>
         Promise.resolve(id === 'src' ? source : target)
       ),
+      findByOrg: vi.fn().mockResolvedValue([source, target]),
       findSourceMediaPage: vi.fn().mockImplementation(
         (_orgId, _source, cursor: string | undefined, limit: number) =>
           Promise.resolve(
@@ -1106,6 +1349,7 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
       findById: vi.fn().mockImplementation((id: string) =>
         Promise.resolve(id === 'src' ? source : target)
       ),
+      findByOrg: vi.fn().mockResolvedValue([source, target]),
       findSourceMediaPage: vi.fn().mockImplementation(
         (_orgId, _source, cursor: string | undefined, limit: number) =>
           Promise.resolve(
@@ -1209,6 +1453,7 @@ describe('StorageService — migration destination quota (KAN-1176)', () => {
       findById: vi.fn().mockImplementation((id: string) =>
         Promise.resolve(id === 'src' ? source : target)
       ),
+      findByOrg: vi.fn().mockResolvedValue([source, target]),
       findSourceMediaPage: vi.fn().mockResolvedValue(page),
       findMountFolder: vi.fn().mockResolvedValue({ id: 'mount-folder' }),
     });
@@ -1283,6 +1528,7 @@ describe('StorageService — migration destination quota (KAN-1176)', () => {
       findById: vi.fn().mockImplementation((id: string) =>
         Promise.resolve(id === 'src' ? source : localTarget)
       ),
+      findByOrg: vi.fn().mockResolvedValue([source, localTarget]),
       findSourceMediaPage: vi.fn().mockResolvedValue(page),
     });
     const service = makeStorageService(repo);
@@ -1321,6 +1567,7 @@ describe('StorageService — migration destination quota (KAN-1176)', () => {
       findById: vi.fn().mockImplementation((id: string) =>
         Promise.resolve(id === 'src' ? source : localTarget)
       ),
+      findByOrg: vi.fn().mockResolvedValue([source, localTarget]),
       findSourceMediaPage: vi.fn().mockResolvedValue(page),
     });
     const service = makeStorageService(repo);
@@ -1357,6 +1604,7 @@ describe('StorageService — migration destination quota (KAN-1176)', () => {
       findById: vi.fn().mockImplementation((id: string) =>
         Promise.resolve(id === 'src' ? source : localTarget)
       ),
+      findByOrg: vi.fn().mockResolvedValue([source, localTarget]),
       findSourceMediaPage: vi.fn().mockResolvedValue(page),
     });
     const service = makeStorageService(repo);
@@ -3289,6 +3537,7 @@ describe('StorageService — operator-selected S3 base', () => {
       findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
         Promise.resolve(id === 'local-1' ? localConfig : r2Config)
       ),
+      findByOrg: vi.fn().mockResolvedValue([localConfig, r2Config]),
       findSourceMediaPage: vi.fn().mockResolvedValue([
         {
           id: 'm1',
@@ -3359,6 +3608,7 @@ describe('StorageService — operator-selected S3 base', () => {
       findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
         Promise.resolve(id === 'local-1' ? localConfig : r2Config)
       ),
+      findByOrg: vi.fn().mockResolvedValue([r2Config, localConfig]),
       findSourceMediaPage: vi.fn().mockResolvedValue([
         {
           id: 'm1',
@@ -3436,6 +3686,7 @@ describe('StorageService — operator-selected S3 base', () => {
       findById: vi.fn().mockImplementation((_orgId: string, id: string) =>
         Promise.resolve(id === 'local-1' ? localConfig : r2Config)
       ),
+      findByOrg: vi.fn().mockResolvedValue([r2Config, localConfig]),
       findSourceMediaPage: vi.fn().mockResolvedValue([
         {
           id: 'm1',
@@ -3798,5 +4049,76 @@ describe('StorageService — storage path ownership (KAN-1886)', () => {
     );
 
     expect(result?.configId).toBe('s3-default');
+  });
+});
+
+describe('StorageService — migration identity metadata failures (KAN-2486)', () => {
+  const source = {
+    id: 'src',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'S3',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'src-bucket',
+    endpoint: null,
+    publicUrl: null,
+  };
+  const target = {
+    id: 'tgt',
+    organizationId: 'org-1',
+    type: StorageProviderType.S3,
+    version: 'v1',
+    name: 'Target S3',
+    credentials: 'enc:{}',
+    region: 'us-east-1',
+    bucket: 'tgt-bucket',
+    endpoint: null,
+    publicUrl: null,
+  };
+
+  it('passes the unresolved guard when storage identity metadata lookup rejects', async () => {
+    (adapterMock as any).type = StorageProviderType.S3;
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10))
+      .mockResolvedValueOnce(Buffer.alloc(10));
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    adapterMock.removeFile.mockResolvedValue(undefined);
+    const repo = makeRepo({
+      findById: vi
+        .fn()
+        .mockImplementation((_orgId: string, id: string) =>
+          Promise.resolve(id === 'src' ? source : target)
+        ),
+      findByOrg: vi.fn(async () => {
+        throw new Error('metadata unavailable');
+      }),
+      findSourceMediaPage: vi.fn().mockResolvedValue([
+        {
+          id: 'm1',
+          name: 'a.png',
+          path: 'p1',
+          type: 'image',
+          fileSize: 10,
+          thumbnail: 'https://cdn.example.com/thumb.png',
+        },
+      ]),
+      findMountFolder: vi.fn().mockResolvedValue({ id: 'target-folder' }),
+    });
+    const service = makeStorageService(repo);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.updateMediaLocation).toHaveBeenCalledWith(
+      'org-1',
+      'm1',
+      'new-path',
+      'target-folder',
+      'tgt',
+      { unresolved: true },
+    );
   });
 });

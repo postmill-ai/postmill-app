@@ -905,24 +905,41 @@ export class TemplateStoreSubmissionService {
     }
   }
 
-  private async readRender(orgId: string, render: RenderArtifact) {
-    if (!render.fileId) throw new BadRequestException('A submission render has no File id');
-    const file = await this._files.getFileById(orgId, render.fileId);
-    if (!file || metadataOf(file.metadata).internal !== 'design-submission') {
-      throw new NotFoundException('Submission render not found');
-    }
+  private async renderStorageCandidates(
+    orgId: string,
+    file: { path: string; storageProviderId?: string | null },
+    render: RenderArtifact
+  ) {
     const candidates: Array<{ adapter: any; path: string; configId: string | null }> = [];
     const current = await this._storage.resolveAdapterForFile(file, orgId);
     candidates.push({ adapter: current.adapter, path: file.path, configId: current.configId });
     if (render.storageProviderId) {
       const recorded = await this._storage.getAdapter(render.storageProviderId, orgId);
       candidates.push({ adapter: recorded, path: render.storagePath || file.path, configId: render.storageProviderId });
+    } else if (render.storagePath) {
+      // Platform-stored renders record a null provider. A later move to BYO can
+      // leave the recorded platform source behind, so consider it alongside the
+      // current location.
+      const recorded = await this._storage.getBaseAdapterForOrg(orgId);
+      candidates.push({ adapter: recorded, path: render.storagePath, configId: null });
     }
     const seen = new Set<string>();
-    for (const candidate of candidates) {
+    return candidates.filter((candidate) => {
       const key = `${candidate.configId ?? `base:${candidate.adapter.type}`}:${candidate.path}`;
-      if (seen.has(key)) continue;
+      if (seen.has(key)) return false;
       seen.add(key);
+      return true;
+    });
+  }
+
+  private async readRender(orgId: string, render: RenderArtifact) {
+    if (!render.fileId) throw new BadRequestException('A submission render has no File id');
+    const file = await this._files.getFileById(orgId, render.fileId);
+    if (!file || metadataOf(file.metadata).internal !== 'design-submission') {
+      throw new NotFoundException('Submission render not found');
+    }
+    const candidates = await this.renderStorageCandidates(orgId, file, render);
+    for (const candidate of candidates) {
       try {
         const bytes = await candidate.adapter.readFile(candidate.path);
         if (render.sha256 && hash(bytes) !== render.sha256) throw new BadRequestException('A submission render changed after it was frozen');
@@ -940,22 +957,8 @@ export class TemplateStoreSubmissionService {
     const file = await this._files.getFileById(orgId, render.fileId);
     if (!file) return;
     if (metadataOf(file.metadata).internal !== 'design-submission') throw new NotFoundException('Submission render not found');
-    const current = await this._storage.resolveAdapterForFile(file, orgId);
-    const candidates: Array<{ adapter: any; path: string; configId: string | null }> = [
-      { adapter: current.adapter, path: file.path, configId: current.configId },
-    ];
-    if (render.storageProviderId) {
-      candidates.push({
-        adapter: await this._storage.getAdapter(render.storageProviderId, orgId),
-        path: render.storagePath || file.path,
-        configId: render.storageProviderId,
-      });
-    }
-    const seen = new Set<string>();
+    const candidates = await this.renderStorageCandidates(orgId, file, render);
     for (const candidate of candidates) {
-      const key = `${candidate.configId ?? `base:${candidate.adapter.type}`}:${candidate.path}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
       try {
         await candidate.adapter.removeFile(candidate.path);
       } catch (error) {
