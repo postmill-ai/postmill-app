@@ -267,6 +267,23 @@ function makeService(prisma: ReturnType<typeof makeInMemoryPrisma>) {
     latestActiveVersion: vi.fn().mockReturnValue('v1'),
     resolveWriteVersion: vi.fn((_domain: string, _id: string, version?: string) => version ?? 'v1'),
   };
+  const fileRepository = {
+    getStorageBytes: vi.fn().mockResolvedValue(0),
+    findReferencedStoragePaths: vi.fn(
+      async (_orgId: string, excludeFileId: string, paths: string[]) => {
+        const referencedPaths = new Set<string>();
+        for (const path of paths) {
+          const match = prisma.files.find(
+            (row) =>
+              row.id !== excludeFileId &&
+              (row.path === path || row.thumbnail === path)
+          );
+          if (match) referencedPaths.add(path);
+        }
+        return { referencedPaths, guard: null };
+      }
+    ),
+  };
   const service = new StorageService(
     storageRepository,
     { create: vi.fn() } as any,
@@ -281,10 +298,18 @@ function makeService(prisma: ReturnType<typeof makeInMemoryPrisma>) {
         extraStorageGb: 0,
       }),
     } as any,
-    { getStorageBytes: vi.fn().mockResolvedValue(0) } as any,
+    fileRepository as any,
     { clearStorageBindings: vi.fn().mockResolvedValue({ count: 0 }) } as any
   );
-  return { service, storageRepository, sourceAdapter, targetAdapter, resolution };
+  return {
+    service,
+    storageRepository,
+    storageService: service,
+    fileRepository,
+    sourceAdapter,
+    targetAdapter,
+    resolution,
+  };
 }
 
 beforeEach(() => {

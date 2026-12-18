@@ -1,7 +1,12 @@
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import { InngestRunService } from '@postmill-ai/nestjs-libraries/inngest/inngest-run.service';
+import { mapWithConcurrency } from '@postmill-ai/nestjs-libraries/utils/concurrency';
 import { trackRun } from './track-run';
+
+// KAN-2598: cap concurrent side-effect steps inside the bounded recovery batch
+// so a backlog never opens a burst of cancel/notification steps at once.
+export const STALE_PUBLISHING_NOTIFY_CONCURRENCY = 5;
 
 export const createMissingPostFinder = (
   postActivity: PostActivity,
@@ -27,19 +32,29 @@ export const createMissingPostFinder = (
         // rows from receiving their cancel event and review notice. Settle all
         // of them before re-throwing: completed rows stay memoized on replay,
         // while failed rows are retried.
-        const results = await Promise.allSettled(
-          (flagged ?? [])
-            .filter((row) => row?.id && row?.organizationId)
-            .map((row) => {
-              const flaggedRow = {
-                id: row.id,
-                organizationId: row.organizationId,
-                integrationName: row.integrationName ?? '',
-              };
-              return step.run(`notify-stale-publishing-${flaggedRow.id}`, () =>
+        // KAN-2598: the repository caps `flagged` to a bounded batch per sweep;
+        // the small pool additionally bounds how many steps/provider effects are
+        // in flight at once.
+        const flaggedRows = (flagged ?? [])
+          .filter((row) => row?.id && row?.organizationId)
+          .map((row) => ({
+            id: row.id,
+            organizationId: row.organizationId,
+            integrationName: row.integrationName ?? '',
+          }));
+        const results = await mapWithConcurrency(
+          flaggedRows,
+          STALE_PUBLISHING_NOTIFY_CONCURRENCY,
+          async (flaggedRow): Promise<PromiseSettledResult<void>> => {
+            try {
+              await step.run(`notify-stale-publishing-${flaggedRow.id}`, () =>
                 postActivity.notifyStalePublishing([flaggedRow])
               );
-            })
+              return { status: 'fulfilled', value: undefined };
+            } catch (reason) {
+              return { status: 'rejected', reason };
+            }
+          }
         );
         const rejected = results.find((result) => result.status === 'rejected');
         if (rejected && rejected.status === 'rejected') {
