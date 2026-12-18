@@ -178,6 +178,13 @@ export class StorageRepository {
     });
   }
 
+  findMediaLocation(orgId: string, id: string) {
+    return this._file.model.file.findUnique({
+      where: { id, organizationId: orgId },
+      select: { path: true },
+    });
+  }
+
   async updateMediaLocation(
     orgId: string,
     id: string,

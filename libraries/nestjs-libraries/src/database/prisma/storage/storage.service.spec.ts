@@ -115,6 +115,7 @@ function makeRepo(overrides: Record<string, any> = {}) {
     getOrgQuota: vi.fn(),
     countSourceMedia: vi.fn(),
     findSourceMediaPage: vi.fn(),
+    findMediaLocation: vi.fn().mockResolvedValue({ path: 'p1' }),
     updateMediaLocation: vi.fn(),
     findMountFolder: vi.fn(),
     createMountFolder: vi.fn(),
@@ -681,6 +682,52 @@ describe('StorageService — migration verify-before-delete (#48/#51)', () => {
     expect(adapterMock.removeFile).toHaveBeenCalledTimes(1);
     expect(adapterMock.removeFile).toHaveBeenCalledWith('new-path');
     expect(adapterMock.removeFile).not.toHaveBeenCalledWith('p1');
+  });
+
+  it('preserves a committed destination when the repoint throws after commit', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    repo.updateMediaLocation.mockRejectedValue(new Error('response lost'));
+    repo.findMediaLocation.mockResolvedValue({ path: 'new-path' });
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(1);
+    expect(res.failed).toBe(0);
+    expect(repo.findMediaLocation).toHaveBeenCalledWith('org-1', 'm1');
+    // The destination is tracked by the committed row; only the source is removed.
+    expect(adapterMock.removeFile).toHaveBeenCalledTimes(1);
+    expect(adapterMock.removeFile).toHaveBeenCalledWith('p1');
+    expect(adapterMock.removeFile).not.toHaveBeenCalledWith('new-path');
+  });
+
+  it('preserves the destination when the repoint fails and the reread also fails', async () => {
+    const repo = repoForMigrate([
+      { id: 'm1', name: 'a.png', path: 'p1', type: 'image', fileSize: 10 },
+    ]);
+    repo.updateMediaLocation.mockRejectedValue(new Error('database unavailable'));
+    repo.findMediaLocation.mockRejectedValue(new Error('read timeout'));
+    adapterMock.readFile
+      .mockResolvedValueOnce(Buffer.alloc(10)) // source read
+      .mockResolvedValueOnce(Buffer.alloc(10)); // target verify
+    adapterMock.writeBuffer.mockResolvedValue('new-path');
+    const auditService = { create: vi.fn() } as unknown as AuditService;
+    const service = makeStorageService(repo, auditService);
+
+    const res = await service.migrate('src', 'tgt', 'org-1');
+
+    expect(res.migrated).toBe(0);
+    expect(res.failed).toBe(1);
+    expect(res.errors[0]).toContain('database unavailable');
+    // Tracing state is unknown: preserve both copies for reconciliation.
+    expect(adapterMock.removeFile).not.toHaveBeenCalled();
   });
 
   it('counts a repointed item as migrated when source cleanup fails', async () => {
