@@ -807,6 +807,24 @@ describe('runPostPublish handler', () => {
     expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
   });
 
+  it('redacts credentials from a provider failure before notifying post-failed', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => {
+        throw new Error(
+          'Outbound request to https://graph.facebook.com/v20.0/video-1?fields=status&access_token=live-secret timed out after 30000ms'
+        );
+      }),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+    const notifiedMessage = activity.notifyPostFailed.mock.calls[0][4];
+    expect(notifiedMessage).not.toContain('live-secret');
+    expect(notifiedMessage).toContain('access_token=[REDACTED]');
+  });
+
   it('redacts access_token before persisting the error or notifying on publish failure', async () => {
     const activity = makeActivity({
       postSocial: vi.fn(async () => {

@@ -10,6 +10,7 @@ const REDACTED_VALUE_SOURCE = `(?:\\[REDACTED\\]|[^\\s,&;"'<>}\\)\\]]+)`;
 const STRONG_KEY_SOURCE = [
   'access[_-]?token',
   'refresh[_-]?token',
+  'fb[_-]?exchange[_-]?token',
   'id[_-]?token',
   'client[_-]?secret',
   'code[_-]?verifier',
@@ -35,6 +36,7 @@ const AMBIGUOUS_KEY_SOURCE = [
   'token',
   'key',
   'code',
+  'state',
   'sig',
   'se',
   'sp',

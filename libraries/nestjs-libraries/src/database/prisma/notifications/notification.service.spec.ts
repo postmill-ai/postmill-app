@@ -1093,7 +1093,46 @@ describe('NotificationService', () => {
     expect(mockCreateNotification).not.toHaveBeenCalled();
   });
 
+  describe('notifyPostPublishFailure', () => {
+    it('redacts credential-bearing errMessage in the message and metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+
+      await service.notifyPostPublishFailure(
+        'org-1',
+        'Facebook',
+        'post-1',
+        undefined,
+        'Outbound request to https://graph.facebook.com/v20.0/oauth/access_token?client_secret=topsecret&code=authcode&fb_exchange_token=exchange-token&access_token=live-token timed out after 30000ms'
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).not.toContain('topsecret');
+      expect(options.message).not.toContain('authcode');
+      expect(options.message).not.toContain('exchange-token');
+      expect(options.message).not.toContain('live-token');
+      expect(options.message).toContain('[REDACTED]');
+      expect(options.metadata.errMessage).not.toContain('topsecret');
+      expect(options.metadata.errMessage).toContain('[REDACTED]');
+    });
+  });
+
   describe('notifyPostPublishOutcomeUnknown', () => {
+    it('redacts credential-bearing errMessage in the message and metadata', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'Facebook',
+        'post-1',
+        'Outbound request to https://graph.facebook.com/v20.0/me?access_token=live-token timed out after 30000ms'
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).not.toContain('live-token');
+      expect(options.message).toContain('access_token=[REDACTED]');
+      expect(options.metadata.errMessage).not.toContain('live-token');
+    });
+
     it('sends a neutral verification notice with no failure wording', async () => {
       const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
 
@@ -1561,6 +1600,61 @@ describe('NotificationService', () => {
         reason: 'save-media',
         removed: true,
       });
+    });
+
+    it('discloses a remaining cross-provider copy when the source path was removed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://app.example.com/uploads/org-1/asset.png',
+        status: 402,
+        detail: 'Hosted storage limit reached',
+        sourcePathRemoved: true,
+        remainingPaths: ['https://cdn-b.example.com/copied-asset.png'],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain(
+        'The unsaved object at https://app.example.com/uploads/org-1/asset.png was removed from storage.'
+      );
+      expect(options.message).toContain(
+        'The copied destination object remains in storage at https://cdn-b.example.com/copied-asset.png.'
+      );
+      expect(options.metadata).toEqual({
+        fileName: 'asset.png',
+        path: 'https://app.example.com/uploads/org-1/asset.png',
+        status: 402,
+        reason: 'save-media',
+        remainingPaths: ['https://cdn-b.example.com/copied-asset.png'],
+      });
+    });
+
+    it('discloses both the source and a remaining copied destination when neither was removed', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue(undefined);
+
+      await service.notifyMediaSaveFailed({
+        orgId: 'org-1',
+        userId: 'user-1',
+        fileName: 'asset.png',
+        path: 'https://app.example.com/uploads/org-1/asset.png',
+        status: 500,
+        remainingPaths: ['https://cdn-b.example.com/copied-asset.png'],
+      });
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain(
+        'The finished file remains in storage at https://app.example.com/uploads/org-1/asset.png.'
+      );
+      expect(options.message).toContain(
+        'The copied destination object remains in storage at https://cdn-b.example.com/copied-asset.png.'
+      );
+      expect(options.metadata).not.toHaveProperty('removed');
+      expect(options.metadata.remainingPaths).toEqual([
+        'https://cdn-b.example.com/copied-asset.png',
+      ]);
     });
 
     it('falls back to a generic reason and org-wide fan-out without a user', async () => {
