@@ -1989,6 +1989,12 @@ model AIMediaJob {
   // so the sweep never scans the much larger set of completed jobs.
   extraArtifactsJson String?
   extraBatchPending  Boolean      @default(false)
+  // §3.1 crash-recovery: durable marker for a completed job whose success notice has not
+  // been delivered yet. Written atomically with the terminal `completed` transition (when
+  // notification is enabled) so a committed-but-throwing terminal write plus a failing
+  // confirmation read cannot suppress the notice. The reconciliation sweep claims the
+  // marker atomically before notifying and clears it once the notice succeeds.
+  completionNotifyPending Boolean @default(false)
   idempotencyKey String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
@@ -2004,6 +2010,7 @@ model AIMediaJob {
   // createdAt (no org filter), which the org-prefixed index above can't serve.
   @@index([status, createdAt])
   @@index([extraBatchPending, updatedAt])
+  @@index([completionNotifyPending, updatedAt])
   @@index([status, creditDueAt])
   @@index([userId, createdAt])
   @@index([provider, createdAt])

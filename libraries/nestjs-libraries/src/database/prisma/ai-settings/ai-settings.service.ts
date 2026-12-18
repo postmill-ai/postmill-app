@@ -737,6 +737,19 @@ export class AiSettingsService {
     return this._repository.clearMediaJobCreditDue(organizationId, id);
   }
 
+  // §3.1 crash-recovery: completed jobs whose success notice is still outstanding.
+  getPendingCompletionNotifications(limit = 20) {
+    return this._repository.getPendingCompletionNotifications(limit);
+  }
+
+  claimCompletionNotification(organizationId: string, id: string) {
+    return this._repository.claimCompletionNotification(organizationId, id);
+  }
+
+  rearmCompletionNotification(organizationId: string, id: string) {
+    return this._repository.rearmCompletionNotification(organizationId, id);
+  }
+
   // §6.2 crash-recovery: completed primary jobs whose extra-artifact fan-out never finished.
   getPendingExtraArtifactBatches(limit = 20) {
     return this._repository.getPendingExtraArtifactBatches(limit);
@@ -775,6 +788,7 @@ export class AiSettingsService {
     from: string[],
     artifactUrl: string,
     extraPlan?: { extraArtifactsJson: string; extraBatchPending: boolean },
+    notifyPending?: boolean,
   ) {
     return this._repository.completeMediaJobFromArtifact(
       organizationId,
@@ -782,6 +796,7 @@ export class AiSettingsService {
       from,
       artifactUrl,
       extraPlan,
+      notifyPending,
     );
   }
 

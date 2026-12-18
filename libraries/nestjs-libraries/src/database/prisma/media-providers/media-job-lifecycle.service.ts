@@ -1317,6 +1317,8 @@ export class MediaJobLifecycleService {
         current.id,
         ['landing', 'pending', 'processing', 'failed'],
         stored.path,
+        undefined,
+        options?.notify !== false,
       );
       if (finalized !== 1) return 'lost';
 
@@ -1351,7 +1353,17 @@ export class MediaJobLifecycleService {
         );
         throw new UnknownCompletionError(err);
       }
-      if (latest?.status === 'completed') return 'lost';
+      if (latest?.status === 'completed') {
+        // A successful read that confirms the row already owns this attempt's
+        // artifact means the terminal write landed despite throwing. Finish the
+        // success path (the marker makes the notice exactly-once if the sweep or
+        // another worker got there first); a different artifact belongs to another
+        // completion that owns its notification.
+        if (stored && latest.artifactUrl === stored.path) {
+          return this._afterBufferCompletion(current, options, stored.mediaId);
+        }
+        return 'lost';
+      }
       // Compensation: the job is about to become terminally failed, so the
       // objects and File rows written above have no owning job and must not
       // keep consuming storage or appear in the media library.
@@ -1376,16 +1388,107 @@ export class MediaJobLifecycleService {
     fileId?: string,
   ): Promise<BufferCompletionResult> {
     if (options?.notify !== false) {
-      await this.notifyMediaJob(
-        job,
-        `AI ${job.operation} ready`,
-        `Your generated ${job.operation} is ready in the media library.`,
-        fileId
-          ? { link: `/files?highlight=${encodeURIComponent(fileId)}` }
-          : undefined,
-      );
+      await this._notifyJobCompletionOnce(job, fileId);
     }
     return 'completed';
+  }
+
+  // Deliver the completed-job success notice at most once. The terminal completed
+  // write arms `completionNotifyPending` atomically, and this claim clears it in the
+  // same conditional update, so the live completion path and the reconciliation sweep
+  // can race without sending two notices. A failed notification re-arms the marker so
+  // a later sweep retries rather than silently dropping the only persistent notice.
+  private async _notifyJobCompletionOnce(
+    job: AIMediaJob,
+    fileId?: string,
+  ): Promise<void> {
+    let claimed: number;
+    try {
+      claimed = await this._aiSettings.claimCompletionNotification(
+        job.organizationId,
+        job.id,
+      );
+    } catch (err) {
+      this._logger.warn(
+        `Could not claim completion notification for media job ${job.id}; leaving it for reconciliation: ${(err as Error).message}`,
+      );
+      return;
+    }
+    if (claimed !== 1) return;
+    const notified = await this._notify(
+      job,
+      'success',
+      `AI ${job.operation} ready`,
+      `Your generated ${job.operation} is ready in the media library.`,
+      fileId
+        ? { link: `/files?highlight=${encodeURIComponent(fileId)}` }
+        : undefined,
+    );
+    if (notified) return;
+    try {
+      await this._aiSettings.rearmCompletionNotification(job.organizationId, job.id);
+    } catch (err) {
+      this._logger.warn(
+        `Could not re-arm completion notification for media job ${job.id}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  // §3.1 crash-recovery: deliver success notices for completed rows whose terminal
+  // write committed but whose confirmation read failed (or whose notice failed before
+  // delivery). Bounded so one sweep cannot fan out unbounded notifications; the marker
+  // is only cleared by the single claimant that actually sends.
+  async reconcilePendingCompletionNotifications(limit = 20): Promise<number> {
+    let jobs: AIMediaJob[] = [];
+    try {
+      jobs = await this._aiSettings.getPendingCompletionNotifications(limit);
+    } catch (err) {
+      this._logger.warn(
+        `Pending completion notification lookup failed: ${(err as Error).message}`,
+      );
+      return 0;
+    }
+    let reconciled = 0;
+    for (const job of jobs) {
+      try {
+        let fileId: string | undefined;
+        try {
+          const artifact = await this._fileService.findGeneratedMediaByJobId(
+            job.organizationId,
+            job.id,
+            'ai-media',
+          );
+          fileId = artifact?.id;
+          if (
+            artifact?.type === 'video' &&
+            !(artifact.metadata &&
+              typeof artifact.metadata === 'object' &&
+              !Array.isArray(artifact.metadata) &&
+              (artifact.metadata as Record<string, unknown>).internal === 'design-submission')
+          ) {
+            this._videoThumbnailService.enqueueGenerate(job.organizationId, artifact.id);
+          }
+        } catch (err) {
+          // The notification does not depend on the File row read: still try to
+          // deliver it, matching the normal path's link-less fallback.
+          this._logger.warn(
+            `Completion notification artifact lookup failed for job ${job.id}: ${(err as Error).message}`,
+          );
+        }
+        await this._notifyJobCompletionOnce(job, fileId);
+        reconciled++;
+      } catch (err) {
+        this._logger.warn(
+          `Completion notification reconciliation failed for job ${job.id}: ${(err as Error).message}`,
+        );
+      }
+    }
+    if (reconciled > 0) {
+      this._logger.warn(
+        `Reconciled ${reconciled} pending media-job completion notification(s)`,
+      );
+    }
+    return reconciled;
   }
 
   async completeJob(
@@ -1461,9 +1564,19 @@ export class MediaJobLifecycleService {
       retryable?: boolean;
       extraArtifactUrls?: string[];
       extraArtifactMetadata?: MediaArtifactMetadata;
+      notify?: boolean;
     },
     stored?: StoredArtifact,
   ): Promise<boolean> {
+    // A one-off read outage may clear immediately. Re-confirm once before parking or
+    // surfacing the ambiguity: if a successful read proves this attempt's completion
+    // landed, finish the normal success path (including its exactly-once notice).
+    if (stored) {
+      const state = await this._completionState(job, stored);
+      if (state === 'landed') {
+        return this._afterJobCompletion(job, stored, options);
+      }
+    }
     // A direct URL caller (studio sync, HeyGen TTS, defaults service) creates the row in
     // `pending` and never claimed it into `landing`. Park it there conditionally so
     // stale-landing recovery can finalize the preserved File; a row that already committed
@@ -1758,7 +1871,7 @@ export class MediaJobLifecycleService {
           return this._afterJobCompletion(job, stored);
         }
         if (state === 'unknown') {
-          return this._handleUnknownCompletion(job, err, options);
+          return this._handleUnknownCompletion(job, err, options, stored);
         }
         await this._discardStoredMedia(job.organizationId, job.id, [stored.mediaId]);
       }
@@ -1785,6 +1898,10 @@ export class MediaJobLifecycleService {
       status: 'completed',
       artifactUrl: stored.path,
       error: null,
+      // §3.1 crash-recovery: arm the durable success-notice marker in the same
+      // terminal write, so a commit-then-throw plus failing confirmation read still
+      // leaves a durable record for the reconciliation sweep.
+      ...(options?.notify !== false ? { completionNotifyPending: true } : {}),
       // §6.2 crash-recovery: the batch plan is part of the terminal transition, never a later
       // second write — otherwise a crash in between would still lose the paid extras.
       ...(extraArtifactsJson
@@ -1825,12 +1942,7 @@ export class MediaJobLifecycleService {
     // extras. A sibling that fails between create and complete must not fire a spurious
     // failure notification for a take the user never asked for.
     if (options?.notify !== false) {
-      await this.notifyMediaJob(
-        job,
-        `AI ${job.operation} ready`,
-        `Your generated ${job.operation} is ready in the media library.`,
-        { link: `/files?highlight=${encodeURIComponent(stored.mediaId)}` },
-      );
+      await this._notifyJobCompletionOnce(job, stored.mediaId);
     }
     return true;
   }
@@ -2431,6 +2543,9 @@ export class MediaJobLifecycleService {
     // §6.2 crash-recovery: finish extra-artifact batches whose fan-out died mid-loop. Their
     // primary is already `completed`, so the pending/processing sweep below can never see them.
     await this.resumePendingExtraArtifactBatches();
+    // §3.1 crash-recovery: deliver success notices for completed rows whose terminal write
+    // committed but whose confirmation read failed (or whose notification failed).
+    await this.reconcilePendingCompletionNotifications();
 
     const jobs = await this._aiSettings.getPendingMediaJobs(limit);
     let completed = 0;

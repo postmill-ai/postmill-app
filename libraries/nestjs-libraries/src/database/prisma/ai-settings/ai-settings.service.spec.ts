@@ -33,6 +33,9 @@ const mockRepo = {
   getMediaJobById: vi.fn(),
   getMediaJobByIdUnscoped: vi.fn(),
   claimMediaJobStatus: vi.fn(),
+  getPendingCompletionNotifications: vi.fn(),
+  claimCompletionNotification: vi.fn(),
+  rearmCompletionNotification: vi.fn(),
   getPendingExtraArtifactBatches: vi.fn(),
   claimExtraArtifactBatchState: vi.fn(),
   clearExtraArtifactBatch: vi.fn(),
@@ -1047,6 +1050,25 @@ describe('AiSettingsService', () => {
         { error: 'payload expired' }
       );
       expect(count).toBe(1);
+    });
+  });
+
+  describe('completion notification reconciliation (§3.1 crash-recovery)', () => {
+    it('delegates pending notification lookup with the requested limit', () => {
+      mockRepo.getPendingCompletionNotifications.mockReturnValue([{ id: 'job-1' }]);
+
+      expect(service.getPendingCompletionNotifications(10)).toEqual([{ id: 'job-1' }]);
+      expect(mockRepo.getPendingCompletionNotifications).toHaveBeenCalledWith(10);
+    });
+
+    it('delegates the notification claim and re-arm writes', async () => {
+      mockRepo.claimCompletionNotification.mockResolvedValue(1);
+      mockRepo.rearmCompletionNotification.mockResolvedValue(1);
+
+      expect(await service.claimCompletionNotification('org-1', 'job-1')).toBe(1);
+      expect(await service.rearmCompletionNotification('org-1', 'job-1')).toBe(1);
+      expect(mockRepo.claimCompletionNotification).toHaveBeenCalledWith('org-1', 'job-1');
+      expect(mockRepo.rearmCompletionNotification).toHaveBeenCalledWith('org-1', 'job-1');
     });
   });
 

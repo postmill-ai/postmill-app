@@ -615,7 +615,7 @@ describe('AiSettingsRepository', () => {
       const rows = await repository.getPendingExtraArtifactBatches(15);
 
       expect(mockMediaJob.findMany).toHaveBeenCalledWith({
-        where: { extraBatchPending: true },
+        where: { extraBatchPending: true, status: 'completed' },
         orderBy: { updatedAt: 'asc' },
         take: 15,
       });
@@ -626,10 +626,64 @@ describe('AiSettingsRepository', () => {
       await repository.getPendingExtraArtifactBatches();
 
       expect(mockMediaJob.findMany).toHaveBeenCalledWith({
-        where: { extraBatchPending: true },
+        where: { extraBatchPending: true, status: 'completed' },
         orderBy: { updatedAt: 'asc' },
         take: 20,
       });
+    });
+
+    it('excludes non-completed primaries so landing batches cannot resume early', async () => {
+      mockMediaJob.findMany.mockResolvedValue([]);
+
+      await repository.getPendingExtraArtifactBatches();
+
+      const query = mockMediaJob.findMany.mock.calls[0][0];
+      expect(query.where).toEqual({ extraBatchPending: true, status: 'completed' });
+      expect(query.where.status).not.toBeUndefined();
+    });
+  });
+
+  describe('completion notification reconciliation (§3.1 crash-recovery)', () => {
+    it('lists completed jobs with an outstanding success notice oldest-first', async () => {
+      mockMediaJob.findMany.mockResolvedValue([{ id: 'job-1' }]);
+
+      const rows = await repository.getPendingCompletionNotifications(10);
+
+      expect(mockMediaJob.findMany).toHaveBeenCalledWith({
+        where: { status: 'completed', completionNotifyPending: true },
+        orderBy: { updatedAt: 'asc' },
+        take: 10,
+      });
+      expect(rows).toEqual([{ id: 'job-1' }]);
+    });
+
+    it('claims the notice atomically only for a completed row with the marker armed', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const count = await repository.claimCompletionNotification('org-1', 'job-1');
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'job-1',
+          organizationId: 'org-1',
+          status: 'completed',
+          completionNotifyPending: true,
+        },
+        data: { completionNotifyPending: false },
+      });
+      expect(count).toBe(1);
+    });
+
+    it('re-arms the marker after a failed notification while the row is still completed', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      const count = await repository.rearmCompletionNotification('org-1', 'job-1');
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'job-1', organizationId: 'org-1', status: 'completed' },
+        data: { completionNotifyPending: true },
+      });
+      expect(count).toBe(1);
     });
   });
 
@@ -711,6 +765,29 @@ describe('AiSettingsRepository', () => {
         data: { status: 'completed', artifactUrl: '/uploads/org-1/render.mp4', error: null },
       });
       expect(count).toBe(1);
+    });
+
+    it('arms the success-notice marker in the same terminal write when requested', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.completeMediaJobFromArtifact(
+        'org-1',
+        'mj1',
+        ['landing'],
+        '/uploads/org-1/render.mp4',
+        undefined,
+        true,
+      );
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['landing'] } },
+        data: {
+          status: 'completed',
+          artifactUrl: '/uploads/org-1/render.mp4',
+          error: null,
+          completionNotifyPending: true,
+        },
+      });
     });
 
     it('returns 0 when another sweeper already resumed the row', async () => {

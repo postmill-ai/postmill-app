@@ -229,6 +229,14 @@ export class MediaJobsActivity {
       this.logger.warn(`Extra-artifact batch resume failed: ${(err as Error).message}`);
     }
 
+    // §3.1 crash-recovery: deliver success notices for completed rows whose terminal write
+    // committed but whose confirmation read failed (or whose notification failed).
+    try {
+      await this._lifecycle.reconcilePendingCompletionNotifications();
+    } catch (err) {
+      this.logger.warn(`Completion notification reconciliation failed: ${(err as Error).message}`);
+    }
+
     // Failed Bulk Create jobs whose rollback lease was still held when the
     // bounded sweep wait expired are retried here without blocking this pass.
     try {

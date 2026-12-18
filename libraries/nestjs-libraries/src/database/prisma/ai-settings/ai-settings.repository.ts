@@ -409,6 +409,7 @@ export class AiSettingsRepository {
       inputJson?: string | null;
       extraArtifactsJson?: string | null;
       extraBatchPending?: boolean;
+      completionNotifyPending?: boolean;
       creditType?: string | null;
       updatedAt?: Date;
     },
@@ -603,6 +604,42 @@ export class AiSettingsRepository {
   // lifecycle service resumes each one according to what it had already persisted. The
   // `updatedAt < cutoff` guard means a job legitimately mid-completion (fast path) is
   // never reclaimed — `cutoff` is set well beyond the worst-case completeJob duration.
+  // §3.1 crash-recovery: completed jobs whose success notice has not been delivered yet.
+  // The marker is set atomically with the terminal `completed` write and claimed before
+  // notifying, so a commit-then-throw plus failing confirmation read cannot lose the notice
+  // and concurrent notifiers cannot send it twice.
+  getPendingCompletionNotifications(limit = 20) {
+    return this._aiMediaJob.model.aIMediaJob.findMany({
+      where: { status: 'completed', completionNotifyPending: true },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+    });
+  }
+
+  // Atomically claim the success notice so exactly one caller sends it. A lost race
+  // returns 0 and leaves the winning notifier to clear (or re-arm on failure) the marker.
+  async claimCompletionNotification(organizationId: string, id: string): Promise<number> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: {
+        id,
+        organizationId,
+        status: 'completed',
+        completionNotifyPending: true,
+      },
+      data: { completionNotifyPending: false },
+    });
+    return res.count;
+  }
+
+  // Put the marker back after a failed notification attempt so the sweep retries it.
+  async rearmCompletionNotification(organizationId: string, id: string): Promise<number> {
+    const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
+      where: { id, organizationId, status: 'completed' },
+      data: { completionNotifyPending: true },
+    });
+    return res.count;
+  }
+
   // §6.2 crash-recovery: completed primary jobs whose extra-artifact fan-out never finished.
   // `extraBatchPending` is true only while a plan is outstanding, so this scan stays bounded
   // even against a large history of completed jobs. Only a `completed` primary may resume a
@@ -658,6 +695,7 @@ export class AiSettingsRepository {
     from: string[],
     artifactUrl: string,
     extraPlan?: { extraArtifactsJson: string; extraBatchPending: boolean },
+    notifyPending?: boolean,
   ): Promise<number> {
     const res = await this._aiMediaJob.model.aIMediaJob.updateMany({
       where: { id, organizationId, status: { in: from } },
@@ -666,6 +704,7 @@ export class AiSettingsRepository {
         artifactUrl,
         error: null,
         ...(extraPlan ?? {}),
+        ...(notifyPending ? { completionNotifyPending: true } : {}),
       },
     });
     return res.count;

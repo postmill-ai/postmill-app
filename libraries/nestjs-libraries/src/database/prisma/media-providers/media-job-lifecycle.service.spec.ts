@@ -74,6 +74,7 @@ function makeJob(overrides: Partial<AIMediaJob> = {}): AIMediaJob {
     error: null,
     extraArtifactsJson: null,
     extraBatchPending: false,
+    completionNotifyPending: false,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -103,6 +104,30 @@ function makeService() {
     getMediaJobById: vi.fn().mockImplementation(async (_orgId: string, id: string) => jobs.get(id) || null),
     getMediaJobByIdUnscoped: vi.fn().mockImplementation(async (id: string) => jobs.get(id) || null),
     getPendingMediaJobs: vi.fn().mockResolvedValue([]),
+    // §3.1 crash-recovery: completed jobs whose success notice is still outstanding.
+    getPendingCompletionNotifications: vi.fn().mockImplementation(async (limit = 20) =>
+      [...jobs.values()]
+        .filter((job) => job.status === 'completed' && job.completionNotifyPending)
+        .slice(0, limit),
+    ),
+    claimCompletionNotification: vi.fn().mockImplementation(
+      async (_orgId: string, id: string) => {
+        const job = jobs.get(id);
+        if (!job || job.status !== 'completed' || !job.completionNotifyPending) return 0;
+        job.completionNotifyPending = false;
+        jobs.set(id, job);
+        return 1;
+      },
+    ),
+    rearmCompletionNotification: vi.fn().mockImplementation(
+      async (_orgId: string, id: string) => {
+        const job = jobs.get(id);
+        if (!job || job.status !== 'completed') return 0;
+        job.completionNotifyPending = true;
+        jobs.set(id, job);
+        return 1;
+      },
+    ),
     // §6.2 crash-recovery: outstanding extra-artifact batches, CAS state advance, and clear.
     getPendingExtraArtifactBatches: vi.fn().mockImplementation(async (limit = 20) =>
       [...jobs.values()]
@@ -148,6 +173,7 @@ function makeService() {
         from: string[],
         artifactUrl: string,
         extraPlan?: { extraArtifactsJson: string; extraBatchPending: boolean },
+        notifyPending?: boolean,
       ) => {
         const job = jobs.get(id);
         // Recovery specs often model only the row passed to the sweep; a missing
@@ -161,6 +187,7 @@ function makeService() {
           job.extraArtifactsJson = extraPlan.extraArtifactsJson;
           job.extraBatchPending = extraPlan.extraBatchPending;
         }
+        if (notifyPending) job.completionNotifyPending = true;
         jobs.set(id, job);
         return 1;
       },
@@ -1125,8 +1152,11 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         await applyUpdate(...args);
         throw new Error('connection dropped after commit');
       });
-      // The confirmation read fails too: the completion state is unknown, not a failure.
-      aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+      // The confirmation read and the immediate re-check both fail: the completion
+      // state is unknown, not a failure.
+      aiSettings.getMediaJobById
+        .mockRejectedValueOnce(new Error('database read unavailable'))
+        .mockRejectedValueOnce(new Error('database read unavailable'));
 
       const ok = await service.completeJob(
         job,
@@ -1140,11 +1170,59 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       // The committed row and the artifact it now owns must both be preserved.
       expect(jobs.get('job-1')!.status).toBe('completed');
       expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(jobs.get('job-1')!.completionNotifyPending).toBe(true);
       expect(aiSettings.updateMediaJob).toHaveBeenCalledTimes(1);
       expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
       expect(storageAdapter.removeFile).not.toHaveBeenCalled();
       expect(storedFiles.size).toBe(1);
       expect(notificationService.notify).not.toHaveBeenCalled();
+
+      // Once the database recovers, the sweep delivers the suppressed success notice
+      // exactly once and clears the durable marker.
+      await service.reconcilePendingCompletionNotifications();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(jobs.get('job-1')!.completionNotifyPending).toBe(false);
+
+      await service.reconcilePendingCompletionNotifications();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    });
+
+    it('finishes the success notice when a one-off confirmation read failure recovers', async () => {
+      const { service, jobs, aiSettings, mediaRepository, storedFiles, notificationService } = makeService();
+      const job = makeJob({ status: 'processing' });
+      jobs.set('job-1', job);
+      mockSafeFetch.mockResolvedValue({
+        ok: true,
+        headers: new Headers({ 'content-type': 'video/mp4', 'content-length': '4' }),
+        arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      const applyUpdate = aiSettings.updateMediaJob.getMockImplementation()!;
+      aiSettings.updateMediaJob.mockImplementationOnce(async (...args: Parameters<typeof applyUpdate>) => {
+        await applyUpdate(...args);
+        throw new Error('connection dropped after commit');
+      });
+      aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+
+      const ok = await service.completeJob(
+        job,
+        'https://provider.example.com/out.mp4',
+        undefined,
+        undefined,
+        { retryable: true },
+      );
+
+      expect(ok).toBe(true);
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.completionNotifyPending).toBe(false);
+      expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
+      expect(storedFiles.size).toBe(1);
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
     });
 
     it('returns the original error without discarding when a direct completion state read fails', async () => {
@@ -1161,7 +1239,9 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         await applyUpdate(...args);
         throw new Error('connection dropped after commit');
       });
-      aiSettings.getMediaJobById.mockRejectedValueOnce(new Error('database read unavailable'));
+      aiSettings.getMediaJobById
+        .mockRejectedValueOnce(new Error('database read unavailable'))
+        .mockRejectedValueOnce(new Error('database read unavailable'));
 
       await expect(
         service.completeJob(job, 'https://provider.example.com/out.mp4'),
@@ -3658,6 +3738,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       await service.processPendingJobs();
 
       expect(aiSettings.getStaleLandingJobs).toHaveBeenCalledTimes(1);
+      expect(aiSettings.getPendingCompletionNotifications).toHaveBeenCalledTimes(1);
       // Reclaim cutoff is in the past (only rows stuck since before it are inspected).
       const cutoff = aiSettings.getStaleLandingJobs.mock.calls[0][0] as Date;
       expect(cutoff.getTime()).toBeLessThan(Date.now());
@@ -4387,7 +4468,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
     });
 
     it('throws a typed unknown error and preserves the stored artifact when both confirmation reads fail', async () => {
-      const { service, job, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles } = bufferCtx();
+      const { service, job, jobs, aiSettings, mediaRepository, storageAdapter, storedFiles, notificationService } = bufferCtx();
       const applyComplete = aiSettings.completeMediaJobFromArtifact.getMockImplementation()!;
       aiSettings.completeMediaJobFromArtifact.mockImplementationOnce(
         async (...args: Parameters<typeof applyComplete>) => {
@@ -4412,6 +4493,7 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
       expect(jobs.get('job-1')!.status).toBe('completed');
       expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(jobs.get('job-1')!.completionNotifyPending).toBe(true);
       expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
       expect(storageAdapter.removeFile).not.toHaveBeenCalled();
       expect(storedFiles.size).toBe(1);
@@ -4428,6 +4510,16 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
         'failed',
         expect.anything(),
       );
+
+      // The sweep later confirms the completed row and delivers the only notice once.
+      await service.reconcilePendingCompletionNotifications();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+      expect(jobs.get('job-1')!.completionNotifyPending).toBe(false);
+      await service.reconcilePendingCompletionNotifications();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
     });
 
     it('restores the completed-row confirmation after a one-off confirmation read failure', async () => {
@@ -4449,13 +4541,36 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
 
       const result = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
 
-      expect(result).toBe('lost');
+      expect(result).toBe('completed');
       expect(jobs.get('job-1')!.status).toBe('completed');
       expect(jobs.get('job-1')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(jobs.get('job-1')!.completionNotifyPending).toBe(false);
       expect(mediaRepository.deleteFile).not.toHaveBeenCalled();
       expect(storageAdapter.removeFile).not.toHaveBeenCalled();
       expect(storedFiles.size).toBe(1);
-      expect(notificationService.notify).not.toHaveBeenCalled();
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining('ready') }),
+      );
+    });
+
+    it('re-arms the completion notice marker when the notification send fails so the sweep retries', async () => {
+      const { service, job, jobs, notificationService } = bufferCtx();
+      notificationService.notify.mockRejectedValueOnce(new Error('notification db down'));
+
+      const result = await service.completeJobWithBuffer(job, Buffer.from('vid'), 'video/mp4');
+
+      expect(result).toBe('completed');
+      expect(jobs.get('job-1')!.status).toBe('completed');
+      expect(jobs.get('job-1')!.completionNotifyPending).toBe(true);
+      expect(notificationService.notify).toHaveBeenCalledTimes(1);
+
+      await service.reconcilePendingCompletionNotifications();
+      expect(notificationService.notify).toHaveBeenCalledTimes(2);
+      expect(jobs.get('job-1')!.completionNotifyPending).toBe(false);
+
+      await service.reconcilePendingCompletionNotifications();
+      expect(notificationService.notify).toHaveBeenCalledTimes(2);
     });
 
     it('does not notify when the stale-landing sweep wins the terminal compare-and-set', async () => {

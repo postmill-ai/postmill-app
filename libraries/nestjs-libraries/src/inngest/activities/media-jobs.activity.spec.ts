@@ -26,6 +26,7 @@ function makeActivity(opts: {
   const lifecycle = {
     reclaimStaleLandingJobs: vi.fn().mockResolvedValue(0),
     resumePendingExtraArtifactBatches: vi.fn().mockResolvedValue(0),
+    reconcilePendingCompletionNotifications: vi.fn().mockResolvedValue(0),
     processJob: vi.fn().mockResolvedValue('pending'),
   };
   const aiSettings = {
@@ -125,6 +126,14 @@ describe('MediaJobsActivity', () => {
     await activity.processPendingMediaJobs();
 
     expect(lifecycle.resumePendingExtraArtifactBatches).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles pending completion notifications whose success notice never landed', async () => {
+    const { activity, lifecycle } = makeActivity({ pending: [] });
+
+    await activity.processPendingMediaJobs();
+
+    expect(lifecycle.reconcilePendingCompletionNotifications).toHaveBeenCalledTimes(1);
   });
 
   it('retries queued Bulk Create cleanup without letting a failure abort the sweep', async () => {
