@@ -572,12 +572,10 @@ function skipQuotedOrComment(sql, index) {
     }
     return sql.length;
   }
-  if (char === '$' && !/[\p{L}\p{N}_$]/u.test(sql[index - 1] ?? '')) {
-    const tag = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.exec(sql.slice(index));
-    if (tag) {
-      const close = sql.indexOf(tag[0], index + tag[0].length);
-      return close === -1 ? sql.length : close + tag[0].length;
-    }
+  const tag = dollarTagAt(sql, index);
+  if (tag) {
+    const close = sql.indexOf(tag[0], index + tag[0].length);
+    return close === -1 ? sql.length : close + tag[0].length;
   }
   return -1;
 }
@@ -788,17 +786,15 @@ function readExecuteExpression(
       i = Math.min(j + 1, limit);
       continue;
     }
-    if (char === '$' && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
-      const tag = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.exec(sql.slice(i));
-      if (tag) {
-        flush();
-        const bodyStart = i + tag[0].length;
-        const close = sql.indexOf(tag[0], bodyStart);
-        const bodyEnd = close === -1 || close > limit ? limit : close;
-        appendContent(sql.slice(bodyStart, bodyEnd), (k) => bodyStart + k);
-        i = close === -1 || close > limit ? limit : close + tag[0].length;
-        continue;
-      }
+    const tag = dollarTagAt(sql, i);
+    if (tag) {
+      flush();
+      const bodyStart = i + tag[0].length;
+      const close = sql.indexOf(tag[0], bodyStart);
+      const bodyEnd = close === -1 || close > limit ? limit : close;
+      appendContent(sql.slice(bodyStart, bodyEnd), (k) => bodyStart + k);
+      i = close === -1 || close > limit ? limit : close + tag[0].length;
+      continue;
     }
     if (char === '"') {
       // A quoted identifier is expression syntax, not command-string text.
