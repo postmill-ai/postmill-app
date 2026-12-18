@@ -459,6 +459,24 @@ test('allows DROP NOT NULL and DROP DEFAULT after unquoted non-ASCII column name
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('allows DROP NOT NULL and DROP DEFAULT after symbol, emoji and combining-mark columns', () => {
+  // PostgreSQL accepts any non-ASCII code point in an unquoted identifier, so
+  // wordBeforeText must walk the whole name or the subaction is mistaken for a
+  // table-level DROP COLUMN (KAN-2656).
+  const sql =
+    'ALTER TABLE "X" ALTER ©col DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER 😀col DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER col© DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER e\u0301col DROP DEFAULT;\n' +
+    'ALTER TABLE "X" ALTER "©col" DROP NOT NULL;\n' +
+    'ALTER TABLE "X" ALTER x DROP NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('allows ALTER COLUMN DROP NOT NULL', () => {
   const result = runGuard('ALTER TABLE "X" ALTER COLUMN "b" DROP NOT NULL;');
 
@@ -1077,6 +1095,20 @@ test('keeps detecting dynamic EXECUTE in plpgsql IF and CASE statement branches'
   assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
   assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
   assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+});
+
+test('flags renames built by EXECUTE format with non-ASCII dollar-quote tags containing commas', () => {
+  // Regression for KAN-2662: skipQuotedOrComment used its own Unicode-letter
+  // tag pattern, so splitArgumentSpans split a format() argument at a comma
+  // inside a symbol-tag literal and only scanned the truncated first span.
+  for (const [kind, tag] of NON_ASCII_TAGS) {
+    const sql = `DO $$ BEGIN EXECUTE format(${tag}SELECT 1, 2; ALTER TABLE x RENAME TO y${tag}); END $$;`;
+
+    const result = runGuard(sql);
+
+    assert.equal(result.status, 1, `${kind} tag: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /\[RENAME TABLE\]/, `${kind} tag`);
+  }
 });
 
 test('flags renames whose table name comes from a function call or subquery', () => {
