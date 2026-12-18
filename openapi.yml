@@ -3781,6 +3781,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GeneratedImageFileDto"
       tags:
         - Media
   /media/remove-background:
@@ -4553,6 +4557,10 @@ paths:
       responses:
         "201":
           description: ""
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkMoveMediaResponseDto"
       tags:
         - Files
   /files/search:
@@ -13286,6 +13294,19 @@ components:
       required:
         - identifier
         - functionName
+    GeneratedImageFileDto:
+      type: object
+      properties:
+        id:
+          type: string
+        path:
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - path
+        - name
     RemoveBackgroundDto:
       type: object
       properties:
@@ -13746,6 +13767,20 @@ components:
           type: string
       required:
         - ids
+    BulkMoveMediaResponseDto:
+      type: object
+      properties:
+        count:
+          type: number
+          description: Number of files moved into the destination folder.
+        failedIds:
+          description: Ids of selected files that could not be moved.
+          type: array
+          items:
+            type: string
+      required:
+        - count
+        - failedIds
     BulkSaveMediaItemDto:
       type: object
       properties:
