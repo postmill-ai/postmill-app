@@ -13098,6 +13098,21 @@ components:
           type: string
           minLength: 1
           maxLength: 64
+        sourceFingerprint:
+          type: string
+          description: Fingerprint of the clip source the transform started from.
+          minLength: 1
+          maxLength: 128
+        sourceSrc:
+          type: string
+          description: Originating clip src (short values only) for readable target matching.
+          minLength: 1
+          maxLength: 2048
+        sourceFileId:
+          type: string
+          description: Originating clip fileId when present at request time.
+          minLength: 1
+          maxLength: 200
       required:
         - kind
         - outputIndex
