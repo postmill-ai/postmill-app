@@ -7036,6 +7036,7 @@
   "access_revoked": "Acesso revogado com sucesso",
   "action_approved": "Ação aprovada",
   "action_failed": "Falha na ação",
+  "approval_new_draft_required": "Peça ao assistente para criar um novo rascunho e tentar novamente.",
   "active_until_date": "Ativo até {{date}}",
   "activity": "Atividade",
   "adapter_type": "Banco de dados vetorial",

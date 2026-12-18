@@ -578,6 +578,50 @@ describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
       fetchMock.mock.calls[0][1].headers['X-Idempotency-Key']
     );
   });
+
+  it('makes a 409 idempotency-key conflict terminal and asks for a fresh draft', async () => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      text: async () =>
+        JSON.stringify({
+          statusCode: 409,
+          code: 'confirmation_idempotency_conflict',
+          message:
+            'Confirmation was already used with a different idempotency key',
+        }),
+    });
+
+    const view = render(<PendingApprovalCard pending={pending} />);
+    const approveBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /approve|sending/i.test(b.textContent || '')
+      )!;
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() =>
+      expect(
+        view.getByText(
+          'Confirmation was already used with a different idempotency key'
+        )
+      ).toBeTruthy()
+    );
+    expect(
+      view.getByText(/Ask the assistant to create a new draft/i)
+    ).toBeTruthy();
+    expect(
+      Array.from(view.container.querySelectorAll('button')).some((b) =>
+        /approve/i.test(b.textContent || '')
+      )
+    ).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(toastShow).toHaveBeenCalledWith(
+      'Confirmation was already used with a different idempotency key',
+      'warning'
+    );
+  });
 });
 
 describe('AgentChat CopilotKit transport', () => {

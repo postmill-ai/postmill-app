@@ -7029,6 +7029,7 @@
   "access_revoked": "访问权限已成功撤销",
   "action_approved": "操作已批准",
   "action_failed": "操作失败",
+  "approval_new_draft_required": "请助手创建新的草稿以重试。",
   "active_until_date": "有效期至 {{date}}",
   "activity": "动态",
   "adapter_type": "向量数据库",

@@ -7036,6 +7036,7 @@
   "access_revoked": "Acceso revocado correctamente",
   "action_approved": "Acción aprobada",
   "action_failed": "La acción falló",
+  "approval_new_draft_required": "Pide al asistente que cree un borrador nuevo para intentarlo de nuevo.",
   "active_until_date": "Activo hasta el {{date}}",
   "activity": "Actividad",
   "adapter_type": "Base de datos vectorial",

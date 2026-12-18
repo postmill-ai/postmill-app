@@ -7217,6 +7217,7 @@
   "access_revoked": "تم إبطال الوصول بنجاح",
   "action_approved": "تمت الموافقة على الإجراء",
   "action_failed": "فشل الإجراء",
+  "approval_new_draft_required": "اطلب من المساعد إنشاء مسودة جديدة للمحاولة مرة أخرى.",
   "active_until_date": "نشط حتى {{date}}",
   "activity": "النشاط",
   "adapter_type": "قاعدة بيانات المتجهات",

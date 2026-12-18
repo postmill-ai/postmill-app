@@ -21,6 +21,7 @@ import {
   copilotRuntimeNestEndpoint,
 } from '@copilotkit/runtime';
 import { BuiltInAgent } from '@copilotkit/runtime/v2';
+import { ApiHeader } from '@nestjs/swagger';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { Organization, User } from '@prisma/client';
@@ -39,6 +40,10 @@ import {
   CommsConfirmationGate,
   type UiExecutionError,
 } from '@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate';
+
+/** Stable machine code for a confirmation already used with a different idempotency key. */
+export const CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE =
+  'confirmation_idempotency_conflict';
 
 export type AgentRequestContext = {
   // Set by @ag-ui/mastra from the CopilotKit readables, never by this controller.
@@ -283,6 +288,12 @@ export class CopilotController {
   @Post('/confirmations/:id')
   @RequirePermission('posts', 'create')
   @CheckPolicies([AuthorizationActions.Create, Sections.MCP])
+  @ApiHeader({
+    name: 'x-idempotency-key',
+    required: false,
+    description:
+      'Optional. A retry after an ambiguous failure should repeat the same key; the persisted outcome (result or definitive error) is replayed instead of executing the action twice.',
+  })
   async confirmAgentAction(
     @GetOrgFromRequest() organization: Organization,
     @GetUserFromRequest() user: User,
@@ -327,9 +338,12 @@ export class CopilotController {
       throw new NotFoundException('Confirmation not found or expired');
     }
     if (claim.state === 'conflict') {
-      throw new ConflictException(
-        'Confirmation was already used with a different idempotency key',
-      );
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        code: CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE,
+        message:
+          'Confirmation was already used with a different idempotency key',
+      });
     }
     if (claim.state === 'executing') {
       throw new ConflictException(

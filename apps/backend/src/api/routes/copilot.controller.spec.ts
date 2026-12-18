@@ -114,7 +114,10 @@ vi.mock('@mastra/core/di', () => ({
   },
 }));
 
-import { CopilotController } from './copilot.controller';
+import {
+  CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE,
+  CopilotController,
+} from './copilot.controller';
 import {
   copilotRuntimeNodeHttpEndpoint,
   copilotRuntimeNestEndpoint,
@@ -494,11 +497,18 @@ describe('CopilotController', () => {
       expect(mockExecuteConfirmed).not.toHaveBeenCalled();
     });
 
-    it('409s when the confirmation was used with a different idempotency key', async () => {
+    it('409s with a stable machine code when the confirmation was used with a different idempotency key', async () => {
       mockClaimUiPending.mockResolvedValue({ state: 'conflict' });
       await expect(
         controller.confirmAgentAction(org, user, pending.confirmationId),
-      ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        response: {
+          statusCode: HttpStatus.CONFLICT,
+          code: CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE,
+          message: 'Confirmation was already used with a different idempotency key',
+        },
+      });
       expect(mockExecuteConfirmed).not.toHaveBeenCalled();
     });
 

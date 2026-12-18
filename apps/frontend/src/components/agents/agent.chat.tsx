@@ -954,27 +954,38 @@ export const ToolCallCard: FC<{
 // falling back to raw text then a generic label — so a 422 GuardrailViolation shows
 // its reason (from the JSON body, not the generic statusText) instead of "Action
 // failed" (3.1).
+const parseErrorResponse = async (
+  res: Response,
+  fallback: string,
+  codeMessages?: Record<string, string>,
+): Promise<{ message: string; code?: string }> => {
+  const text = await res.text().catch(() => '');
+  if (!text) return { message: fallback };
+  try {
+    const body = JSON.parse(text);
+    // A stable `code` lets the card show a translated message instead of the
+    // server's English text (e.g. an unsupported comment-reply channel) or
+    // distinguish a terminal idempotency conflict from retryable in-flight 409s.
+    const code = typeof body?.code === 'string' ? body.code : undefined;
+    if (code && codeMessages?.[code]) {
+      return { message: codeMessages[code], code };
+    }
+    const msg = body?.message ?? body?.error;
+    if (Array.isArray(msg)) return { message: msg.join(', ') || fallback, code };
+    if (typeof msg === 'string' && msg) return { message: msg, code };
+    return { message: text || fallback, code };
+  } catch {
+    /* not JSON — fall through to raw text */
+  }
+  return { message: text || fallback };
+};
+
 const errorMessageFromResponse = async (
   res: Response,
   fallback: string,
   codeMessages?: Record<string, string>,
-): Promise<string> => {
-  const text = await res.text().catch(() => '');
-  if (!text) return fallback;
-  try {
-    const body = JSON.parse(text);
-    // A stable `code` lets the card show a translated message instead of the
-    // server's English text (e.g. an unsupported comment-reply channel).
-    const code = typeof body?.code === 'string' ? body.code : undefined;
-    if (code && codeMessages?.[code]) return codeMessages[code];
-    const msg = body?.message ?? body?.error;
-    if (Array.isArray(msg)) return msg.join(', ') || fallback;
-    if (typeof msg === 'string' && msg) return msg;
-  } catch {
-    /* not JSON — fall through to raw text */
-  }
-  return text || fallback;
-};
+): Promise<string> =>
+  (await parseErrorResponse(res, fallback, codeMessages)).message;
 
 // Server error codes for the two comment-approval cards. Keep the code in sync
 // with COMMENT_REPLY_UNSUPPORTED_CODE in social.comments.service.ts.
@@ -1122,6 +1133,14 @@ const isRetryableApprovalStatus = (status: number): boolean =>
   status === 429 ||
   status >= 500;
 
+// Keep in sync with CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE in copilot.controller.ts.
+// A 409 with this code means the confirmation was already used with a different
+// key (e.g. another tab, or a remounted card), so retrying with this card's key
+// can only keep conflicting — treat it as terminal, unlike the retryable
+// in-flight 409 ("already being processed").
+const CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE =
+  'confirmation_idempotency_conflict';
+
 class DefinitiveApprovalError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -1204,14 +1223,20 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
           }
         );
         if (!res.ok) {
-          const message = await errorMessageFromResponse(
+          const approvalError = await parseErrorResponse(
             res,
             t('action_failed', 'Action failed')
           );
-          if (!isRetryableApprovalStatus(res.status)) {
-            throw new DefinitiveApprovalError(message, res.status);
+          if (
+            !isRetryableApprovalStatus(res.status) ||
+            approvalError.code === CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE
+          ) {
+            throw new DefinitiveApprovalError(
+              approvalError.message,
+              res.status
+            );
           }
-          throw new Error(message);
+          throw new Error(approvalError.message);
         }
         // Keep the tool result on the card (generated file, design, campaign,
         // scheduled posts) instead of only toasting and discarding it.

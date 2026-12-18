@@ -7029,6 +7029,7 @@
   "access_revoked": "アクセス権を取り消しました",
   "action_approved": "操作を承認しました",
   "action_failed": "操作に失敗しました",
+  "approval_new_draft_required": "再試行するには、アシスタントに新しい下書きを作成するよう依頼してください。",
   "active_until_date": "{{date}}まで有効",
   "activity": "アクティビティ",
   "adapter_type": "ベクターデータベース",

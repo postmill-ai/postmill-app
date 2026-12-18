@@ -7123,6 +7123,7 @@
   "access_revoked": "Доступ успешно отозван",
   "action_approved": "Действие одобрено",
   "action_failed": "Действие не выполнено",
+  "approval_new_draft_required": "Попросите ассистента создать новый черновик, чтобы повторить попытку.",
   "active_until_date": "Активен до {{date}}",
   "activity": "Активность",
   "adapter_type": "Векторная база данных",
