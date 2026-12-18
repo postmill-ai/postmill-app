@@ -298,6 +298,8 @@ const mockRepo = {
   setOrgRagEnabled: vi.fn(),
   getOrgContentIndexEntries: vi.fn().mockResolvedValue([]),
   getOrgContentIndexStatus: vi.fn().mockResolvedValue({ indexedItems: 0, lastIndexed: null }),
+  getOrgContentIndexItemsPage: vi.fn().mockResolvedValue([]),
+  countOrgContentIndexItems: vi.fn().mockResolvedValue(0),
   deleteContentIndexEntries: vi.fn(),
 };
 
@@ -434,6 +436,8 @@ describe('RagService', () => {
     mockRepo.getOrgRagEnabled.mockResolvedValue(null);
     mockRepo.getOrgContentIndexEntries.mockResolvedValue([]);
     mockRepo.getOrgContentIndexStatus.mockResolvedValue({ indexedItems: 0, lastIndexed: null });
+    mockRepo.getOrgContentIndexItemsPage.mockResolvedValue([]);
+    mockRepo.countOrgContentIndexItems.mockResolvedValue(0);
     mockBrands.getBrandStrict.mockResolvedValue({ id: 'brand-1', enabled: true });
     mockBrands.getBrandOwnedStrict.mockResolvedValue({ id: 'brand-1', enabled: true });
     mockPgVectorAdapter.hasSourceVectors.mockResolvedValue(true);
@@ -1277,6 +1281,53 @@ describe('RagService', () => {
       expect(mockBudgetService.recordSpend).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'text-embedding-3-small' }),
       );
+    });
+
+    it('estimates embedding spend under the serving fallback provider, not the active provider', async () => {
+      enableRag();
+      mockAiModelProvider.resolveConfigForScope.mockResolvedValue({
+        providerId: 'anthropic',
+        modelId: 'claude-sonnet-4-20250514',
+      });
+      mockAiModelProvider.embeddingModel.mockResolvedValue({
+        providerId: 'cohere',
+        modelId: 'embed-english-v3.0',
+        doEmbed: vi.fn().mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] }),
+      });
+      const service = createService();
+
+      await (service as any)._computeEmbeddings(['chunk'], 'org-1');
+
+      expect(mockBudgetService.recordSpend).toHaveBeenCalledTimes(1);
+      expect(mockBudgetService.recordSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'cohere',
+          model: 'embed-english-v3.0',
+          inputTokens: 2,
+          outputTokens: 0,
+        }),
+      );
+      expect(mockAiModelProvider.resolveConfigForScope).not.toHaveBeenCalled();
+    });
+
+    it('does not estimate embedding spend when the facade already reported usage', async () => {
+      enableRag();
+      mockAiModelProvider.embeddingModel.mockResolvedValue({
+        providerId: 'cohere',
+        modelId: 'embed-english-v3.0',
+        doEmbed: vi.fn().mockResolvedValue({
+          embeddings: [[0.1, 0.2, 0.3]],
+          usage: { tokens: 12 },
+        }),
+      });
+      const service = createService();
+
+      await (service as any)._computeEmbeddings(['chunk'], 'org-1');
+
+      // The facade already recorded the provider-reported usage under cohere;
+      // a second estimated charge would double-bill the same work.
+      expect(mockBudgetService.recordSpend).not.toHaveBeenCalled();
+      expect(mockAiModelProvider.resolveConfigForScope).not.toHaveBeenCalled();
     });
 
     it('throws when embedding model is null', async () => {

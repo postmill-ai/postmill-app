@@ -49,9 +49,81 @@ const FirstStep: FC = (props) => {
     async (reader: ReadableStreamDefaultReader) => {
       const decoder = new TextDecoder('utf-8');
       let lastResponse = {} as any;
+      let buffer = '';
+      const processRecord = (record: string) => {
+        if (!record || record.indexOf('{') === -1) {
+          return;
+        }
+        // Parse in its own guard: an invalid record must be skipped, but a
+        // successfully-parsed error line must NOT be swallowed (that hung the
+        // wizard). So only JSON.parse is inside the try.
+        let data: any;
+        try {
+          data = JSON.parse(record);
+        } catch (e) {
+          /** invalid record — skip **/
+          return;
+        }
+        // Mid-stream error line from the controller's new NDJSON error contract.
+        // Surface it as an exception so onSubmit's catch shows it and re-enables
+        // the form (do NOT store it as lastResponse — that would hang the wizard).
+        if (data.error) {
+          // A mid-stream budget refusal carries the raw reason code too
+          // (`{ error: 'org_budget_exceeded' }`), so resolve it the same way.
+          throw new Error(aiErrorMessage(t, data.error));
+        }
+        switch (data.name) {
+          case 'agent':
+            setShowStep(t('agent_starting', 'Agent starting'));
+            break;
+          case 'research':
+            setShowStep(
+              t('researching_your_content', 'Researching your content...')
+            );
+            break;
+          case 'find-category':
+            setShowStep(
+              t('understanding_the_category', 'Understanding the category...')
+            );
+            break;
+          case 'find-topic':
+            setShowStep(t('finding_the_topic', 'Finding the topic...'));
+            break;
+          case 'find-popular-posts':
+            setShowStep(
+              t(
+                'finding_popular_posts_to_match_with',
+                'Finding popular posts to match with...'
+              )
+            );
+            break;
+          case 'generate-hook':
+            setShowStep(t('generating_hook', 'Generating hook...'));
+            break;
+          case 'generate-content':
+            setShowStep(t('generating_content', 'Generating content...'));
+            break;
+          case 'generate-picture':
+            setShowStep(t('generating_pictures', 'Generating pictures...'));
+            break;
+          case 'upload-pictures':
+            setShowStep(t('uploading_pictures', 'Uploading pictures...'));
+            break;
+          case 'post-time':
+            setShowStep(t('finding_time_to_post', 'Finding time to post...'));
+            break;
+        }
+        lastResponse = data;
+      };
       while (true) {
         const { done, value } = await reader.read();
         if (done) {
+          // Flush any pending UTF-8 bytes, then parse a final record without a
+          // trailing newline.
+          buffer += decoder.decode();
+          for (const record of buffer.split('\n')) {
+            processRecord(record);
+          }
           if (!lastResponse?.data?.output) {
             throw new Error(
               t('generator_no_output', 'Generator returned no output')
@@ -60,80 +132,15 @@ const FirstStep: FC = (props) => {
           return lastResponse.data.output;
         }
 
-        // Convert chunked binary data to string
-        const chunkStr = decoder.decode(value, {
+        // Convert chunked binary data to string and parse only complete NDJSON
+        // records; keep the trailing partial line buffered for the next read.
+        buffer += decoder.decode(value, {
           stream: true,
         });
-        for (const chunk of chunkStr
-          .split('\n')
-          .filter((f) => f && f.indexOf('{') > -1)) {
-          // Parse in its own guard: a partial/invalid chunk must be skipped, but a
-          // successfully-parsed error line must NOT be swallowed (that hung the
-          // wizard). So only JSON.parse is inside the try.
-          let data: any;
-          try {
-            data = JSON.parse(chunk);
-          } catch (e) {
-            /** partial/invalid chunk — skip **/
-            continue;
-          }
-          {
-            // Mid-stream error line from the controller's new NDJSON error contract.
-            // Surface it as an exception so onSubmit's catch shows it and re-enables
-            // the form (do NOT store it as lastResponse — that would hang the wizard).
-            if (data.error) {
-              // A mid-stream budget refusal carries the raw reason code too
-              // (`{ error: 'org_budget_exceeded' }`), so resolve it the same way.
-              throw new Error(aiErrorMessage(t, data.error));
-            }
-            switch (data.name) {
-              case 'agent':
-                setShowStep(t('agent_starting', 'Agent starting'));
-                break;
-              case 'research':
-                setShowStep(
-                  t('researching_your_content', 'Researching your content...')
-                );
-                break;
-              case 'find-category':
-                setShowStep(
-                  t(
-                    'understanding_the_category',
-                    'Understanding the category...'
-                  )
-                );
-                break;
-              case 'find-topic':
-                setShowStep(t('finding_the_topic', 'Finding the topic...'));
-                break;
-              case 'find-popular-posts':
-                setShowStep(
-                  t(
-                    'finding_popular_posts_to_match_with',
-                    'Finding popular posts to match with...'
-                  )
-                );
-                break;
-              case 'generate-hook':
-                setShowStep(t('generating_hook', 'Generating hook...'));
-                break;
-              case 'generate-content':
-                setShowStep(t('generating_content', 'Generating content...'));
-                break;
-              case 'generate-picture':
-                setShowStep(t('generating_pictures', 'Generating pictures...'));
-                break;
-              case 'upload-pictures':
-                setShowStep(t('uploading_pictures', 'Uploading pictures...'));
-                break;
-              case 'post-time':
-                setShowStep(
-                  t('finding_time_to_post', 'Finding time to post...')
-                );
-                break;
-            }
-            lastResponse = data;
-          }
+        const records = buffer.split('\n');
+        buffer = records.pop() ?? '';
+        for (const record of records) {
+          processRecord(record);
         }
       }
     },

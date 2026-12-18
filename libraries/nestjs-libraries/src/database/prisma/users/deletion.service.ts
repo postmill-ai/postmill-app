@@ -499,9 +499,16 @@ export class DeletionService {
     await tx.webhooks.deleteMany({ where: org });
     await tx.autoPost.deleteMany({ where: org });
     await tx.sets.deleteMany({ where: org });
-    // The per-org receipt can go; `RedeemedLifetimeCode` (no org link) is the
-    // permanent tombstone that keeps the code from being redeemed again.
-    await tx.usedCodes.deleteMany({ where: { orgId } });
+    // Keep `UsedCodes` receipts: v1.7.0 replicas check only that table during a
+    // rolling upgrade. Detach them (`orgId` -> NULL) before the organization
+    // delete cascades, while `RedeemedLifetimeCode` (no org link) stays the
+    // permanent tombstone for new replicas. The trigger added in
+    // 20261218130000_lifetime_code_legacy_receipt does the same for older
+    // replicas that delete UsedCodes explicitly.
+    await tx.usedCodes.updateMany({
+      where: { orgId },
+      data: { orgId: null },
+    });
     await tx.credits.deleteMany({ where: org });
 
     // --- Organization portability jobs (spool archives removed after commit)
