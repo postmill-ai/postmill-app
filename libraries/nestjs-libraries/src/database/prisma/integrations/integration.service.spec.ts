@@ -602,6 +602,30 @@ describe('IntegrationService.checkAnalytics', () => {
     await expect(service.checkAnalytics(org, 'i1', '30')).resolves.toEqual(rows);
   });
 
+  it('passes offset windows to the provider and scopes the cache key by offset', async () => {
+    const rows = [{ label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] }];
+    const analytics = vi.fn().mockResolvedValue(rows);
+    const { service } = build(analytics);
+    const org = { id: 'org-1' } as any;
+
+    await expect(
+      service.checkAnalytics(org, 'i1', '30', false, false, { offsetDays: 30 })
+    ).resolves.toEqual(rows);
+    expect(analytics).toHaveBeenCalledWith(
+      'internal-1',
+      'token',
+      30,
+      undefined,
+      { offsetDays: 30 }
+    );
+    expect(redis.store.has('integration:org-1:i1:30:30')).toBe(true);
+
+    await expect(
+      service.checkAnalytics(org, 'i1', '30', false, false, { offsetDays: 30 })
+    ).resolves.toEqual(rows);
+    expect(analytics).toHaveBeenCalledTimes(1);
+  });
+
   it('runs the analytics fetch on the channel VPN dispatcher', async () => {
     const vpnDispatcher = { id: 'vpn-dispatcher-1' };
     let seenDispatcher: unknown;
@@ -1260,6 +1284,19 @@ describe('IntegrationService.createOrUpdateIntegration — channel picture', () 
     expect(repository.createOrUpdateIntegration.mock.calls[0][4]).toBe(
       localPicture,
     );
+    expect(repository.updateIntegrationPicture).not.toHaveBeenCalled();
+  });
+
+  it('recognizes a stored picture whose spelling canonicalizes to an owned prefix', async () => {
+    const { service, repository, storage, uploadSimple } = build();
+    storage.getOrgStoragePublicPrefixes.mockResolvedValue([
+      'https://cdn.example.com/org-1/',
+    ]);
+
+    await connect(service, 'https://CDN.Example.com/org-1/avatar.png');
+
+    expect(storage.getLocalAdapterForOrg).not.toHaveBeenCalled();
+    expect(uploadSimple).not.toHaveBeenCalled();
     expect(repository.updateIntegrationPicture).not.toHaveBeenCalled();
   });
 

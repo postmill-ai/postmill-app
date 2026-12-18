@@ -933,7 +933,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         url += `&after=${cursor}`;
       }
 
-      const response = await this.fetch(url);
+      const response = await this.fetch(url, {}, this.identifier);
       const json = await response.json() as any;
 
       // An empty list is authoritative for comment reconciliation, so only a

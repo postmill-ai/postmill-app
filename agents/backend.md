@@ -138,11 +138,7 @@ model's Prisma unique keys before insert (user-keyed rows such as note reactions
 collapse to one). `CommsUserLink` is deliberately never imported: per-user external chat identities
 cannot be safely collapsed onto the owner, so members re-link after import.
 Imported custom roles must pass both the importer's permission ceiling and the reserved system-key
-check before any role rows are written. Every user reference is remapped to the destination
-organization owner, so `_importModel` deduplicates mapped rows on each model's Prisma unique keys
-before insert (user-keyed rows such as note reactions and recent opens collapse to one).
-`CommsUserLink` is deliberately never imported: per-user external chat identities cannot be safely
-collapsed onto the owner, so members re-link after import.
+check before any role rows are written.
 
 ---
 
@@ -287,11 +283,14 @@ Invariants:
   (`rag:index:worker:<id>`), and removes the item only after the job succeeds or is requeued.
   A failed index job is parked in the `rag:index:delayed` sorted set with exponential backoff
   (5s, 10s, 20s, 40s) and promoted back once due; after five attempts it moves to the
-  `rag:index:dead-letter` hash, which `GET /rag/status` surfaces as `failedJobs`/`failedSources`.
-  Removal jobs never dead-letter: they retry at the capped 5-minute backoff until the store accepts
-  the delete, because dropping one would leave deleted text searchable in the external store. A
-  successful retry clears that source's dead-letter entry. The local content hash is written with
-  the rows before the external upsert. An upsert or prune failure clears it on that generation's
+  per-organization `rag:index:dead-letter:<organizationId>` hash (capped at 100 entries with a 30-day
+  TTL), which `GET /rag/status` surfaces as `failedJobs`/`failedSources` by reading only the requesting
+  org's bounded set; entries left in the legacy deployment-wide `rag:index:dead-letter` hash are still
+  retried and cleared with O(1) field operations. Removal jobs never dead-letter: they retry at the
+  capped 5-minute backoff until the store accepts the delete, because dropping one would leave deleted
+  text searchable in the external store. A successful retry clears that source's dead-letter entry.
+  The local content hash is
+  written with the rows before the external upsert. An upsert or prune failure clears it on that generation's
   rows, so the next submission or backfill re-indexes instead of treating a source missing from the
   store as indexed. Re-saving unchanged content and an admin backfill retry a dead-lettered source
   even though the stored hash matches (the hash is committed before the failed store write, and

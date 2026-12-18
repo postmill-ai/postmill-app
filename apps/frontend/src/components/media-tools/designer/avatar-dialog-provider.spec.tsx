@@ -83,7 +83,8 @@ beforeAll(async () => {
 
 const ok = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
 
-const toaster = { show: vi.fn() } as never;
+const toasterShow = vi.fn();
+const toaster = { show: toasterShow } as never;
 
 const wrap = (ui: React.ReactElement) =>
   render(
@@ -95,6 +96,7 @@ const callsTo = (path: string) =>
 
 beforeEach(() => {
   sessionStorage.clear();
+  toasterShow.mockReset();
   pickerMocks.options.length = 0;
   mediaImportMocks.importStock.mockReset();
   fetchMock.mockReset();
@@ -126,6 +128,48 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AvatarDialog provider picker wiring', () => {
+  it('toasts localized budget copy with a settings link on 429 BudgetExceeded', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/generation-providers')) {
+        return Promise.resolve(
+          ok({
+            providers: [{ identifier: 'heygen', name: 'HeyGen' }],
+            default: { providerId: 'heygen', model: 'avatar_iv' },
+          })
+        );
+      }
+      if (url.includes('/media/generate-avatar')) {
+        return Promise.resolve({
+          ok: false,
+          status: 429,
+          clone() {
+            return this;
+          },
+          json: async () => ({
+            statusCode: 429,
+            error: 'BudgetExceeded',
+            message: 'provider_budget_exceeded',
+          }),
+        } as unknown as Response);
+      }
+      return Promise.resolve(ok({}));
+    });
+    wrap(<AvatarDialog fetch={fetchMock as never} toaster={toaster} onResult={vi.fn()} />);
+    fireEvent.change(await screen.findByPlaceholderText('Enter the script for the avatar...'), {
+      target: { value: 'say hi' },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    await waitFor(() =>
+      expect(toasterShow).toHaveBeenCalledWith(
+        'AI budget exceeded — contact your admin to increase limits.',
+        'warning',
+        '/settings/ai/llm-providers',
+        'Open settings'
+      )
+    );
+    expect(toasterShow).not.toHaveBeenCalledWith('provider_budget_exceeded', 'warning');
+  });
+
   it('lists avatar providers with a compact studio (slideshow-only Reel.Farm excluded)', async () => {
     wrap(<AvatarDialog fetch={fetchMock as never} toaster={toaster} onResult={vi.fn()} />);
     expect(await screen.findByText('Default (heygen/avatar_iv)')).toBeTruthy();

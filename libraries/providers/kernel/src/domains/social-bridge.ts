@@ -64,6 +64,7 @@ export class SocialProviderKernelAdapter implements SocialCapability {
   // would `TypeError` on `this._provider.method!(...)` mid-sync.
   reConnect?: SocialCapability['reConnect'];
   analytics?: SocialCapability['analytics'];
+  analyticsMaxWindowDays?: SocialCapability['analyticsMaxWindowDays'];
   postAnalytics?: SocialCapability['postAnalytics'];
   changeNickname?: SocialCapability['changeNickname'];
   changeProfilePicture?: SocialCapability['changeProfilePicture'];
@@ -90,13 +91,17 @@ export class SocialProviderKernelAdapter implements SocialCapability {
         _provider.reConnect!(id, requiredId, accessToken);
     }
     if (_provider.analytics) {
-      this.analytics = (id, accessToken, date, clientInformation) =>
+      this.analytics = (id, accessToken, date, clientInformation, options) =>
         _provider.analytics!(
           id,
           accessToken,
           date,
-          this._creds(clientInformation)
+          this._creds(clientInformation),
+          options
         );
+    }
+    if (_provider.analyticsMaxWindowDays) {
+      this.analyticsMaxWindowDays = _provider.analyticsMaxWindowDays;
     }
     if (_provider.postAnalytics) {
       this.postAnalytics = (

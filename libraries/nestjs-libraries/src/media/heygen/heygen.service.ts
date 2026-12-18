@@ -29,6 +29,11 @@ const CATALOG_TTL_SECONDS = 60 * 60;
 // Default render size (16:9). The Studio sends an explicit dimension per generate.
 const DEFAULT_DIMENSION = { width: 1280, height: 720 };
 
+// A failed spend-log write must not immediately free the admission lease: keep
+// a bounded retry for transient ledger errors, then leave the lease in place as
+// a backstop so the org cannot over-admit before it expires (KAN-2360).
+const SPEND_RECORD_ATTEMPTS = 3;
+
 export interface HeyGenScene {
   avatarId?: string;
   voiceId: string;
@@ -55,6 +60,9 @@ type HeyGenPaidOperation = 'avatar' | 'audio' | 'video';
 interface HeyGenBudgetAdmission {
   costUsd: number;
   reservationId?: string;
+  // Set when the provider accepted the paid run but its spend-log row could
+  // not be written; the finally blocks then leave the reservation lease alone.
+  preserveReservation?: boolean;
 }
 
 @Injectable()
@@ -96,38 +104,62 @@ export class HeyGenService {
   // reversal lookup key MediaJobLifecycleService.failJob uses when the accepted
   // job later fails or times out, so an accepted-then-failed run nets to zero.
   // Write AIMediaJob.costUsd only after the charge row exists (KAN-1549).
+  // Returns whether the spend row was recorded so callers can keep the
+  // reservation lease as a backstop when it was not (KAN-2360).
   private async _chargeRun(params: {
     orgId: string;
     userId?: string;
     jobId: string;
     costUsd: number;
     reservationId?: string;
-  }): Promise<void> {
+  }): Promise<boolean> {
+    let recorded = false;
+    for (let attempt = 1; attempt <= SPEND_RECORD_ATTEMPTS; attempt++) {
+      try {
+        await this._budget.recordSpend({
+          id: `media-charge-${params.jobId}`,
+          scope: 'media',
+          organizationId: params.orgId,
+          userId: params.userId || undefined,
+          provider: 'heygen',
+          model: 'heygen',
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: params.costUsd,
+          reservationId: params.reservationId,
+        });
+        recorded = true;
+        break;
+      } catch (err) {
+        // The deterministic charge row already exists (e.g. an earlier attempt
+        // committed before returning an error): the spend is recorded.
+        if ((err as { code?: string })?.code === 'P2002') {
+          recorded = true;
+          break;
+        }
+        this._logger.warn(
+          `HeyGen spend recording failed for org ${params.orgId} (attempt ${attempt}/${SPEND_RECORD_ATTEMPTS}): ${(err as Error)?.message}`,
+        );
+      }
+    }
+    if (!recorded) return false;
+
     try {
-      await this._budget.recordSpend({
-        id: `media-charge-${params.jobId}`,
-        scope: 'media',
-        organizationId: params.orgId,
-        userId: params.userId || undefined,
-        provider: 'heygen',
-        model: 'heygen',
-        inputTokens: 0,
-        outputTokens: 0,
-        costUsd: params.costUsd,
-        reservationId: params.reservationId,
-      });
       await this._aiSettings.updateMediaJob(params.orgId, params.jobId, {
         costUsd: params.costUsd,
       });
     } catch (err) {
       this._logger.warn(
-        `HeyGen spend recording failed for org ${params.orgId}: ${(err as Error)?.message}`,
+        `HeyGen job cost write failed (non-fatal) job=${params.jobId}: ${(err as Error)?.message}`,
       );
     }
+    return true;
   }
 
-  private async _releaseReservation(reservationId?: string): Promise<void> {
-    if (reservationId) await this._budget.releaseReservation(reservationId);
+  private async _releaseReservation(admission: HeyGenBudgetAdmission): Promise<void> {
+    if (admission.reservationId && !admission.preserveReservation) {
+      await this._budget.releaseReservation(admission.reservationId);
+    }
   }
 
   // ── Credentials ──
@@ -226,7 +258,7 @@ export class HeyGenService {
         ...(params.title ? { title: params.title } : {}),
       }, admission);
     } finally {
-      await this._releaseReservation(admission.reservationId);
+      await this._releaseReservation(admission);
     }
   }
 
@@ -272,13 +304,14 @@ export class HeyGenService {
 
       // The provider accepted the run — only now charge. A later failure or
       // timeout reverses this charge through the lifecycle's job-keyed refund.
-      await this._chargeRun({
+      const charged = await this._chargeRun({
         orgId,
         userId,
         jobId: job.id,
         costUsd: admission.costUsd,
         reservationId: admission.reservationId,
       });
+      if (!charged) admission.preserveReservation = true;
       await this._lifecycle.attachProviderJob(job.id, `video:${videoId}`, orgId);
       return { jobId: job.id };
     } catch (err) {
@@ -311,7 +344,7 @@ export class HeyGenService {
         ...(params.title ? { title: params.title } : {}),
       }, admission);
     } finally {
-      await this._releaseReservation(admission.reservationId);
+      await this._releaseReservation(admission);
     }
   }
 
@@ -368,13 +401,14 @@ export class HeyGenService {
           text: params.text,
         });
         accepted = true;
-        await this._chargeRun({
+        const charged = await this._chargeRun({
           orgId,
           userId,
           jobId: job.id,
           costUsd: admission.costUsd,
           reservationId: admission.reservationId,
         });
+        if (!charged) admission.preserveReservation = true;
         await this._lifecycle.completeJob(
           job,
           speech.artifactUrl,
@@ -390,7 +424,7 @@ export class HeyGenService {
         throw err;
       }
     } finally {
-      await this._releaseReservation(admission.reservationId);
+      await this._releaseReservation(admission);
     }
   }
 
@@ -470,20 +504,21 @@ export class HeyGenService {
           const id = body.data?.video_translation_ids?.[0];
           if (!id) throw new Error('HeyGen returned no translation id');
           // Accepted by the provider — charge before returning the job.
-          await this._chargeRun({
+          const charged = await this._chargeRun({
             orgId,
             userId,
             jobId: job.id,
             costUsd: admission.costUsd,
             reservationId: admission.reservationId,
           });
+          if (!charged) admission.preserveReservation = true;
           await this._lifecycle.attachProviderJob(job.id, `translate:${id}`, orgId);
           jobs.push({ language, jobId: job.id });
         } catch (err) {
           await this._lifecycle.failJob(job, (err as Error).message, { notify: false });
         }
       } finally {
-        await this._releaseReservation(admission.reservationId);
+        await this._releaseReservation(admission);
       }
     }
     if (jobs.length === 0) throw new ForbiddenException('All translations failed to start');

@@ -15,6 +15,7 @@ describe('SocialCommentsRepository', () => {
   let mockUserOrganization: Record<string, ReturnType<typeof vi.fn>>;
   let mockPost: Record<string, ReturnType<typeof vi.fn>>;
   let mockSavedReply: Record<string, ReturnType<typeof vi.fn>>;
+  let mockIntegration: Record<string, ReturnType<typeof vi.fn>>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -50,6 +51,10 @@ describe('SocialCommentsRepository', () => {
       updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     };
 
+    mockIntegration = {
+      findMany: vi.fn().mockResolvedValue([]),
+    };
+
     const socialCommentRepo = new (PrismaRepository as any)();
     socialCommentRepo.model = { socialComment: mockSocialComment };
 
@@ -65,12 +70,16 @@ describe('SocialCommentsRepository', () => {
     const savedReplyRepo = new (PrismaRepository as any)();
     savedReplyRepo.model = { inboxSavedReply: mockSavedReply };
 
+    const integrationRepo = new (PrismaRepository as any)();
+    integrationRepo.model = { integration: mockIntegration };
+
     repository = new SocialCommentsRepository(
       socialCommentRepo,
       postCommentReadRepo,
       userOrganizationRepo,
       postRepo,
       savedReplyRepo,
+      integrationRepo,
     );
   });
 
@@ -925,7 +934,87 @@ describe('SocialCommentsRepository', () => {
     });
   });
 
+  describe('getCommentQueueIntegrationIds', () => {
+    it('resolves unbound integrations sharing the platform env bot', async () => {
+      mockIntegration.findMany.mockResolvedValue([{ id: 'i1' }, { id: 'i2' }]);
+
+      const result = await repository.getCommentQueueIntegrationIds('telegram', null);
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: 'telegram',
+          deletedAt: null,
+          providerConfigId: null,
+        },
+        select: { id: true },
+      });
+      expect(result).toEqual(['i1', 'i2']);
+    });
+
+    it('scopes a BYO bot to integrations bound to its provider config', async () => {
+      mockIntegration.findMany.mockResolvedValue([{ id: 'i3' }]);
+
+      const result = await repository.getCommentQueueIntegrationIds('telegram', 'cfg-1');
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: 'telegram',
+          deletedAt: null,
+          providerConfigId: 'cfg-1',
+        },
+        select: { id: true },
+      });
+      expect(result).toEqual(['i3']);
+    });
+
+    it('leaves the lookup unscoped when the bot identity is unknown', async () => {
+      mockIntegration.findMany.mockResolvedValue([{ id: 'i1' }]);
+
+      await repository.getCommentQueueIntegrationIds('telegram', undefined);
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: 'telegram',
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+    });
+  });
+
   describe('getPostsByCommentQueueTargets', () => {
+    it('scopes candidate posts to the drained bot integrations', async () => {
+      mockPost.findMany.mockResolvedValue([]);
+
+      await repository.getPostsByCommentQueueTargets(
+        'telegram',
+        ['-1001'],
+        ['42'],
+        ['i1', 'i2'],
+      );
+
+      expect(mockPost.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            integrationId: { in: ['i1', 'i2'] },
+          }),
+        }),
+      );
+    });
+
+    it('no-ops when the resolved candidate integration set is empty', async () => {
+      expect(
+        await repository.getPostsByCommentQueueTargets(
+          'telegram',
+          ['-1001'],
+          ['42'],
+          [],
+        ),
+      ).toEqual([]);
+
+      expect(mockPost.findMany).not.toHaveBeenCalled();
+    });
+
     it('decrypts tokens in memory and keeps only posts in the drained chats', async () => {
       mockPost.findMany.mockResolvedValue([
         {
@@ -1078,6 +1167,39 @@ describe('SocialCommentsRepository', () => {
   });
 
   describe('getCommentsByCommentQueueReplyTargets', () => {
+    it('scopes candidate comments to the drained bot integrations', async () => {
+      mockSocialComment.findMany.mockResolvedValue([]);
+
+      await repository.getCommentsByCommentQueueReplyTargets(
+        'telegram',
+        ['-1001'],
+        ['100'],
+        ['i1', 'i2'],
+      );
+
+      expect(mockSocialComment.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            platformCommentId: { in: ['100'] },
+            integrationId: { in: ['i1', 'i2'] },
+          }),
+        }),
+      );
+    });
+
+    it('no-ops when the resolved candidate integration set is empty', async () => {
+      expect(
+        await repository.getCommentsByCommentQueueReplyTargets(
+          'telegram',
+          ['-1001'],
+          ['100'],
+          [],
+        ),
+      ).toEqual([]);
+
+      expect(mockSocialComment.findMany).not.toHaveBeenCalled();
+    });
+
     it('matches a stored comment by its raw chat and ignores the same id in another chat', async () => {
       mockSocialComment.findMany.mockResolvedValue([
         {

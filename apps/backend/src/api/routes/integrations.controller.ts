@@ -572,7 +572,15 @@ export class IntegrationsController {
               'telegram',
               batch.updates,
               batch.nextCursor,
-              info ?? undefined
+              info ?? undefined,
+              // `getClientInformation('telegram', org.id)` only returns
+              // credentials when it resolved the platform env bot, which every
+              // unbound Telegram integration shares (`providerConfigId: null`).
+              // When it returns undefined, `getBotId` falls back to the warmed
+              // per-org BYO credential, whose bound integrations are not
+              // identifiable here — keep target resolution unscoped rather
+              // than dropping those replies.
+              info ? null : undefined
             ),
         }),
         // Bot identity is best-effort display copy for the connect dialog.

@@ -10,7 +10,9 @@ function makePrisma() {
       findMany: vi.fn(),
       count: vi.fn(),
       delete: vi.fn(),
+      deleteMany: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
   } as any;
 }
@@ -82,5 +84,50 @@ describe('StorageCleanupRepository', () => {
     expect(tx.templateStoreSubmission.findMany).toHaveBeenCalled();
     expect(prisma.file.findMany).not.toHaveBeenCalled();
     expect(prisma.templateStoreSubmission.findMany).not.toHaveBeenCalled();
+  });
+
+  it('deletes tasks with deleteMany so a concurrently completed task is not a P2025 error', async () => {
+    const prisma = makePrisma();
+    const repository = new StorageCleanupRepository(prisma);
+    prisma.storageCleanupTask.deleteMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
+    await expect(repository.deleteTask('already-gone')).resolves.toBe(0);
+    await expect(repository.deleteTask('still-present')).resolves.toBe(1);
+
+    expect(prisma.storageCleanupTask.delete).not.toHaveBeenCalled();
+    expect(prisma.storageCleanupTask.deleteMany).toHaveBeenCalledWith({
+      where: { id: 'already-gone' },
+    });
+    expect(prisma.storageCleanupTask.deleteMany).toHaveBeenCalledWith({
+      where: { id: 'still-present' },
+    });
+  });
+
+  it('marks failures with updateMany and reports a missing row as already processed', async () => {
+    const prisma = makePrisma();
+    const repository = new StorageCleanupRepository(prisma);
+    const nextAttemptAt = new Date('2026-12-13T00:00:00Z');
+    prisma.storageCleanupTask.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+
+    await expect(
+      repository.markFailed('already-gone', 'timeout', nextAttemptAt),
+    ).resolves.toBe(0);
+    await expect(
+      repository.markFailed('still-present', 'timeout', nextAttemptAt),
+    ).resolves.toBe(1);
+
+    expect(prisma.storageCleanupTask.update).not.toHaveBeenCalled();
+    expect(prisma.storageCleanupTask.updateMany).toHaveBeenCalledWith({
+      where: { id: 'already-gone' },
+      data: {
+        attempts: { increment: 1 },
+        lastError: 'timeout',
+        nextAttemptAt,
+      },
+    });
   });
 });

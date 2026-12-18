@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
 import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
@@ -51,6 +52,10 @@ const MAX_WORDS_PER_SEGMENT = 12;
 // so bound it to protect the backend heap. 250 MB comfortably covers long-form audio and
 // short video while blocking a multi-GB source from OOMing the process.
 const MAX_TRANSCRIPTION_SOURCE_BYTES = 250 * 1024 * 1024;
+
+// Bounded retry for transient spend-ledger failures. If every attempt fails,
+// the admission lease is kept as a backstop instead of being released (KAN-2396).
+const SPEND_RECORD_ATTEMPTS = 3;
 
 // Bespoke Deepgram (STT) studio backend. Unlike the kit studios, Deepgram returns text
 // rather than a media artifact, so it has its own controller/service instead of riding
@@ -107,6 +112,8 @@ export class DeepgramService {
       throw new BudgetExceeded(check.reason || 'Budget exceeded', 'media', orgId);
     }
     const reservationId = check.reservationId;
+    let providerAccepted = false;
+    let spendRecorded = true;
 
     try {
       const { buffer, mimeType } = await this._readFile(orgId, params.fileId);
@@ -120,11 +127,16 @@ export class DeepgramService {
           ...(params.language ? { language: params.language } : {}),
         },
       });
+      providerAccepted = true;
 
-      await this._recordSpend(orgId, model, costUsd, reservationId);
+      spendRecorded = await this._recordSpend(orgId, model, costUsd, reservationId);
       return { text, words, segments: this._buildSegments(words, text) };
     } finally {
-      if (reservationId) await this._budget.releaseReservation(reservationId);
+      // Keep the admission lease when an accepted transcription could not record
+      // spend; the lease TTL is the backstop (KAN-2396).
+      if (!providerAccepted || spendRecorded) {
+        if (reservationId) await this._budget.releaseReservation(reservationId);
+      }
     }
   }
 
@@ -133,23 +145,37 @@ export class DeepgramService {
     model: string,
     costUsd: number,
     reservationId?: string,
-  ): Promise<void> {
-    try {
-      await this._budget.recordSpend({
-        scope: 'media',
-        organizationId: orgId,
-        provider: 'deepgram',
-        model,
-        inputTokens: 0,
-        outputTokens: 0,
-        costUsd,
-        reservationId,
-      });
-    } catch (err) {
-      this._logger.warn(
-        `Deepgram spend recording failed for org ${orgId}: ${(err as Error)?.message}`,
-      );
+  ): Promise<boolean> {
+    // Every retry of one transcription's spend write must reuse the same charge
+    // id: a post-commit failure retries the write, and the duplicate-key path
+    // reconciles it as the same charge instead of inserting a second row. A
+    // transcription has no job row yet, so derive one stable per-run id
+    // (KAN-2396).
+    const stableChargeId = `media-charge-${randomUUID()}`;
+    for (let attempt = 1; attempt <= SPEND_RECORD_ATTEMPTS; attempt++) {
+      try {
+        await this._budget.recordSpend({
+          id: stableChargeId,
+          scope: 'media',
+          organizationId: orgId,
+          provider: 'deepgram',
+          model,
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd,
+          reservationId,
+        });
+        return true;
+      } catch (err) {
+        // The explicit charge id already exists (e.g. an earlier attempt
+        // committed before returning an error): the spend is recorded.
+        if (stableChargeId && (err as { code?: string })?.code === 'P2002') return true;
+        this._logger.warn(
+          `Deepgram spend recording failed for org ${orgId} (attempt ${attempt}/${SPEND_RECORD_ATTEMPTS}): ${(err as Error)?.message}`,
+        );
+      }
     }
+    return false;
   }
 
   // Persist a transcript as a completed `stt` media job — the transcript text lands in

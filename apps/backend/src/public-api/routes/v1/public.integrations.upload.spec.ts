@@ -287,8 +287,10 @@ describe('PublicIntegrationsController.uploadsFromUrl media allowlist', () => {
     ['image/png', 'png'],
     ['image/gif', 'gif'],
     ['image/webp', 'webp'],
+    ['image/avif', 'avif'],
+    ['image/bmp', 'bmp'],
     ['video/mp4', 'mp4'],
-  ])('accepts %s as a post attachment', async (mime, ext) => {
+  ])('accepts %s for URL import', async (mime, ext) => {
     fromBuffer.mockResolvedValue({ mime, ext });
     uploadFile.mockResolvedValue({
       originalname: `upload.${ext}`,
@@ -362,8 +364,6 @@ describe('PublicIntegrationsController.uploadsFromUrl media allowlist', () => {
     ['image/svg+xml', 'svg'],
     ['video/webm', 'webm'],
     ['video/quicktime', 'mov'],
-    ['image/avif', 'avif'],
-    ['image/bmp', 'bmp'],
   ])('still rejects %s', async (mime, ext) => {
     fromBuffer.mockResolvedValue({ mime, ext });
     const { controller, adapter } = makeController();

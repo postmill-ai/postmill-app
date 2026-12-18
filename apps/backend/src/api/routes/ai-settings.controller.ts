@@ -63,8 +63,9 @@ function splitRagSecrets(rag?: Record<string, any> | null): {
   for (const field of RAG_SECRET_FIELDS) {
     const value = settings[field];
     delete settings[field];
-    // An explicit empty string is a clear, matching PUT /rag/settings.
-    if (typeof value === 'string') secrets[field] = value;
+    // An explicit null or empty string is a clear, matching PUT /rag/settings.
+    if (value === null) secrets[field] = '';
+    else if (typeof value === 'string') secrets[field] = value;
   }
   return { settings, secrets };
 }
@@ -105,13 +106,31 @@ export class AiSettingsController {
   }
 
   // Merge redirected ragSettings secrets into the encrypted blob, preserving
-  // secrets that were not supplied.
+  // secrets that were not supplied. Legacy plaintext-only vector-store secrets
+  // are backfilled into the encrypted blob before ragSettings is overwritten —
+  // otherwise a redacted GET→PUT (or any governance save) would destroy the
+  // install's only copy of them, matching RagController.saveSettings.
   private async _mergeRagSecrets(
     secrets: Record<string, string>,
   ): Promise<Record<string, string> | undefined> {
-    if (!Object.keys(secrets).length) return undefined;
     const settings = await this._aiSettingsService.getDecryptedSystemSettings();
-    return { ...(settings?.secretSettings || {}), ...secrets };
+    const merged: Record<string, string> = { ...(settings?.secretSettings || {}) };
+    const legacy = settings?.ragSettings;
+    let migrated = false;
+    if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
+      for (const field of RAG_SECRET_FIELDS) {
+        if (
+          merged[field] == null &&
+          typeof legacy[field] === 'string' &&
+          legacy[field]
+        ) {
+          merged[field] = legacy[field];
+          migrated = true;
+        }
+      }
+    }
+    if (!Object.keys(secrets).length && !migrated) return undefined;
+    return { ...merged, ...secrets };
   }
 
   // Resolve a single AI adapter through the ProviderKernel; undefined for an

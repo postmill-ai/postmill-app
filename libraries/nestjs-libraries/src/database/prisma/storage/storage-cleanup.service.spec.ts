@@ -1,8 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { Logger } from '@nestjs/common';
 import { StorageProviderType } from '@prisma/client';
 import { StorageCleanupService } from './storage-cleanup.service';
 import type { StorageCleanupRepository } from './storage-cleanup.repository';
 import type { StorageService } from './storage.service';
+import type { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
 
 const baseSnapshot = {
   organizationId: 'org-1',
@@ -58,8 +60,8 @@ function makeRepository(overrides: Record<string, any> = {}) {
     findPending: vi.fn().mockResolvedValue([]),
     findOrganizationTasks: vi.fn().mockResolvedValue([]),
     countAll: vi.fn().mockResolvedValue(0),
-    deleteTask: vi.fn().mockResolvedValue({}),
-    markFailed: vi.fn().mockResolvedValue({}),
+    deleteTask: vi.fn().mockResolvedValue(1),
+    markFailed: vi.fn().mockResolvedValue(1),
     ...overrides,
   } as unknown as StorageCleanupRepository;
 }
@@ -74,8 +76,23 @@ function makeStorage(overrides: Record<string, any> = {}) {
   } as unknown as StorageService;
 }
 
+function makeFileRepository(overrides: Record<string, any> = {}) {
+  return {
+    findStorageReference: vi.fn().mockResolvedValue(null),
+    ...overrides,
+  } as unknown as FileRepository & {
+    findStorageReference: ReturnType<typeof vi.fn>;
+  };
+}
+
 describe('StorageCleanupService', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  const makeService = (
+    repository: StorageCleanupRepository,
+    storage: StorageService,
+    fileRepository = makeFileRepository(),
+  ) => new StorageCleanupService(repository, storage, fileRepository);
 
   it('queues File objects, template archives, and recorded render objects inside the teardown transaction', async () => {
     const repository = makeRepository({
@@ -100,7 +117,7 @@ describe('StorageCleanupService', () => {
       createTasks: vi.fn().mockResolvedValue(3),
     });
     const storage = makeStorage();
-    const service = new StorageCleanupService(repository, storage);
+    const service = makeService(repository, storage);
     const tx = { marker: 'transaction' } as any;
 
     const result = await service.queueOrganizationObjects(tx, 'org-1');
@@ -149,7 +166,7 @@ describe('StorageCleanupService', () => {
       createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
     });
     const storage = makeStorage();
-    const service = new StorageCleanupService(repository, storage);
+    const service = makeService(repository, storage);
 
     const result = await service.queueOrganizationObjects({} as any, 'org-1');
 
@@ -178,6 +195,141 @@ describe('StorageCleanupService', () => {
     );
   });
 
+  it('queues moved thumbnails and posters on the provider that holds them', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        {
+          id: 'f1',
+          path: 'https://byo.example.com/org-1/video.mp4',
+          thumbnail: '/uploads/org-1/thumb.jpg',
+          metadata: { generatedPosterUrl: '/uploads/org-1/poster.jpg' },
+          storageProviderId: 'provider-1',
+          folderId: null,
+        },
+      ]),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage({
+      resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(
+        new Map<string, string | null>([
+          ['/uploads/org-1/thumb.jpg', null],
+          ['/uploads/org-1/poster.jpg', null],
+        ])
+      ),
+    });
+    const service = makeService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({ queued: 3, unreachable: [] });
+    expect(storage.resolveStorageConfigIdsForPaths).toHaveBeenCalledWith(
+      'org-1',
+      ['/uploads/org-1/thumb.jpg', '/uploads/org-1/poster.jpg']
+    );
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          path: 'https://byo.example.com/org-1/video.mp4',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+        expect.objectContaining({
+          path: '/uploads/org-1/thumb.jpg',
+          baseStorage: true,
+          providerType: StorageProviderType.LOCAL,
+        }),
+        expect.objectContaining({
+          path: '/uploads/org-1/poster.jpg',
+          baseStorage: true,
+          providerType: StorageProviderType.LOCAL,
+        }),
+      ],
+      expect.anything()
+    );
+  });
+
+  it('queues moved-to-platform thumbnails and posters on the source BYO provider during erasure', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        {
+          id: 'f1',
+          path: '/uploads/org-1/video.mp4',
+          thumbnail: 'https://byo.example.com/thumb.jpg',
+          metadata: { generatedPosterUrl: 'https://byo.example.com/poster.jpg' },
+          storageProviderId: null,
+          folderId: null,
+        },
+      ]),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage({
+      resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(
+        new Map<string, string | null>([
+          ['https://byo.example.com/thumb.jpg', 'provider-1'],
+          ['https://byo.example.com/poster.jpg', 'provider-1'],
+        ])
+      ),
+    });
+    const service = makeService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({ queued: 3, unreachable: [] });
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          path: '/uploads/org-1/video.mp4',
+          baseStorage: true,
+          providerType: StorageProviderType.LOCAL,
+        }),
+        expect.objectContaining({
+          path: 'https://byo.example.com/thumb.jpg',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+        expect.objectContaining({
+          path: 'https://byo.example.com/poster.jpg',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+      ],
+      expect.anything()
+    );
+  });
+
+  it('skips secondary objects when owner resolution fails instead of queueing them on the wrong provider', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        {
+          id: 'f1',
+          path: '/uploads/org-1/video.mp4',
+          thumbnail: '/uploads/org-1/thumb.jpg',
+          metadata: { generatedPosterUrl: '/uploads/org-1/poster.jpg' },
+          storageProviderId: 'provider-1',
+          folderId: null,
+        },
+      ]),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage({
+      resolveStorageConfigIdsForPaths: vi
+        .fn()
+        .mockRejectedValue(new Error('config lookup failed')),
+    });
+    const service = makeService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({
+      queued: 1,
+      unreachable: ['/uploads/org-1/thumb.jpg', '/uploads/org-1/poster.jpg'],
+    });
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [expect.objectContaining({ path: '/uploads/org-1/video.mp4' })],
+      expect.anything()
+    );
+  });
+
   it('does not abort erasure when an adapter snapshot is unreachable', async () => {
     const repository = makeRepository({
       findOrganizationFiles: vi.fn().mockResolvedValue([
@@ -203,7 +355,7 @@ describe('StorageCleanupService', () => {
         .fn()
         .mockRejectedValue(new Error('Storage config not found')),
     });
-    const service = new StorageCleanupService(repository, storage);
+    const service = makeService(repository, storage);
 
     const result = await service.queueOrganizationObjects({} as any, 'org-1');
 
@@ -237,7 +389,7 @@ describe('StorageCleanupService', () => {
         return configSnapshot;
       }),
     });
-    const service = new StorageCleanupService(repository, storage);
+    const service = makeService(repository, storage);
 
     const result = await service.queueOrganizationObjects({} as any, 'org-1');
 
@@ -266,7 +418,7 @@ describe('StorageCleanupService', () => {
         .mockResolvedValue([task('t1', 'a.png'), task('t2', 'b.png')]),
     });
     const storage = makeStorage();
-    const service = new StorageCleanupService(repository, storage);
+    const service = makeService(repository, storage);
 
     const result = await service.processOrganizationTasks('org-1');
 
@@ -296,7 +448,7 @@ describe('StorageCleanupService', () => {
         .mockRejectedValueOnce(missing)
         .mockRejectedValueOnce(new Error('Access Denied')),
     });
-    const service = new StorageCleanupService(repository, storage);
+    const service = makeService(repository, storage);
 
     const result = await service.processOrganizationTasks('org-1');
 
@@ -335,7 +487,7 @@ describe('StorageCleanupService', () => {
         .mockRejectedValueOnce(missing)
         .mockRejectedValueOnce(new Error('still unavailable')),
     });
-    const service = new StorageCleanupService(repository, storage);
+    const service = makeService(repository, storage);
 
     const result = await service.processPending();
 
@@ -363,7 +515,7 @@ describe('StorageCleanupService', () => {
     const storage = makeStorage({
       removeObjectForSnapshot: vi.fn().mockRejectedValue(bucketMissing),
     });
-    const service = new StorageCleanupService(repository, storage);
+    const service = makeService(repository, storage);
 
     const result = await service.processPending();
 
@@ -394,7 +546,7 @@ describe('StorageCleanupService', () => {
         if (path !== 'fresh.png') throw new Error('provider outage');
       }),
     });
-    const service = new StorageCleanupService(repository, storage);
+    const service = makeService(repository, storage);
 
     const result = await service.processPending();
 
@@ -404,6 +556,175 @@ describe('StorageCleanupService', () => {
     );
     expect(repository.deleteTask).toHaveBeenCalledWith('fresh');
     expect(result).toEqual({ removed: 1, remaining: 50 });
+  });
+
+  it('completes without deleting bytes when another organization still references the object', async () => {
+    const repository = makeRepository({
+      findOrganizationTasks: vi
+        .fn()
+        .mockResolvedValue([task('t1', '/uploads/org-b/shared.png')]),
+    });
+    const storage = makeStorage();
+    const fileRepository = makeFileRepository({
+      findStorageReference: vi
+        .fn()
+        .mockResolvedValue({ id: 'org-b-file', matched: true }),
+    });
+    const service = makeService(repository, storage, fileRepository);
+
+    const result = await service.processOrganizationTasks('org-1');
+
+    expect(result).toEqual({ removed: 1, pending: 0 });
+    expect(storage.removeObjectForSnapshot).not.toHaveBeenCalled();
+    expect(repository.deleteTask).toHaveBeenCalledWith('t1');
+    expect(fileRepository.findStorageReference).toHaveBeenCalledWith({
+      identityKeys: expect.arrayContaining([
+        'path:/uploads/org-b/shared.png',
+        'flat:shared.png',
+        'key:org-b/shared.png',
+        'key:shared.png',
+        'unresolved',
+      ]),
+      rawPaths: expect.arrayContaining(['/uploads/org-b/shared.png']),
+    });
+  });
+
+  it('logs a canonical path without signed URL credentials when a confirmed reference skips deletion', async () => {
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const signedPath =
+      'https://bucket.s3.amazonaws.com/org-1/a.png?X-Amz-Signature=verifier-secret#frag';
+    const repository = makeRepository({
+      findOrganizationTasks: vi
+        .fn()
+        .mockResolvedValue([task('t1', signedPath)]),
+    });
+    const storage = makeStorage();
+    const fileRepository = makeFileRepository({
+      findStorageReference: vi.fn().mockResolvedValue({ id: 'org-b-file', matched: true }),
+    });
+    const service = makeService(repository, storage, fileRepository);
+
+    const result = await service.processOrganizationTasks('org-1');
+
+    expect(result).toEqual({ removed: 1, pending: 0 });
+    expect(storage.removeObjectForSnapshot).not.toHaveBeenCalled();
+    expect(repository.deleteTask).toHaveBeenCalledWith('t1');
+    const logged = log.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('t1');
+    expect(logged).toContain('https://bucket.s3.amazonaws.com/org-1/a.png');
+    expect(logged).not.toContain('verifier-secret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    expect(logged).not.toContain('#frag');
+    log.mockRestore();
+  });
+
+  it('keeps the task queued without deleting bytes when the shared-reference lookup fails', async () => {
+    const repository = makeRepository({
+      findOrganizationTasks: vi.fn().mockResolvedValue([task('t1', 'shared.png')]),
+    });
+    const storage = makeStorage();
+    const fileRepository = makeFileRepository({
+      findStorageReference: vi.fn().mockRejectedValue(new Error('lookup down')),
+    });
+    const service = makeService(repository, storage, fileRepository);
+
+    const result = await service.processOrganizationTasks('org-1');
+
+    expect(result).toEqual({ removed: 0, pending: 1 });
+    expect(storage.removeObjectForSnapshot).not.toHaveBeenCalled();
+    expect(repository.deleteTask).not.toHaveBeenCalled();
+    expect(repository.markFailed).toHaveBeenCalledWith(
+      't1',
+      'lookup down',
+      expect.any(Date),
+    );
+  });
+
+  it.each([
+    ['stale-identity', 'stale-identity'],
+    ['unresolved-identity', 'unresolved-identity'],
+  ] as const)(
+    'keeps the task queued without deleting bytes when the lookup only trips the %s guard',
+    async (_label, guard) => {
+      const repository = makeRepository({
+        findOrganizationTasks: vi
+          .fn()
+          .mockResolvedValue([task('t1', '/uploads/org-b/shared.png')]),
+      });
+      const storage = makeStorage();
+      const fileRepository = makeFileRepository({
+        findStorageReference: vi.fn().mockResolvedValue({
+          id: 'guard-row',
+          matched: false,
+          guard,
+        }),
+      });
+      const service = makeService(repository, storage, fileRepository);
+
+      const result = await service.processOrganizationTasks('org-1');
+
+      expect(result).toEqual({ removed: 0, pending: 1 });
+      expect(storage.removeObjectForSnapshot).not.toHaveBeenCalled();
+      expect(repository.deleteTask).not.toHaveBeenCalled();
+      expect(repository.markFailed).toHaveBeenCalledWith(
+        't1',
+        expect.stringContaining(guard),
+        expect.any(Date),
+      );
+    }
+  );
+
+  it('keeps processing the batch when a task row is already deleted by another worker', async () => {
+    const repository = makeRepository({
+      findOrganizationTasks: vi
+        .fn()
+        .mockResolvedValue([
+          task('t1', 'contended.png'),
+          task('t2', 'next.png'),
+        ]),
+      deleteTask: vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1),
+    });
+    const storage = makeStorage();
+    const service = makeService(repository, storage);
+
+    const result = await service.processOrganizationTasks('org-1');
+
+    expect(result).toEqual({ removed: 2, pending: 0 });
+    expect(storage.removeObjectForSnapshot).toHaveBeenCalledTimes(2);
+    expect(repository.deleteTask).toHaveBeenCalledWith('t1');
+    expect(repository.deleteTask).toHaveBeenCalledWith('t2');
+    expect(repository.markFailed).not.toHaveBeenCalled();
+  });
+
+  it('treats a failure update that finds no row as already processed and continues the batch', async () => {
+    const repository = makeRepository({
+      findOrganizationTasks: vi
+        .fn()
+        .mockResolvedValue([
+          task('t1', 'contended.png'),
+          task('t2', 'next.png'),
+        ]),
+      markFailed: vi.fn().mockResolvedValueOnce(0),
+    });
+    const storage = makeStorage({
+      removeObjectForSnapshot: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('bucket unavailable'))
+        .mockResolvedValueOnce(undefined),
+    });
+    const service = makeService(repository, storage);
+
+    const result = await service.processOrganizationTasks('org-1');
+
+    expect(result).toEqual({ removed: 2, pending: 0 });
+    expect(repository.markFailed).toHaveBeenCalledTimes(1);
+    expect(repository.markFailed).toHaveBeenCalledWith(
+      't1',
+      'bucket unavailable',
+      expect.any(Date),
+    );
+    expect(repository.deleteTask).toHaveBeenCalledWith('t2');
+    expect(repository.deleteTask).not.toHaveBeenCalledWith('t1');
   });
 
   it('caps retry backoff past the daily sweep interval', async () => {
@@ -417,7 +738,7 @@ describe('StorageCleanupService', () => {
     const storage = makeStorage({
       removeObjectForSnapshot: vi.fn().mockRejectedValue(new Error('still down')),
     });
-    const service = new StorageCleanupService(repository, storage);
+    const service = makeService(repository, storage);
 
     await service.processPending();
 
@@ -425,5 +746,69 @@ describe('StorageCleanupService', () => {
     const delaySeconds =
       (nextAttemptAt as Date).getTime() - Date.now();
     expect(delaySeconds).toBeGreaterThan(24 * 60 * 60 * 1000);
+  });
+
+  it('logs canonical paths and redacts signed URLs when adapter resolution fails', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const signedUrl =
+      'https://cdn.example.com/org-1/a.png?X-Amz-Signature=sekret&token=t0k#frag';
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        { id: 'f1', path: signedUrl, storageProviderId: 'gone', folderId: null },
+      ]),
+    });
+    const storage = makeStorage({
+      snapshotForConfig: vi.fn().mockRejectedValue(
+        new Error(
+          'snapshot failed for https://bucket.s3.amazonaws.com/key?X-Amz-Signature=errsecret'
+        )
+      ),
+    });
+    const service = makeService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(result).toEqual({ queued: 0, unreachable: [signedUrl] });
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('file=f1');
+    expect(logged).toContain('https://cdn.example.com/org-1/a.png');
+    expect(logged).toContain('https://bucket.s3.amazonaws.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('t0k');
+    expect(logged).not.toContain('errsecret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    warn.mockRestore();
+  });
+
+  it('logs canonical task paths and redacts signed URLs on cleanup failure', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const signedPath =
+      'https://bucket.s3.amazonaws.com/org-1/a.png?X-Amz-Signature=sekret#frag';
+    const repository = makeRepository({
+      findOrganizationTasks: vi
+        .fn()
+        .mockResolvedValue([task('t1', signedPath)]),
+    });
+    const storage = makeStorage({
+      removeObjectForSnapshot: vi.fn().mockRejectedValue(
+        new Error('denied for https://cdn.example.com/x?token=errsecret')
+      ),
+    });
+    const service = makeService(repository, storage);
+
+    const result = await service.processOrganizationTasks('org-1');
+
+    expect(result).toEqual({ removed: 0, pending: 1 });
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('t1');
+    expect(logged).toContain('https://bucket.s3.amazonaws.com/org-1/a.png');
+    expect(logged).toContain('https://cdn.example.com');
+    expect(logged).not.toContain('sekret');
+    expect(logged).not.toContain('errsecret');
+    expect(logged).not.toContain('X-Amz-Signature');
+    const failedError = vi.mocked(repository.markFailed).mock.calls[0][1];
+    expect(failedError).not.toContain('errsecret');
+    expect(failedError).not.toContain('X-Amz-Signature');
+    warn.mockRestore();
   });
 });

@@ -242,6 +242,10 @@ model File {
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   deletedAt          DateTime?
+  // Set durably before a retention purge or manual permanent delete touches any
+  // storage object. Once set the row can no longer be restored (some bytes may
+  // already be gone); a failed delete/purge leaves it for retry.
+  purgeClaimedAt     DateTime?
   fileSize           Int                 @default(0)
   type               String              @default("image")
   thumbnail          String?
@@ -736,6 +740,7 @@ model SocialComment {
   handledBy    User?        @relation("SocialCommentHandledBy", fields: [handledById], references: [id], onDelete: SetNull)
 
   @@unique([integrationId, platformCommentId])
+  @@index([platformCommentId])
   @@index([postId])
   @@index([organizationId, postId])
   @@index([parentPlatformCommentId])
@@ -890,6 +895,11 @@ model NotificationDigestQueue {
   // Set once the provider accepted this delivery's digest email. Retries that
   // only need to finish cleanup must not send it again.
   deliveryEnqueuedAt  DateTime?
+  // Single-owner claim lease for the in-progress batch. The token identifies
+  // the caller that owns the claim; leaseUntil lets exactly one retry take over
+  // an abandoned claim after it expires. Both null once the claim is released.
+  deliveryClaimToken  String?
+  deliveryLeaseUntil  DateTime?
   user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization        Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -2200,8 +2210,9 @@ model Campaign {
   // (e.g. the response was lost after commit) replay instead of duplicating.
   copyIdempotencyKey String?
   // Set only after the copied campaign's tags, drafts and audit row commit. A
-  // same-key retry replays the campaign only once it is complete; until then it
-  // is reported as in progress so a partial copy is never presented as finished.
+  // same-key retry replays the campaign only once it is complete; live
+  // unfinished copies report in progress, while failed claims are released and
+  // stale ones reclaimed so a partial copy never blocks retries forever.
   copyCompletedAt    DateTime?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt

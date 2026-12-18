@@ -323,6 +323,24 @@ paths:
           schema:
             maxLength: 2048
             type: string
+        - name: code_challenge
+          required: false
+          in: query
+          description: |-
+            Native/mobile PKCE binding: the client supplies an S256 challenge when it
+            requests the authorize link, then proves possession of the verifier at the
+            versioned native exchange endpoint.
+          schema:
+            maxLength: 128
+            pattern: ^[A-Za-z0-9_-]{43,128}$
+            type: string
+        - name: code_challenge_method
+          required: false
+          in: query
+          schema:
+            type: string
+            enum:
+              - S256
       responses:
         "200":
           description: ""
@@ -369,6 +387,20 @@ paths:
   /auth/oauth/{provider}/exists:
     post:
       operationId: AuthController_oauthExists
+      parameters:
+        - name: provider
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Auth
+  /auth/native/v1/oauth/{provider}/exists:
+    post:
+      operationId: AuthController_oauthNativeExists
       parameters:
         - name: provider
           required: true
@@ -6925,6 +6957,12 @@ paths:
     put:
       operationId: RagController_saveSettings
       parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaveRagSettingsBodyDto"
       responses:
         "200":
           description: ""
@@ -6947,6 +6985,12 @@ paths:
     post:
       operationId: RagController_testConnection
       parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestRagConnectionBodyDto"
       responses:
         "201":
           description: ""
@@ -14560,6 +14604,74 @@ components:
           type: string
       required:
         - query
+    SaveRagSettingsBodyDto:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        vectorStore:
+          type: string
+        qdrantUrl:
+          type: string
+        qdrantApiKey:
+          type: string
+          nullable: true
+        qdrantCollection:
+          type: string
+        distance:
+          type: string
+        pgUrl:
+          type: string
+          nullable: true
+        pgTable:
+          type: string
+        pineconeApiKey:
+          type: string
+          nullable: true
+        pineconeIndex:
+          type: string
+        pineconeHost:
+          type: string
+        embeddingModel:
+          type: string
+          nullable: true
+          description: Empty string or null clears the override and falls back to the provider default.
+        embeddingDimension:
+          type: number
+        chunkSize:
+          type: number
+        chunkOverlap:
+          type: number
+    TestRagConnectionBodyDto:
+      type: object
+      properties:
+        vectorStore:
+          type: string
+        qdrantUrl:
+          type: string
+        qdrantApiKey:
+          type: string
+          nullable: true
+        qdrantCollection:
+          type: string
+        distance:
+          type: string
+        pgUrl:
+          type: string
+          nullable: true
+        pgTable:
+          type: string
+        pineconeApiKey:
+          type: string
+          nullable: true
+        pineconeIndex:
+          type: string
+        pineconeHost:
+          type: string
+        embeddingDimension:
+          type: number
+      required:
+        - vectorStore
     UpsertShortlinkConfigDto:
       type: object
       properties:

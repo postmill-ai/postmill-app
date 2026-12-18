@@ -84,6 +84,40 @@ describe('native login route handler', () => {
     );
   });
 
+  it('redirects a successful login to a safe same-origin returnUrl', async () => {
+    fetchMock.mockResolvedValue(loginSuccess());
+
+    const res = await POST(
+      nativeLoginPost({
+        email: 'person@example.test',
+        password: 'secret',
+        returnUrl: '/settings/team?tab=members',
+      }),
+    );
+
+    expect(res.status).toBe(303);
+    const location = new URL(res.headers.get('location')!);
+    expect(location.origin).toBe('https://app.example.com');
+    expect(`${location.pathname}${location.search}`).toBe(
+      '/settings/team?tab=members',
+    );
+  });
+
+  it('falls back to / for an off-origin success returnUrl', async () => {
+    fetchMock.mockResolvedValue(loginSuccess());
+
+    const res = await POST(
+      nativeLoginPost({
+        email: 'person@example.test',
+        password: 'secret',
+        returnUrl: 'https://evil.example.com/steal',
+      }),
+    );
+
+    expect(res.status).toBe(303);
+    expect(new URL(res.headers.get('location')!).pathname).toBe('/');
+  });
+
   it('forwards the browser origin and referer for the invite-cookie guard', async () => {
     fetchMock.mockResolvedValue(loginSuccess());
 

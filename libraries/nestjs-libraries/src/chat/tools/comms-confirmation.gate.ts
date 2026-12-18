@@ -286,6 +286,16 @@ export class CommsConfirmationGate {
     await this._redis.del(CommsConfirmationGate.key(threadId));
   }
 
+  private parseUiPending(raw: string): PendingAction | null {
+    try {
+      const action = JSON.parse(raw) as PendingAction;
+      if (!action?.expiresAt || action.expiresAt <= Date.now()) return null;
+      return action;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Read a UI-parked action by its confirmation id, enforcing the in-memory
    * Redis fallback's missing TTL. A missing/expired/malformed record is absent.
@@ -294,40 +304,41 @@ export class CommsConfirmationGate {
     const key = CommsConfirmationGate.uiKey(confirmationId);
     const raw = await this._redis.get(key);
     if (!raw) return null;
-    let action: PendingAction;
-    try {
-      action = JSON.parse(String(raw)) as PendingAction;
-    } catch {
-      await this._redis.del(key);
-      return null;
-    }
-    if (!action?.expiresAt || action.expiresAt <= Date.now()) {
-      await this._redis.del(key);
+    const rawString = String(raw);
+    const action = this.parseUiPending(rawString);
+    if (!action) {
+      await this._redis.compareAndDelete(key, rawString);
       return null;
     }
     return action;
   }
 
   /**
-   * Atomically-ish consume a UI-parked action: only the owning org/user can
-   * take it, and the record is deleted BEFORE execution so two approve clicks
-   * (or a retried request) cannot run the mutation twice. Redis `DEL` returns
-   * the number of removed keys; a concurrent consumer that loses the race gets
-   * 0 and is refused.
+   * Atomically consume a UI-parked action: only the owning org/user can take
+   * it, and the record is deleted via compare-and-delete BEFORE execution so
+   * two approve clicks (or a retried request) cannot run the mutation twice.
+   * A concurrent consumer that loses the race sees the value changed/gone and
+   * is refused, on real Redis and on the in-process MockRedis fallback alike.
    */
   async consumeUiPending(
     confirmationId: string,
     orgId: string,
     userId: string,
   ): Promise<PendingAction | null> {
-    const action = await this.getUiPending(confirmationId);
-    if (!action || action.orgId !== orgId || action.userId !== userId) {
+    const key = CommsConfirmationGate.uiKey(confirmationId);
+    const raw = await this._redis.get(key);
+    if (!raw) return null;
+    const rawString = String(raw);
+    const action = this.parseUiPending(rawString);
+    if (!action) {
+      await this._redis.compareAndDelete(key, rawString);
       return null;
     }
-    const removed = await this._redis.del(
-      CommsConfirmationGate.uiKey(confirmationId),
-    );
-    if (!removed) return null;
+    if (action.orgId !== orgId || action.userId !== userId) {
+      return null;
+    }
+    const consumed = await this._redis.compareAndDelete(key, rawString);
+    if (!consumed) return null;
     return action;
   }
 

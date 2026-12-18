@@ -13,43 +13,48 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
 
   function buildFileRepository(
     aggregateResult: { _sum: { fileSize: number | null } },
-    folders: Array<{
-      id: string;
-      parentId: string | null;
-      storageProviderId?: string | null;
-      storageProvider: {
-        type: StorageProviderType;
-        organizationId: string;
-      } | null;
-    }> = []
   ) {
     const fileModel = {
       aggregate: vi.fn().mockResolvedValue(aggregateResult),
-    };
-    const folderModel = {
-      findMany: vi.fn().mockResolvedValue(folders),
     };
     const repository = {
       model: { file: fileModel },
     } as any;
     return {
       repository: new FileRepository(repository, {
-        model: { fileFolder: folderModel },
+        model: { fileFolder: { findMany: vi.fn() } },
       } as any),
       fileModel,
-      folderModel,
     };
   }
 
   describe('FileRepository.getStorageBytes', () => {
-    it('sums fileSize for non-deleted files in the org', async () => {
+    it('sums all live fileSize for an org without BYO entitlement', async () => {
       const { repository, fileModel } = buildFileRepository({
         _sum: { fileSize: 1234 },
       });
 
-      const result = await repository.getStorageBytes('org-1');
+      const result = await repository.getStorageBytes('org-1', {
+        byoEntitled: false,
+      });
 
       expect(result).toBe(1234);
+      expect(fileModel.aggregate).toHaveBeenCalledWith({
+        _sum: { fileSize: true },
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+        },
+      });
+    });
+
+    it('defaults to the unentitled count (all live bytes)', async () => {
+      const { repository, fileModel } = buildFileRepository({
+        _sum: { fileSize: 1234 },
+      });
+
+      await repository.getStorageBytes('org-1');
+
       expect(fileModel.aggregate).toHaveBeenCalledWith({
         _sum: { fileSize: true },
         where: {
@@ -84,7 +89,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         _sum: { fileSize: 0 },
       });
 
-      await repository.getStorageBytes('org-1');
+      await repository.getStorageBytes('org-1', { byoEntitled: true });
 
       const where = fileModel.aggregate.mock.calls[0][0].where;
       expect(where).toHaveProperty('deletedAt', null);
@@ -95,139 +100,87 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         _sum: { fileSize: null },
       });
 
-      expect(await repository.getStorageBytes('org-1')).toBe(0);
+      expect(
+        await repository.getStorageBytes('org-1', { byoEntitled: true }),
+      ).toBe(0);
     });
 
-    it('excludes files stored in a BYO provider folder from hosted usage', async () => {
-      const { repository, fileModel, folderModel } = buildFileRepository(
-        { _sum: { fileSize: 1024 } },
-        [
-          {
-            id: 'platform',
-            parentId: null,
-            storageProviderId: null,
-            storageProvider: null,
-          },
-          {
-            id: 'byo-root',
-            parentId: null,
-            storageProviderId: 's3-1',
-            storageProvider: {
-              type: StorageProviderType.S3,
-              organizationId: 'org-1',
-            },
-          },
-        ]
-      );
-
-      expect(await repository.getStorageBytes('org-1')).toBe(1024);
-      expect(folderModel.findMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1' },
-        select: {
-          id: true,
-          parentId: true,
-          storageProvider: { select: { type: true, organizationId: true } },
-        },
+    it('excludes org-owned non-LOCAL provider files when BYO-entitled', async () => {
+      const { repository, fileModel } = buildFileRepository({
+        _sum: { fileSize: 1024 },
       });
+
+      expect(
+        await repository.getStorageBytes('org-1', {
+          byoEntitled: true,
+          excludeFileId: 'file-1',
+        }),
+      ).toBe(1024);
+
       expect(fileModel.aggregate).toHaveBeenCalledWith({
         _sum: { fileSize: true },
         where: {
           organizationId: 'org-1',
           deletedAt: null,
+          id: { not: 'file-1' },
           OR: [
-            { folderId: null },
-            { folderId: { notIn: ['byo-root'] } },
+            { storageProviderId: null },
+            {
+              storageProvider: {
+                is: { organizationId: { not: 'org-1' } },
+              },
+            },
+            {
+              storageProvider: {
+                is: {
+                  organizationId: 'org-1',
+                  type: StorageProviderType.LOCAL,
+                },
+              },
+            },
           ],
         },
       });
     });
 
-    it('excludes descendants of a BYO mount root (nested folders inherit the provider)', async () => {
-      const { repository, fileModel } = buildFileRepository(
-        { _sum: { fileSize: 10 } },
-        [
+    it('derives BYO provenance from File.storageProviderId, not folder ancestry (force folder delete)', async () => {
+      const { repository, fileModel } = buildFileRepository({
+        _sum: { fileSize: 512 },
+      });
+
+      await repository.getStorageBytes('org-1', { byoEntitled: true });
+
+      const where = fileModel.aggregate.mock.calls[0][0].where;
+      // A forced folder delete unfiles the row (folderId = null) while the
+      // bytes remain in the BYO bucket; the filter must not look at folderId.
+      expect(where).not.toHaveProperty('folderId');
+      expect(where.OR).toEqual(
+        expect.arrayContaining([
+          { storageProviderId: null },
           {
-            id: 'byo-root',
-            parentId: null,
-            storageProviderId: 's3-1',
             storageProvider: {
-              type: StorageProviderType.S3,
-              organizationId: 'org-1',
+              is: {
+                organizationId: 'org-1',
+                type: StorageProviderType.LOCAL,
+              },
             },
           },
-          {
-            id: 'nested',
-            parentId: 'byo-root',
-            storageProviderId: null,
-            storageProvider: null,
-          },
-          {
-            id: 'deep',
-            parentId: 'nested',
-            storageProviderId: null,
-            storageProvider: null,
-          },
-          {
-            id: 'other-root',
-            parentId: null,
-            storageProviderId: null,
-            storageProvider: null,
-          },
-          {
-            id: 'unrelated-child',
-            parentId: 'other-root',
-            storageProviderId: null,
-            storageProvider: null,
-          },
-        ]
-      );
-
-      await repository.getStorageBytes('org-1');
-
-      const excluded = fileModel.aggregate.mock.calls[0][0].where.OR[1].folderId.notIn;
-      expect(new Set(excluded)).toEqual(
-        new Set(['byo-root', 'nested', 'deep'])
+        ]),
       );
     });
 
-    it('keeps files in a folder mounted on the LOCAL config counted as hosted', async () => {
-      const { repository, fileModel } = buildFileRepository(
-        { _sum: { fileSize: 2048 } },
-        [
-          {
-            id: 'local-root',
-            parentId: null,
-            storageProviderId: 'local-1',
-            storageProvider: {
-              type: StorageProviderType.LOCAL,
-              organizationId: 'org-1',
-            },
-          },
-        ]
-      );
+    it('counts all bytes including provider-backed files when BYO entitlement lapses', async () => {
+      const { repository, fileModel } = buildFileRepository({
+        _sum: { fileSize: 4096 },
+      });
 
-      expect(await repository.getStorageBytes('org-1')).toBe(2048);
-      expect(fileModel.aggregate.mock.calls[0][0].where).not.toHaveProperty('OR');
-    });
-
-    it("keeps files in a folder bound to another org's config counted as hosted", async () => {
-      const { repository, fileModel } = buildFileRepository(
-        { _sum: { fileSize: 4096 } },
-        [
-          {
-            id: 'foreign-root',
-            parentId: null,
-            storageProviderId: 'foreign-1',
-            storageProvider: {
-              type: StorageProviderType.S3,
-              organizationId: 'org-2',
-            },
-          },
-        ]
-      );
-
-      expect(await repository.getStorageBytes('org-1')).toBe(4096);
-      expect(fileModel.aggregate.mock.calls[0][0].where).not.toHaveProperty('OR');
+      expect(
+        await repository.getStorageBytes('org-1', { byoEntitled: false }),
+      ).toBe(4096);
+      expect(fileModel.aggregate.mock.calls[0][0].where).toEqual({
+        organizationId: 'org-1',
+        deletedAt: null,
+      });
     });
   });
 
@@ -241,6 +194,7 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
     };
     const fileRepository = {
       getStorageBytes: vi.fn().mockResolvedValue(0),
+      lockOrgQuota: vi.fn().mockResolvedValue(undefined),
       withOrgQuotaLock: vi
         .fn()
         .mockImplementation(async (_org: string, fn: (tx?: unknown) => Promise<unknown>) =>
@@ -302,7 +256,9 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       await expect(service.assertWithinQuota('org-1', gb)).rejects.toThrow(
         HttpException
       );
-      expect(fileRepository.getStorageBytes).toHaveBeenCalled();
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', {
+        byoEntitled: false,
+      });
     });
 
     it('does NOT waive a platform/root write just because a BYO provider is mounted', async () => {
@@ -324,7 +280,9 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         service.assertWithinQuota('org-1', gb, null)
       ).rejects.toThrow(HttpException);
       expect(storageRepository.findById).not.toHaveBeenCalled();
-      expect(fileRepository.getStorageBytes).toHaveBeenCalled();
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', {
+        byoEntitled: true,
+      });
     });
 
     it('waives the hosted cap for a write actually destined to an entitled BYO provider', async () => {
@@ -588,7 +546,9 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       await expect(
         service.assertWithinQuota('org-1', gb, 's3-1')
       ).rejects.toThrow('Hosted storage limit reached');
-      expect(fileRepository.getStorageBytes).toHaveBeenCalled();
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', {
+        byoEntitled: false,
+      });
     });
 
     it('keeps the paid cap and BYO waiver for a cancellation inside the 24h slack window', async () => {
@@ -649,7 +609,9 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       await expect(
         service.assertHostedStorageHeadroom('org-1', null)
       ).rejects.toMatchObject({ status: 402 });
-      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1');
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', {
+        byoEntitled: true,
+      });
     });
 
     it('admits a platform destination while hosted usage is below the cap', async () => {
@@ -754,7 +716,11 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
         'org-1',
         expect.any(Function)
       );
-      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', tx);
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith(
+        'org-1',
+        tx,
+        { byoEntitled: false }
+      );
       expect(write).toHaveBeenCalledWith(tx);
     });
 
@@ -822,7 +788,77 @@ describe('Storage quota — aggregate, BYO waiver, add-on GB', () => {
       expect(err).toBeInstanceOf(HttpException);
       expect(err.getStatus()).toBe(402);
       expect(fileRepository.withOrgQuotaLock).toHaveBeenCalled();
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith(
+        'org-1',
+        expect.anything(),
+        { byoEntitled: true }
+      );
       expect(write).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('StorageService hosted quota in an existing transaction', () => {
+    const gb = 1024 * 1024 * 1024;
+
+    it('hands out the same per-org lock inside the caller transaction', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, fileRepository } = buildStorageService();
+      const tx = { file: {} } as any;
+
+      await expect(
+        service.lockHostedStorageQuotaInTransaction(tx, 'org-1')
+      ).resolves.toBeUndefined();
+
+      expect(fileRepository.lockOrgQuota).toHaveBeenCalledWith(tx, 'org-1');
+    });
+
+    it('re-reads usage through the caller transaction and throws 402 over the cap', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, fileRepository } = buildStorageService();
+      const tx = { file: {} } as any;
+      fileRepository.getStorageBytes.mockResolvedValue(gb);
+
+      const err = await service
+        .assertHostedStorageQuotaInTransaction(tx, 'org-1', 1)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(HttpException);
+      expect(err.getStatus()).toBe(402);
+      expect(fileRepository.lockOrgQuota).toHaveBeenCalledWith(tx, 'org-1');
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', tx, {
+        byoEntitled: false,
+      });
+    });
+
+    it('passes when usage plus incoming bytes fits under the cap', async () => {
+      process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+      const { service, fileRepository } = buildStorageService();
+      const tx = { file: {} } as any;
+      fileRepository.getStorageBytes.mockResolvedValue(gb - 10);
+
+      await expect(
+        service.assertHostedStorageQuotaInTransaction(tx, 'org-1', 10)
+      ).resolves.toBeUndefined();
+      expect(fileRepository.lockOrgQuota).toHaveBeenCalledWith(tx, 'org-1');
+      expect(fileRepository.getStorageBytes).toHaveBeenCalledWith('org-1', tx, {
+        byoEntitled: false,
+      });
+    });
+
+    it('skips the lock and usage read when billing is disabled', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      const { service, fileRepository } = buildStorageService();
+      const tx = { file: {} } as any;
+
+      await expect(
+        service.lockHostedStorageQuotaInTransaction(tx, 'org-1')
+      ).resolves.toBeUndefined();
+      await expect(
+        service.assertHostedStorageQuotaInTransaction(tx, 'org-1', gb)
+      ).resolves.toBeUndefined();
+
+      expect(fileRepository.lockOrgQuota).not.toHaveBeenCalled();
+      expect(fileRepository.getStorageBytes).not.toHaveBeenCalled();
     });
   });
 

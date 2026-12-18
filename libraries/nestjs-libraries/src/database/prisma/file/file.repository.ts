@@ -12,6 +12,9 @@ import {
   generatedPosterUrlFromMetadata,
   STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   storedFileStorageIdentityKeys,
+  storedStorageIdentityKeys,
+  storagePathVariants,
+  unresolvedStorageIdentityKey,
 } from './storage-object-path';
 
 // Resolve a (possibly user-influenced) path and confine it to `root`, returning the
@@ -66,6 +69,31 @@ const MIME_MAP: Record<string, string> = {
   '.tsv': 'text/tab-separated-values',
   '.json': 'application/json',
 };
+
+export type StorageReferenceLookupResult =
+  // Keep the property on both branches: this project compiles with
+  // strictNullChecks off, where boolean-literal union narrowing is unavailable.
+  | { id: string; matched: true; guard?: undefined }
+  | {
+      id: string;
+      matched: false;
+      guard: 'stale-identity' | 'unresolved-identity';
+    };
+
+export type StorageReferenceGuardReason =
+  | 'stale-identity'
+  | 'unresolved-identity';
+
+export interface ReferencedStoragePathsResult {
+  /** Candidate paths confirmed to be referenced by another File row. */
+  referencedPaths: Set<string>;
+  /**
+   * Set when any candidate lookup hit a conservative identity guard instead of
+   * a confirmed match. The lookup is inconclusive: callers must retain the
+   * File row (unclaimed and undeleted) and retry once the guard is healed.
+   */
+  guard: { fileId: string; reason: StorageReferenceGuardReason } | null;
+}
 
 const IMAGE_EXTS = new Set(['.jpg','.jpeg','.png','.gif','.webp','.avif','.bmp','.tif','.tiff']);
 const VIDEO_EXTS = new Set(['.mp4','.webm','.mov','.avi','.mkv']);
@@ -148,6 +176,11 @@ export function libraryVisibilityClauses(includeAiDesigner = false) {
   ];
 }
 
+type StorageBytesOptions = {
+  excludeFileId?: string;
+  byoEntitled?: boolean;
+};
+
 @Injectable()
 export class FileRepository {
   private readonly _logger = new Logger(FileRepository.name);
@@ -157,6 +190,18 @@ export class FileRepository {
     private _fileFolder: PrismaRepository<'fileFolder' | 'design'>,
     private _transaction: PrismaTransaction
   ) {}
+
+  /**
+   * Take the transaction-scoped per-org storage quota lock on a caller-owned
+   * transaction. Callers that stage bytes outside the transaction (organization
+   * import) use this to hold the same lock until their quota-consuming rows
+   * commit; the lock auto-releases when the transaction ends.
+   */
+  async lockOrgQuota(tx: Prisma.TransactionClient, org: string): Promise<void> {
+    // Two-key form keeps quota locks in their own namespace. hashtext gives
+    // each org a stable int4 key with no lock-table rows to manage.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('postmill:storage-quota'), hashtext(${org}))`;
+  }
 
   /**
    * Serialise a quota check-and-insert across every backend instance.
@@ -176,9 +221,7 @@ export class FileRepository {
   ): Promise<T> {
     return this._transaction.model.$transaction(
       async (tx) => {
-        // Two-key form keeps quota locks in their own namespace. hashtext gives
-        // each org a stable int4 key with no lock-table rows to manage.
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('postmill:storage-quota'), hashtext(${org}))`;
+        await this.lockOrgQuota(tx, org);
         return fn(tx);
       },
       // A queued upload waits for the lock holder; allow a large-file insert
@@ -651,56 +694,44 @@ export class FileRepository {
   }
 
   /**
-   * Bounded, indexed reference lookup for save-media source/refusal cleanup.
-   * Matches persisted storage-object identity keys (GIN-indexed; normalized at
-   * write time so query/fragment/dot-segment/percent-encoded/alias/flat-key
-   * variants share identities for path, thumbnail and generated poster) plus
-   * raw path/thumbnail equality (B-tree indexed). The exact
+   * Bounded, indexed reference lookup for save-media source/refusal cleanup,
+   * permanent file deletion, and retention purge. Matches persisted
+   * storage-object identity keys (GIN-indexed; normalized at write time so
+   * query/fragment/dot-segment/percent-encoded/alias/flat-key variants share
+   * identities for path, thumbnail and generated poster) plus raw
+   * path/thumbnail equality (B-tree indexed). The exact
    * metadata.generatedPosterUrl predicate keeps poster protection for legacy
    * rows whose identity keys predate poster-identity persistence. Every arm of
    * the main OR is indexed, so PostgreSQL can satisfy it with a BitmapOr
    * instead of scanning the File table. No organization or deletedAt filter:
    * custom storage can be shared across organizations and a trashed row still
-   * owns its restore bytes.
+   * owns its restore bytes. Callers removing a specific row pass
+   * `excludeFileId` so that row neither blocks itself nor trips the legacy
+   * check while it is still present.
    *
-   * Fails closed while any File row lacks the current identity schema marker
-   * (for example before the boot backfill finishes, when seed-on-init is
-   * disabled, or a row written by an older replica during a rolling deploy):
-   * such a row may reference the requested object through an alias the raw
-   * path/thumbnail check cannot see, so deletion must wait until it is healed.
-   * The check is a single indexed query against the partial stale-keys index.
+   * Confirmed matches (`matched: true`) are returned before the conservative
+   * guards so a real reference still completes cleanup without deleting bytes
+   * while a guard is pending. When no confirmed row matches, rows that only
+   * trip a guard are returned with `matched: false` (stale schema marker or the
+   * global unresolved identity key): they may reference the object through an
+   * alias the raw path/thumbnail check cannot see, so callers must fail closed
+   * until the guard is healed. Callers that retry durable work (storage cleanup)
+   * keep the task queued; one-shot cleanup fails closed.
    */
   async findStorageReference(candidate: {
     identityKeys: string[];
     rawPaths: string[];
-  }) {
-    const marker = Prisma.raw(
-      `ARRAY['${STORAGE_IDENTITY_KEYS_SCHEMA_KEY.replace(/'/g, "''")}']::text[]`,
-    );
-    const stale =
-      typeof this._file.$queryRaw === 'function'
-        ? await this._file.$queryRaw<Array<{ id: string }>>`
-            SELECT "id" FROM "File"
-            WHERE NOT ("storageIdentityKeys" @> ${marker})
-            LIMIT 1
-          `
-        : await this._file.model.file.findFirst({
-            where: {
-              NOT: {
-                storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
-              },
-            },
-            select: { id: true },
-          });
-    const staleRow = Array.isArray(stale) ? stale[0] : stale;
-    if (staleRow) {
-      return staleRow;
-    }
-
+    excludeFileId?: string;
+  }): Promise<StorageReferenceLookupResult | null> {
+    const unresolvedKey = unresolvedStorageIdentityKey();
     const identityKeys = [
-      ...new Set(candidate.identityKeys.filter((key) => !!key)),
+      ...new Set(
+        candidate.identityKeys.filter((key) => !!key && key !== unresolvedKey)
+      ),
     ];
     const rawPaths = [...new Set(candidate.rawPaths.filter((path) => !!path))];
+    const excludeFileId = candidate.excludeFileId;
+    const exclude = excludeFileId ? { id: { not: excludeFileId } } : {};
     const or: Prisma.FileWhereInput[] = [];
     if (identityKeys.length) {
       or.push({
@@ -716,13 +747,60 @@ export class FileRepository {
         }))
       );
     }
-    if (!or.length) {
-      return Promise.resolve(null);
+    if (or.length) {
+      const match = await this._file.model.file.findFirst({
+        where: { ...exclude, OR: or },
+        select: { id: true },
+      });
+      if (match) {
+        return { id: match.id, matched: true };
+      }
     }
-    return this._file.model.file.findFirst({
-      where: { OR: or },
+
+    const marker = Prisma.raw(
+      `ARRAY['${STORAGE_IDENTITY_KEYS_SCHEMA_KEY.replace(/'/g, "''")}']::text[]`,
+    );
+    const stale =
+      typeof this._file.$queryRaw === 'function'
+        ? excludeFileId
+          ? await this._file.$queryRaw<Array<{ id: string }>>`
+              SELECT "id" FROM "File"
+              WHERE NOT ("storageIdentityKeys" @> ${marker})
+                AND "id" <> ${excludeFileId}
+              LIMIT 1
+            `
+          : await this._file.$queryRaw<Array<{ id: string }>>`
+              SELECT "id" FROM "File"
+              WHERE NOT ("storageIdentityKeys" @> ${marker})
+              LIMIT 1
+            `
+        : await this._file.model.file.findFirst({
+            where: {
+              NOT: {
+                storageIdentityKeys: { has: STORAGE_IDENTITY_KEYS_SCHEMA_KEY },
+              },
+              ...exclude,
+            },
+            select: { id: true },
+          });
+    const staleRow = Array.isArray(stale) ? stale[0] : stale;
+    if (staleRow) {
+      return { id: staleRow.id, matched: false, guard: 'stale-identity' };
+    }
+
+    const unresolvedRow = await this._file.model.file.findFirst({
+      where: { ...exclude, storageIdentityKeys: { has: unresolvedKey } },
       select: { id: true },
     });
+    if (unresolvedRow) {
+      return {
+        id: unresolvedRow.id,
+        matched: false,
+        guard: 'unresolved-identity',
+      };
+    }
+
+    return null;
   }
 
   findInlineAssetByHash(org: string, hash: string) {
@@ -764,37 +842,61 @@ export class FileRepository {
   }
 
   /**
-   * Of `storagePaths`, return the ones still referenced as the primary path or
-   * thumbnail of another File row in the organization. Trashed rows are
-   * included because they can still be restored; only `excludeFileId` is
-   * excluded.
+   * Of `storagePaths`, return the ones confirmed to still be referenced by
+   * another File row as its primary path, thumbnail, or
+   * `metadata.generatedPosterUrl` — live or trashed, in any organization,
+   * through any path spelling or persisted storage-object identity alias. Only
+   * `excludeFileId` (the row being removed) is excluded.
+   *
+   * Uses the same global canonical storage-reference guard as refused-save
+   * cleanup. A conservative guard (`matched: false`) is NOT a confirmed
+   * reference: it is returned separately in `guard` so callers retain the row
+   * unclaimed/undeleted until the identity backfill/reconciliation heals the
+   * guard, rather than treating the guard as a reference and then dropping the
+   * row while its bytes remain.
    */
   async findReferencedStoragePaths(
     org: string,
     excludeFileId: string,
     storagePaths: string[]
-  ): Promise<Set<string>> {
-    if (!storagePaths.length) return new Set();
-    const rows =
-      (await this._file.model.file.findMany({
-        where: {
-          organizationId: org,
-          id: { not: excludeFileId },
-          OR: [
-            { path: { in: storagePaths } },
-            { thumbnail: { in: storagePaths } },
-          ],
-        },
-        select: { path: true, thumbnail: true },
-      })) ?? [];
-    const candidates = new Set(storagePaths);
-    const referenced = new Set<string>();
-    for (const row of rows) {
-      if ((row as { id?: string }).id === excludeFileId) continue;
-      if (candidates.has(row.path)) referenced.add(row.path);
-      if (row.thumbnail && candidates.has(row.thumbnail)) referenced.add(row.thumbnail);
+  ): Promise<ReferencedStoragePathsResult> {
+    const candidates = [
+      ...new Set(storagePaths.filter((path): path is string => !!path)),
+    ];
+    if (!candidates.length) {
+      return { referencedPaths: new Set(), guard: null };
     }
-    return referenced;
+
+    const referencedPaths = new Set<string>();
+    let guard: ReferencedStoragePathsResult['guard'] = null;
+    for (const storagePath of candidates) {
+      const variants = storagePathVariants(storagePath);
+      const identityKeys = new Set<string>([unresolvedStorageIdentityKey()]);
+      for (const variant of [...variants, storagePath]) {
+        for (const key of storedStorageIdentityKeys(org, variant)) {
+          if (key !== unresolvedStorageIdentityKey()) {
+            identityKeys.add(key);
+          }
+        }
+      }
+      const match = await this.findStorageReference({
+        identityKeys: [...identityKeys],
+        rawPaths: [...new Set([...variants, storagePath])],
+        excludeFileId,
+      });
+      if (!match) continue;
+      if (match.matched) {
+        referencedPaths.add(storagePath);
+        continue;
+      }
+      if (!guard) {
+        guard = {
+          fileId: match.id,
+          reason: 'guard' in match ? match.guard : 'stale-identity',
+        };
+      }
+    }
+    return { referencedPaths, guard };
   }
 
   /**
@@ -856,10 +958,85 @@ export class FileRepository {
   }
 
   /**
+   * Durably claim an expired trashed row for purging before any storage object
+   * is removed. The update commits on its own (outside the purge's storage
+   * work), so a later object-delete failure or transaction rollback cannot
+   * clear the claim. Restore refuses claimed rows, preventing a live row from
+   * pointing at bytes the purge already deleted.
+   *
+   * Returns true when this sweep owns the claim — either just acquired it or
+   * found a claim persisted by an interrupted sweep (so it can retry) — and
+   * false when the row was restored or deleted before the claim landed.
+   */
+  async claimExpiredTrashedFile(
+    org: string,
+    id: string,
+    cutoff: Date
+  ): Promise<boolean> {
+    const r = await this._file.model.file.updateMany({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: new Date() },
+    });
+    if ((r?.count ?? 0) > 0) return true;
+
+    // Zero rows updated: either another sweep already claimed the row (retry it)
+    // or it is gone/restored (skip it).
+    const existing = await this._file.model.file.findFirst({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
+      },
+      select: { id: true },
+    });
+    return !!existing;
+  }
+
+  /**
+   * Durably claim a File row for a manual permanent delete before any of its
+   * storage objects are removed. The standalone update commits before the
+   * storage work, so a partial object removal leaves the row claimed: restore
+   * refuses it and a retry can finish deleting the remaining objects and row.
+   *
+   * Returns true when the row exists and is claimed (just acquired or left by
+   * an interrupted delete), false when it is already gone.
+   */
+  async claimFileForDeletion(org: string, id: string): Promise<boolean> {
+    const r = await this._file.model.file.updateMany({
+      where: {
+        id,
+        organizationId: org,
+        purgeClaimedAt: null,
+      },
+      data: { purgeClaimedAt: new Date() },
+    });
+    if ((r?.count ?? 0) > 0) return true;
+
+    // Zero rows updated: either a previous delete already claimed the row
+    // (retry it) or it no longer exists.
+    const existing = await this._file.model.file.findFirst({
+      where: {
+        id,
+        organizationId: org,
+        purgeClaimedAt: { not: null },
+      },
+      select: { id: true },
+    });
+    return !!existing;
+  }
+
+  /**
    * Hard-delete an expired trashed row after its storage object is gone.
    * The predicate is re-asserted so a file restored between the candidate read
-   * and this write is not destroyed; returns the number of rows actually
-   * deleted (0 when it was restored or already purged).
+   * and this write is not destroyed; only a claimed row is deleted so a purge
+   * that lost the claim race cannot destroy a restored row. Returns the number
+   * of rows actually deleted (0 when it was restored or already purged).
    */
   async deleteExpiredTrashedFile(org: string, id: string, cutoff: Date) {
     const r = await this._file.model.file.deleteMany({
@@ -867,6 +1044,7 @@ export class FileRepository {
         id,
         organizationId: org,
         deletedAt: { not: null, lt: cutoff },
+        purgeClaimedAt: { not: null },
       },
     });
     return r.count;
@@ -1537,11 +1715,22 @@ export class FileRepository {
     return r.count;
   }
 
-  restoreFile(org: string, fileId: string) {
-    return this._file.model.file.update({
-      where: { id: fileId, organizationId: org },
-      data: { deletedAt: null },
-    });
+  /**
+   * Restore a trashed file only while no purge has claimed it. The condition is
+   * part of the write predicate so a concurrent purge claim wins atomically:
+   * when the claim commits first this update matches no row and returns null;
+   * when the restore commits first the purge's claim predicate fails.
+   */
+  async restoreFile(org: string, fileId: string) {
+    try {
+      return await this._file.model.file.update({
+        where: { id: fileId, organizationId: org, purgeClaimedAt: null },
+        data: { deletedAt: null },
+      });
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code === 'P2025') return null;
+      throw err;
+    }
   }
 
   getTrashedFiles(org: string) {
@@ -1579,64 +1768,16 @@ export class FileRepository {
   }
 
   /**
-   * Folder ids whose bytes live on a BYO provider: every folder bound to an
-   * org-owned, non-LOCAL storage config, plus all of its descendants (nested
-   * folders inherit the provider through the ancestor walk in
-   * `resolveAdapterForFolderWithConfigId`).
+   * Hosted (Postmill-storage) bytes. Provenance comes from the `File` row's own
+   * `storageProviderId`, never its folder ancestry: force-deleting a BYO folder
+   * sets `folderId = null` while its bytes stay in the BYO bucket.
    *
-   * Folders bound to the LOCAL config or to a config that `findById(orgId, …)`
-   * cannot resolve (e.g. another org's) fall back to platform storage, so their
-   * bytes are hosted and must stay counted.
-   */
-  async #providerBackedFolderIds(
-    org: string,
-    tx?: Prisma.TransactionClient
-  ): Promise<string[]> {
-    const folderModel = tx ? tx.fileFolder : this._fileFolder.model.fileFolder;
-    const folders = await folderModel.findMany({
-      where: { organizationId: org },
-      select: {
-        id: true,
-        parentId: true,
-        storageProvider: { select: { type: true, organizationId: true } },
-      },
-    });
-    if (!folders.length) return [];
-
-    const childrenByParent = new Map<string, string[]>();
-    for (const folder of folders) {
-      if (!folder.parentId) continue;
-      const siblings = childrenByParent.get(folder.parentId) ?? [];
-      siblings.push(folder.id);
-      childrenByParent.set(folder.parentId, siblings);
-    }
-
-    const providerBacked = new Set<string>();
-    const queue = folders
-      .filter(
-        (folder) =>
-          folder.storageProvider?.organizationId === org &&
-          folder.storageProvider.type !== StorageProviderType.LOCAL
-      )
-      .map((folder) => folder.id);
-    for (const folderId of queue) providerBacked.add(folderId);
-
-    while (queue.length) {
-      const current = queue.pop()!;
-      for (const childId of childrenByParent.get(current) ?? []) {
-        if (providerBacked.has(childId)) continue;
-        providerBacked.add(childId);
-        queue.push(childId);
-      }
-    }
-
-    return [...providerBacked];
-  }
-
-  /**
-   * Hosted (Postmill-storage) bytes only: BYO-backed files live in the org's own
-   * bucket and must not be charged against — or block — the hosted plan cap.
-   * `assertWithinQuota` adds the incoming write to this figure.
+   * `byoEntitled` is the org's current live BYO-storage entitlement. When
+   * entitled, files owned by an org-owned non-LOCAL provider are excluded (they
+   * live in the org's own bucket); platform (`NULL`) and `LOCAL` bytes, plus
+   * rows with foreign provider configs, stay counted. When unentitled, every
+   * live row is counted so a downgraded org cannot keep excluding
+   * provider-backed bytes from hosted usage.
    *
    * `excludeFileId` removes one row from the total. A cross-provider migration
    * moves an existing `File` row between backends: its bytes are already part
@@ -1646,30 +1787,43 @@ export class FileRepository {
    */
   async getStorageBytes(
     org: string,
-    txOrOptions?: Prisma.TransactionClient | { excludeFileId?: string },
+    txOrOptions?: Prisma.TransactionClient | StorageBytesOptions,
+    options?: { byoEntitled?: boolean },
   ): Promise<number> {
     const isTx =
       !!txOrOptions &&
       typeof txOrOptions === 'object' &&
       'file' in (txOrOptions as Record<string, unknown>);
     const tx = isTx ? (txOrOptions as Prisma.TransactionClient) : undefined;
-    const excludeFileId =
-      !isTx && txOrOptions && 'excludeFileId' in txOrOptions
-        ? txOrOptions.excludeFileId
-        : undefined;
+    const opts: StorageBytesOptions = isTx
+      ? (options ?? {})
+      : (txOrOptions as StorageBytesOptions | undefined) ?? {};
+    const { excludeFileId } = opts;
+    const byoEntitled = opts.byoEntitled === true;
     const fileModel = tx ? tx.file : this._file.model.file;
-    const providerBackedFolderIds = await this.#providerBackedFolderIds(org, tx);
     const result = await fileModel.aggregate({
       _sum: { fileSize: true },
       where: {
         organizationId: org,
         deletedAt: null,
         ...(excludeFileId ? { id: { not: excludeFileId } } : {}),
-        ...(providerBackedFolderIds.length
+        ...(byoEntitled
           ? {
               OR: [
-                { folderId: null },
-                { folderId: { notIn: providerBackedFolderIds } },
+                { storageProviderId: null },
+                {
+                  storageProvider: {
+                    is: { organizationId: { not: org } },
+                  },
+                },
+                {
+                  storageProvider: {
+                    is: {
+                      organizationId: org,
+                      type: StorageProviderType.LOCAL,
+                    },
+                  },
+                },
               ],
             }
           : {}),

@@ -4060,6 +4060,7 @@
   "designer_label_h": "H",
   "designer_locked": "잠김",
   "designer_layer_locked": "레이어가 잠겨 있습니다",
+  "designer_slot_layer_missing": "이 슬롯의 레이어를 더 이상 사용할 수 없습니다.",
   "designer_unlocked": "잠금 해제됨",
   "designer_label_lock": "잠금",
   "designer_label_flip": "뒤집기",
@@ -9094,5 +9095,8 @@
   "designer_blend_lighter_color": "더 밝은 색",
   "generator_media_load_failed_title": "생성된 미디어를 불러오지 못했습니다",
   "generator_media_load_failed_description": "이 게시물에 첨부된 이미지를 불러오지 못했습니다. 다시 시도하거나 이미지 없이 계속하세요.",
-  "continue_without_media": "미디어 없이 계속"
+  "continue_without_media": "미디어 없이 계속",
+  "billing_manager_required_title": "소유자 또는 결제 관리자만 구독할 수 있습니다",
+  "billing_manager_required_description": "이 워크스페이스의 소유자 또는 결제 관리자에게 플랜 변경을 요청하세요.",
+  "designer_slot_import_saved": "라이선스 이미지를 가져와 파일에 저장했지만 슬롯을 채울 수 없습니다."
 }

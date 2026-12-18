@@ -1,21 +1,41 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, StorageProviderType } from '@prisma/client';
 import { StorageCleanupRepository } from './storage-cleanup.repository';
+import { FileRepository } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.repository';
+import {
+  canonicalizeStoredStorageObjectPath,
+  generatedPosterUrlFromMetadata,
+  storageObjectIdentityKeys,
+  unresolvedStorageIdentityKey,
+} from '@postmill-ai/nestjs-libraries/database/prisma/file/storage-object-path';
 import { isStorageObjectAlreadyAbsent } from './storage-object-absence';
 import { StorageObjectSnapshot, StorageService } from './storage.service';
+import { storagePathForLog } from '../file/file.service';
+import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 
 type StorageCleanupTarget = {
   path: string;
   providerId?: string | null;
   base?: boolean;
+  fileId?: string;
+  /**
+   * Secondary objects (thumbnail, generated poster) may still live on the
+   * source provider after a cross-provider move repointed the row's primary
+   * path and storageProviderId. Resolve their owner from the path itself before
+   * falling back to the row's provenance.
+   */
+  resolveProviderByPath?: boolean;
 };
 
 /**
  * Every stored object a File row owns: its primary path, separately stored
- * thumbnail, and rendered generated poster. A row's provenance is its own
- * storageProviderId (null = platform base), never its current folder.
+ * thumbnail, and rendered generated poster. The primary path uses the row's
+ * own storageProviderId (null = platform base), never its current folder;
+ * secondary objects resolve their owning provider from their path because
+ * cross-provider moves copy only the primary path.
  */
 function fileStorageTargets(file: {
+  id: string;
   path: string;
   thumbnail?: string | null;
   metadata?: unknown;
@@ -23,15 +43,21 @@ function fileStorageTargets(file: {
 }): StorageCleanupTarget[] {
   const providerId = file.storageProviderId ?? null;
   const base = !providerId;
-  const metadata =
-    file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
-      ? (file.metadata as Record<string, unknown>)
-      : null;
-  const generatedPosterUrl = metadata?.generatedPosterUrl;
-  const paths = [file.path, file.thumbnail, generatedPosterUrl];
-  return paths
-    .filter((path): path is string => typeof path === 'string' && !!path)
-    .map((path) => ({ path, providerId, base }));
+  const generatedPosterUrl = generatedPosterUrlFromMetadata(file.metadata);
+  const targets: StorageCleanupTarget[] = [];
+  const seen = new Set<string>();
+  for (const path of [file.path, file.thumbnail, generatedPosterUrl]) {
+    if (typeof path !== 'string' || !path || seen.has(path)) continue;
+    seen.add(path);
+    targets.push({
+      path,
+      providerId,
+      base,
+      fileId: file.id,
+      ...(path === file.path ? {} : { resolveProviderByPath: true }),
+    });
+  }
+  return targets;
 }
 
 type PendingTask = {
@@ -63,8 +89,7 @@ const BASE_BACKOFF_SECONDS = 30;
 const MAX_BACKOFF_SECONDS = 7 * 24 * 60 * 60;
 
 const safeError = (error: unknown): string =>
-  ((error as Error)?.message || 'Storage removal failed')
-    .replace(/https?:\/\/\S+/gi, '[url]')
+  (redactErrorForTelemetry(error, 300) || 'Storage removal failed')
     .replace(/data:\S+/gi, '[data]')
     .replace(/v2:\S+/gi, '[encrypted]')
     .replace(/\s+/g, ' ')
@@ -116,6 +141,7 @@ export class StorageCleanupService {
   constructor(
     private readonly _repository: StorageCleanupRepository,
     private readonly _storage: StorageService,
+    private readonly _fileRepository: FileRepository,
   ) {}
 
   /**
@@ -170,6 +196,39 @@ export class StorageCleanupService {
       }
     }
 
+    const pathOwnedTargets = targets.filter(
+      (target) => target.resolveProviderByPath
+    );
+    const failedResolution = new Set<StorageCleanupTarget>();
+    if (pathOwnedTargets.length) {
+      const resolver = (this._storage as unknown as {
+        resolveStorageConfigIdsForPaths?: (
+          orgId: string,
+          filePaths: readonly string[]
+        ) => Promise<Map<string, string | null>>;
+      }).resolveStorageConfigIdsForPaths;
+      if (typeof resolver === 'function') {
+        try {
+          const resolved = await resolver.call(
+            this._storage,
+            orgId,
+            [...new Set(pathOwnedTargets.map((target) => target.path))]
+          );
+          for (const target of pathOwnedTargets) {
+            if (!resolved.has(target.path)) continue;
+            const configId = resolved.get(target.path) ?? null;
+            target.providerId = configId;
+            target.base = !configId;
+          }
+        } catch (error) {
+          for (const target of pathOwnedTargets) failedResolution.add(target);
+          this._logger.warn(
+            `Organization ${orgId}: could not resolve storage owners for secondary objects; skipping ${pathOwnedTargets.length} object(s) (${safeError(error)})`
+          );
+        }
+      }
+    }
+
     const tasks: Prisma.StorageCleanupTaskCreateManyInput[] = [];
     const unreachable: string[] = [];
     const seen = new Set<string>();
@@ -180,6 +239,10 @@ export class StorageCleanupService {
     const snapshots = new Map<string, Promise<StorageObjectSnapshot>>();
 
     for (const target of targets) {
+      if (failedResolution.has(target)) {
+        unreachable.push(target.path);
+        continue;
+      }
       let snapshot: StorageObjectSnapshot;
       try {
         const snapshotKey = this._snapshotCacheKey(target);
@@ -192,7 +255,7 @@ export class StorageCleanupService {
       } catch (error) {
         unreachable.push(target.path);
         this._logger.warn(
-          `Organization ${orgId}: could not resolve the storage adapter for ${target.path}; object was not queued (${safeError(error)})`,
+          `Organization ${orgId}${target.fileId ? ` file=${target.fileId}` : ''}: could not resolve the storage adapter for ${storagePathForLog(target.path)}; object was not queued (${safeError(error)})`,
         );
         continue;
       }
@@ -285,6 +348,13 @@ export class StorageCleanupService {
 
   private async _removeTask(task: PendingTask): Promise<boolean> {
     try {
+      if (await this._isReferencedByAnotherRow(task)) {
+        await this._repository.deleteTask(task.id);
+        this._logger.log(
+          `Storage cleanup ${task.id} (${storagePathForLog(task.path)}) completed without deleting bytes: another File row still references the object`,
+        );
+        return true;
+      }
       await this._storage.removeObjectForSnapshot(
         snapshotOfTask(task),
         task.path,
@@ -300,16 +370,68 @@ export class StorageCleanupService {
         MAX_BACKOFF_SECONDS,
         BASE_BACKOFF_SECONDS * 2 ** Math.min(task.attempts, 20),
       );
-      await this._repository.markFailed(
+      const updated = await this._repository.markFailed(
         task.id,
         safeError(error),
         new Date(Date.now() + delay * 1000),
       );
+      if (updated === 0) {
+        // Another worker already completed and deleted this task while this
+        // attempt was failing; treat it as processed instead of aborting.
+        return true;
+      }
       this._logger.warn(
-        `Storage cleanup ${task.id} (${task.path}) failed; retrying in ${delay}s: ${safeError(error)}`,
+        `Storage cleanup ${task.id} (${storagePathForLog(task.path)}) failed; retrying in ${delay}s: ${safeError(error)}`,
       );
       return false;
     }
+  }
+
+  /**
+   * Shared custom-bucket public URLs mean two organizations can mount the same
+   * object path, while another row can also own the same bytes as its
+   * thumbnail or generated poster. The File index stores canonical identity
+   * keys for all three references across every organization, so resolve the
+   * task path to the same identities and fail closed (keep the task queued) if
+   * the lookup itself errors.
+   */
+  private async _isReferencedByAnotherRow(task: PendingTask): Promise<boolean> {
+    const canonicalPath = canonicalizeStoredStorageObjectPath(task.path);
+    const identityKeys = new Set<string>([
+      ...storageObjectIdentityKeys(task.path, [], task.organizationId, {
+        flatKey: true,
+        resolveDotSegments: true,
+        includeAllSuffixes: true,
+      }),
+      unresolvedStorageIdentityKey(),
+    ]);
+    if (canonicalPath) {
+      identityKeys.add(`path:${canonicalPath}`);
+    }
+
+    const rawPaths = new Set<string>([task.path]);
+    if (canonicalPath) {
+      rawPaths.add(canonicalPath);
+    }
+
+    const referenced = await this._fileRepository.findStorageReference({
+      identityKeys: [...identityKeys],
+      rawPaths: [...rawPaths],
+    });
+    if (!referenced) return false;
+    if (!referenced.matched) {
+      // A stale identity marker or an uncanonicalizable File row anywhere is a
+      // conservative guard, not proof that this object is still referenced.
+      // Keep the durable task queued so bytes are deleted once reconciliation
+      // heals the guard instead of permanently dropping the erasure work.
+      // Narrow with `in` rather than the discriminated union because the
+      // backend build compiles with strictNullChecks=false (KAN-2413).
+      const guard = 'guard' in referenced ? referenced.guard : 'unknown';
+      throw new Error(
+        `storage reference lookup guarded by ${guard} row; retrying after identity reconciliation`
+      );
+    }
+    return true;
   }
 
   private _snapshotForTarget(
