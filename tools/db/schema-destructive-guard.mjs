@@ -655,7 +655,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
   const flush = (at = i) => {
     if (pending === -1) return;
     const run = sql.slice(pending, at);
-    if (/[\p{L}\p{N}_]/u.test(run)) {
+    if (/[\p{L}\p{N}_\u0080-\u{10FFFF}]/u.test(run)) {
       // A function call, variable or quoted identifier supplies a run-time
       // value (e.g. `format(...)`, `quote_ident(name)`); keep it as one token so
       // the surrounding literals stay separate words.
@@ -663,11 +663,10 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
         code += ch;
         map.push(pending);
       }
-    } else {
-      // Punctuation only (`||`, parentheses): a separator.
-      code += ' ';
-      map.push(pending);
     }
+    // Punctuation and concatenation syntax (`||`, parentheses) is not part of
+    // the command string, so emit nothing and let adjacent literals join
+    // exactly as PostgreSQL concatenates them.
     pending = -1;
   };
   const appendContent = (text, sourceOf) => {
@@ -829,9 +828,9 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
     if (char === '(') depth++;
     else if (char === ')' && depth > 0) depth--;
     if (/\s/.test(char)) {
+      // Whitespace in the EXECUTE expression is not part of the command string;
+      // only whitespace inside its literals contributes to the built SQL.
       flush();
-      code += char === '\n' ? '\n' : ' ';
-      map.push(i);
       i++;
       continue;
     }

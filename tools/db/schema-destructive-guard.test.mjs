@@ -856,6 +856,25 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('flags renames with a keyword split across concatenated EXECUTE literals', () => {
+  // PostgreSQL concatenates adjacent literals with no separator, so expression
+  // syntax (`||`, parentheses, whitespace) must not inject spaces into the
+  // flattened command string (KAN-2657).
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || 'ME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENA') || ('ME TO y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE format('ALTER TABLE x RENA' || 'ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x REN' || 'AME COLUMN a TO b'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+});
+
 test('flags renames whose table name comes from a function call or subquery', () => {
   // A function call or scalar subquery supplies the relation name at run time.
   // Its arguments are values, so the call must flatten to one identifier token
