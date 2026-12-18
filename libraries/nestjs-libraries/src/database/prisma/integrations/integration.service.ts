@@ -23,6 +23,7 @@ import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.
 import { IntegrationTimeDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { PlugDto } from '@postmill-ai/nestjs-libraries/dtos/plugs/plug.dto';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
+import { isStoragePathWithinPrefixes } from '@postmill-ai/nestjs-libraries/upload/storage-path';
 import { uniqBy } from 'lodash';
 import utc from 'dayjs/plugin/utc';
 import { AutopostService } from '@postmill-ai/nestjs-libraries/database/prisma/autopost/autopost.service';
@@ -346,7 +347,7 @@ export class IntegrationService {
     }
     try {
       const prefixes = await this._storageService.getOrgStoragePublicPrefixes(org);
-      return prefixes.some((prefix) => picture.startsWith(prefix));
+      return isStoragePathWithinPrefixes(picture, prefixes);
     } catch {
       // A storage lookup failure must not block saving the channel/tokens.
       return false;

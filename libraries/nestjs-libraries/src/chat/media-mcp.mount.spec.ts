@@ -208,27 +208,38 @@ afterAll(async () => {
 });
 
 describe.runIf(mediaServerAvailable)('startMcp /media-mcp reaches the pinned media server', () => {
-  it('lets an admin OAuth token with mcp:posts:write list a pipeline tool', async () => {
-    const { expressApp, nestApp } = makeApp(true);
-    await startMcp(nestApp);
-    const { server, baseUrl } = await listen(expressApp);
+  it.each([
+    ['without an Origin header', undefined],
+    ['with a browser Origin header', 'http://localhost:4200'],
+  ])(
+    'lets an admin OAuth token with mcp:posts:write list a pipeline tool %s',
+    async (_label, origin) => {
+      const { expressApp, nestApp } = makeApp(true);
+      await startMcp(nestApp);
+      const { server, baseUrl } = await listen(expressApp);
 
-    try {
-      const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/media-mcp`), {
-        requestInit: { headers: { Authorization: `Bearer ${ADMIN_OAUTH_TOKEN}` } },
-      });
-      const client = new Client({ name: 'media-mcp-test', version: '1.0.0' });
       try {
-        await client.connect(transport);
-        const { tools } = await client.listTools();
-        expect(tools.map((tool) => tool.name)).toContain('media.pipeline.define');
+        const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/media-mcp`), {
+          requestInit: {
+            headers: {
+              Authorization: `Bearer ${ADMIN_OAUTH_TOKEN}`,
+              ...(origin ? { Origin: origin } : {}),
+            },
+          },
+        });
+        const client = new Client({ name: 'media-mcp-test', version: '1.0.0' });
+        try {
+          await client.connect(transport);
+          const { tools } = await client.listTools();
+          expect(tools.map((tool) => tool.name)).toContain('media.pipeline.define');
+        } finally {
+          await client.close();
+        }
       } finally {
-        await client.close();
+        await closeServer(server);
       }
-    } finally {
-      await closeServer(server);
-    }
-  });
+    },
+  );
 
   it('rejects a read-only member API key before it reaches the media server', async () => {
     const { expressApp, nestApp } = makeApp(true);

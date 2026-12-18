@@ -1,5 +1,6 @@
 import { Integration } from '@prisma/client';
 import { ChannelSetupDescriptor } from './social-provider';
+import { redactUrl } from '../redact';
 import type { PostResponse } from './social-provider';
 import type { SocialCommentDTO } from './social';
 import { randomBytes } from 'node:crypto';
@@ -663,7 +664,7 @@ export abstract class SocialAbstract {
     } catch (err: any) {
       if (timeoutSignal.aborted || err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         const timeoutError = new Error(
-          `Outbound request to ${identifier || url} timed out after ${timeoutMs}ms`
+          `Outbound request to ${identifier || redactUrl(url)} timed out after ${timeoutMs}ms`
         );
         timeoutError.name = 'TimeoutError';
         throw timeoutError;

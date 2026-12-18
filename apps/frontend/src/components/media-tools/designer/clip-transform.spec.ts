@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { runClipTransformRequest, VIDEO_BG_REMOVAL_MODELS } from './clip-transform';
 import { createDesignerStore, type VideoClip, type VideoOutput } from './designer.store';
+import {
+  clipSourceFingerprint,
+  timelineTargetSourceFields,
+} from './timeline-job-reattach';
 import { MODEL_ALLOWLIST } from '@postmill-ai/nestjs-libraries/media/replicate-studio/replicate-catalog.allowlist';
 
 const makeStore = (src?: string) => {
@@ -88,6 +92,36 @@ describe('runClipTransformRequest', () => {
     expect(clip(store, trackId)).toMatchObject({ src: '/uploads/nobg.mp4' });
     expect(clip(store, trackId).fileId).toBeUndefined();
     expect(toaster.show).not.toHaveBeenCalled();
+  });
+
+  it('records the originating source identity on a timeline-targeted transform', async () => {
+    const { store, trackId, target } = makeStore('https://x/clip.mp4');
+    store.getState().updateClipSilent(0, trackId, 'clip-1', { fileId: 'file-old' });
+    store.getState().pushHistory();
+    store.getState().loadDesign(store.getState().doc, 'design-a', 'A');
+    const fetch = vi.fn().mockResolvedValue(okJson({ id: '/uploads/nobg.mp4' }));
+
+    await runClipTransformRequest({
+      ...baseOptions(),
+      store,
+      target,
+      fetch,
+      body: { videoUrl: 'https://x/clip.mp4', model: VIDEO_BG_REMOVAL_MODELS.white },
+    });
+
+    const requestInit = fetch.mock.calls[0][1] as RequestInit;
+    const body = JSON.parse(String(requestInit.body));
+    expect(body.designId).toBe('design-a');
+    expect(body.designTarget).toEqual({
+      kind: 'clip',
+      outputIndex: 0,
+      trackId,
+      clipId: 'clip-1',
+      ...timelineTargetSourceFields({ src: 'https://x/clip.mp4', fileId: 'file-old' }),
+    });
+    expect(body.designTarget.sourceFingerprint).toBe(
+      clipSourceFingerprint({ src: 'https://x/clip.mp4', fileId: 'file-old' })
+    );
   });
 
   it('polls /media/jobs/:id and swaps the clip src on completion', async () => {

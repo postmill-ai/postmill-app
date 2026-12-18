@@ -999,7 +999,7 @@ export const startMcp = async (app: INestApplication) => {
         createAuditLogger,
       } = await import('@reaatech/media-pipeline-mcp-security' as any).catch(() => null as any);
 
-      // The pinned @reaatech/media-pipeline-mcp-server (0.3.x) has no
+      // The pinned @reaatech/media-pipeline-mcp-server (0.4.x) has no
       // startHTTP(req, res); it owns an HTTP listener via start()/stop().
       // Detect the supported API on the prototype before validateConfig()/the
       // constructor run (the constructor allocates storage and starts a
@@ -1034,7 +1034,7 @@ export const startMcp = async (app: INestApplication) => {
         // Postmill authenticates the opaque API key / OAuth token above; the
         // pinned RBAC middleware is used for authorization only (it cannot
         // verify an opaque token as a JWT). Options match the pinned
-        // @reaatech/media-pipeline-mcp-security@0.3.x contract — see
+        // @reaatech/media-pipeline-mcp-security@0.4.x contract — see
         // media-mcp-security.ts (KAN-1165).
         const rbac = createRBACMiddleware(MEDIA_MCP_RBAC_CONFIG);
         const rateLimiter = createRateLimiter(MEDIA_MCP_RATE_LIMIT);
