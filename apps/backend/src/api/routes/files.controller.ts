@@ -430,10 +430,31 @@ export class FilesController {
         }
       }
       // A cross-provider import copied the bytes into the folder's provider;
-      // if the row cannot be written, do not leave the copy behind.
-      await imported.cleanup?.();
+      // if the row cannot be written, do not leave the copy behind. Keep track
+      // of a failed removal so the durable notice names the remaining object.
+      const remainingCopyPaths: string[] = [];
+      if (imported.cleanup) {
+        try {
+          const copyRemoved = await imported.cleanup();
+          if (copyRemoved === false) {
+            remainingCopyPaths.push(imported.path ?? body.path);
+          }
+        } catch (cleanupErr) {
+          remainingCopyPaths.push(imported.path ?? body.path);
+          this._logger.warn(
+            `Failed to discard copied object ${storagePathForLog(imported.path ?? body.path)} for org=${org.id} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
+          );
+        }
+      }
       const removed = await this._discardUntrackedObjects(org.id, [body]);
-      await this._recordSaveMediaFailure(org.id, user?.id, body, err, removed);
+      await this._recordSaveMediaFailure(
+        org.id,
+        user?.id,
+        body,
+        err,
+        removed,
+        remainingCopyPaths
+      );
       throw err;
     }
   }
@@ -495,9 +516,14 @@ export class FilesController {
     userId: string | undefined,
     body: SaveMediaDto,
     err: unknown,
-    removed: boolean
+    removed: boolean,
+    remainingPaths: string[] = []
   ) {
     const { status, detail } = describeSaveMediaFailure(err);
+    const remaining = [
+      ...new Set(remainingPaths.filter((value) => Boolean(value))),
+    ];
+    const overallRemoved = removed && remaining.length === 0;
     try {
       await this._notificationService.notifyMediaSaveFailed({
         orgId,
@@ -506,7 +532,11 @@ export class FilesController {
         path: body.path,
         status,
         detail,
-        ...(removed ? { removed: true } : {}),
+        ...(overallRemoved ? { removed: true } : {}),
+        ...(removed && remaining.length > 0
+          ? { sourcePathRemoved: true }
+          : {}),
+        ...(remaining.length > 0 ? { remainingPaths: remaining } : {}),
       });
     } catch (notificationErr) {
       this._logger.warn(
