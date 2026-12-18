@@ -321,6 +321,15 @@ super-admin branch to the billing path.
   redeeming org; `SubscriptionRepository.getCode` reads it after `UsedCodes`. Every redemption
   writes its tombstone in the same transaction as the grant. Do not delete these rows or make
   them org-scoped — a missing tombstone is what lets a deleted org's code be redeemed again.
+- **`UsedCodes` is the legacy-visible receipt.** v1.7.0 replicas check only `UsedCodes`, so
+  migration `20261218130000_lifetime_code_legacy_receipt` makes `UsedCodes.orgId` nullable,
+  backfills `RedeemedLifetimeCode` from existing receipts, and installs triggers that turn a direct
+  or cascaded delete of an attached receipt into a detach (`orgId` -> NULL) and mirror every
+  `UsedCodes` insert into `RedeemedLifetimeCode` (`ON CONFLICT DO NOTHING`). Organization/account
+  teardown detaches `UsedCodes` rather than deleting it so old replicas still see the code used.
+  Only clean up detached rows after all v1.7.0 replicas are drained, and keep the permanent
+  tombstones (backfill from `UsedCodes` with `ON CONFLICT DO NOTHING` before deleting
+  `orgId IS NULL` rows; the cleanup SQL is in `docs/operations-guide/upgrading.md`).
 - **To gate a new route:** add `@CheckPolicies([AuthorizationActions.X, Sections.Y])`. If
   the limit is a new dimension, extend `PlanInterface` + all four tiers in `pricing.ts`
   and add the counting branch in `PermissionsService.check`. Mutations usually also need
