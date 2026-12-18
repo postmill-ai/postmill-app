@@ -1438,9 +1438,6 @@ importers:
       '@reaatech/agent-budget-types':
         specifier: ^0.1.0
         version: 0.1.1
-      '@reaatech/agent-chaos-core':
-        specifier: ^0.1.0
-        version: 0.1.0
       '@reaatech/agent-mesh':
         specifier: ^1.2.0
         version: 1.2.0
@@ -1733,6 +1730,9 @@ importers:
       '@nestjs/testing':
         specifier: ^11.2.7
         version: 11.2.7(@nestjs/common@11.2.7(class-transformer@0.5.1)(class-validator@0.14.4)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.7)(@nestjs/microservices@11.2.7)(@nestjs/platform-express@11.2.7)
+      '@reaatech/agent-chaos-core':
+        specifier: ^0.2.0
+        version: 0.2.0
       '@types/fluent-ffmpeg':
         specifier: ^2.1.24
         version: 2.1.28
@@ -5958,6 +5958,9 @@ packages:
     resolution: {integrity: sha512-O8jcjabXaleOG9DQ0+ARXWZBTfnP4WNAqzuiJK7ll44AmxGKv/J2M4TPjxjY3znBCfvBXFzucm1twdyFybFqEA==}
     engines: {node: '>=12'}
 
+  '@isaacs/nonrecursive-glob-match@1.1.9':
+    resolution: {integrity: sha512-uXuV6TxU6czn7KUFnzIMwFCv4WJjOQWFViuBHIagewb5IVG4wvziEE6PIecZ68onEFrvfIRFoI1CqsQrKnC3tA==}
+
   '@isaacs/ttlcache@1.4.1':
     resolution: {integrity: sha512-RQgQ4uQ+pLbqXfOmieB91ejmLwvSgv9nLx6sT6sD83s7umBypgg+OIBOBbEUiJXrfpnp9j0mRhYYdzp9uqq3lA==}
     engines: {node: '>=12'}
@@ -10024,9 +10027,9 @@ packages:
   '@reaatech/agent-budget-types@0.1.1':
     resolution: {integrity: sha512-hYUmwchlv6fVBBtCRUKHgo/3ciIFwAA7lzFUYu11KchGLGaYyCwclZbSLWi0k7va+MwJk13dG7PMqUfiDdxFkQ==}
 
-  '@reaatech/agent-chaos-core@0.1.0':
-    resolution: {integrity: sha512-Blf9bF5RWLRQhrYBTs5H4NNojZmL2cHt284uqvfRAqVCfUsavHGhdTX+kDPsctXFf0Je6geGgzdKEw6zA8eBVg==}
-    engines: {node: '>=20.0.0'}
+  '@reaatech/agent-chaos-core@0.2.0':
+    resolution: {integrity: sha512-kjOU56IbyEslTOFQ6wdrgf87tsb7P/MM1xYxSaR0acjlOrnlv4SiBhsrl/4o9n5zMusx84ZmemqS9y527aSvhA==}
+    engines: {node: '>=22.18.0'}
 
   '@reaatech/agent-mesh-observability@1.0.2':
     resolution: {integrity: sha512-lMRi/ujWDfAxaZ3djU8g+eabooc0yL1KdKgsfKyHzftGPABsS/UyTW2bzsuVpusEszAK00TpNvrJnja/o4m5aw==}
@@ -18229,6 +18232,10 @@ packages:
   minimatch@10.2.5:
     resolution: {integrity: sha512-MULkVLfKGYDFYejP07QOurDLLQpcjk7Fw+7jXS2R2czRQzR56yHRveU5NDJEOviH+hETZKSkIk5c+T23GjFUMg==}
     engines: {node: 18 || 20 || >=22}
+
+  minimatch@11.0.18:
+    resolution: {integrity: sha512-sL8R+gWZvASkF/qbV/71se5RXpyx5SkNvOZbJUVQX5fHHVnuMKJ5nm3l+pAyr+nlaYuKdRJLikWQDD4w324DvA==}
+    engines: {node: 20 || >=22}
 
   minimatch@3.1.5:
     resolution: {integrity: sha512-VgjWUsnnT6n+NUk6eZq77zeFdpW2LWDzP6zFGrCbHXiYNul5Dzqk2HHQ5uFH2DNW5Xbp8+jVzaeNt94ssEEl4w==}
@@ -26512,6 +26519,8 @@ snapshots:
       wrap-ansi: 8.1.0
       wrap-ansi-cjs: wrap-ansi@7.0.0
 
+  '@isaacs/nonrecursive-glob-match@1.1.9': {}
+
   '@isaacs/ttlcache@1.4.1': {}
 
   '@isaacs/ttlcache@2.1.5': {}
@@ -30027,7 +30036,6 @@ snapshots:
       '@reaatech/agent-budget-pricing': 0.1.1
       '@reaatech/agent-budget-spend-tracker': 0.1.1
       '@reaatech/agent-budget-types': 0.1.1
-      '@reaatech/agent-chaos-core': 0.1.0
       '@reaatech/agent-mesh': 1.2.0
       '@reaatech/agent-mesh-postgres': 0.2.0(pg@8.23.0)
       '@reaatech/agent-mesh-redis': 0.2.0(ioredis@5.11.1)
@@ -30377,7 +30385,6 @@ snapshots:
       '@reaatech/agent-budget-pricing': 0.1.1
       '@reaatech/agent-budget-spend-tracker': 0.1.1
       '@reaatech/agent-budget-types': 0.1.1
-      '@reaatech/agent-chaos-core': 0.1.0
       '@reaatech/agent-mesh': 1.2.0
       '@reaatech/agent-mesh-postgres': 0.2.0(pg@8.23.0)
       '@reaatech/agent-mesh-redis': 0.2.0(ioredis@5.11.1)
@@ -30727,7 +30734,6 @@ snapshots:
       '@reaatech/agent-budget-pricing': 0.1.1
       '@reaatech/agent-budget-spend-tracker': 0.1.1
       '@reaatech/agent-budget-types': 0.1.1
-      '@reaatech/agent-chaos-core': 0.1.0
       '@reaatech/agent-mesh': 1.2.0
       '@reaatech/agent-mesh-postgres': 0.2.0(pg@8.23.0)
       '@reaatech/agent-mesh-redis': 0.2.0(ioredis@5.11.1)
@@ -30876,6 +30882,7 @@ snapshots:
       - '@mozilla/readability'
       - '@neondatabase/serverless'
       - '@nestjs/websockets'
+      - '@netlify/db'
       - '@notionhq/client'
       - '@op-engineering/op-sqlite'
       - '@opensearch-project/opensearch'
@@ -35148,9 +35155,9 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
-  '@reaatech/agent-chaos-core@0.1.0':
+  '@reaatech/agent-chaos-core@0.2.0':
     dependencies:
-      minimatch: 10.2.5
+      minimatch: 11.0.18
 
   '@reaatech/agent-mesh-observability@1.0.2':
     dependencies:
@@ -45432,6 +45439,11 @@ snapshots:
 
   minimatch@10.2.5:
     dependencies:
+      brace-expansion: 5.0.12
+
+  minimatch@11.0.18:
+    dependencies:
+      '@isaacs/nonrecursive-glob-match': 1.1.9
       brace-expansion: 5.0.12
 
   minimatch@3.1.5:
