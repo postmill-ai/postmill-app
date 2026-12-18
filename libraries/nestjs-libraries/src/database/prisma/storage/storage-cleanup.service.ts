@@ -352,12 +352,12 @@ export class StorageCleanupService {
             typeof render.storageProviderId === 'string'
               ? render.storageProviderId
               : null;
-          if (providerId) {
-            // A live File row's primary path uses the row's own provenance and
-            // folder-aware targets; the recorded render path can still name
-            // the source provider after a cross-provider move.
-            targets.push({ path: storagePath, providerId });
-          }
+          // A live File row's primary path uses the row's own provenance and
+          // folder-aware targets; the recorded render path can still name the
+          // source provider after a cross-provider move. Platform-stored
+          // renders record a null provider, so queue those base paths too
+          // (dedupeKey collapses them when the primary path is unchanged).
+          targets.push({ path: storagePath, providerId });
         }
       }
 

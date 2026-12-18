@@ -184,6 +184,13 @@ export class StorageRepository {
     });
   }
 
+  findMediaLocation(orgId: string, id: string) {
+    return this._file.model.file.findUnique({
+      where: { id, organizationId: orgId },
+      select: { path: true },
+    });
+  }
+
   async updateMediaLocation(
     orgId: string,
     id: string,
@@ -247,12 +254,11 @@ export class StorageRepository {
           (value): value is string => typeof value === 'string' && !!value,
         ),
       );
-      const resolverAvailable =
-        typeof this._storage?.findById === 'function';
+      const resolverAvailable = typeof this.findById === 'function';
       let unresolved = false;
       for (const providerId of providerIds) {
         if (!resolverAvailable) continue;
-        const config = await this._storage.findById(orgId, providerId);
+        const config = await this.findById(orgId, providerId);
         if (!config) {
           unresolved = true;
           continue;
