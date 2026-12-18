@@ -203,15 +203,24 @@ const FirstStep: FC = (props) => {
         }));
         // A whole thread can outgrow a proxy's request-line limit, so the
         // payload rides in this tab's session storage and the URL carries only
-        // its id. Fall back to the first post when storage is unavailable.
+        // its id. A single post still fits in the URL, but never navigate with
+        // only the first post of a multi-post thread: that would silently drop
+        // the rest and let the user schedule an incomplete thread.
         const handoffId = saveGeneratorHandoff(posts);
         if (handoffId) {
           params.set('handoff', handoffId);
-        } else {
+        } else if (posts.length === 1) {
           params.set('content', encodeURIComponent(posts[0]?.content || ''));
           if (posts[0]?.imageIds.length) {
             params.set('image', posts[0].imageIds.join(','));
           }
+        } else {
+          throw new Error(
+            t(
+              'generator_thread_storage_unavailable',
+              'Your browser blocked saving this generated thread. Allow site storage for this tab, then try again.'
+            )
+          );
         }
         router.push(`/posts/post?${params.toString()}`);
       } catch (err: any) {
