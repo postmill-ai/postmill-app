@@ -308,7 +308,13 @@ Invariants:
   that also records the embedding configuration that produced them (provider/model id and store
   dimension, or `none`). An unchanged source under the same configuration is skipped, so a repeated
   backfill is a no-op that neither rewrites chunks nor calls (pays) the provider; a changed
-  configuration re-indexes it once so it can gain vectors.
+  configuration re-indexes it once so it can gain vectors. With an external vector store a
+  text-only replacement upserts no points but still prunes every older/unversioned point with the
+  generation-safe version filter; if that prune fails, the committed content hash is cleared so the
+  retry re-indexes and prunes again. An unchanged text-only source encountered through a save,
+  backfill, or brand-memory reindex reconciles any already-orphaned external points by pruning
+  below a fresh version fence before taking the unchanged-content skip, without calling the
+  embedding provider or rewriting the chunks.
   An embedding-provider failure, or a vector batch shorter than the chunk list, fails the index
   before any rows or content hash are committed; the job is retried and a later backfill indexes the
   source once the provider is fixed. A source whose stored hash matches but whose store reports no

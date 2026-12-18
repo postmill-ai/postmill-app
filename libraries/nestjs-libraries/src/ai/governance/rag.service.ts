@@ -433,10 +433,20 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         brandProfileId: params.brandProfileId,
       });
       if (!deadLettered) {
-        if (
-          !isPlainHash ||
-          (await this._hasStoredVectors(params.organizationId, params.sourceType, sourceId))
-        ) {
+        if (!isPlainHash) {
+          // A text-only row has no external points of its own. Reconcile any
+          // older external generation left behind by the previous text-only
+          // replacement path before taking the unchanged-content skip.
+          await this._reconcileTextOnlyExternal(
+            params.organizationId,
+            params.sourceType,
+            sourceId,
+            indexVersion,
+          );
+          this._logger.debug(`Content unchanged for ${params.sourceType}:${sourceId}, skipping re-index`);
+          return;
+        }
+        if (await this._hasStoredVectors(params.organizationId, params.sourceType, sourceId)) {
           this._logger.debug(`Content unchanged for ${params.sourceType}:${sourceId}, skipping re-index`);
           return;
         }
@@ -601,29 +611,46 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       }));
     }
 
-    if (useExternal && embeddings.length === created.length) {
-      const points = created
-        .map((idx, i) => ({
-          // Deterministic per (org, source, version, chunk) so a retry of the
-          // same job overwrites any partially written attempt instead of
-          // leaving duplicate points behind. These are also the local row ids,
-          // so the self-removal check can identify this job's own generation.
-          id: idx.id,
-          vector: embeddings[i],
-          text: idx.chunk,
-          sourceType,
-          sourceId,
-          brandProfileId,
-          indexVersion: Number(version),
-        }))
-        .filter((p) => Array.isArray(p.vector) && p.vector.length > 0);
+    if (useExternal) {
+      const hasVectors = embeddings.length > 0 && embeddings.length === created.length;
       try {
-        await store.adapter.upsertBatch(organizationId, points);
-        // External stores do not know about the local delete above, so prune the
-        // previous generation by version filter once the new batch is written.
-        // Failures throw: the worker requeues the job and the retry prunes again
-        // by filter rather than depending on remembered point ids.
-        if (points.length > 0) {
+        if (hasVectors) {
+          const points = created
+            .map((idx, i) => ({
+              // Deterministic per (org, source, version, chunk) so a retry of the
+              // same job overwrites any partially written attempt instead of
+              // leaving duplicate points behind. These are also the local row ids,
+              // so the self-removal check can identify this job's own generation.
+              id: idx.id,
+              vector: embeddings[i],
+              text: idx.chunk,
+              sourceType,
+              sourceId,
+              brandProfileId,
+              indexVersion: Number(version),
+            }))
+            .filter((p) => Array.isArray(p.vector) && p.vector.length > 0);
+          await store.adapter.upsertBatch(organizationId, points);
+          // External stores do not know about the local delete above, so prune the
+          // previous generation by version filter once the new batch is written.
+          // Failures throw: the worker requeues the job and the retry prunes again
+          // by filter rather than depending on remembered point ids.
+          if (points.length > 0) {
+            await this._pruneExternalSource(
+              store.adapter,
+              organizationId,
+              sourceType,
+              sourceId,
+              version,
+              created.map((row) => row.id),
+            );
+          }
+        } else {
+          // A text-only replacement writes no external points, but the older
+          // generations still live in the external store and would be returned
+          // by vector search once query embedding works again. Prune them with
+          // the same generation-safe filter instead of skipping cleanup just
+          // because there is no new batch to upsert.
           await this._pruneExternalSource(
             store.adapter,
             organizationId,
@@ -787,6 +814,34 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         atOrBelow: indexVersion,
       });
     }
+  }
+
+  // Text-only rows have no external points of their own, so any points still in
+  // the external store belong to an older generation left behind by the pre-fix
+  // text-only replacement path (or a legacy unversioned write). Allocate a fresh
+  // version as a pruning fence so every older point is removed while a concurrent
+  // newer vectorized generation above it is preserved. Returns true when an
+  // external store is active and cleanup ran; a locally configured or unreachable
+  // fallback store has nothing to reconcile here.
+  private async _reconcileTextOnlyExternal(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    fenceVersion?: bigint,
+  ): Promise<boolean> {
+    const store = await this._resolveStore();
+    if (store.kind !== 'external') return false;
+    const indexVersion =
+      fenceVersion ??
+      (await this._aiRagRepository.allocateSourceVersion(
+        organizationId,
+        sourceType,
+        sourceId,
+      ));
+    await store.adapter.removeSource(organizationId, sourceType, sourceId, {
+      below: indexVersion,
+    });
+    return true;
   }
 
   private async _computeEmbeddings(
@@ -1301,14 +1356,17 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         brandProfileId,
       });
       if (!retryingDeadLetter) {
+        if (!isPlainHash) {
+          // Reconcile an older external generation left behind by a pre-fix
+          // text-only replacement before taking the unchanged-content skip.
+          await this._reconcileTextOnlyExternal(organizationId, sourceType, storedSourceId);
+          return 0;
+        }
         // Legacy rows were hashed while embedding resolution was broken, so a
         // matching plain hash can still have no vectors. Re-embed those once; a
-        // source that already has vectors (or whose store cannot be checked), and
-        // an unchanged text-only row under the same configuration, keep the skip.
-        if (
-          !isPlainHash ||
-          (await this._hasStoredVectors(organizationId, sourceType, storedSourceId))
-        ) {
+        // source that already has vectors (or whose store cannot be checked)
+        // keeps the skip.
+        if (await this._hasStoredVectors(organizationId, sourceType, storedSourceId)) {
           return 0;
         }
         this._logger.log(
@@ -2159,15 +2217,17 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         (await this._isContentUnchanged(organizationId, contentHash, existing.contentHash))
       ) {
         const isPlainHash = existing.contentHash === contentHash;
+        if (!isPlainHash) {
+          // Reconcile an older external generation left behind by a pre-fix
+          // text-only replacement before taking the unchanged-content skip.
+          await this._reconcileTextOnlyExternal(organizationId, 'brand_memory', post.id);
+          continue;
+        }
         // Legacy brand-memory rows were hashed while embeddings always failed,
         // so a matching plain hash can still have no vectors. Re-embed those on
         // an explicit reindex; a source with vectors (or whose store cannot be
-        // checked), and an unchanged text-only row under the same configuration,
-        // keep the skip.
-        if (
-          !isPlainHash ||
-          (await this._hasStoredVectors(organizationId, 'brand_memory', post.id))
-        ) {
+        // checked) keeps the skip.
+        if (await this._hasStoredVectors(organizationId, 'brand_memory', post.id)) {
           continue;
         }
         this._logger.log(

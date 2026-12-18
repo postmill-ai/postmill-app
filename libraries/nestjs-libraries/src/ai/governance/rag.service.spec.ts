@@ -2497,6 +2497,152 @@ describe('RagService', () => {
       ).rejects.toThrow('store offline');
     });
 
+    it('prunes older external points when a vectorized source is replaced text-only', async () => {
+      enableQdrant();
+      const service = createService();
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['old chunk.'], 'hash-old', 1n);
+      expect(mockQdrantUpsert).toHaveBeenCalledTimes(1);
+      mockQdrantUpsert.mockClear();
+      mockQdrantDelete.mockClear();
+
+      mockAiModelProvider.embeddingModel.mockRejectedValueOnce(
+        new CapabilityNotAvailable(
+          'Embedding model is not available on the current AI provider',
+          'embedding',
+        ),
+      );
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValueOnce(null);
+      await (service as any)._doIndex('org-1', 'post', 'p1', ['new chunk.'], 'hash-new', 2n);
+
+      expect(mockRepo.replaceSourceChunks).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          embeddings: [],
+          contentHash: 'hash-new:text-only:none@3',
+        }),
+      );
+      expect(mockQdrantUpsert).not.toHaveBeenCalled();
+      expect(mockQdrantDelete).toHaveBeenCalledTimes(1);
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
+        filter: expect.objectContaining({
+          must: [
+            { key: 'organizationId', match: { value: 'org-1' } },
+            { key: 'sourceType', match: { value: 'post' } },
+            { key: 'sourceId', match: { value: 'p1' } },
+          ],
+          should: [
+            { key: 'indexVersion', range: { lt: 2 } },
+            { is_empty: { key: 'indexVersion' } },
+          ],
+        }),
+      });
+    });
+
+    it('clears the committed hash and rethrows when a text-only external prune fails', async () => {
+      enableQdrant();
+      const service = createService();
+      mockAiModelProvider.embeddingModel.mockRejectedValue(
+        new CapabilityNotAvailable(
+          'Embedding model is not available on the current AI provider',
+          'embedding',
+        ),
+      );
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue(null);
+      mockQdrantDelete.mockRejectedValueOnce(new Error('store offline'));
+
+      await expect(
+        (service as any)._doIndex('org-1', 'post', 'p1', ['new chunk.'], 'hash-new', 2n),
+      ).rejects.toThrow('store offline');
+
+      expect(mockQdrantUpsert).not.toHaveBeenCalled();
+      const rowIds = mockRepo.replaceSourceChunks.mock.calls[0][0].rowIds;
+      expect(mockRepo.clearContentHash).toHaveBeenCalledWith('org-1', 'post', 'p1', rowIds);
+    });
+
+    it('reconciles orphaned external points when an unchanged text-only source is saved', async () => {
+      enableQdrant();
+      mockAiModelProvider.embeddingModel.mockRejectedValue(
+        new CapabilityNotAvailable(
+          'Embedding model is not available on the current AI provider',
+          'embedding',
+        ),
+      );
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue(null);
+      mockRepo.allocateSourceVersion.mockResolvedValueOnce(7n);
+      const service = createService();
+      const content = 'Text-only content.';
+      const chunks = (service as any)._chunkText(content);
+      const contentHash = (service as any)._simpleHash(chunks.join('\n---CHUNK---\n'));
+      mockRepo.findContentHash.mockResolvedValue({
+        contentHash: `${contentHash}:text-only:none@3`,
+      });
+      const { ioRedis } = await import('@postmill-ai/nestjs-libraries/redis/redis.service');
+
+      await service.indexContent({
+        organizationId: 'org-1',
+        sourceType: 'post',
+        sourceId: 'p1',
+        content,
+      });
+
+      expect(ioRedis.lpush).not.toHaveBeenCalled();
+      expect(mockEmbeddingModel.doEmbed).not.toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
+        filter: expect.objectContaining({
+          must: [
+            { key: 'organizationId', match: { value: 'org-1' } },
+            { key: 'sourceType', match: { value: 'post' } },
+            { key: 'sourceId', match: { value: 'p1' } },
+          ],
+          should: [
+            { key: 'indexVersion', range: { lt: 7 } },
+            { is_empty: { key: 'indexVersion' } },
+          ],
+        }),
+      });
+    });
+
+    it('reconciles an unchanged text-only source during backfill without re-embedding', async () => {
+      enableQdrant();
+      mockAiModelProvider.embeddingModel.mockRejectedValue(
+        new CapabilityNotAvailable(
+          'Embedding model is not available on the current AI provider',
+          'embedding',
+        ),
+      );
+      mockAiModelProvider.resolveEmbeddingModel.mockResolvedValue(null);
+      const service = createService();
+      const content = 'Text-only content.';
+      const chunks = (service as any)._chunkText(content);
+      const contentHash = (service as any)._simpleHash(chunks.join('\n---CHUNK---\n'));
+      mockRepo.findPostsForBackfill.mockResolvedValue([
+        { id: 'p1', content, title: '', description: '' },
+      ]);
+      mockRepo.findContentHash.mockResolvedValue({
+        contentHash: `${contentHash}:text-only:none@3`,
+      });
+      mockRepo.allocateSourceVersion.mockResolvedValue(4n);
+
+      await expect(service.backfill('org-1')).resolves.toEqual({ indexed: 0 });
+
+      expect(mockEmbeddingModel.doEmbed).not.toHaveBeenCalled();
+      expect(mockRepo.replaceSourceChunks).not.toHaveBeenCalled();
+      expect(mockQdrantUpsert).not.toHaveBeenCalled();
+      expect(mockQdrantDelete).toHaveBeenCalledWith('postmill_rag', {
+        filter: expect.objectContaining({
+          must: [
+            { key: 'organizationId', match: { value: 'org-1' } },
+            { key: 'sourceType', match: { value: 'post' } },
+            { key: 'sourceId', match: { value: 'p1' } },
+          ],
+          should: [
+            { key: 'indexVersion', range: { lt: 4 } },
+            { is_empty: { key: 'indexVersion' } },
+          ],
+        }),
+      });
+    });
+
     it('prunes the pre-failure generation when a failed upsert is retried', async () => {
       enableQdrant();
       mockEmbeddingModel.doEmbed.mockResolvedValue({ embeddings: [[0.1, 0.2, 0.3]] });
