@@ -23,6 +23,7 @@ import {
 } from '@postmill-ai/provider-kernel';
 import {
   BadBody,
+  RefreshToken,
   SocialAbstract,
   ValidityMedia,
 } from '@postmill-ai/provider-kernel';
@@ -67,6 +68,35 @@ function youtubeErrorStatus(err: unknown): number | undefined {
     return Number(candidate);
   }
   return undefined;
+}
+
+// A definite 4xx rejection means YouTube refused the insert before writing,
+// so it is safe to surface a typed pre-write outcome instead of the raw SDK
+// error (which carries upstream request/response metadata and would otherwise
+// fall through the global filter as an unhandled 500/Sentry event).
+function youtubeErrorBody(err: unknown): string {
+  const data = (err as any)?.response?.data;
+  let serialized = '';
+  if (typeof data === 'string') {
+    serialized = data;
+  } else if (data !== undefined) {
+    try {
+      serialized = JSON.stringify(data);
+    } catch {
+      serialized = '';
+    }
+  }
+  return `${serialized}\n${(err as Error)?.message || ''}`;
+}
+
+function youtubeCommentRejectedMessage(status: number): string {
+  if (status === 404) {
+    return 'The YouTube video or channel could not be found.';
+  }
+  if (status === 429) {
+    return 'YouTube is rate-limiting comment requests. Wait a moment, then try again.';
+  }
+  return 'YouTube rejected the comment. Check the comment content and the channel permissions, then try again.';
 }
 
 // Credential isolation (KAN-1082): google-auth-library's OAuth2Client keeps the
@@ -1044,19 +1074,45 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           240
         )}`
       );
-      // Preserve typed channel outcomes, and treat a 4xx response as a definite
-      // pre-write rejection that stays safe to surface as-is. Without a
-      // response (timeout/connection failure) or with a 5xx, the thread may
-      // already exist on YouTube.
+      // Preserve typed channel outcomes. A 4xx response is a definite
+      // pre-write rejection, so translate it into a typed provider error:
+      // auth/revoked-credential outcomes become RefreshTokenError and other
+      // rejections become a sanitized BadBodyError. Without a response
+      // (timeout/connection failure) or with a 5xx, the thread may already
+      // exist on YouTube, so the outcome is ambiguous and non-retriable.
       if (
         isRefreshTokenError(err) ||
         err instanceof SocialRateLimitError ||
-        (err instanceof Error && err.name === 'BadBodyError')
+        (err instanceof Error &&
+          (err.name === 'BadBodyError' || err.name === 'RefreshTokenError'))
       ) {
         throw err;
       }
       if (status !== undefined && status >= 400 && status < 500) {
-        throw err;
+        const handled = this.handleErrors(youtubeErrorBody(err));
+        if (
+          status === 401 ||
+          status === 403 ||
+          handled?.type === 'refresh-token'
+        ) {
+          throw new RefreshToken(
+            this.identifier,
+            '{}',
+            '{}',
+            handled?.type === 'refresh-token'
+              ? handled.value
+              : 'Token expired or invalid, please reconnect your YouTube account.'
+          );
+        }
+        throw new BadBody(
+          this.identifier,
+          '{}',
+          '{}',
+          handled?.type === 'bad-body'
+            ? handled.value
+            : youtubeCommentRejectedMessage(status),
+          status
+        );
       }
       throw new BadBody(
         this.identifier,
