@@ -1066,6 +1066,81 @@ describe('useUppyUploader local upload NO_WORKSPACE handling', () => {
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 
+  it('routes when a failed single-file retry answers NO_WORKSPACE', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader({
+      preserveFilesOnError: true,
+    });
+    const failed = {
+      id: 'file-1',
+      name: 'a.png',
+      meta: { addedOrder: '0' },
+      progress: { uploadStarted: 1 },
+    };
+    uppy.files['file-1'] = failed;
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await act(async () => {
+      await uppy.emit('upload-retry', failed);
+    });
+    uppy.currentUploads = { 'upload-retry': { fileIDs: ['file-1'] } };
+
+    // The retry run is still in currentUploads when XHRUpload reports the
+    // revoked workspace, and no complete event follows the single-file retry.
+    await act(async () => {
+      await uppy.emit(
+        'upload-error',
+        failed,
+        new Error('Forbidden'),
+        noWorkspaceXhr(),
+      );
+    });
+
+    expect(onUploadSuccess).not.toHaveBeenCalled();
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a successful single-file retry once when the workspace was lost', async () => {
+    const { uppy, onUploadSuccess } = await renderLocalUploader({
+      preserveFilesOnError: true,
+    });
+    const retried = {
+      id: 'file-1',
+      name: 'a.png',
+      meta: { addedOrder: '0' },
+      progress: { uploadStarted: 1 },
+    };
+    uppy.files['file-1'] = retried;
+
+    await act(async () => {
+      await uppy.emit('upload-start');
+    });
+    await act(async () => {
+      await uppy.emit('upload-retry', retried);
+    });
+    uppy.currentUploads = { 'upload-retry': { fileIDs: ['file-1'] } };
+    // A poll saw NO_WORKSPACE while the retry was in flight.
+    markNoWorkspaceRedirectPending();
+
+    uppy.currentUploads = {};
+    await act(async () => {
+      await uppy.emit('upload-success', retried, {
+        status: 200,
+        body: savedMedia('media-1', 'a.png'),
+      });
+    });
+
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'a.png' }),
+    ]);
+    expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+    expect(h.navigateToNoWorkspace).toHaveBeenCalledTimes(1);
+    expect(isNoWorkspaceSaveBatchActive()).toBe(false);
+  });
+
   it('releases the deferral when a single-file retry succeeds', async () => {
     const { uppy, onUploadSuccess } = await renderLocalUploader({
       preserveFilesOnError: true,

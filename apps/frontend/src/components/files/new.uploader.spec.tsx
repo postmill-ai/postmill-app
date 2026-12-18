@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
 import {
+  consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
   isNoWorkspaceSaveBatchActive,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
@@ -213,6 +214,7 @@ afterEach(() => {
   while (isNoWorkspaceSaveBatchActive()) {
     endNoWorkspaceSaveBatch();
   }
+  consumeNoWorkspaceRedirectPending();
   vi.unstubAllGlobals();
 });
 
@@ -426,6 +428,53 @@ describe('useUppyUploader', () => {
     await waitFor(() =>
       expect(isNoWorkspaceSaveBatchActive()).toBe(false)
     );
+  });
+
+  it('releases the deferral and routes when a single-file retry answers NO_WORKSPACE', async () => {
+    const originalLocation = window.location;
+    const fakeLocation = { pathname: '/posts/post', href: '' };
+    Object.defineProperty(window, 'location', {
+      value: fakeLocation,
+      writable: true,
+      configurable: true,
+    });
+    try {
+      const { uppy } = setup({
+        validateBeforeAdd: true,
+        preserveFilesOnError: true,
+      });
+      const id = uppy.addFile(makeFile('retry-lost.png', 'image/png'));
+      await waitFor(() => expect(requestNamed('retry-lost.png')).toBeDefined());
+      await act(async () => {
+        await requestNamed('retry-lost.png').fail(400, {
+          message: 'Temporary failure',
+        });
+      });
+      await waitFor(() => expect(isNoWorkspaceSaveBatchActive()).toBe(false));
+
+      let retryPromise: Promise<unknown> | undefined;
+      act(() => {
+        retryPromise = uppy.retryUpload(id);
+      });
+      await waitFor(() => expect(requestNamed('retry-lost.png', 1)).toBeDefined());
+      await waitFor(() => expect(isNoWorkspaceSaveBatchActive()).toBe(true));
+      await act(async () => {
+        await requestNamed('retry-lost.png', 1).fail(403, {
+          error: 'NO_WORKSPACE',
+          message: 'Your workspace is no longer available',
+        });
+        await retryPromise;
+      });
+
+      await waitFor(() => expect(isNoWorkspaceSaveBatchActive()).toBe(false));
+      await waitFor(() => expect(fakeLocation.href).toBe('/no-workspace'));
+    } finally {
+      Object.defineProperty(window, 'location', {
+        value: originalLocation,
+        writable: true,
+        configurable: true,
+      });
+    }
   });
 
   it('releases the NO_WORKSPACE deferral after a single-file retry succeeds', async () => {

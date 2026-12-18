@@ -1032,6 +1032,21 @@ export function useUppyUploader(props: {
       }
     };
 
+    // A single-file retry emits no `complete`; once its own one-file run is
+    // ignored and no other local upload remains, settle the shared batch. A
+    // revoked workspace (or a redirect deferred by another request) still owns
+    // the lost-workspace handoff and navigation.
+    const settleSingleFileRetry = (fileId: string) => {
+      if (hasUnsettledLocalUploads(fileId)) {
+        return;
+      }
+      if (localLostWorkspaceRef.current || isNoWorkspaceRedirectPending()) {
+        routeLostLocalBatch();
+      } else {
+        releaseLocalBatch();
+      }
+    };
+
     // Uppy's core listener re-emits every `upload-error` as an `error` event
     // that carries no file (the failing file is only on `upload-error`), and it
     // emits that `error` only after the per-file listeners run. Track the
@@ -2171,21 +2186,18 @@ export function useUppyUploader(props: {
           const wasRetrying = retryingFileIds.delete(file.id);
           settleFiles([file.id]);
           releaseLockIfIdle();
-          if (
+          if (wasRetrying) {
+            settleSingleFileRetry(file.id);
+          } else if (
             !localLostWorkspaceRef.current &&
-            !hasUnsettledLocalUploads(wasRetrying ? file.id : undefined)
+            !hasUnsettledLocalUploads()
           ) {
             releaseLocalBatch();
           }
         } else if (retryingFileIds.delete(file.id)) {
           settleFiles([file.id]);
           releaseLockIfIdle();
-          if (
-            !localLostWorkspaceRef.current &&
-            !hasUnsettledLocalUploads(file.id)
-          ) {
-            releaseLocalBatch();
-          }
+          settleSingleFileRetry(file.id);
         }
       } finally {
         // Only now may the failed file be removed. Transloadit removals are
@@ -2680,13 +2692,12 @@ export function useUppyUploader(props: {
             } else {
               notifySavedMediaWithoutHost([response.body], [file]);
             }
+            // The row reached the host above; remember it so a lost-workspace
+            // settlement (now or from a later sibling) does not hand it over
+            // a second time.
+            localReportedRef.current.add(reportedKey(response.body));
           }
-          if (
-            !localLostWorkspaceRef.current &&
-            !hasUnsettledLocalUploads(file.id)
-          ) {
-            releaseLocalBatch();
-          }
+          settleSingleFileRetry(file.id);
         }
       }
     });
