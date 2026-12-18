@@ -663,6 +663,8 @@ describe('DigestActivity claim lease heartbeat', () => {
       } else if (typeof value === 'object' && value !== null) {
         if ('not' in value) {
           if (current === value.not) return false;
+        } else if ('in' in value) {
+          if (!(value.in as any[]).includes(current)) return false;
         } else if ('lte' in value) {
           if (!(current instanceof Date) || current.getTime() > (value.lte as Date).getTime()) {
             return false;
@@ -677,78 +679,113 @@ describe('DigestActivity claim lease heartbeat', () => {
     return true;
   };
 
+  const sortRows = (rows: FakeRow[]) =>
+    rows.sort(
+      (a, b) =>
+        a.createdAt.getTime() - b.createdAt.getTime() ||
+        a.id.localeCompare(b.id)
+    );
+
+  const makeFakeModel = (rows: FakeRow[]) => ({
+    findFirst: vi.fn(async ({ where }: { where: Record<string, any> }) => {
+      const found = sortRows(rows.filter((row) => matchesWhere(row, where)));
+      if (!found[0]) return null;
+      return {
+        deliveryId: found[0].deliveryId,
+        deliveryClaimToken: found[0].deliveryClaimToken,
+        deliveryLeaseUntil: found[0].deliveryLeaseUntil,
+      };
+    }),
+    findMany: vi.fn(async ({ where }: { where: Record<string, any> }) =>
+      sortRows(rows.filter((row) => matchesWhere(row, where))).map((row) => ({
+        ...row,
+      }))
+    ),
+    updateMany: vi.fn(
+      async ({
+        where,
+        data,
+      }: {
+        where: Record<string, any>;
+        data: Record<string, any>;
+      }) => {
+        const matched = rows.filter((row) => matchesWhere(row, where));
+        for (const row of matched) Object.assign(row, data);
+        return { count: matched.length };
+      }
+    ),
+    deleteMany: vi.fn(async ({ where }: { where: Record<string, any> }) => {
+      const remaining = rows.filter((row) => !matchesWhere(row, where));
+      const count = rows.length - remaining.length;
+      rows.splice(0, rows.length, ...remaining);
+      return { count };
+    }),
+    createMany: vi.fn(async ({ data }: { data: FakeRow[] }) => {
+      rows.push(...data.map((row) => ({ ...row })));
+      return { count: data.length };
+    }),
+  });
+
+  const makeRealActivity = (
+    queueRows: FakeRow[],
+    deliveryRows: FakeRow[],
+    sendEmailSync: any
+  ) => {
+    const queueModel = makeFakeModel(queueRows);
+    const deliveryModel = makeFakeModel(deliveryRows);
+    const client = {
+      notificationDigestQueue: queueModel,
+      notificationDigestDelivery: deliveryModel,
+    };
+    const realDigestService = new NotificationDigestService({
+      model: {
+        ...client,
+        $transaction: vi.fn(
+          async (fn: (tx: typeof client) => Promise<unknown>) => fn(client)
+        ),
+      },
+    } as any);
+    const preferences = makePreferences({ digestFrequency: 'daily' });
+    const realPreferenceService = {
+      getPreferences: vi.fn().mockResolvedValue(preferences),
+    } as unknown as NotificationPreferenceService;
+    const realEmailService = { sendEmailSync } as unknown as EmailService;
+    const realActivity = new DigestActivity(
+      realDigestService,
+      realPreferenceService,
+      realEmailService
+    );
+    return { realActivity, queueModel, deliveryModel };
+  };
+
+  const queued = (
+    id: string,
+    createdAt: Date
+  ): FakeRow => ({
+    id,
+    userId: 'user-1',
+    organizationId: 'org-1',
+    title: `T${id}`,
+    message: `M${id}`,
+    html: null,
+    category: 'comments',
+    createdAt,
+    deliveryId: null,
+    deliveryEnqueuedAt: null,
+    deliveryClaimToken: null,
+    deliveryLeaseUntil: null,
+  });
+
   it('keeps ownership across an in-flight send past the original lease deadline', async () => {
     vi.useFakeTimers();
     try {
       const start = new Date('2026-01-01T00:00:00Z');
       vi.setSystemTime(start);
-      const rows: FakeRow[] = [
-        {
-          id: 'q-1',
-          userId: 'user-1',
-          organizationId: 'org-1',
-          title: 'T1',
-          message: 'M1',
-          html: null,
-          category: 'comments',
-          createdAt: new Date(start.getTime()),
-          deliveryId: null,
-          deliveryEnqueuedAt: null,
-          deliveryClaimToken: null,
-          deliveryLeaseUntil: null,
-        },
-        {
-          id: 'q-2',
-          userId: 'user-1',
-          organizationId: 'org-1',
-          title: 'T2',
-          message: 'M2',
-          html: null,
-          category: 'comments',
-          createdAt: new Date(start.getTime() + 1),
-          deliveryId: null,
-          deliveryEnqueuedAt: null,
-          deliveryClaimToken: null,
-          deliveryLeaseUntil: null,
-        },
+      const queueRows: FakeRow[] = [
+        queued('q-1', new Date(start.getTime())),
+        queued('q-2', new Date(start.getTime() + 1)),
       ];
-      const model = {
-        findFirst: vi.fn(async ({ where }: { where: Record<string, any> }) => {
-          const found = rows
-            .filter((row) => matchesWhere(row, where))
-            .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
-          if (!found[0]) return null;
-          return {
-            deliveryId: found[0].deliveryId,
-            deliveryClaimToken: found[0].deliveryClaimToken,
-            deliveryLeaseUntil: found[0].deliveryLeaseUntil,
-          };
-        }),
-        findMany: vi.fn(async ({ where }: { where: Record<string, any> }) =>
-          rows
-            .filter((row) => matchesWhere(row, where))
-            .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
-            .map((row) => ({ ...row }))
-        ),
-        updateMany: vi.fn(async ({ where, data }: { where: Record<string, any>; data: Record<string, any> }) => {
-          const matched = rows.filter((row) => matchesWhere(row, where));
-          for (const row of matched) Object.assign(row, data);
-          return { count: matched.length };
-        }),
-        deleteMany: vi.fn(async ({ where }: { where: Record<string, any> }) => {
-          const remaining = rows.filter((row) => !matchesWhere(row, where));
-          const count = rows.length - remaining.length;
-          rows.splice(0, rows.length, ...remaining);
-          return { count };
-        }),
-      };
-      const realDigestService = new NotificationDigestService({
-        model: { notificationDigestQueue: model },
-      } as any);
-      const preferences = makePreferences({ digestFrequency: 'daily' });
-      const realPreferenceService = {
-        getPreferences: vi.fn().mockResolvedValue(preferences),
-      } as unknown as NotificationPreferenceService;
+      const deliveryRows: FakeRow[] = [];
 
       let resolveSend!: (value: { status: string; logId: string }) => void;
       const inFlightSend = new Promise<{ status: string; logId: string }>((resolve) => {
@@ -762,11 +799,10 @@ describe('DigestActivity claim lease heartbeat', () => {
         markSendStarted();
         return inFlightSend;
       });
-      const realEmailService = { sendEmailSync } as unknown as EmailService;
-      const realActivity = new DigestActivity(
-        realDigestService,
-        realPreferenceService,
-        realEmailService
+      const { realActivity, deliveryModel } = makeRealActivity(
+        queueRows,
+        deliveryRows,
+        sendEmailSync
       );
       const target = {
         userId: 'user-1',
@@ -778,11 +814,15 @@ describe('DigestActivity claim lease heartbeat', () => {
       const firstSend = realActivity.sendOneDigest(target);
       await sendStarted;
       expect(sendEmailSync).toHaveBeenCalledTimes(1);
+      expect(queueRows).toHaveLength(0);
+      expect(deliveryRows).toHaveLength(2);
 
       // Advance past the original claim deadline while the provider call is
       // still in flight. Heartbeats should have moved the lease forward.
       await vi.advanceTimersByTimeAsync(DIGEST_DELIVERY_CLAIM_LEASE_MS * 1.5);
-      expect(rows.every((row) => row.deliveryLeaseUntil!.getTime() > Date.now())).toBe(true);
+      expect(
+        deliveryRows.every((row) => row.deliveryLeaseUntil!.getTime() > Date.now())
+      ).toBe(true);
 
       const secondResult = await realActivity.sendOneDigest(target);
       expect(secondResult).toEqual({ sent: false });
@@ -791,10 +831,67 @@ describe('DigestActivity claim lease heartbeat', () => {
       resolveSend({ status: 'sent', logId: 'log-1' });
       await expect(firstSend).resolves.toEqual({ sent: true });
       expect(sendEmailSync).toHaveBeenCalledTimes(1);
-      expect(rows).toHaveLength(0);
-      expect(model.updateMany.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(deliveryRows).toHaveLength(0);
+      expect(deliveryModel.updateMany.mock.calls.length).toBeGreaterThanOrEqual(2);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('KAN-2485: a v1.7.0 worker cannot see or send a batch claimed by a HEAD worker', async () => {
+    const start = new Date('2026-01-01T00:00:00Z');
+    const queueRows: FakeRow[] = [queued('q-1', start)];
+    const deliveryRows: FakeRow[] = [];
+    const legacyProviderSends = vi.fn();
+
+    // Minimal stand-in for the v1.7.0 DigestActivity.sendOneDigest path:
+    // getPendingForUser selects every row for the user/organization from
+    // NotificationDigestQueue with no claim filter, then sends and deletes by id.
+    const runLegacyWorker = async (queueModel: ReturnType<typeof makeFakeModel>) => {
+      const legacyPending = await queueModel.findMany({
+        where: { userId: 'user-1', organizationId: 'org-1' },
+      });
+      if (legacyPending.length === 0) return;
+      legacyProviderSends(legacyPending);
+      await queueModel.deleteMany({
+        where: { id: { in: legacyPending.map((row: FakeRow) => row.id) } },
+      });
+    };
+
+    let resolveSend!: (value: { status: string; logId: string }) => void;
+    const inFlightSend = new Promise<{ status: string; logId: string }>((resolve) => {
+      resolveSend = resolve;
+    });
+    let markSendStarted!: () => void;
+    const sendStarted = new Promise<void>((resolve) => {
+      markSendStarted = resolve;
+    });
+    const sendEmailSync = vi.fn().mockImplementation(() => {
+      markSendStarted();
+      return inFlightSend;
+    });
+    const { realActivity, queueModel } = makeRealActivity(
+      queueRows,
+      deliveryRows,
+      sendEmailSync
+    );
+
+    const headSend = realActivity.sendOneDigest({
+      userId: 'user-1',
+      email: 'a@b.com',
+      organizationId: 'org-1',
+      frequency: 'daily',
+    });
+    await sendStarted;
+
+    // The batch is now claimed and staged out of NotificationDigestQueue.
+    expect(queueRows).toHaveLength(0);
+    await runLegacyWorker(queueModel);
+    expect(legacyProviderSends).not.toHaveBeenCalled();
+
+    resolveSend({ status: 'sent', logId: 'log-1' });
+    await expect(headSend).resolves.toEqual({ sent: true });
+    expect(sendEmailSync).toHaveBeenCalledTimes(1);
+    expect(legacyProviderSends).not.toHaveBeenCalled();
   });
 });

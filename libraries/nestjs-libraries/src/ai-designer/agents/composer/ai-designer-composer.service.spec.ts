@@ -4507,10 +4507,10 @@ describe('AiDesignerComposerService LLM revise protections', () => {
     expect(image.borderRadius).toBe(24);
   });
 
-  it('survives an https:// URL in the ops end-to-end (no comment-strip mangling)', async () => {
-    // repair() strips `//…` comments string-unaware BEFORE any parse, so
-    // `https://` used to be mangled and could void the whole op array. The
-    // parse-first helper means a valid reply never reaches repair() at all.
+  it('survives an https:// URL in the ops end-to-end', async () => {
+    // Repair 2.0 strips real JSON comments string-aware and preserves
+    // https:// URLs, escaped strings and comment-like text. parseOrRepair
+    // still parses valid JSON first so a valid reply never enters repair().
     const doc = makeDoc();
     model.generateText.mockResolvedValue(
       JSON.stringify([
@@ -7603,6 +7603,86 @@ describe('AiDesignerComposerService risky-crop subject detection (round 7 D)', (
     expect(el.subjectPoint).toEqual({ x: 0.02, y: 0.5 });
     expect(el.focalPoint).toEqual({ x: 0.5, y: 0.5 });
   });
+
+  it('does no focal-point lookup when the session signal is already aborted', async () => {
+    const imageFocalPoint = vi.fn();
+    const service = makeService(imageFocalPoint);
+    const doc = docWith({ naturalWidth: 1024, naturalHeight: 1024, width: 583, height: 1080 });
+
+    await expect(
+      service.applySubjectFocalPoints(doc, 'org-1', AbortSignal.abort())
+    ).rejects.toThrow('Cancelled');
+    expect(imageFocalPoint).not.toHaveBeenCalled();
+  });
+
+  it('stops further focal-point lookups when the session aborts mid-lookup', async () => {
+    const controller = new AbortController();
+    let releaseFirst: (value: any) => void = () => undefined;
+    const imageFocalPoint = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseFirst = resolve;
+          })
+      )
+      .mockResolvedValue({ x: 0.3, y: 0.5, source: 'provider' });
+    const service = makeService(imageFocalPoint);
+    const doc = {
+      mode: 'image',
+      outputs: [
+        {
+          id: 'o1',
+          formatId: 'ig-story',
+          width: 1080,
+          height: 1920,
+          background: '#fff',
+          children: [
+            {
+              id: 'e1',
+              originId: 'image',
+              type: 'image',
+              src: 'https://example.com/a.png',
+              fileId: 'f1',
+              x: 0,
+              y: 0,
+              width: 583,
+              height: 1080,
+              naturalWidth: 1024,
+              naturalHeight: 1024,
+            },
+            {
+              id: 'e2',
+              originId: 'image',
+              type: 'image',
+              src: 'https://example.com/b.png',
+              fileId: 'f2',
+              x: 0,
+              y: 0,
+              width: 583,
+              height: 1080,
+              naturalWidth: 1024,
+              naturalHeight: 1024,
+            },
+          ],
+        },
+      ],
+    } as any;
+
+    const pending = service.applySubjectFocalPoints(
+      doc,
+      'org-1',
+      controller.signal
+    );
+    await vi.waitFor(() => expect(imageFocalPoint).toHaveBeenCalledTimes(1));
+    controller.abort();
+    // Resolve the underlying vision call too so the pre-fix path settles
+    // (and visibly makes the second lookup) instead of hanging.
+    releaseFirst({ x: 0.3, y: 0.5, source: 'provider' });
+
+    await expect(pending).rejects.toThrow('Cancelled');
+    expect(imageFocalPoint).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('AiDesignerComposerService.compose (new designer vocabulary)', () => {
@@ -7740,6 +7820,23 @@ describe('AiDesignerComposerService subject knockouts', () => {
       fileService as any
     );
     return { service, aiDefaults, fileService };
+  };
+
+  const makeComposeService = () => {
+    const imageBgRemove = vi.fn(async () => 'https://provider.test/cut.png');
+    const fileService = {
+      importFromUrl: vi.fn(async () => ({
+        id: 'cut-file',
+        path: '/uploads/cut.png',
+      })),
+    };
+    const service = new AiDesignerComposerService(
+      new DesignerDocService() as any,
+      { generateText: vi.fn() } as any,
+      { imageBgRemove, imageFocalPoint: vi.fn() } as any,
+      fileService as any
+    );
+    return { service, imageBgRemove, fileService };
   };
 
   it('imports the provider cut-out into platform storage and keeps its file id', async () => {
@@ -7928,6 +8025,113 @@ describe('AiDesignerComposerService subject knockouts', () => {
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ orgId: 'org-1' }),
       'session-1'
+    );
+  });
+
+  it('resolves each knockout once for a multi-format design and patches every output', async () => {
+    const { service, imageBgRemove, fileService } = makeComposeService();
+    const plan = makePlan();
+    plan.slots = plan.slots.map((s) =>
+      s.id === 'img' ? { ...s, mask: 'subject-knockout' } : s
+    );
+
+    const doc = await service.compose({
+      plan,
+      copy: makeCopy(),
+      assets: makeAssets(),
+      outputs: [
+        SQUARE,
+        { formatId: 'ig-story', width: 1080, height: 1920, name: 'Story' },
+      ],
+      orgId: 'o1',
+      userId: 'u1',
+    });
+
+    expect(imageBgRemove).toHaveBeenCalledTimes(1);
+    expect(imageBgRemove).toHaveBeenCalledWith('o1', 'https://example.com/i.png');
+    expect(fileService.importFromUrl).toHaveBeenCalledTimes(1);
+    expect(fileService.importFromUrl).toHaveBeenCalledWith('o1', {
+      url: 'https://provider.test/cut.png',
+      name: 'subject-knockout',
+      aiDesigner: 'asset',
+    });
+    for (const output of doc.outputs) {
+      const img = (output as any).children.find(
+        (el: any) => el.type === 'image' && el.originId === 'img'
+      );
+      expect(img.src).toBe('/uploads/cut.png');
+      expect(img.fileId).toBe('cut-file');
+      expect(img.fitMode).toBe('contain');
+      expect(img.originalSrc).toBe('https://example.com/i.png');
+    }
+  });
+
+  it('keeps the per-design cap across distinct knockout slots', async () => {
+    const { service, imageBgRemove, fileService } = makeComposeService();
+    const doc = {
+      mode: 'image',
+      outputs: [
+        {
+          id: 'o1',
+          formatId: 'ig-square',
+          name: 'Square',
+          width: 1080,
+          height: 1080,
+          background: '#fff',
+          children: [
+            {
+              id: 'e1',
+              originId: 'img1',
+              type: 'image',
+              src: 'https://example.com/a.png',
+              x: 0,
+              y: 0,
+              width: 500,
+              height: 500,
+            },
+            {
+              id: 'e2',
+              originId: 'img2',
+              type: 'image',
+              src: 'https://example.com/b.png',
+              x: 0,
+              y: 0,
+              width: 500,
+              height: 500,
+            },
+          ],
+        },
+      ],
+    } as any;
+    const plan = makePlan({
+      slots: [
+        {
+          id: 'img1',
+          role: 'image',
+          kind: 'image',
+          mask: 'subject-knockout',
+        },
+        {
+          id: 'img2',
+          role: 'image',
+          kind: 'image',
+          mask: 'subject-knockout',
+        },
+      ],
+    });
+
+    const out = await (service as any)._applySubjectKnockouts(
+      doc,
+      plan,
+      'o1'
+    );
+
+    expect(imageBgRemove).toHaveBeenCalledTimes(1);
+    expect(fileService.importFromUrl).toHaveBeenCalledTimes(1);
+    expect((out.outputs[0].children[0] as any).src).toBe('/uploads/cut.png');
+    expect((out.outputs[0].children[0] as any).fileId).toBe('cut-file');
+    expect((out.outputs[0].children[1] as any).src).toBe(
+      'https://example.com/b.png'
     );
   });
 });

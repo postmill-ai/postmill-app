@@ -3358,15 +3358,14 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
     expect(file.updateMany).toHaveBeenCalledWith({
       where: {
         id: 'legacy-poster-row',
-        NOT: { storageIdentityKeys: { has: 'storage-identity:v2' } },
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
       },
       data: {
         storageIdentityKeys: expect.arrayContaining([
-          'storage-identity:v2',
+          'storage-identity:v4',
           'path:https://app.example.com/uploads/org-1/video.mp4',
           'path:https://app.example.com/uploads/org-1/2026/01/15/poster.jpg',
-          'flat:poster.jpg',
-          'key:2026/01/15/poster.jpg',
+          'key:org-1:2026/01/15/poster.jpg',
           'path:https://app.example.com/uploads/org-1/2026/01/15/thumb.jpg',
         ]),
       },
@@ -3395,7 +3394,7 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
     expect(file.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          NOT: { storageIdentityKeys: { has: 'storage-identity:v2' } },
+          NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
         },
         orderBy: { id: 'asc' },
       }),
@@ -3404,11 +3403,49 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
       expect.objectContaining({
         data: {
           storageIdentityKeys: expect.arrayContaining([
-            'storage-identity:v2',
+            'storage-identity:v4',
             'path:https://app.example.com/uploads/org-1/empty.png',
           ]),
         },
       }),
     );
+  });
+});
+
+describe('BackfillService — storage identity reconciliation metadata failures (KAN-2486)', () => {
+  it('writes only the unresolved guard when config metadata lookup rejects', async () => {
+    const queryRaw = vi.fn().mockResolvedValueOnce([
+      {
+        id: 'row-1',
+        organizationId: 'org-1',
+        path: 'https://acct.r2.cloudflarestorage.com/bucket-a/dir/shared.png',
+        thumbnail: null,
+        metadata: null,
+        storageProviderId: 'Q',
+      },
+    ]);
+    const file = { updateMany: vi.fn().mockResolvedValue({ count: 1 }) };
+    const db = { file, $queryRaw: queryRaw };
+    const storage = {
+      resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(new Map()),
+      getStorageIdentityMetadataForConfigs: vi
+        .fn()
+        .mockRejectedValue(new Error('metadata unavailable')),
+    };
+
+    await (new BackfillService(
+      {} as never,
+      {} as never,
+      undefined,
+      storage as never,
+    ) as any).backfillFileStorageIdentityKeys(db);
+
+    expect(file.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'row-1',
+        NOT: { storageIdentityKeys: { has: 'storage-identity:v4' } },
+      },
+      data: { storageIdentityKeys: ['unresolved'] },
+    });
   });
 });

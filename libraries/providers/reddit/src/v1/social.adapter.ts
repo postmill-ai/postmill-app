@@ -1055,9 +1055,23 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         throw new Error('Reddit post metadata response is malformed');
       }
 
+      // A missing metadata entry means one requested post could not be read
+      // (for example it was removed or /api/info returned a partial result).
+      // Keep the comments from the posts that did resolve, but never report the
+      // sweep as complete: the caller would otherwise reconcile the omitted
+      // post's stored comments as deletions.
+      const missingPostIds = requestedIds.filter(
+        (id) => !subreddits.has(id)
+      );
+      if (missingPostIds.length) {
+        this.logger.warn(
+          `Reddit metadata lookup omitted ${missingPostIds.length} of ${requestedIds.length} requested post(s); comment sync is partial`
+        );
+      }
+
       const comments: SocialCommentDTO[] = [];
       const nextAfterByPost: Record<string, string> = {};
-      let complete = true;
+      let complete = missingPostIds.length === 0;
 
       for (const singlePostId of requestedIds) {
         const subreddit = subreddits.get(singlePostId);
