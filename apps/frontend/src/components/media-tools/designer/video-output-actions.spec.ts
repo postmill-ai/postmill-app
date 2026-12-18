@@ -955,6 +955,100 @@ describe('video output actions', () => {
     }
   });
 
+  it('ripples every other track and splits clips spanning the cut', () => {
+    const { store, trackId } = videoStore();
+    store.getState().setVideoDuration(0, 6000);
+    store.getState().addTrack(0, 'audio');
+    store.getState().addTrack(0, 'text');
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const audioTrack = output.tracks.find((track) => track.type === 'audio')!;
+    const textTrack = output.tracks.find((track) => track.type === 'text')!;
 
+    store.getState().addClip(0, audioTrack.id, {
+      id: 'voice-before', startMs: 0, endMs: 1000, trimInMs: 0,
+      src: 'https://example.com/voice.mp3',
+    });
+    store.getState().addClip(0, audioTrack.id, {
+      id: 'voice-spanning', startMs: 1000, endMs: 3000, trimInMs: 250, speed: 2,
+      src: 'https://example.com/voice.mp3',
+    });
+    store.getState().addClip(0, audioTrack.id, {
+      id: 'voice-after', startMs: 3000, endMs: 5000,
+      src: 'https://example.com/voice.mp3',
+    });
+    store.getState().addClip(0, textTrack.id, {
+      id: 'title-after', startMs: 1500, endMs: 2500, text: 'Title',
+    });
+    store.getState().setPlayhead(1500);
 
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const updated = store.getState().doc.outputs[0] as VideoOutput;
+    const audioClips = updated.tracks.find((track) => track.id === audioTrack.id)!.clips;
+    expect(audioClips).toHaveLength(4);
+    expect(audioClips[0]).toMatchObject({
+      id: 'voice-before', startMs: 0, endMs: 1000, trimInMs: 0,
+    });
+
+    const [firstHalf, secondHalf] = [audioClips[1], audioClips[2]];
+    expect(firstHalf).toMatchObject({
+      startMs: 1000, endMs: 1500, trimInMs: 250, speed: 2,
+      src: 'https://example.com/voice.mp3',
+    });
+    expect(secondHalf).toMatchObject({
+      startMs: 3500, endMs: 5000, trimInMs: 1250, speed: 2,
+      src: 'https://example.com/voice.mp3',
+    });
+    expect(firstHalf.id).not.toBe('voice-spanning');
+    expect(secondHalf.id).not.toBe(firstHalf.id);
+    const originalSpanning = {
+      startMs: 1000, endMs: 3000, trimInMs: 250, speed: 2,
+    };
+    expect(sourceTimeForClipTime(firstHalf, 0)).toBeCloseTo(
+      sourceTimeForClipTime(originalSpanning, 0),
+      6
+    );
+    expect(sourceTimeForClipTime(firstHalf, 500)).toBeCloseTo(
+      sourceTimeForClipTime(originalSpanning, 500),
+      6
+    );
+    expect(sourceTimeForClipTime(secondHalf, 0)).toBeCloseTo(
+      sourceTimeForClipTime(originalSpanning, 500),
+      6
+    );
+    expect(sourceTimeForClipTime(secondHalf, 1500)).toBeCloseTo(
+      sourceTimeForClipTime(originalSpanning, 2000),
+      6
+    );
+
+    expect(audioClips[3]).toMatchObject({
+      id: 'voice-after', startMs: 5000, endMs: 7000,
+    });
+    const textClips = updated.tracks.find((track) => track.id === textTrack.id)!.clips;
+    expect(textClips).toHaveLength(1);
+    expect(textClips[0]).toMatchObject({ id: 'title-after', startMs: 3500, endMs: 4500 });
+    expect(updated.durationMs).toBe(7000);
+  });
+
+  it('extends a cross-track freeze hold that spans the cut so its release stays aligned', () => {
+    const { store, trackId } = videoStore();
+    store.getState().setVideoDuration(0, 6000);
+    store.getState().addTrack(0, 'video');
+    const output = store.getState().doc.outputs[0] as VideoOutput;
+    const otherTrack = output.tracks.find((track) => track.type === 'video' && track.id !== trackId)!;
+
+    store.getState().addClip(0, otherTrack.id, {
+      id: 'held', startMs: 0, endMs: 1000, freezeAtMs: 2000,
+      src: 'https://example.com/other.mp4',
+    });
+    store.getState().setPlayhead(1500);
+
+    expect(freezeFrameAt(store, 0, trackId, 'source')).toBe(true);
+
+    const held = (store.getState().doc.outputs[0] as VideoOutput).tracks
+      .find((track) => track.id === otherTrack.id)!.clips[0];
+    expect(held).toMatchObject({
+      id: 'held', startMs: 0, endMs: 1000, freezeAtMs: 4000,
+    });
+  });
 });

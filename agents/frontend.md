@@ -749,9 +749,11 @@ Layer semantics that are easy to get wrong, and that the renderers must agree on
   resumed half, and a looping emphasis resumes at the phase the hold froze. Eased segments keep
   their authored shape — the boundary handles are derived from the original curve, including the
   midpoint frame that `easeInOut` requires. An existing freeze tail moves with the resumed half
-  instead of being duplicated. The hold ripples later clips on that track by 2 s, so a flush
-  successor stays flush, and grows the output duration only when the inserted hold pushes past the
-  current end. It never creates a zero/negative interval, and a hold that would pass the 180 s cap
+  instead of being duplicated. The hold ripples later clips on every output track by 2 s, so a flush
+  successor stays flush and aligned narration/other tracks stay in sync; a clip spanning the cut is
+  split at the cut (its pre-cut half stays put and its post-cut half shifts, using the shared split
+  animation/source mapping), while a freeze tail spanning the cut extends its hold so its release
+  shifts too. The output duration grows only when the inserted hold pushes past the current end. It never creates a zero/negative interval, and a hold that would pass the 180 s cap
   is a no-op.
   Consecutive clips follow the renderer's
   `from.endMs <= to.startMs` transition rule, including gaps and fractional flush cuts. A 24×16 badge

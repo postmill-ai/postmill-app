@@ -1,6 +1,7 @@
 import type { VideoClip, VideoOutput } from './designer.store';
 import {
   sourceTimeForClipTime,
+  splitSourceForClip,
   splitSpeedCurveForClip,
 } from '@postmill-ai/nestjs-libraries/media/designer-doc/speed-curve';
 import { genId } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.migrate';
@@ -12,9 +13,117 @@ import {
 import { splitKeyframes } from '@postmill-ai/nestjs-libraries/media/designer-doc/keyframes';
 import { splitTimedText } from '@postmill-ai/nestjs-libraries/media/designer-doc/timed-text-split';
 import { withCaptionClips } from './captions';
-import { canSplitClipAt } from './timeline-split';
+import {
+  canSplitClipAt,
+  splitClipAnimation,
+  splitClipTransitions,
+} from './timeline-split';
 
 type StoreApi = ReturnType<typeof import('./designer.store').createDesignerStore>;
+
+/**
+ * Split a clip that straddles the Freeze Frame cut on another track. The
+ * first half keeps its original timing; the second half is delayed by the
+ * inserted hold so its content resumes aligned with the edited track. The
+ * source mapping, animation, timed text and transitions split through the
+ * same helpers as the timeline's Split action, leaving the hold's 2 s window
+ * empty on the other track instead of stretching the clip.
+ */
+const splitClipAcrossHold = (
+  clip: VideoClip,
+  splitPoint: number,
+  freezeDuration: number
+): [VideoClip, VideoClip] => {
+  const cutOffsetMs = splitPoint - clip.startMs;
+  const durationMs = clip.endMs - clip.startMs;
+  const sourceSplit = splitSourceForClip(clip, cutOffsetMs);
+  const curveSplit = splitSpeedCurveForClip(clip, cutOffsetMs);
+  const motionSplit = splitMotionPath(clip.motionPath, cutOffsetMs, durationMs);
+  const animationSplit = splitClipAnimation(clip, cutOffsetMs);
+  const transitions = splitClipTransitions(clip, splitPoint);
+  const {
+    fadeInMs: _fadeInMs,
+    fadeOutMs: _fadeOutMs,
+    keyframes: _keyframes,
+    transitionIn: _transitionIn,
+    transitionOut: _transitionOut,
+    textReveal: _textReveal,
+    words: _words,
+    wordsOffsetMs: _wordsOffsetMs,
+    ...baseClip
+  } = clip;
+  const first: VideoClip = {
+    ...baseClip,
+    ...animationSplit.first,
+    id: genId(),
+    endMs: splitPoint,
+    freezeAtMs: undefined,
+    motionPath: motionSplit.first,
+    trimInMs: sourceSplit.first.trimInMs,
+    ...(curveSplit ? { speedCurve: curveSplit.first.speedCurve } : {}),
+    ...transitions.first,
+  };
+  const second: VideoClip = {
+    ...baseClip,
+    ...animationSplit.second,
+    id: genId(),
+    startMs: splitPoint + freezeDuration,
+    endMs: clip.endMs + freezeDuration,
+    jobId: undefined,
+    motionPath: motionSplit.second,
+    trimInMs: sourceSplit.second.trimInMs,
+    ...(curveSplit ? { speedCurve: curveSplit.second.speedCurve } : {}),
+    ...transitions.second,
+  };
+  return [first, second];
+};
+
+/**
+ * Ripple one track's clips around a hold inserted at `splitPoint`. Clips at
+ * or after the cut shift by the hold length; clips spanning it are split so
+ * their pre-cut portion stays put and their post-cut remainder moves with the
+ * timeline; a hold tail crossing the cut extends so its release stays aligned.
+ */
+const rippleTrackClips = (
+  clips: VideoClip[],
+  splitPoint: number,
+  freezeDuration: number,
+  replacement?: { index: number; clips: VideoClip[] }
+): VideoClip[] => {
+  let changed = false;
+  const result: VideoClip[] = [];
+  clips.forEach((clip, index) => {
+    if (replacement && index === replacement.index) {
+      changed = true;
+      result.push(...replacement.clips);
+      return;
+    }
+    if (clip.startMs >= splitPoint) {
+      changed = true;
+      result.push({
+        ...clip,
+        startMs: clip.startMs + freezeDuration,
+        endMs: clip.endMs + freezeDuration,
+      });
+      return;
+    }
+    const effectiveEnd = clip.endMs + (clip.freezeAtMs || 0);
+    if (effectiveEnd <= splitPoint) {
+      result.push(clip);
+      return;
+    }
+    if (clip.endMs <= splitPoint) {
+      // The cut lands inside this clip's freeze tail: keep the held frame on
+      // screen through the inserted hold so its release shifts by the same 2 s.
+      changed = true;
+      result.push({ ...clip, freezeAtMs: (clip.freezeAtMs || 0) + freezeDuration });
+      return;
+    }
+    changed = true;
+    result.push(...splitClipAcrossHold(clip, splitPoint, freezeDuration));
+  });
+  return changed ? result : clips;
+};
 
 export const freezeFrameAt = (
   store: StoreApi,
@@ -142,23 +251,21 @@ export const freezeFrameAt = (
         : { trimInMs: frozenSourceMs }),
   };
 
-  // Inserting the hold grows this track's timeline by the hold length. Ripple
-  // every clip from the cut onward so a successor that was flush with the old
-  // end stays flush with the new one instead of overlapping the resumed half.
-  const clips = track.clips.map((clip, index) =>
-    index === clipIndex || clip.startMs < splitPoint
-      ? clip
-      : {
-          ...clip,
-          startMs: clip.startMs + freezeDuration,
-          endMs: clip.endMs + freezeDuration,
-        }
-  );
-  clips.splice(clipIndex, 1, first, freeze, resumed);
-
-  const tracks = output.tracks.map((candidate) =>
-    candidate.id === trackId ? { ...candidate, clips } : candidate
-  );
+  // Inserting the hold grows the timeline by the hold length. Ripple every
+  // track — not just the edited one — so aligned narration/music and other
+  // successor clips stay in sync with the resumed video instead of playing
+  // two seconds early.
+  const tracks = output.tracks.map((candidate) => {
+    const clips = rippleTrackClips(
+      candidate.clips,
+      splitPoint,
+      freezeDuration,
+      candidate.id === trackId
+        ? { index: clipIndex, clips: [first, freeze, resumed] }
+        : undefined
+    );
+    return clips === candidate.clips ? candidate : { ...candidate, clips };
+  });
   // The hold can push the composition past its current duration; grow it so
   // the resumed half is inside the rendered window. At the hard cap there is
   // no room for the hold, so leave the document untouched rather than save an
