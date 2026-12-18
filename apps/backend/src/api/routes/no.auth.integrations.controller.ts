@@ -432,7 +432,10 @@ export class NoAuthIntegrationsController {
         }
       } catch (err) {
         this._logger.warn(
-          `Failed to fetch pages: ${(err as Error)?.message ?? String(err)}`
+          `Failed to fetch pages: ${redactError(
+            (err as Error)?.message ?? String(err),
+            500
+          )}`
         );
       }
     }

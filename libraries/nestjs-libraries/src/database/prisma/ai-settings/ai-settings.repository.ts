@@ -743,15 +743,17 @@ export class AiSettingsRepository {
   // fixed oldest-first candidate window. A `take: limit * 3` candidate pool let a single
   // org's backlog push every other org out of the sweep entirely — their rows were never
   // even loaded, so no per-org cap could admit them. The ROW_NUMBER() ranking below is
-  // partitioned per organization, so a starved org's only job is selected however deep
-  // another org's backlog is. Leftover slots after the capped pass are filled oldest-first
-  // from the rest of the queue, so a queue owned by one org still drains at full width.
-  // Each sweep reads and ranks every pending/processing row (the live queue, which the
-  // sweep drains and the 24 h job timeout bounds); the (status, createdAt) index serves
-  // the filter. The former take-limited query read the same rows to order them.
+  // partitioned per organization, and the outer ordering ranks every organization's
+  // oldest job (rowNumber 1) before any organization's second job, then ranks 2..cap in
+  // round-robin order, with older-org overflow (rowNumber > cap) only after all capped
+  // levels. The LIMIT can therefore never truncate a capped pass before every
+  // organization has a reserved slot, while a queue owned by one org still drains at
+  // full width through the oldest-first overflow. The ranking reads the live queue (which
+  // the sweep drains and the 24 h job timeout bounds); the (status, createdAt) index
+  // serves the filter.
   async getPendingMediaJobs(limit = 100) {
     const perOrgCap = Math.max(1, Math.ceil(limit / 5));
-    const capped = await this._aiMediaJob.$queryRaw<Array<{ id: string }>>`
+    const selectedIds = await this._aiMediaJob.$queryRaw<Array<{ id: string }>>`
       SELECT ranked."id"
       FROM (
         SELECT
@@ -763,31 +765,18 @@ export class AiSettingsRepository {
         FROM "AIMediaJob"
         WHERE "status" IN ('pending', 'processing')
       ) AS ranked
-      WHERE ranked."rowNumber" <= ${perOrgCap}
-      ORDER BY ranked."createdAt" ASC, ranked."id" ASC
+      ORDER BY
+        LEAST(ranked."rowNumber", ${perOrgCap} + 1) ASC,
+        ranked."createdAt" ASC,
+        ranked."id" ASC
       LIMIT ${limit}
     `;
-    const cappedIds = capped.map((job) => job.id);
-    // The capped pass covers every organization, so an empty result means the eligible
-    // queue is empty — no need to probe for leftovers.
-    if (cappedIds.length === 0) return [];
-    const selected = await this._aiMediaJob.model.aIMediaJob.findMany({
-      where: { id: { in: cappedIds } },
+    const jobIds = selectedIds.map((job) => job.id);
+    if (jobIds.length === 0) return [];
+    return this._aiMediaJob.model.aIMediaJob.findMany({
+      where: { id: { in: jobIds } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
-
-    const remaining = limit - selected.length;
-    if (remaining <= 0) return selected;
-
-    const leftovers = await this._aiMediaJob.model.aIMediaJob.findMany({
-      where: {
-        status: { in: ['pending', 'processing'] },
-        id: { notIn: cappedIds },
-      },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: remaining,
-    });
-    return [...selected, ...leftovers];
   }
 
   // ── AIPromptLibraryItem ──

@@ -106,6 +106,19 @@ describe('applyKnockouts', () => {
     expect(d.warn).toHaveBeenCalledWith(expect.stringContaining('could not be stored'));
   });
 
+  it('falls back when the import has no file id', async () => {
+    // A stored path without a File id would clear the original fileId and
+    // leave the design referencing an untracked object.
+    const d = deps({
+      importFromUrl: vi.fn(async () => ({
+        path: 'https://ours.test/cut.png',
+      })) as any,
+    });
+    const patches = await applyKnockouts(requests(), d);
+    expect(patches.size).toBe(0);
+    expect(d.warn).toHaveBeenCalledWith(expect.stringContaining('could not be stored'));
+  });
+
   it('never throws, whatever the provider does', async () => {
     // A design that threw is no design at all.
     const d = deps({

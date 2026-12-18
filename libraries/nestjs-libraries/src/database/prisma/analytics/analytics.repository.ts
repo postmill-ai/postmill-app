@@ -509,10 +509,10 @@ export class AnalyticsRepository {
       include: {
         post: { select: { content: true, publishDate: true } },
       },
-      orderBy: { value: 'desc' },
-      // Rows, not posts: a post snapshotted daily appears once per day. Fetch a
-      // deeper page so consumers can dedup to distinct posts and still fill 10.
-      take: 50,
+      // Full-window rows, not a value-desc page: callers rank distinct posts
+      // by in-window contribution against a pre-window baseline, so ordering
+      // by raw lifetime value and truncating would drop true top contributors.
+      orderBy: { date: 'asc' },
     });
   }
 
@@ -636,9 +636,10 @@ export class AnalyticsRepository {
         post: { deletedAt: null },
       },
       include: { post: { select: { content: true, publishDate: true } } },
-      orderBy: { value: 'desc' },
-      // Rows, not posts — deeper page for per-post dedup (see above).
-      take: 50,
+      // Full-window rows, not a value-desc page — callers rank distinct posts
+      // by in-window contribution against a pre-window baseline (see
+      // getMetricDetailTopPosts).
+      orderBy: { date: 'asc' },
     });
   }
 

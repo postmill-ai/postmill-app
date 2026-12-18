@@ -9,6 +9,7 @@ import {
   type ClipMediaOperation,
 } from './clip-media';
 import type { createDesignerStore, VideoClip, VideoOutput } from './designer.store';
+import { timelineTargetSourceFields } from './timeline-job-reattach';
 
 type StoreApi = ReturnType<typeof createDesignerStore>;
 
@@ -162,6 +163,7 @@ export async function runClipTransformRequest(options: RunClipTransformOptions):
           outputIndex: target.outputIndex,
           trackId: target.trackId,
           clipId: target.clipId,
+          ...timelineTargetSourceFields(before),
         },
       }
     : body;

@@ -1,6 +1,8 @@
 // Shared reliability/hygiene guards for media provider adapters (MEDIA_REMEDIATION 6.1).
 // Kept dependency-free so every provider package can import it from `@postmill-ai/provider-kernel`.
 
+import { redactSecrets } from '../redact';
+
 // A model id is interpolated into a provider request path (e.g. `https://fal.run/${model}`).
 // Enforce a strict allowlist BEFORE interpolation so a hostile `model` can't inject a path
 // segment, query string (`?callback=`), fragment (`#`), whitespace, or a `..` traversal.
@@ -39,16 +41,10 @@ const SIGNED_URL_PARAMS = [
 // Truncate a raw provider error body to a bounded length and redact any signed-token or
 // OAuth-credential query params inside URLs it embeds. Used everywhere an adapter persists
 // `await res.text()` or forwards provider error text to logs/notifications/webhooks.
+// Delegates to the shared idempotent redaction helper so this path and the post-failure
+// notice path agree on what counts as a credential (query params, JSON values, headers).
 export function redactError(body: string, max = 500): string {
-  let out = (body || '').slice(0, max);
-  // Redact `?param=value` / `&param=value` for sensitive param names (URL-encoded bodies too).
-  // Covers presigned-storage params plus OAuth credentials (client_secret, code,
-  // fb_exchange_token, access/refresh tokens) that Graph/OAuth error URLs can carry.
-  out = out.replace(
-    /([?&](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|signature|sig|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|fb[_-]?exchange[_-]?token|id[_-]?token|authorization|password|secret|code|state|apikey|api_key|key|se|sp|sr|skoid)=)[^&\s"']+/gi,
-    '$1[REDACTED]',
-  );
-  return out;
+  return redactSecrets(body || '').slice(0, max);
 }
 
 export { SIGNED_URL_PARAMS };

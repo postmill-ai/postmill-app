@@ -45,6 +45,16 @@ const IMPORT_DTO_PATH = join(
   'apps/backend/dist/libraries/nestjs-libraries/src/dtos/org-portability/org-import-upload.dto.js',
 );
 
+/**
+ * Mirror isPodmanRenderEnabled() in render-config.ts: Podman rendering is
+ * opt-in only for "true" or "1" (case-insensitive); anything else uses the
+ * default in-process renderer.
+ */
+export function isPodmanRenderEnabled(env) {
+  const raw = String(env?.VIDEO_RENDER_PODMAN_ENABLED ?? '').toLowerCase();
+  return raw === 'true' || raw === '1';
+}
+
 export function parseArgs(argv) {
   const options = {
     json: false,
@@ -54,6 +64,7 @@ export function parseArgs(argv) {
     backendPid: undefined,
     backendUnit: DEFAULT_BACKEND_UNIT,
     renderImage: process.env.VIDEO_RENDER_IMAGE || DEFAULT_RENDER_IMAGE,
+    renderImageExplicit: false,
     skipRender: false,
     skipSentry: false,
     skipImport: false,
@@ -93,6 +104,7 @@ export function parseArgs(argv) {
         break;
       case '--render-image':
         options.renderImage = requireValue(argv, ++i, arg);
+        options.renderImageExplicit = true;
         break;
       case '--env-file':
         options.envFile = requireValue(argv, ++i, arg);
@@ -121,7 +133,8 @@ Options:
   --expect-sha <sha>     Fail unless SENTRY_RELEASE matches this git SHA/tag.
   --backend-pid <pid>    Backend PID to inspect (default: the user unit's MainPID).
   --backend-unit <unit>  systemd --user unit (default: ${DEFAULT_BACKEND_UNIT}).
-  --render-image <name>  Render image to check (default: ${DEFAULT_RENDER_IMAGE}).
+  --render-image <name>  Render image to check (default: backend VIDEO_RENDER_IMAGE,
+                         then verifier VIDEO_RENDER_IMAGE, then ${DEFAULT_RENDER_IMAGE}).
   --env-file <path>      Read backend env from a file instead of /proc/<pid>/environ.
   --skip-render          Do not check the render image.
   --skip-sentry          Do not check SENTRY_RELEASE.
@@ -187,6 +200,13 @@ export function sentryReleaseMatches(release, expected) {
  * with the deployed release.
  */
 export function evaluateSentryEnv(env, { expectSha } = {}) {
+  if (env.DEV_DISABLE_SENTRY === 'true' || env.DEV_DISABLE_SENTRY === '1') {
+    return {
+      status: 'skip',
+      detail: `Sentry is disabled (DEV_DISABLE_SENTRY=${env.DEV_DISABLE_SENTRY}); no release to verify.`,
+    };
+  }
+
   if (!env.NEXT_PUBLIC_SENTRY_DSN) {
     return {
       status: 'skip',
@@ -279,12 +299,42 @@ function runCommand(command, args, { cwd = REPO_ROOT, env = process.env } = {}) 
   };
 }
 
-async function checkRenderImage(options, deps) {
+/**
+ * Resolve the render image the backend actually uses. An explicit
+ * --render-image always wins; otherwise the merged backend environment's
+ * VIDEO_RENDER_IMAGE is authoritative, with the verifier environment/default
+ * as the fallback when no backend image is configured or resolvable.
+ */
+export function resolveRenderImage(options, backendEnv) {
+  if (options.renderImageExplicit) return options.renderImage;
+  const backendImage = String(backendEnv?.backend?.env?.VIDEO_RENDER_IMAGE ?? '').trim();
+  if (backendImage) return backendImage;
+  return options.renderImage || process.env.VIDEO_RENDER_IMAGE || DEFAULT_RENDER_IMAGE;
+}
+
+async function checkRenderImage(options, deps, backendEnv) {
   if (options.skipRender) {
     return { status: 'skip', detail: 'Render image check skipped (--skip-render).' };
   }
 
-  const image = options.renderImage;
+  if (!options.buildRenderImage) {
+    if (backendEnv.error) {
+      return {
+        status: 'fail',
+        detail: `Could not resolve backend render configuration: ${backendEnv.error.message}`,
+      };
+    }
+    if (!isPodmanRenderEnabled(backendEnv.backend.env)) {
+      return {
+        status: 'skip',
+        detail:
+          'Render image check skipped: backend uses the in-process renderer ' +
+          '(VIDEO_RENDER_PODMAN_ENABLED is not true/1).',
+      };
+    }
+  }
+
+  const image = resolveRenderImage(options, backendEnv);
   const exists = deps.run('podman', ['image', 'exists', image]);
   if (exists.error) {
     return { status: 'fail', detail: `podman is not available: ${exists.error.message}` };
@@ -405,17 +455,15 @@ function resolveBackendEnv(options, deps) {
   };
 }
 
-async function checkSentryRelease(options, deps) {
+async function checkSentryRelease(options, deps, backendEnv) {
   if (options.skipSentry) {
     return { status: 'skip', detail: 'Sentry release check skipped (--skip-sentry).' };
   }
 
-  let backend;
-  try {
-    backend = resolveBackendEnv(options, deps);
-  } catch (error) {
-    return { status: 'fail', detail: error.message };
+  if (backendEnv.error) {
+    return { status: 'fail', detail: backendEnv.error.message };
   }
+  const backend = backendEnv.backend;
 
   const result = evaluateSentryEnv(backend.env, { expectSha: options.expectSha });
   return {
@@ -493,9 +541,19 @@ function gitRevision(deps) {
 }
 
 export async function verifyDeploy(options, deps = createDefaultDeps()) {
+  const needsBackendEnv = !options.skipSentry || !options.skipRender;
+  let backendEnv = {};
+  if (needsBackendEnv) {
+    try {
+      backendEnv = { backend: resolveBackendEnv(options, deps) };
+    } catch (error) {
+      backendEnv = { error };
+    }
+  }
+
   const checks = {
-    render: await checkRenderImage(options, deps),
-    sentry: await checkSentryRelease(options, deps),
+    render: await checkRenderImage(options, deps, backendEnv),
+    sentry: await checkSentryRelease(options, deps, backendEnv),
     import: await checkImportChunks(options, deps),
   };
 

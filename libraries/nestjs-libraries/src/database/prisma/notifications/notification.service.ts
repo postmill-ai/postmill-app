@@ -21,6 +21,11 @@ import {
   NotificationDigestService,
 } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification-digest.service';
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
+import {
+  redactError,
+  redactSecrets,
+  redactSecretsDeep,
+} from '@postmill-ai/provider-kernel';
 import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
 import type { MetricFormat } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import {
@@ -32,7 +37,6 @@ import {
 } from '@postmill-ai/nestjs-libraries/dtos/notifications/notification-preference.dto';
 import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
-import { redactError } from '@postmill-ai/provider-kernel';
 
 export interface NotifyOptions {
   orgId: string;
@@ -396,17 +400,26 @@ export class NotificationService {
     const {
       orgId,
       category,
-      title,
-      message,
-      link,
-      metadata,
+      title: rawTitle,
+      message: rawMessage,
+      link: rawLink,
+      metadata: rawMetadata,
       channels: requestedChannels,
       digest = false,
       override = false,
       targetUserIds,
       inAppTargetUserId,
-      html,
+      html: rawHtml,
     } = options;
+
+    // Defense in depth: notification contents can embed provider error details
+    // and metadata is persisted/pushed/emailed. Never let credential literals
+    // escape through any delivery channel.
+    const title = redactSecrets(rawTitle);
+    const message = redactSecrets(rawMessage);
+    const link = rawLink ? redactSecrets(rawLink) : rawLink;
+    const metadata = rawMetadata ? redactSecretsDeep(rawMetadata) : rawMetadata;
+    const html = rawHtml ? redactSecrets(rawHtml) : rawHtml;
 
     const allowedUserIds = targetUserIds ? new Set(targetUserIds) : null;
 
@@ -709,15 +722,15 @@ export class NotificationService {
     subStep?: string,
     errMessage?: string
   ) {
+    const safeErrMessage = errMessage
+      ? redactError(errMessage, 500)
+      : errMessage;
     const subject = subStep
       ? `Post published with ${subStep} failure`
       : 'Post publish failure';
     const baseMessage = subStep
       ? `Your post on ${integrationName} was published, but the "${subStep}" step failed.`
       : `Your post on ${integrationName} could not be published.`;
-    const safeErrMessage = errMessage
-      ? redactError(errMessage, 500)
-      : errMessage;
     const detail = safeErrMessage
       ? ` ${safeErrMessage}`
       : ' Please review the error details.';
@@ -1103,6 +1116,9 @@ export class NotificationService {
     /** Other saved objects still in storage despite best-effort cleanup, such
      * as a cross-provider copy whose destination removal failed. */
     remainingPaths?: string[];
+    /** A concurrent save attempt already committed the row, but this retry's
+     * duplicate cross-provider copy remains in storage. */
+    duplicateCopy?: boolean;
   }): Promise<void> {
     if (Array.isArray(params.files)) {
       if (params.files.length === 0) return;
@@ -1139,7 +1155,6 @@ export class NotificationService {
     const { orgId, userId, status } = params;
     const fileName = (params.fileName || 'file').slice(0, 255);
     const path = (params.path || '').slice(0, 1024);
-    const detail = (params.detail || 'the save request was refused').slice(0, 300);
     const remainingPaths = [
       ...new Set(
         (params.remainingPaths ?? [])
@@ -1147,6 +1162,36 @@ export class NotificationService {
           .filter((value) => value.length > 0)
       ),
     ];
+
+    if (params.duplicateCopy) {
+      const remaining =
+        remainingPaths.length > 0 ? remainingPaths : path ? [path] : [];
+      const duplicatePath = path || remaining[0] || '';
+      await this.notify({
+        orgId,
+        category: 'media',
+        title: 'A duplicate upload copy was not removed',
+        message:
+          `"${fileName}" was saved, but a duplicate copy from a concurrent save could not be removed from storage.` +
+          (remaining.length > 0
+            ? ` The duplicate copy remains in storage at ${remaining.join(', ')}.`
+            : ''),
+        link: '/files',
+        metadata: {
+          fileName,
+          path: duplicatePath,
+          reason: 'save-media-duplicate',
+          ...(status === undefined ? {} : { status }),
+          ...(remaining.length > 0 ? { remainingPaths: remaining } : {}),
+        },
+        targetUserIds: userId ? [userId] : undefined,
+        inAppTargetUserId: userId,
+        channels: { email: false, push: false, inApp: true, comms: false },
+      });
+      return;
+    }
+
+    const detail = (params.detail || 'the save request was refused').slice(0, 300);
     const otherRemaining = remainingPaths.filter((value) => value !== path);
     // If cleanup of the reported path itself is also listed as remaining, the
     // notice must not claim it was removed.
@@ -1179,6 +1224,127 @@ export class NotificationService {
       },
       targetUserIds: userId ? [userId] : undefined,
       inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
+   * Durable per-user receipt for a failed or partially failed
+   * `POST /files/bulk/save`. Row writes are independent, so some rows may have
+   * committed while siblings were refused, and refused exports may still sit
+   * untracked in storage when best-effort cleanup could not remove them. Name
+   * both the saved rows and every refused export with its cleanup outcome so
+   * the caller does not have to inspect Files and storage by hand.
+   */
+  async notifyMediaBulkSaveFailed(params: {
+    orgId: string;
+    userId?: string;
+    saved?: string[];
+    refused: Array<{
+      name?: string;
+      path?: string;
+      removed?: boolean;
+      /** Every untracked path left behind when more than one remains. */
+      remainingPaths?: string[];
+    }>;
+    status?: number;
+    detail?: string;
+  }): Promise<void> {
+    const saved = (params.saved ?? [])
+      .filter(
+        (name): name is string =>
+          typeof name === 'string' && name.trim().length > 0
+      )
+      .map((name) => name.slice(0, 255));
+    const refused = (params.refused ?? [])
+      .map((item) => {
+        const removed = Boolean(item.removed);
+        const remainingPaths = removed
+          ? []
+          : (item.remainingPaths ?? [])
+              .filter(
+                (part): part is string =>
+                  typeof part === 'string' && part.trim().length > 0
+              )
+              .map((part) => part.slice(0, 1024));
+        const path = (item.path || remainingPaths[0] || '').slice(0, 1024);
+        return {
+          name: (item.name || 'file').slice(0, 255),
+          path,
+          removed,
+          ...(remainingPaths.length > 1 ? { remainingPaths } : {}),
+        };
+      })
+      .filter((item) => Boolean(item.name || item.path));
+    if (saved.length === 0 && refused.length === 0) return;
+
+    // Escape markup and defuse URL schemes: the notification list linkifies
+    // bare URLs, and a file name or path must never become a clickable phish.
+    const escape = (value: string) =>
+      this._escapeHtml(value).replace(/:\/\//g, '&#58;//');
+    const formatNames = (names: string[]) => {
+      const visible = names.slice(0, 3).map(escape).join(', ');
+      return names.length > 3 ? `${visible} +${names.length - 3}` : visible;
+    };
+    const formatRefused = () => {
+      const visible = refused
+        .slice(0, 3)
+        .map((item) => {
+          const label = `"${escape(item.name)}"`;
+          if (item.removed) {
+            return `${label} (removed from storage)`;
+          }
+          const remaining =
+            item.remainingPaths && item.remainingPaths.length > 0
+              ? item.remainingPaths
+              : item.path
+                ? [item.path]
+                : [];
+          return remaining.length > 0
+            ? `${label} (remains in storage at ${remaining.map(escape).join(', ')})`
+            : `${label} (could not be removed from storage)`;
+        })
+        .join('; ');
+      return refused.length > 3
+        ? `${visible}; +${refused.length - 3} more`
+        : visible;
+    };
+    const detail = (params.detail || '').trim().slice(0, 300);
+    const reason = detail ? ` (${escape(detail)})` : '';
+    const savedClause =
+      saved.length > 0 ? `Saved to Files: ${formatNames(saved)}.` : '';
+    const refusedClause =
+      refused.length === 0
+        ? ''
+        : refused.length === 1
+          ? `A file was uploaded but could not be added to your media library${reason}: ${formatRefused()}.`
+          : `These files were uploaded but could not be added to your media library${reason}: ${formatRefused()}.`;
+    const title =
+      saved.length > 0 && refused.length > 0
+        ? 'Some files were not added to Files'
+        : refused.length > 0
+          ? 'Files were not added to your media library'
+          : 'Files were added to your media library';
+    const message = [savedClause, refusedClause]
+      .filter((part) => part.length > 0)
+      .join(' ');
+
+    await this.notify({
+      orgId: params.orgId,
+      category: 'media',
+      title,
+      message,
+      link: '/files',
+      metadata: {
+        source: 'save-media',
+        outcome: refused.length > 0 ? 'bulk-save-failed' : 'saved',
+        saved,
+        refused,
+        ...(params.status === undefined ? {} : { status: params.status }),
+        ...(detail ? { detail } : {}),
+      },
+      targetUserIds: params.userId ? [params.userId] : undefined,
+      inAppTargetUserId: params.userId,
       channels: { email: false, push: false, inApp: true, comms: false },
     });
   }

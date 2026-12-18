@@ -117,6 +117,35 @@ deploy boot) so the boot reconciliation materializes delivery rows for legacy ro
 the transition. It is idempotent and safe to run on every boot. See
 `agents/notifications.md` § Recipient-scoped in-app state.
 
+Digest delivery has its own mixed-version boundary: v2.0.0 moves claimed batches from
+`NotificationDigestQueue` into the additive `NotificationDigestDelivery` table so v1.7.0 workers
+never select a batch a v2.0.0 worker owns. To close the remaining select-before-move window,
+stop any pre-claim v1.7.0 digest workers and let their queued sends finish before the v2.0.0
+daily/weekly digest workers run.
+
+Lifetime codes also carry a legacy-visible compatibility receipt across the rolling boundary:
+`20261218130000_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable and installs
+triggers that turn a direct or cascaded delete of an attached receipt into a detach (`orgId` ->
+NULL) and mirror every `UsedCodes` insert into `RedeemedLifetimeCode` (`ON CONFLICT DO NOTHING`).
+The migration also backfills `RedeemedLifetimeCode` from existing `UsedCodes` rows, including
+receipts written by v1.7.0 replicas after `20261211170000_redeemed_lifetime_code`. Organization/
+account teardown therefore detaches the `UsedCodes` row instead of deleting it, so v1.7.0 replicas
+(which check only `UsedCodes`) still see the code as used after a v2.0.0 deletion; the unique
+`UsedCodes.code` index also rejects an old-replica insert that skips the pre-check.
+`RedeemedLifetimeCode` remains the permanent tombstone. Do not delete detached `UsedCodes` receipts
+until every v1.7.0 replica has drained. After that, clean up detached rows while keeping the
+tombstones (the explicit backfill is idempotent and also covers any receipt that predates the
+mirror trigger):
+
+```sql
+BEGIN;
+INSERT INTO "RedeemedLifetimeCode" ("code", "createdAt")
+SELECT "code", "createdAt" FROM "UsedCodes"
+ON CONFLICT ("code") DO NOTHING;
+DELETE FROM "UsedCodes" WHERE "orgId" IS NULL;
+COMMIT;
+```
+
 ### 6. Set new env vars
 
 Check the CHANGELOG for any new env vars required by the release. Add them to your `.env` file,
@@ -124,10 +153,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds seventy-six migrations since v1.6.0. They are schema-additive or
-  scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
-  without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
-  before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
+- **Migrations.** v2.0.0 adds seventy-eight migrations since v1.6.0. They are schema-additive or
+  scoped data repairs/backfills; none drops tables or columns, adds a required column without a
+  default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. Migration `20261218130000_lifetime_code_legacy_receipt`
+  itself deletes no rows. The container applies them automatically before it starts serving
+  traffic; if one fails it exits rather than serving the v1.6.x schema.
   Take a full backup before upgrading, run the duplicate release-id check below, review the data
   migrations listed here, and see [Verify migrations](#_5-verify-migrations) for the log line and
   manual recovery commands.
@@ -159,7 +189,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     imported when a channel is connected.
   - `20261208040848_add_subscription_expiry_checked_at` adds a nullable, indexed
     `Subscription.expiryCheckedAt`.
-  - `20261208120003_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
+  - `20261208120001_add_design_user_named` adds `Design.isUserNamed`. Existing rows read `true` and
     new rows default to `false`; Postgres stores the constant default as metadata, so the table is not
     rewritten.
   - `20261208125420_add_subscription_stale_stripe_checked_at` adds a nullable, indexed
@@ -292,25 +322,42 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261217140100_add_digest_delivery_claim_lease` adds nullable
     `NotificationDigestQueue.deliveryClaimToken` and `deliveryLeaseUntil` for the single-owner
     digest delivery claim lease.
+  - `20261218120000_add_digest_delivery_claims` creates `NotificationDigestDelivery` and moves
+    any already-claimed `NotificationDigestQueue` rows into it so v1.7.0 digest workers cannot
+    see or delete a batch claimed by a v2.0.0 worker.
   - `20261217140000_file_purge_claimed_at` adds nullable `File.purgeClaimedAt` so a purge claim
     is persisted before storage objects are deleted.
   - `20261217140200_social_comment_platform_comment_id_idx` builds a concurrent index on
     `SocialComment.platformCommentId` for bot-wide comment queue nested-reply lookups.
-  - Thirteen index-only migrations use `CREATE INDEX CONCURRENTLY`:
+  - `20261218100000_file_storage_identity_keys_v4_idx` builds the concurrent partial index
+    `File_storageIdentityKeys_v4_current_idx` over rows whose `storageIdentityKeys` lack the v4
+    marker; `20261218100100_drop_file_storage_identity_keys_legacy_idx` drops the superseded v2
+    `File_storageIdentityKeys_current_idx` index and `20261218100200_drop_file_storage_identity_keys_v3_idx`
+    drops any intermediate v3 index. Boot reconciliation rewrites legacy v2/v3 basename, suffix, and
+    origin-scoped identities to the bucket- and per-object-provider-scoped v4 format.
+  - `20261218130000_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable, backfills
+    `RedeemedLifetimeCode` from existing `UsedCodes` receipts, and adds triggers that detach
+    attached receipts on delete and mirror every `UsedCodes` insert into `RedeemedLifetimeCode`,
+    so a v2.0.0 organization deletion leaves a legacy-visible `UsedCodes` row for v1.7.0 replicas
+    while the permanent tombstone survives cleanup of detached rows.
+  - Fourteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus one concurrent
+    `DROP INDEX`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
     unique index), `20261208120001_file_org_last_used_concurrent_idx`
     (`File_organizationId_lastUsedAt_idx`), `20261208120002_file_org_usage_count_concurrent_idx`
-    (`File_organizationId_usageCount_idx`), `20261208120004_design_folderId_concurrent_idx`
+    (`File_organizationId_usageCount_idx`), `20261208120002_design_folderId_concurrent_idx`
     (`Design_folderId_idx`), `20261208223000_inbox_handled_by_concurrent_idx`
     (`SocialComment_handledById_idx`), `20261212000007_file_storage_provider_concurrent_idx`
     (`File_storageProviderId_idx`), `20261215120100_file_storage_identity_keys_gin_idx`
     (`File_storageIdentityKeys_idx`), `20261215120200_file_path_idx` (`File_path_idx`),
     `20261215120300_file_thumbnail_idx` (`File_thumbnail_idx`),
     `20261216000000_file_storage_identity_keys_empty_idx` (`File_storageIdentityKeys_empty_idx`),
-    `20261217121000_file_storage_identity_keys_current_idx` (`File_storageIdentityKeys_current_idx`)
-    and `20261217140200_social_comment_platform_comment_id_idx`
-    (`SocialComment_platformCommentId_idx`).
+    `20261217121000_file_storage_identity_keys_current_idx` (`File_storageIdentityKeys_current_idx`),
+    `20261217140200_social_comment_platform_comment_id_idx`
+    (`SocialComment_platformCommentId_idx`) and
+    `20261218100000_file_storage_identity_keys_v4_idx`
+    (`File_storageIdentityKeys_v4_current_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the

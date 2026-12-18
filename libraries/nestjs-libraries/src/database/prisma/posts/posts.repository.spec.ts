@@ -8,6 +8,7 @@ import {
   AGED_OUT_PUBLISHING_ERROR,
   AGED_OUT_QUEUE_ERROR,
   PostsRepository,
+  STALE_PUBLISHING_BATCH_SIZE,
 } from './posts.repository';
 
 dayjs.extend(utc);
@@ -368,6 +369,78 @@ describe('PostsRepository', () => {
       }
     });
 
+    it('drains a large backlog in bounded, non-overlapping sweeps (KAN-2598)', async () => {
+      const claimedAt = dayjs.utc().subtract(4, 'hour').toDate();
+      const publishDate = dayjs.utc().subtract(4, 'hour').toDate();
+      const backlogSize = STALE_PUBLISHING_BATCH_SIZE * 3 + 7;
+      const pending = new Map<string, any>();
+      for (let i = 0; i < backlogSize; i++) {
+        const id = `post-${String(i).padStart(4, '0')}`;
+        pending.set(id, {
+          id,
+          organizationId: 'org-1',
+          publishClaimedAt: claimedAt,
+          publishAttemptedAt: claimedAt,
+          publishDate,
+          integration: { name: 'X' },
+        });
+      }
+      const findMany = vi.fn().mockImplementation(async (args: any) => {
+        const rows = [...pending.values()].sort(
+          (a, b) =>
+            a.publishDate.getTime() - b.publishDate.getTime() ||
+            a.id.localeCompare(b.id)
+        );
+        return rows.slice(0, args.take);
+      });
+      const updateManyAndReturn = vi
+        .fn()
+        .mockImplementation(async (args: any) => {
+          const ids: string[] = args.where.id.in;
+          return ids
+            .filter((id) => pending.has(id))
+            .map((id) => {
+              pending.delete(id);
+              return { id };
+            });
+        });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = {
+        model: { post: { findMany, updateManyAndReturn } },
+      };
+
+      const seen: string[] = [];
+      let sweeps = 0;
+      while (pending.size > 0) {
+        sweeps += 1;
+        const result = await repository.recoverStalePublishing();
+        expect(result.flagged.length).toBeLessThanOrEqual(
+          STALE_PUBLISHING_BATCH_SIZE
+        );
+        seen.push(...result.flagged.map((row) => row.id));
+        expect(sweeps).toBeLessThanOrEqual(Math.ceil(backlogSize / STALE_PUBLISHING_BATCH_SIZE));
+      }
+
+      // Every sweep claims only a bounded page; the next sweep continues the
+      // remaining backlog instead of re-claiming the same oldest rows.
+      expect(seen).toHaveLength(backlogSize);
+      expect(new Set(seen).size).toBe(backlogSize);
+      expect(sweeps).toBe(Math.ceil(backlogSize / STALE_PUBLISHING_BATCH_SIZE));
+      expect(findMany).toHaveBeenCalledTimes(sweeps);
+      for (const [args] of findMany.mock.calls) {
+        expect(args.take).toBe(STALE_PUBLISHING_BATCH_SIZE);
+        expect(args.orderBy).toEqual([
+          { publishDate: 'asc' },
+          { id: 'asc' },
+        ]);
+      }
+      for (const [args] of updateManyAndReturn.mock.calls) {
+        expect(args.where.id.in.length).toBeLessThanOrEqual(
+          STALE_PUBLISHING_BATCH_SIZE
+        );
+      }
+    });
+
     it('measures staleness from the claim, keeping only the 2-day publish-date floor', async () => {
       const findMany = vi.fn().mockResolvedValue([]);
       const updateMany = vi.fn().mockResolvedValue({ count: 0 });
@@ -557,6 +630,46 @@ describe('PostsRepository', () => {
       const result = await repository.deletePost('org-1', 'missing-group');
 
       expect(result).toEqual({ count: 0, post: null, posts: [] });
+    });
+  });
+
+  describe('getGroupCreationMethods', () => {
+    it('batches active group creation methods into one org-scoped groupBy query', async () => {
+      const groupBy = vi.fn().mockResolvedValue([
+        { group: 'group-1', creationMethod: 'WEB' },
+        { group: 'group-2', creationMethod: 'IMPORT' },
+      ]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { groupBy } } };
+
+      const result = await repository.getGroupCreationMethods('org-1', [
+        'group-1',
+        'group-2',
+      ]);
+
+      expect(result).toEqual([
+        { group: 'group-1', creationMethod: 'WEB' },
+        { group: 'group-2', creationMethod: 'IMPORT' },
+      ]);
+      expect(groupBy).toHaveBeenCalledWith({
+        by: ['group', 'creationMethod'],
+        where: {
+          organizationId: 'org-1',
+          group: { in: ['group-1', 'group-2'] },
+          deletedAt: null,
+        },
+      });
+    });
+
+    it('skips the query when no groups are supplied', async () => {
+      const groupBy = vi.fn();
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { groupBy } } };
+
+      await expect(
+        repository.getGroupCreationMethods('org-1', [])
+      ).resolves.toEqual([]);
+      expect(groupBy).not.toHaveBeenCalled();
     });
   });
 
@@ -937,6 +1050,96 @@ describe('PostsRepository', () => {
       );
       expect(out).not.toContain('sess=1');
       expect(out).not.toContain('xyz');
+    });
+
+    it('redacts access_token query params and bearer headers', () => {
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      const out = (repository as any)._redactSensitive(
+        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 Authorization: Bearer SECRET456'
+      );
+      expect(out).not.toContain('SECRET123');
+      expect(out).not.toContain('SECRET456');
+      expect(out).toContain('access_token=[REDACTED]');
+    });
+  });
+
+  describe('changeState error redaction', () => {
+    it('redacts string errors and bodies in both Post.error and Errors rows', async () => {
+      const update = vi.fn().mockResolvedValue({
+        id: 'post-1',
+        organizationId: 'org-1',
+        integration: { providerIdentifier: 'threads' },
+      });
+      const createError = vi.fn().mockResolvedValue({});
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+      (repository as any)._errors = { model: { errors: { create: createError } } };
+
+      await repository.changeState(
+        'post-1',
+        'ERROR',
+        'org-1',
+        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123',
+        'body ?token=SECRET456'
+      );
+
+      const storedError = update.mock.calls[0][0].data.error;
+      expect(storedError).not.toContain('SECRET123');
+      expect(storedError).toContain('access_token=[REDACTED]');
+
+      const row = createError.mock.calls[0][0].data;
+      expect(row.message).not.toContain('SECRET123');
+      expect(row.message).toContain('access_token=[REDACTED]');
+      expect(row.body).not.toContain('SECRET456');
+      expect(row.body).toContain('token=[REDACTED]');
+    });
+
+    it('redacts Error objects to their message before persistence', async () => {
+      const update = vi.fn().mockResolvedValue({
+        id: 'post-1',
+        organizationId: 'org-1',
+        integration: { providerIdentifier: 'threads' },
+      });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+      (repository as any)._errors = { model: { errors: { create: vi.fn() } } };
+
+      await repository.changeState(
+        'post-1',
+        'ERROR',
+        'org-1',
+        new Error('timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET789'),
+        []
+      );
+
+      const storedError = update.mock.calls[0][0].data.error;
+      expect(storedError).toContain('timeout');
+      expect(storedError).not.toContain('SECRET789');
+      expect(storedError).toContain('access_token=[REDACTED]');
+    });
+
+    it('keeps already-redacted errors idempotent', async () => {
+      const update = vi.fn().mockResolvedValue({
+        id: 'post-1',
+        organizationId: 'org-1',
+        integration: { providerIdentifier: 'threads' },
+      });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { update } } };
+      (repository as any)._errors = { model: { errors: { create: vi.fn() } } };
+      const already =
+        'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out';
+
+      await repository.changeState(
+        'post-1',
+        'ERROR',
+        'org-1',
+        new Error(already),
+        []
+      );
+
+      expect(update.mock.calls[0][0].data.error).toBe(already);
+      expect(update.mock.calls[0][0].data.error).not.toContain('[REDACTED]]');
     });
   });
 
@@ -1566,8 +1769,19 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
           publishDate: new Date('2026-06-10T12:00:00.000Z'),
         },
       ]);
+      const candidateQuery = vi.fn().mockResolvedValue([
+        {
+          id: 'recurring',
+          firstOccurrence: new Date('2026-06-08T12:00:00.000Z'),
+        },
+        {
+          id: 'ordinary',
+          firstOccurrence: new Date('2026-06-10T12:00:00.000Z'),
+        },
+      ]);
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
       (repository as any)._post = { model: { post: { findMany } } };
+      (repository as any)._queryPublicPostCandidates = candidateQuery;
 
       const posts = await repository.getPosts(
         'org-1',
@@ -1579,10 +1793,11 @@ describe('1.1 / 1.3 / 1.4 — dashboard repository queries', () => {
         { complete: true },
       );
 
-      expect(findMany.mock.calls[0][0].take).toBeUndefined();
-      expect(findMany.mock.calls[0][0].orderBy).toEqual([
-        { publishDate: 'asc' },
-        { id: 'asc' },
+      expect(candidateQuery).toHaveBeenCalledTimes(1);
+      expect(candidateQuery.mock.calls[0][5]).toBe(101);
+      expect(findMany.mock.calls[0][0].where.id.in).toEqual([
+        'recurring',
+        'ordinary',
       ]);
       expect(posts.map((post: any) => [post.id, post.publishDate.toISOString()])).toEqual([
         ['recurring', '2026-06-08T12:00:00.000Z'],
