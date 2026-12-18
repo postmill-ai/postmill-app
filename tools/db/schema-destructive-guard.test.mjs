@@ -892,6 +892,45 @@ test('does not treat clean EXECUTE COLLATE expressions as destructive', () => {
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('flags renames whose EXECUTE literals carry Unicode-escaped COLLATE names', () => {
+  // PostgreSQL parses `U&"C"` (with optional `UESCAPE '...'`) as a quoted
+  // identifier, optionally schema-qualified. It is still a collation name, not
+  // a runtime value, so it must not split the concatenated command string
+  // (KAN-2666). Note: keywords split across adjacent literals (`RENA` || `ME`)
+  // also depend on KAN-2657's concatenation flattening.
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE pg_catalog.U&\"C\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE U&\"C\" || ' TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE u&\"C\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE \"pg_catalog\".U&\"C\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"My\"\"Collation\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE '!' || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE pg_catalog.U&\"C\" UESCAPE '!' || ' TO y'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  for (const line of [1, 2, 4, 5, 6, 7, 8]) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 8, result.stderr);
+});
+
+test('does not treat clean Unicode-escaped EXECUTE COLLATE expressions as destructive', () => {
+  const sql =
+    "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\"; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('SELECT 1' COLLATE pg_catalog.U&\"C\"); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\" UESCAPE '!'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('flags renames whose table name comes from a function call or subquery', () => {
   // A function call or scalar subquery supplies the relation name at run time.
   // Its arguments are values, so the call must flatten to one identifier token

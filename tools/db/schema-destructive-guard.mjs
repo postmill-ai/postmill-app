@@ -634,7 +634,7 @@ function splitArgumentSpans(sql, start, end) {
 // Skip the collation name after a `COLLATE` keyword (from `index`, just after
 // the keyword), returning the offset after it or -1 when none follows. A
 // collation is expression syntax, not a run-time value: its name (optionally
-// schema-qualified, quoted, or schema-qualified and quoted) must not be
+// schema-qualified, quoted, or Unicode-escaped quoted as `U&"..."`) must not be
 // flattened into an identifier placeholder between adjacent literals
 // (`'ALTER TABLE x RENA' COLLATE "C" || 'ME TO y'`). Whitespace and comments
 // around the dots are ignored, matching PostgreSQL's name parser.
@@ -643,23 +643,56 @@ function skipCollationName(sql, index, limit = sql.length) {
     const at = skipWhitespaceAndComments(sql, from);
     return at >= limit ? limit : at;
   };
+  const readQuotedIdentifier = (quoteAt) => {
+    let i = quoteAt + 1;
+    while (i < limit) {
+      if (sql[i] === '"') {
+        if (i + 1 < limit && sql[i + 1] === '"') i += 2;
+        else return i + 1;
+      } else {
+        i++;
+      }
+    }
+    return i;
+  };
+  // A `UESCAPE '...'` clause is part of the preceding `U&"..."` identifier
+  // token, not a separate expression value.
+  const skipUescapeClause = (from) => {
+    const at = skipTrivia(from);
+    if (at >= limit) return from;
+    const word = IDENTIFIER_WORD.exec(sql.slice(at, limit));
+    if (!word || word[0].toUpperCase() !== 'UESCAPE') return from;
+    let quote = skipTrivia(at + word[0].length);
+    if (quote >= limit) return from;
+    let escapes = false;
+    if (/[Ee]/.test(sql[quote]) && quote + 1 < limit && sql[quote + 1] === "'") {
+      escapes = true;
+      quote++;
+    }
+    if (sql[quote] !== "'") return from;
+    let i = quote + 1;
+    while (i < limit) {
+      if (escapes && sql[i] === '\\') i += 2;
+      else if (sql[i] === "'") {
+        if (i + 1 < limit && sql[i + 1] === "'") i += 2;
+        else return i + 1;
+      } else i++;
+    }
+    return limit;
+  };
   const readName = (from) => {
     const at = skipTrivia(from);
     if (at >= limit) return null;
-    if (sql[at] === '"') {
-      let i = at + 1;
-      while (i < limit) {
-        if (sql[i] === '"') {
-          if (sql[i + 1] === '"') i += 2;
-          else {
-            i++;
-            break;
-          }
-        } else {
-          i++;
-        }
-      }
-      return i;
+    if (sql[at] === '"') return readQuotedIdentifier(at);
+    if (
+      at + 2 < limit &&
+      (sql[at] === 'U' || sql[at] === 'u') &&
+      sql[at + 1] === '&' &&
+      sql[at + 2] === '"'
+    ) {
+      // PostgreSQL Unicode-escaped quoted identifier `U&"..."`, optionally
+      // followed by `UESCAPE '...'`; the whole thing is one identifier token.
+      return skipUescapeClause(readQuotedIdentifier(at + 2));
     }
     const word = IDENTIFIER_WORD.exec(sql.slice(at, limit));
     return word ? at + word[0].length : null;
