@@ -638,39 +638,49 @@ function storedFlatKeyScopes(
 }
 
 /**
- * Flat-key scopes for a cleanup/reference candidate. When the caller resolved
- * the concrete provider config, query only that provider scope so two buckets
- * on the same origin cannot alias. Callers without a config (legacy rows,
- * erasure tasks, test doubles) use the task's bucket/endpoint metadata when
- * present, otherwise the path-derived bucket/origin scope.
+ * Flat-key scopes for a cleanup/reference candidate. A resolved provider
+ * config queries its concrete provider scope plus the bucket/endpoint scope
+ * derived from that config's metadata, so objects in the same concrete bucket
+ * still match even when another organization reads/writes them through a
+ * distinct config id, while two buckets on the same origin stay disjoint.
+ * Callers without provider config metadata (legacy rows, erasure tasks, test
+ * doubles) use the task's bucket/endpoint metadata when present, otherwise the
+ * path-derived bucket/origin scope; a provider id without config metadata
+ * stays restricted to that provider scope.
  */
 export function storageObjectCandidateFlatKeyScopes(
   rawPath: string,
   storageProviderId?: string | null,
   storageConfig?: StorageConfigIdentityMetadata | null,
 ): string[] {
+  const scopes = new Set<string>();
   if (storageProviderId) {
-    return [providerFlatKeyScope(storageProviderId)];
+    scopes.add(providerFlatKeyScope(storageProviderId));
+  }
+  const bucketScope = storageConfig ? bucketFlatKeyScope(storageConfig) : null;
+  if (bucketScope) {
+    scopes.add(bucketScope);
+    const canonicalPath =
+      canonicalizeStorageObjectPath(rawPath) ??
+      canonicalizeStoredStorageObjectPath(rawPath);
+    if (canonicalPath && storageConfig?.bucket) {
+      const pathBucket = pathStyleBucketScope(
+        canonicalPath,
+        storageConfig.bucket
+      );
+      if (pathBucket) scopes.add(pathBucket);
+    }
+    return [...scopes];
+  }
+  if (storageProviderId) {
+    return [...scopes];
   }
   const canonicalPath =
     canonicalizeStorageObjectPath(rawPath) ??
     canonicalizeStoredStorageObjectPath(rawPath);
   if (!canonicalPath) return [];
-  const scopes = new Set<string>();
-  const bucketScope = storageConfig ? bucketFlatKeyScope(storageConfig) : null;
-  if (bucketScope) {
-    scopes.add(bucketScope);
-    if (storageConfig?.bucket) {
-      const pathBucket = pathStyleBucketScope(
-        canonicalPath,
-        storageConfig.bucket,
-      );
-      if (pathBucket) scopes.add(pathBucket);
-    }
-  } else {
-    for (const scope of legacyPathFlatKeyScopes(canonicalPath)) {
-      scopes.add(scope);
-    }
+  for (const scope of legacyPathFlatKeyScopes(canonicalPath)) {
+    scopes.add(scope);
   }
   return [...scopes];
 }

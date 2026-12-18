@@ -734,6 +734,7 @@ export class FileService {
       {
         flatKey: boolean;
         storageProviderId: string | null;
+        storageConfig?: StorageConfigIdentityMetadata | null;
       }
     >();
     const targetByPath = new Map<
@@ -746,12 +747,7 @@ export class FileService {
         if (storagePath !== file.path && ownerConfigIds.has(storagePath)) {
           ownerConfigId = ownerConfigIds.get(storagePath) ?? null;
         }
-        const target = await adapterForConfig(ownerConfigId);
-        targetByPath.set(storagePath, target);
-        pathIdentities.set(storagePath, {
-          flatKey: adapterUsesFlatObjectKey(target.adapter, target.configId),
-          storageProviderId: target.configId,
-        });
+        targetByPath.set(storagePath, await adapterForConfig(ownerConfigId));
       }
     } catch (err) {
       this._logger?.error?.(
@@ -761,6 +757,19 @@ export class FileService {
         'Could not delete the stored file. Please try again later.',
         503
       );
+    }
+    const storageMetadata = await this.#storageConfigMetadataFor(
+      org,
+      [...targetByPath.values()].map((target) => target.configId)
+    );
+    for (const [storagePath, target] of targetByPath) {
+      pathIdentities.set(storagePath, {
+        flatKey: adapterUsesFlatObjectKey(target.adapter, target.configId),
+        storageProviderId: target.configId,
+        storageConfig: target.configId
+          ? storageMetadata.get(target.configId) ?? null
+          : null,
+      });
     }
     const referenceScan = await this._fileRepository.findReferencedStoragePaths(
       org,
@@ -859,6 +868,10 @@ export class FileService {
       string,
       Promise<{ adapter: IStorageAdapter; configId: string | null }>
     >();
+    const storageMetadataCache = new Map<
+      string,
+      StorageConfigIdentityMetadata | null
+    >();
     const adapterFor = (file: {
       organizationId: string;
       folderId: string | null;
@@ -925,7 +938,11 @@ export class FileService {
           const primary = await adapterFor(file);
           const pathIdentities = new Map<
             string,
-            { flatKey: boolean; storageProviderId: string | null }
+            {
+              flatKey: boolean;
+              storageProviderId: string | null;
+              storageConfig?: StorageConfigIdentityMetadata | null;
+            }
           >();
           const targetByPath = new Map<
             string,
@@ -947,9 +964,41 @@ export class FileService {
                   )
                 : primary;
             targetByPath.set(storagePath, target);
+          }
+          const targetConfigIds = [
+            ...new Set(
+              [...targetByPath.values()]
+                .map((target) => target.configId)
+                .filter((configId): configId is string => !!configId)
+            ),
+          ];
+          const missingConfigIds = targetConfigIds.filter(
+            (configId) =>
+              !storageMetadataCache.has(
+                `${file.organizationId}\0${configId}`
+              )
+          );
+          if (missingConfigIds.length) {
+            const resolved = await this.#storageConfigMetadataFor(
+              file.organizationId,
+              missingConfigIds
+            );
+            for (const configId of missingConfigIds) {
+              storageMetadataCache.set(
+                `${file.organizationId}\0${configId}`,
+                resolved.get(configId) ?? null
+              );
+            }
+          }
+          for (const [storagePath, target] of targetByPath) {
             pathIdentities.set(storagePath, {
               flatKey: adapterUsesFlatObjectKey(target.adapter, target.configId),
               storageProviderId: target.configId,
+              storageConfig: target.configId
+                ? storageMetadataCache.get(
+                    `${file.organizationId}\0${target.configId}`
+                  ) ?? null
+                : null,
             });
           }
           const referenceScan = await this._fileRepository.findReferencedStoragePaths(
@@ -2295,6 +2344,11 @@ export class FileService {
           // adapter may match by basename, and a known provider config scopes
           // that identity to its concrete bucket. `unresolved` makes cleanup
           // fail closed when any stored row cannot be canonicalized.
+          const sourceConfigMetadata = source.configId
+            ? (await this.#storageConfigMetadataFor(orgId, [
+                source.configId,
+              ])).get(source.configId) ?? null
+            : null;
           const sourceUsesFlatKey = adapterUsesFlatObjectKey(
             source.adapter,
             source.configId
@@ -2303,7 +2357,8 @@ export class FileService {
             sourceUsesFlatKey
               ? storageObjectCandidateFlatKeyScopes(
                   candidate,
-                  source.configId
+                  source.configId,
+                  sourceConfigMetadata
                 )
               : undefined;
           const identityKeys = new Set<string>([
@@ -2540,6 +2595,11 @@ export class FileService {
         adapter,
         owner?.configId ?? null
       );
+      const ownerConfigMetadata = owner?.configId
+        ? (await this.#storageConfigMetadataFor(orgId, [
+            owner.configId,
+          ])).get(owner.configId) ?? null
+        : null;
       const identityKeys = [
         ...new Set([
           ...storageObjectIdentityKeys(
@@ -2551,7 +2611,8 @@ export class FileService {
               flatKeyScopes: discardUsesFlatKey
                 ? storageObjectCandidateFlatKeyScopes(
                     canonicalPath,
-                    owner?.configId ?? null
+                    owner?.configId ?? null,
+                    ownerConfigMetadata
                   )
                 : undefined,
               storageProviderId: owner?.configId ?? null,

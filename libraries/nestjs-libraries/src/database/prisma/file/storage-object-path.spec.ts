@@ -201,6 +201,52 @@ describe('storage-object-path — canonical identities', () => {
     ).toBe(true);
   });
 
+  it('queries the concrete bucket scope alongside the provider scope for resolved candidates', () => {
+    const endpoint = 'https://acct.r2.cloudflarestorage.com';
+    const configQ = { type: 'S3', bucket: 'bucket-a', endpoint };
+    const configQ2 = { type: 'S3', bucket: 'bucket-a', endpoint };
+    const configOther = { type: 'S3', bucket: 'bucket-b', endpoint };
+    const storedOrg2 = new Set(
+      storedFileStorageIdentityKeys(
+        'org-2',
+        `${endpoint}/bucket-a/dir/shared.png`,
+        null,
+        null,
+        { storageProviderId: 'Q2', storageConfig: configQ2 }
+      ).filter((key) => key.startsWith('flat:'))
+    );
+    const candidate = storageObjectCandidateFlatKeyScopes(
+      `${endpoint}/bucket-a/shared.png`,
+      'Q',
+      configQ
+    );
+    expect(candidate).toContain('provider:Q');
+    expect(
+      candidate.some((scope) =>
+        storedOrg2.has(`flat:${scope}|shared.png`)
+      )
+    ).toBe(true);
+
+    const candidateOther = storageObjectCandidateFlatKeyScopes(
+      `${endpoint}/bucket-b/shared.png`,
+      'Qb',
+      configOther
+    );
+    expect(
+      candidateOther.some((scope) =>
+        storedOrg2.has(`flat:${scope}|shared.png`)
+      )
+    ).toBe(false);
+
+    // Without config metadata a resolved provider stays provider-scoped.
+    expect(
+      storageObjectCandidateFlatKeyScopes(
+        `${endpoint}/bucket-a/shared.png`,
+        'Q'
+      )
+    ).toEqual(['provider:Q']);
+  });
+
   it('scopes each secondary object to its own owning provider', () => {
     const thumbnail = 'https://cdn-q.example.com/dir/thumb.png';
     const keys = new Set(
