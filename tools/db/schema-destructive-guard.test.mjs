@@ -878,6 +878,23 @@ test('treats execute as a column identifier in OPEN and FOR loop queries', () =>
   assert.equal(safeForResult.status, 0, safeForResult.stderr);
 });
 
+test('keeps detecting dynamic EXECUTE for cursors named scroll or no', () => {
+  // Regression: SCROLL and NO can be cursor names, so they must not be consumed
+  // as scroll options when they immediately follow OPEN.
+  for (const statement of [
+    "OPEN scroll FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+    "OPEN no SCROLL FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+    "OPEN scroll NO SCROLL FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+    "OPEN no NO SCROLL FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+    "OPEN c NO SCROLL FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+    "OPEN c SCROLL FOR EXECUTE 'ALTER TABLE e RENAME TO f';",
+  ]) {
+    const result = runGuard(`DO $$ BEGIN ${statement} END $$;`);
+    assert.equal(result.status, 1, `${statement}\n${result.stderr}`);
+    assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/, statement);
+  }
+});
+
 test('does not treat execute identifiers in query expressions as dynamic EXECUTE', () => {
   const sql =
     "DO $$ BEGIN OPEN c FOR SELECT execute FROM t WHERE b = 'ALTER TABLE x RENAME TO y'; END $$;\n" +

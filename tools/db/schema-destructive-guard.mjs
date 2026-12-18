@@ -940,11 +940,20 @@ function isOpenCursorFor(chars, forToken) {
   let token = previousToken(chars, cursor);
   if (!token) return false;
   if (token.kind === 'word' && token.token === 'SCROLL') {
-    cursor = token.start;
-    token = previousToken(chars, cursor);
-    if (token && token.kind === 'word' && token.token === 'NO') {
+    // SCROLL and NO are also valid cursor names (`OPEN scroll FOR ...`,
+    // `OPEN no SCROLL FOR ...`). Only consume them as scroll modifiers when a
+    // cursor name remains between them and OPEN.
+    const beforeScroll = previousToken(chars, token.start);
+    if (beforeScroll && !(beforeScroll.kind === 'word' && beforeScroll.token === 'OPEN')) {
       cursor = token.start;
-      token = previousToken(chars, cursor);
+      token = beforeScroll;
+      if (token && token.kind === 'word' && token.token === 'NO') {
+        const beforeNo = previousToken(chars, token.start);
+        if (beforeNo && !(beforeNo.kind === 'word' && beforeNo.token === 'OPEN')) {
+          cursor = token.start;
+          token = beforeNo;
+        }
+      }
     }
   }
   if (token && token.kind === 'punct' && token.token === ')') {
