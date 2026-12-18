@@ -14,6 +14,12 @@ export interface TimelineDesignTarget {
   outputIndex: number;
   trackId: string;
   clipId: string;
+  /** Identity of the clip media the transform started from. */
+  sourceFingerprint?: string;
+  /** Originating clip src (short values only) for readable target matching. */
+  sourceSrc?: string;
+  /** Originating clip fileId when present at request time. */
+  sourceFileId?: string;
 }
 
 export interface TimelineMediaContext {
@@ -22,6 +28,9 @@ export interface TimelineMediaContext {
 }
 
 const MAX_ID_LENGTH = 64;
+const MAX_FILE_ID_LENGTH = 200;
+const MAX_SOURCE_SRC_LENGTH = 2048;
+const MAX_FINGERPRINT_LENGTH = 128;
 
 export function serializeTimelineDesignTarget(
   target?: TimelineDesignTarget | null,
@@ -32,6 +41,9 @@ export function serializeTimelineDesignTarget(
     outputIndex: target.outputIndex,
     trackId: target.trackId,
     clipId: target.clipId,
+    ...(target.sourceFingerprint ? { sourceFingerprint: target.sourceFingerprint } : {}),
+    ...(target.sourceSrc ? { sourceSrc: target.sourceSrc } : {}),
+    ...(target.sourceFileId ? { sourceFileId: target.sourceFileId } : {}),
   });
 }
 
@@ -64,11 +76,38 @@ export function parseTimelineDesignTarget(
     ) {
       return null;
     }
+    if (
+      parsed.sourceFingerprint !== undefined &&
+      (typeof parsed.sourceFingerprint !== 'string' ||
+        !parsed.sourceFingerprint ||
+        parsed.sourceFingerprint.length > MAX_FINGERPRINT_LENGTH)
+    ) {
+      return null;
+    }
+    if (
+      parsed.sourceSrc !== undefined &&
+      (typeof parsed.sourceSrc !== 'string' ||
+        !parsed.sourceSrc ||
+        parsed.sourceSrc.length > MAX_SOURCE_SRC_LENGTH)
+    ) {
+      return null;
+    }
+    if (
+      parsed.sourceFileId !== undefined &&
+      (typeof parsed.sourceFileId !== 'string' ||
+        !parsed.sourceFileId ||
+        parsed.sourceFileId.length > MAX_FILE_ID_LENGTH)
+    ) {
+      return null;
+    }
     return {
       kind: parsed.kind,
       outputIndex: parsed.outputIndex as number,
       trackId: parsed.trackId,
       clipId: parsed.clipId,
+      ...(parsed.sourceFingerprint ? { sourceFingerprint: parsed.sourceFingerprint } : {}),
+      ...(parsed.sourceSrc ? { sourceSrc: parsed.sourceSrc } : {}),
+      ...(parsed.sourceFileId ? { sourceFileId: parsed.sourceFileId } : {}),
     };
   } catch {
     return null;

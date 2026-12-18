@@ -350,6 +350,9 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
           outputIndex: 1,
           trackId: 'track-1',
           clipId: 'clip-1',
+          sourceFingerprint: '0123456789abcdef',
+          sourceSrc: '/uploads/clip.mp4',
+          sourceFileId: 'file-1',
         },
       });
       expect(aiSettings.createMediaJob).toHaveBeenCalledWith(
@@ -360,6 +363,9 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
             outputIndex: 1,
             trackId: 'track-1',
             clipId: 'clip-1',
+            sourceFingerprint: '0123456789abcdef',
+            sourceSrc: '/uploads/clip.mp4',
+            sourceFileId: 'file-1',
           }),
         }),
       );

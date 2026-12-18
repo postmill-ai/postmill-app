@@ -319,17 +319,6 @@ Invariants:
   indexed externally have no embeddings by design, so consulting them would re-embed the whole
   organization into the local store. The Knowledge status reports the embedding model the org's AI
   provider resolves, or none.
-  A provider with no embedding capability (or an org with AI off)
-  indexes text-only instead: chunks are committed with a hash suffix no later run reproduces, so the
-  source stays lexically searchable and a backfill re-indexes it with vectors once a model exists.
-  A source whose stored hash matches but whose store reports no vectors (legacy rows written while
-  embedding resolution was broken) is likewise re-embedded by the backfill, by the brand-memory
-  reindex (`indexTopPerformingPosts`, `POST /ai/brand-memory/index`), and by an unchanged
-  re-submission through `indexContent`; a source that already has vectors still takes the hash skip.
-  That presence check fails open (keeps the hash skip) when the configured external store is
-  unreachable or incompletely configured and resolution falls back to local pgvector: local rows
-  for a source indexed externally have no embeddings by design, so consulting them would re-embed
-  the whole organization into the local store.
   Request-path reads (status, embedding cache) and recovery use the shared Redis client, never the
   worker's duplicate connection that sits in a blocking `BRPOPLPUSH`. Recovery runs at boot and every
   60 s: a short Redis lock makes one replica the recoverer, and it requeues only the lists of workers
