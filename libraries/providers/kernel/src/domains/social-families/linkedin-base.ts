@@ -807,14 +807,17 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
   // thread LinkedIn reports (an activity URN), not by the post URN we store.
   // Read the previous follow-up and reply to its top-level comment: its
   // `parentComment` when it is itself a reply, otherwise its own `commentUrn`.
-  // If the read fails, comment on the post, as the first follow-up does.
+  // A transient or ambiguous lookup failure is propagated so the publish can
+  // retry instead of posting the follow-up as a root comment. Only a
+  // definitive "comment no longer exists" response falls back to the post.
   private async threadParentCommentUrn(
     accessToken: string,
     postId: string,
     commentId: string
   ): Promise<string | undefined> {
+    let response: Response;
     try {
-      const response = await this.fetch(
+      response = await this.fetch(
         `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(
           postId
         )}/comments/${encodeURIComponent(commentId)}`,
@@ -826,17 +829,26 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
           },
         }
       );
-      const comment = (await response.json()) as any;
-      const parent = comment?.parentComment || comment?.commentUrn;
-      return typeof parent === 'string' && parent.startsWith('urn:li:comment:')
-        ? parent
-        : undefined;
-    } catch {
-      this.logger.warn(
-        'LinkedIn thread follow-up: previous comment lookup failed; commenting on the post'
-      );
-      return undefined;
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 404 || status === 410) {
+        this.logger.warn(
+          'LinkedIn thread follow-up: previous comment no longer exists; commenting on the post'
+        );
+        return undefined;
+      }
+      throw err;
     }
+
+    const comment = (await response.json()) as any;
+    const parent = comment?.parentComment || comment?.commentUrn;
+    if (typeof parent === 'string' && parent.startsWith('urn:li:comment:')) {
+      return parent;
+    }
+
+    throw new Error(
+      `LinkedIn thread follow-up: previous comment ${commentId} lookup returned no usable comment URN`
+    );
   }
 
   private createPostResponse(
