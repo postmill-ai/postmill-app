@@ -705,11 +705,14 @@ pipeline. `NEXT_PUBLIC_BACKEND_URL` / `FRONTEND_URL` feed `baseUrl()`.
   entry points are job-id-only by necessity but must re-scope immediately.
 - Merge clips are resolved from storage **host-side** (`resolveClipsToFiles`) — storage
   credentials never enter the render container. Each `fileId` clip must be read through
-  the adapter of its File's folder ancestry
-  (`StorageService.resolveAdapterForFolder(file.folderId, orgId)`), exactly like a media
-  read; the platform base adapter is only the fallback for files whose folder chain has no
-  `storageProviderId`. Never hard-code `resolveAdapterForFolder(null, …)` for a File — that
-  reads org-mounted S3 clips against unrelated base storage. Design-render remote visual media is
+  its File's persisted provenance
+  (`StorageService.resolveAdapterForFile(file, orgId)`), exactly like any other media
+  read; the platform base adapter is only the fallback for files whose
+  `storageProviderId` is `NULL`. Never resolve a clip File from folder ancestry
+  (`resolveAdapterForFolder(file.folderId, orgId)`) — folder ancestry is not required for
+  an ordinary media read and can select a different provider from the one holding the
+  bytes after a file is unfiled, moved, or its former folder is detached, causing a failed
+  merge or a read from the wrong backend. Design-render remote visual media is
   likewise pre-downloaded host-side (`render-assets.ts`) into the mounted workdir and
   served to the in-container Chromium by request interception from `/work/assets`
   (token-gated `render-asset` route as fallback) — never hand the container a remote

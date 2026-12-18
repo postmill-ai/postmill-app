@@ -19,7 +19,10 @@ import { IntegrationManager } from '@postmill-ai/nestjs-libraries/integrations/i
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { isAllowedReturnUrl } from '@postmill-ai/nestjs-libraries/security/return-url.validator';
-import { InvalidExternalUrlError } from '@postmill-ai/provider-kernel';
+import {
+  getOrgCredential,
+  InvalidExternalUrlError,
+} from '@postmill-ai/provider-kernel';
 import { Organization, User, Integration } from '@prisma/client';
 import { IntegrationFunctionDto } from '@postmill-ai/nestjs-libraries/dtos/integrations/integration.function.dto';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
@@ -547,25 +550,36 @@ export class IntegrationsController {
       if (botToken) {
         setCredentials(org.id, 'telegram', { clientId: botToken });
       }
+      // For an org BYO bot there is no env `info`; the warmed per-org cache
+      // holds the same bot token the comment drain resolves through
+      // `requireClientInformation`. Use it as the shared identity so the
+      // cursor/lease keys are per bot for both consumers instead of a generic
+      // missing-credential bucket.
+      const resolvedBotToken =
+        botToken ||
+        getOrgCredential(org.id, 'telegram', 'clientId') ||
+        undefined;
       const provider = new TelegramProvider();
       const boundOrg = { organizationId: org.id } as Integration;
-      // Resume from the cursor the comment drain stored: the connect poll reads
-      // the same bot-wide queue, and acknowledging updates the drain already
-      // recognised is safe only when it starts where the drain stopped.
-      const cursor = botToken
-        ? await this._socialCommentsService.getQueuedCommentCursor(
-            'telegram',
-            info ?? undefined
-          )
-        : undefined;
-      const [updates, me] = await Promise.all([
+      const poll = async () => {
+        // Resume from the cursor the comment drain stored: the connect poll
+        // reads the same bot-wide queue, and acknowledging updates the drain
+        // already recognised is safe only when it starts where the drain
+        // stopped.
+        const cursor = resolvedBotToken
+          ? await this._socialCommentsService.getQueuedCommentCursor(
+              'telegram',
+              info ?? undefined,
+              resolvedBotToken
+            )
+          : undefined;
         // Pass the resolved credential so the connect poll and the comment
         // drain key the same per-bot update reader even if the org credential
         // cache was not warmed for this request. `persistReplies` is the same
         // comment-sync write path: a `/connect` behind a full page of replies
         // can only be reached by acknowledging them, which must persist them
         // first.
-        provider.getBotId(query, boundOrg, info ?? undefined, {
+        return provider.getBotId(query, boundOrg, info ?? undefined, {
           cursor,
           persistReplies: (batch) =>
             this._socialCommentsService.persistQueuedCommentReplies(
@@ -580,9 +594,26 @@ export class IntegrationsController {
               // per-org BYO credential, whose bound integrations are not
               // identifiable here — keep target resolution unscoped rather
               // than dropping those replies.
-              info ? null : undefined
+              info ? null : undefined,
+              resolvedBotToken
             ),
-        }),
+        });
+      };
+      // Serialize the connect poll with comment drains and other replicas: the
+      // same bot-wide queue must have one consumer cluster-wide. A busy lease
+      // degrades to an empty poll; the dialog retries.
+      const pollExclusive = () =>
+        typeof this._socialCommentsService.runQueuedCommentExclusive ===
+        'function'
+          ? this._socialCommentsService.runQueuedCommentExclusive(
+              'telegram',
+              info ?? undefined,
+              poll,
+              resolvedBotToken
+            )
+          : poll();
+      const [updates, me] = await Promise.all([
+        pollExclusive().then((result) => result ?? {}),
         // Bot identity is best-effort display copy for the connect dialog.
         provider.getBotMe(org.id).catch(() => undefined),
       ]);

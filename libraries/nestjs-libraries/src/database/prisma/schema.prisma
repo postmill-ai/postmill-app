@@ -48,6 +48,7 @@ model Organization {
   sets                Sets[]
   signatures          Signatures[]
   subscription        Subscription?
+  subscriptionGrantIntent SubscriptionGrantIntent?
   cancellationFeedback SubscriptionCancellationFeedback[]
   tags                Tags[]
   usedCodes           UsedCodes[]
@@ -386,6 +387,31 @@ model Subscription {
   @@index([scheduleCheckedAt])
   @@index([staleStripeCheckedAt])
   @@index([expiryCheckedAt])
+}
+
+// Durable recovery intent for an operator plan grant. Persisted before the
+// vendor subscription is cancelled so a failed local write (or a crash
+// mid-request) still leaves an exact record of the previous binding and the
+// vendor cancellation outcome for the retry to reconcile.
+model SubscriptionGrantIntent {
+  id                      String           @id @default(cuid())
+  organizationId          String           @unique
+  userId                  String
+  tier                    SubscriptionTier
+  status                  String           @default("pending")
+  previousPaymentId       String?
+  previousPaymentProvider String?
+  previousTier            String?
+  previousProvider        String?
+  vendorProvider          String?
+  vendorCustomerRef       String?
+  vendorCanceledAt        DateTime?
+  lastError               String?
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
+  organization            Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([status])
 }
 
 model SubscriptionCancellationFeedback {
@@ -2627,7 +2653,7 @@ model EmailLog {
   updatedAt         DateTime  @updatedAt
 
   @@unique([campaignId, toAddress])
-  @@index([provider, providerMessageId])
+  @@unique([provider, providerMessageId, toAddress])
   @@index([sentAt])
   @@index([status])
   @@index([campaignId, status])
