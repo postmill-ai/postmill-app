@@ -47,6 +47,11 @@ type StorageConfigRow = {
   updatedAt: Date;
 };
 
+type StoragePathOwner = {
+  prefix: string;
+  config: StorageConfigRow | null;
+};
+
 /** Unsaved form values used to preflight a connection test (never persisted). */
 export type StorageConnectionOverrides = {
   credentials?: Record<string, string>;
@@ -1577,8 +1582,8 @@ export class StorageService {
    */
   private async getOrgStoragePathOwners(
     orgId: string
-  ): Promise<Array<{ prefix: string; config: StorageConfigRow | null }>> {
-    const owners: Array<{ prefix: string; config: StorageConfigRow | null }> = [];
+  ): Promise<StoragePathOwner[]> {
+    const owners: StoragePathOwner[] = [];
     const addOwner = (
       rawPrefix: string | null | undefined,
       config: StorageConfigRow | null
@@ -1670,16 +1675,49 @@ export class StorageService {
    * save can read the bytes before copying them to a folder on another provider.
    * Returns null for a path outside every org-owned prefix.
    */
+  #matchStoragePathOwner(
+    owners: readonly StoragePathOwner[],
+    filePath: string
+  ): StoragePathOwner | undefined {
+    return owners
+      .filter((owner) =>
+        isStoragePathWithinPrefixes(filePath, [owner.prefix])
+      )
+      .sort((a, b) => b.prefix.length - a.prefix.length)[0];
+  }
+
+  /**
+   * Resolve the owning provider config id for each stored object path against
+   * the org's storage prefixes. Only paths that match an org-owned prefix are
+   * present in the returned map; `null` means the platform base adapter.
+   * Unmatched paths (bare keys or provider URLs without a derivable public
+   * prefix) are omitted so callers can fall back to the File row's recorded
+   * provenance.
+   *
+   * Used after cross-provider moves, where a row's primary path may live on the
+   * destination provider while its thumbnail or generated poster still resides
+   * on the source provider.
+   */
+  async resolveStorageConfigIdsForPaths(
+    orgId: string,
+    filePaths: readonly string[]
+  ): Promise<Map<string, string | null>> {
+    const owners = await this.getOrgStoragePathOwners(orgId);
+    const resolved = new Map<string, string | null>();
+    for (const filePath of new Set(filePaths)) {
+      const match = this.#matchStoragePathOwner(owners, filePath);
+      if (!match) continue;
+      resolved.set(filePath, match.config?.id ?? null);
+    }
+    return resolved;
+  }
+
   async resolveAdapterForPathWithConfigId(
     filePath: string,
     orgId: string
   ): Promise<{ adapter: IStorageAdapter; configId: string | null } | null> {
     const owners = await this.getOrgStoragePathOwners(orgId);
-    const match = owners
-      .filter((owner) =>
-        isStoragePathWithinPrefixes(filePath, [owner.prefix])
-      )
-      .sort((a, b) => b.prefix.length - a.prefix.length)[0];
+    const match = this.#matchStoragePathOwner(owners, filePath);
     if (!match) return null;
 
     if (match.config) {

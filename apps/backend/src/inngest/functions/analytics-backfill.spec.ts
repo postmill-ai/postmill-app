@@ -79,4 +79,19 @@ describe('createAnalyticsBackfill', () => {
       offsetDays: 60,
     });
   });
+
+  it('fails the batch step instead of advancing when a window rejects', async () => {
+    analyticsActivity.backfillIntegration.mockRejectedValueOnce(
+      new Error('Backfill API error')
+    );
+    const step = createMockStep();
+    const event = { data: { integrationId: 'int-1', organizationId: 'org-1' } };
+
+    await expect(getHandler()({ step, event })).rejects.toThrow(
+      'Backfill API error'
+    );
+
+    expect(step.run.mock.calls.map(([name]) => name)).toEqual(['backfill']);
+    expect(analyticsActivity.backfillIntegration).toHaveBeenCalledTimes(1);
+  });
 });

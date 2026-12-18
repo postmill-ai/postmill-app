@@ -9102,5 +9102,8 @@
   "designer_blend_lighter_color": "Couleur plus claire",
   "generator_media_load_failed_title": "Impossible de charger les médias générés",
   "generator_media_load_failed_description": "Les images associées à cette publication n'ont pas pu être chargées. Réessayez ou continuez sans elles.",
-  "continue_without_media": "Continuer sans médias"
+  "continue_without_media": "Continuer sans médias",
+  "billing_manager_required_title": "Seul un propriétaire ou un responsable de la facturation peut s'abonner",
+  "billing_manager_required_description": "Demandez à un propriétaire ou à un responsable de la facturation de cet espace de travail de modifier l'offre.",
+  "designer_slot_import_saved": "L’image sous licence a été importée et enregistrée dans Fichiers, mais l’emplacement n’a pas pu être rempli."
 }

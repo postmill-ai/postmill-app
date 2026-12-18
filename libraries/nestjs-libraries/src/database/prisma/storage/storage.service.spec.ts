@@ -2612,6 +2612,17 @@ describe('StorageService — operator-selected S3 base', () => {
         'org-1',
       ),
     ).resolves.toMatchObject({ configId: 'r2-upper' });
+    await expect(
+      service.resolveStorageConfigIdsForPaths('org-1', [
+        'https://cdn.example.com/export.png',
+        'https://cdn2.example.com/assets/export.png',
+      ]),
+    ).resolves.toEqual(
+      new Map([
+        ['https://cdn.example.com/export.png', 'r2-upper'],
+        ['https://cdn2.example.com/assets/export.png', 'r2-padded'],
+      ]),
+    );
   });
 
   it('keeps pchar path characters in configured publicUrl prefixes', async () => {
@@ -2753,6 +2764,34 @@ describe('StorageService — operator-selected S3 base', () => {
         'org-1',
       ),
     ).resolves.toBeNull();
+  });
+
+  it('resolves owner config ids for multiple stored object paths and omits unmatched paths', async () => {
+    const cloud = {
+      ...localConfig,
+      id: 'r2-1',
+      type: StorageProviderType.CLOUDFLARE_R2,
+      bucket: 'byo-bucket',
+      region: 'auto',
+      publicUrl: 'https://cdn.byo.example',
+    };
+    const repo = makeRepo({
+      findByOrg: vi.fn().mockResolvedValue([cloud]),
+    });
+    const service = makeStorageService(repo);
+
+    const resolved = await service.resolveStorageConfigIdsForPaths('org-1', [
+      'https://cdn.byo.example/org-1/thumb.png',
+      'https://app.postmill.ai/uploads/org-1/thumb.png',
+      'https://evil.example.com/org-1/secret.png',
+      'org-1/bare-key.png',
+    ]);
+
+    expect([...resolved.entries()]).toEqual([
+      ['https://cdn.byo.example/org-1/thumb.png', 'r2-1'],
+      ['https://app.postmill.ai/uploads/org-1/thumb.png', null],
+    ]);
+    expect(repo.findByOrg).toHaveBeenCalledTimes(1);
   });
 
   it('resolves a provider mount root for fallback saves', async () => {
