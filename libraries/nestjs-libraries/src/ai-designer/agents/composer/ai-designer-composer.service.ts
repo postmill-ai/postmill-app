@@ -3001,10 +3001,12 @@ export class AiDesignerComposerService implements OnModuleInit {
       return doc;
     }
 
-    // Plain parse first (op arrays carry https:// URLs that repair()'s
-    // string-unaware comment strip would mangle); repair() then throws
-    // UnrepairableError when the reply is not salvageable (e.g. a refusal) —
-    // that is "no valid ops", so the doc stays unchanged.
+    // parseOrRepair tries a plain parse first, which is cheaper and avoids
+    // rewriting a valid reply. Repair 2.0 is string-aware (it removes real
+    // JSON comments while preserving https:// URLs, escaped strings and
+    // comment-like text); repair() still throws UnrepairableError when the
+    // reply is not salvageable (e.g. a refusal) — that is "no valid ops", so
+    // the doc stays unchanged.
     let repaired: unknown;
     try {
       repaired = await parseOrRepair(DesignerDocOpsSchema, raw);
@@ -3723,9 +3725,11 @@ export class AiDesignerComposerService implements OnModuleInit {
     copy: SlotTextMap,
     assets: Record<string, AssetResult>
   ): Promise<DesignerDoc> {
-    // Plain parse first (see _llmReviseOps — repair() mangles https:// URLs);
-    // repair() then throws UnrepairableError on unsalvageable input — fall
-    // through to the deterministic compose instead of aborting the variant.
+    // Parse first (see _llmReviseOps — repair 2.0 is string-aware and
+    // preserves https:// URLs, while a plain parse still avoids rewriting an
+    // already-valid reply); repair() throws UnrepairableError on unsalvageable
+    // input — fall through to the deterministic compose instead of aborting
+    // the variant.
     let repaired: unknown = null;
     try {
       repaired = await parseOrRepair(DesignerDocOpsSchema, rawOps);

@@ -172,11 +172,10 @@ describe('AiDesignerCopywriterService', () => {
     expect(model.generateText).not.toHaveBeenCalled();
   });
 
-  it('keeps an https:// URL in the copy — the repair layer no longer shadows an intact parse', async () => {
-    // repair() strips `//…` comments string-unaware, so it returned a MANGLED
-    // partial map ("Shop now at https:" losing the host) and — because it ran
-    // first and succeeded — returned early, shadowing the intact JSON.parse at
-    // Layer 2. Parse-first is the fix.
+  it('keeps an https:// URL in the copy', async () => {
+    // Repair 2.0 removes real JSON comments string-aware while preserving
+    // https:// URLs, escaped strings and comment-like text. parseOrRepair
+    // still parses valid JSON first so a valid reply never enters repair().
     model.generateText.mockResolvedValue(
       '{"headline":"Summer Sale","cta":"Shop now at https://northbean.shop"}'
     );
