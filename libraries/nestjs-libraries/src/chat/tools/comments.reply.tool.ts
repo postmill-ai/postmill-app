@@ -29,7 +29,7 @@ export class CommentReplyTool implements AgentToolInterface {
   name = 'commentReply';
 
   run() {
-    return createTool({
+    const tool = createTool({
       id: 'commentReply',
       description:
         'Reply to a synced social comment or post a first comment on a published post. Requires mcp:posts:write scope for MCP callers. The message text is guardrailed before being sent.',
@@ -98,11 +98,16 @@ export class CommentReplyTool implements AgentToolInterface {
           };
         }
 
-        const guardedMessage = await guardOutbound(
-          this._guardrailService,
-          inputData.message,
-          { userId: user.id, orgId: org.id }
-        );
+        // A comms parked action was already guarded before the approval
+        // summary was shown; do not transform the approved text a second time.
+        const guardedMessage =
+          (ctx as any)?.confirmedAction?.approvalPrepared === true
+            ? inputData.message
+            : await guardOutbound(
+                this._guardrailService,
+                inputData.message,
+                { userId: user.id, orgId: org.id }
+              );
 
         // Structural, non-forgeable human-in-the-loop gate. In a browser/agent-UI
         // session (`ui === 'true'`) the tool NEVER dispatches — it always returns a
@@ -151,6 +156,29 @@ export class CommentReplyTool implements AgentToolInterface {
               : createdAt.toISOString()
             : new Date().toISOString(),
         };
+      },
+    });
+    return Object.assign(tool, {
+      prepareApprovalArgs: async (inputData: any, context: any) => {
+        if (
+          typeof inputData?.postId !== 'string' ||
+          typeof inputData?.message !== 'string'
+        ) {
+          return inputData;
+        }
+        const org = parseOrg(context);
+        const user = parseUser(context);
+        const capability = await this._socialCommentsService.getCommentReplyCapability(
+          org.id,
+          inputData.postId
+        );
+        if (!capability.canReply) return inputData;
+        const message = await guardOutbound(
+          this._guardrailService,
+          inputData.message,
+          { userId: user.id, orgId: org.id }
+        );
+        return { ...inputData, message };
       },
     });
   }
