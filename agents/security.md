@@ -101,7 +101,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   causes no outbound request. Connect-time: `makeS3StorageModule` and the R2 adapter pass the
   injected `ssrfSafeLookup` (the same lookup `ssrfSafeDispatcher` uses) to the SDK's
   `NodeHttpHandler` agents, pinning DNS and rejecting blocked literal IPs before any SDK request.
-  The platform S3 base (`tenantId` extras) is operator-configured and does not use the tenant gate.
+  The platform S3 base (`tenantId` extras) is operator-configured and does not use the tenant gate,
+  but its SDK transport still enforces finite connection (10 s), overall request (30 min) and
+  socket-inactivity (60 s) timeouts so a stalled operator endpoint cannot hang forever.
 
 ## Media paths — owned rows or safeFetch, never raw user paths
 
@@ -322,8 +324,9 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 - Frames received while socket authentication and room authorization are pending are buffered in
   arrival order and replayed only after access succeeds; refused sockets discard them without
-  joining a room. The pre-auth buffer is capped at 4 MiB per connection (crossing it closes with
-  `1009`) and is discarded when the client disconnects before authentication resolves.
+  joining a room. The pre-auth buffer is capped at 8 MiB per connection, matching the document and
+  frame limits (crossing it closes with `1009`), and is discarded when the client disconnects
+  before authentication resolves.
   Enforcement: `CollaborationGateway.initialize`, `CollaborationGateway._authorizeRoom`, and the
   authorized message handler in `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 
@@ -747,32 +750,6 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   error bodies — to scheme + host before logging (`short-linking/url-log-sanitizer.ts`).
   Never log the original path, query, fragment or userinfo; they can carry reset tokens,
   signed asset parameters, or invitation secrets (KAN-1187).
-
-## System role keys and custom roles
-
-- The keys `owner`, `admin`, `editor`, `member`, and `viewer` belong only to seeded system roles.
-  Custom-role create requests and setup imports reject them with a bad-request error before any role
-  rows are written; role updates cannot change a key. Role-key privilege checks must also require
-  `isSystem`; a matching key on a custom role never grants owner/admin behavior. `GET
-  /settings/roles/me` returns `isSystem` alongside the role key so frontend owner/admin gates fail
-  closed for custom roles.
-- Migration `20261210200000_rename_reserved_custom_role_keys` automatically renames existing custom
-  roles with those keys to `custom-<key>` (adding a numeric suffix if needed). Self-hosters do not
-  need to rename memberships or permissions manually: role IDs, assignments, names, and permission
-  grants are unchanged. The new key appears in role-management and audit displays after upgrade.
-
-## System role keys and custom roles
-
-- The keys `owner`, `admin`, `editor`, `member`, and `viewer` belong only to seeded system roles.
-  Custom-role create requests and setup imports reject them with a bad-request error before any role
-  rows are written; role updates cannot change a key. Role-key privilege checks must also require
-  `isSystem`; a matching key on a custom role never grants owner/admin behavior. `GET
-  /settings/roles/me` returns `isSystem` alongside the role key so frontend owner/admin gates fail
-  closed for custom roles.
-- Migration `20261210200000_rename_reserved_custom_role_keys` automatically renames existing custom
-  roles with those keys to `custom-<key>` (adding a numeric suffix if needed). Self-hosters do not
-  need to rename memberships or permissions manually: role IDs, assignments, names, and permission
-  grants are unchanged. The new key appears in role-management and audit displays after upgrade.
 
 ## System role keys and custom roles
 

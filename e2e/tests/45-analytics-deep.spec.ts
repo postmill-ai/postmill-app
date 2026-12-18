@@ -328,7 +328,7 @@ test('channel health section lists connected channels', async ({ page }) => {
   const healthResponsePromise = page.waitForResponse(
     (r) =>
       r.request().method() === 'GET' &&
-      new URL(r.url()).pathname === '/public/v1/analytics/health',
+      new URL(r.url()).pathname.replace(/^\/api(?=\/)/, '') === '/public/v1/analytics/health',
     { timeout: 30000 }
   );
 

@@ -8,6 +8,7 @@ import dayjs from 'dayjs';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 import { CommentCard, InboxComment } from './comment.card';
 import { PageHeader } from '@postmill-ai/frontend/components/ui/page-header';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
@@ -182,12 +183,22 @@ export const CommentInbox: FC = () => {
     () => integrations.filter((integration) => integration.commentsRefreshNeeded),
     [integrations]
   );
-  const { data: campaignData } = useSWR('/campaigns', () =>
-    // A failed campaign list must not take down the inbox: the filter bar
-    // simply shows no campaign options. Never decode an error body as a list.
-    loadCampaignCatalog(fetch, () => {
-      throw new Error('Failed to load campaigns');
-    })
+  const { data: campaignData } = useSWR(
+    '/campaigns',
+    () =>
+      // A failed campaign list must not take down the inbox: the filter bar
+      // simply shows no campaign options. Never decode an error body as a list.
+      loadCampaignCatalog(fetch, (response) => {
+        // The 402 already opened the payment dialog; tag it so SWR does not
+        // retry into the same prompt (and skip other final 4xx refusals too).
+        if (response.status === 402) {
+          throw new PaymentRequiredError('UPGRADE_REQUIRED');
+        }
+        throw Object.assign(new Error('Failed to load campaigns'), {
+          status: response.status,
+        });
+      }),
+    { shouldRetryOnError: shouldRetryReadError }
   );
   const campaigns = useMemo(() => {
     // Shared SWR key: a malformed non-array payload must not crash on `.map`.

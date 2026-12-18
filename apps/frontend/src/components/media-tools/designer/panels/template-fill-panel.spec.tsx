@@ -99,6 +99,61 @@ describe('TemplateFillPanel image slots', () => {
     expect(hero(store).src).toBe('');
   });
 
+  it('does not record a history entry when a remote change rejects the fill', async () => {
+    const store = storeWithImageSlot();
+    let resolveImport!: (value: Record<string, unknown>) => void;
+    mediaImportMocks.importStock.mockReturnValue(
+      new Promise((resolve) => {
+        resolveImport = resolve;
+      })
+    );
+    render(<TemplateFillPanel store={store} />);
+    const onSelect = openImageField();
+
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = onSelect({
+        source: 'stock', url: 'https://cdn.example.test/preview.png', width: 1200, height: 800,
+        type: 'image', stockSource: 'vecteezy', id: 'vecteezy-1', stockType: 'photo',
+      });
+    });
+
+    const doc = store.getState().doc;
+    const source = doc.outputs[0];
+    store.getState().replaceDocTrusted({
+      ...doc,
+      outputs: [
+        {
+          ...source,
+          frozen: true,
+          children: source.children.map((el) => ({ ...el, originId: undefined, opacity: 0.4 })),
+        },
+      ],
+    });
+    const historyBefore = store.getState().history;
+    const labelsBefore = store.getState().historyLabels;
+    const indexBefore = store.getState().historyIndex;
+
+    let outcome: unknown;
+    await act(async () => {
+      resolveImport({
+        source: 'file', url: '/uploads/licensed.png', fileId: 'licensed-1',
+        width: 1200, height: 800, type: 'image',
+      });
+      outcome = await pending;
+    });
+
+    expect(outcome).toBe(false);
+    expect(store.getState().history).toBe(historyBefore);
+    expect(store.getState().historyLabels).toBe(labelsBefore);
+    expect(store.getState().historyIndex).toBe(indexBefore);
+    expect(hero(store)).toMatchObject({ src: '', opacity: 0.4 });
+    expect(toasterMock.show).toHaveBeenCalledWith(
+      'This format is frozen. Unfreeze it to edit.',
+      'warning'
+    );
+  });
+
   it('stores a free stock image without an unnecessary import', async () => {
     const store = storeWithImageSlot();
     render(<TemplateFillPanel store={store} />);

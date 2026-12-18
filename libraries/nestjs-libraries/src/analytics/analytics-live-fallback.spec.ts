@@ -279,4 +279,26 @@ describe('tryLiveFallback', () => {
       failedIntegrationIds: ['i1'],
     });
   });
+
+  it('bounds the live window for providers that declare a max analytics window', async () => {
+    const checkAnalytics = vi.fn().mockResolvedValue([]);
+    const service = new AnalyticsLiveFallbackService(
+      null as any,
+      {
+        getSocialIntegrationUnchecked: vi.fn(() => ({
+          analytics: vi.fn(),
+          analyticsMaxWindowDays: 30,
+        })),
+      } as any,
+      { checkAnalytics } as any
+    );
+    const wideFrom = new Date('2025-01-01T00:00:00.000Z');
+    const wideTo = new Date('2026-01-01T00:00:00.000Z');
+
+    await service.fetchLiveFallback(org, ['i1'], wideFrom, wideTo, [
+      { id: 'i1', providerIdentifier: 'instagram' },
+    ]);
+
+    expect(checkAnalytics).toHaveBeenCalledWith(org, 'i1', '30');
+  });
 });

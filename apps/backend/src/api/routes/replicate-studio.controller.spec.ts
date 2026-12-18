@@ -178,8 +178,10 @@ describe('ReplicateStudioController save-url persistent notice', () => {
         operation: 'image',
       },
       targetUserIds: ['user-1'],
+      inAppTargetUserId: 'user-1',
       channels: { email: false, push: false, inApp: true, comms: false },
     });
+    expect(notificationService.notify.mock.calls[0][0].inAppTargetUserId).toBe('user-1');
     expect(result).toEqual(saved);
   });
 

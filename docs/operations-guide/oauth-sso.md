@@ -57,6 +57,18 @@ A callback without Postmill's `state` or its browser cookie — a sign-in starte
 version was deployed, or a callback link sent to someone else — is refused. Restart the sign-in
 to get a state for the current version.
 
+### Mobile and native app sign-in
+
+Native apps do not share the browser's HttpOnly state cookie. New app versions bind each login
+with PKCE: fetch `GET /auth/oauth/:provider?redirect_uri=<mobile-callback>&code_challenge=<S256 challenge>&code_challenge_method=S256`,
+let the provider return to your callback and deep-link `code` + `state` to the app, then exchange
+with `POST /auth/native/v1/oauth/:provider/exists` sending `{ code, redirect_uri, state, code_verifier }`.
+Older native clients that still post `{ code, redirect_uri, state }` to
+`POST /auth/oauth/:provider/exists` without browser fetch metadata continue to work through the
+provider's one-time Redis state claim while they migrate; browser requests on both endpoints
+must still present the `postmill_oauth_state` cookie. A login started with a PKCE challenge always
+requires its `code_verifier`, even if the matching `postmill_oauth_state` cookie is also sent.
+
 ### 2. Configure the provider
 
 **Preferred:** in the administration app, enable the **Generic OIDC** provider

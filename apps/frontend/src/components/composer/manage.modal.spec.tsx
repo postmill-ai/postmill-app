@@ -1187,8 +1187,38 @@ describe('ManageModal', () => {
       await waitFor(() =>
         expect((scheduleButton() as HTMLButtonElement).disabled).toBe(false)
       );
+      expect(h.state.setSubmissionPending).toHaveBeenLastCalledWith(false);
     }
   );
+
+  it('unfreezes submission when validation rejects so a later upload can attach', async () => {
+    h.state.setSubmissionPending = vi.fn((pending: boolean) => {
+      h.state.submissionPending = pending;
+    });
+    h.fetchImpl = vi.fn(async (url: string) => {
+      if (url === '/posts/valid') {
+        throw new Error('Network unavailable');
+      }
+      return res(true, 200, {});
+    });
+
+    renderModal();
+    await act(async () => {
+      fireEvent.click(scheduleButton());
+    });
+
+    await waitFor(() =>
+      expect(h.toasterShow).toHaveBeenCalledWith(
+        'Failed to save your post',
+        'warning'
+      )
+    );
+    // Validation rejected before POST /posts, so the payload is no longer
+    // frozen and a completed upload must still be attachable.
+    expect(h.state.submissionPending).toBe(false);
+    expect(h.state.setSubmissionPending).toHaveBeenNthCalledWith(1, true);
+    expect(h.state.setSubmissionPending).toHaveBeenLastCalledWith(false);
+  });
 
   it('keeps the loading lock after an ambiguous final save rejection', async () => {
     const mutate = vi.fn();
@@ -1219,6 +1249,10 @@ describe('ManageModal', () => {
     expect(postCalls()).toBe(1);
     expect(mutate).toHaveBeenCalled();
     expect((scheduleButton() as HTMLButtonElement).disabled).toBe(true);
+    // The post request started, so a late upload must still be diverted to
+    // Files rather than mutating the in-flight payload.
+    expect(h.state.setSubmissionPending).toHaveBeenCalledWith(true);
+    expect(h.state.setSubmissionPending).not.toHaveBeenCalledWith(false);
   });
 
   // KAN-1810 — once the payload is frozen, a late upload can no longer be

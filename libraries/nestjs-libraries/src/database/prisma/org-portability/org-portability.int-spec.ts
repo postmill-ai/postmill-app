@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { randomUUID } from 'crypto';
@@ -447,6 +447,10 @@ describe('organization portability across two deployments', () => {
       );
       const destinationStorageService = {
         withHostedStorageQuota: quotaService.withHostedStorageQuota.bind(quotaService),
+        lockHostedStorageQuotaInTransaction:
+          quotaService.lockHostedStorageQuotaInTransaction.bind(quotaService),
+        assertHostedStorageQuotaInTransaction:
+          quotaService.assertHostedStorageQuotaInTransaction.bind(quotaService),
         getLocalAdapterForOrg: async () => countingDestinationAdapter,
       };
       const importer = new OrgImportService(
@@ -872,6 +876,57 @@ describe('organization portability across two deployments', () => {
       expect(quotaOverJob.status).toBe('ready');
       expect(quotaOverJob.error).toBeNull();
       expect(await destination.file.count({ where: { organizationId: quotaOverOrg.id } })).toBe(0);
+
+      // Hosted storage quota: a cap change while assets are staged is caught by
+      // the authoritative check inside the row-insert transaction, the import
+      // rolls back, and the staged files are removed.
+      const quotaCommitOrg = await destination.organization.create({
+        data: {
+          name: 'Storage Quota Commit Recheck',
+          setupCompletedAt: null,
+          storageProviders: { create: { type: 'LOCAL', name: 'Local Storage' } },
+        },
+      });
+      await destination.userOrganization.create({
+        data: {
+          userId: destinationOwner.id,
+          organizationId: quotaCommitOrg.id,
+          roleId: (await destination.appRole.findFirst({ where: { key: 'owner' } })).id,
+        },
+      });
+      await destination.subscription.create({
+        data: {
+          organizationId: quotaCommitOrg.id,
+          subscriptionTier: 'STARTER',
+          totalChannels: 1,
+          limitOverrides: { storage_gb: 1 },
+        },
+      });
+      const quotaCommitUpload = await importer.createUpload(quotaCommitOrg.id, destinationOwner.id);
+      await importer.appendChunk(quotaCommitOrg.id, destinationOwner.id, quotaCommitUpload.id, 0, archive.toString('base64'));
+      await importer.validateUpload(quotaCommitOrg.id, destinationOwner.id, quotaCommitUpload.id, passphrase);
+      await importer.processImport(quotaCommitUpload.id);
+      await importer.commitImport(quotaCommitOrg.id, destinationOwner.id, quotaCommitUpload.id, passphrase);
+      const originalStageForQuota = (importer as any)._stageAssets;
+      let stagedQuotaPaths: string[] = [];
+      const stageQuotaChange = vi.spyOn(importer as any, '_stageAssets').mockImplementation(async function (this: any, ...args: any[]) {
+        const result = await originalStageForQuota.apply(this, args);
+        stagedQuotaPaths = Object.values(result).map((stage: any) => stage.path);
+        await destination.subscription.updateMany({
+          where: { organizationId: quotaCommitOrg.id },
+          data: { limitOverrides: { storage_gb: 0 } },
+        });
+        return result;
+      });
+      await importer.processImport(quotaCommitUpload.id);
+      stageQuotaChange.mockRestore();
+
+      const quotaCommitJob = await destinationRepository.getJob(quotaCommitUpload.id);
+      expect(quotaCommitJob.status).toBe('failed');
+      expect(quotaCommitJob.error).toContain('exceeds the hosted storage limit');
+      expect(await destination.file.count({ where: { organizationId: quotaCommitOrg.id } })).toBe(0);
+      expect(stagedQuotaPaths.length).toBeGreaterThan(0);
+      for (const stagedPath of stagedQuotaPaths) expect(existsSync(stagedPath)).toBe(false);
       if (previous.STRIPE_PUBLISHABLE_KEY === undefined) delete process.env.STRIPE_PUBLISHABLE_KEY;
       else process.env.STRIPE_PUBLISHABLE_KEY = previous.STRIPE_PUBLISHABLE_KEY;
     } finally {

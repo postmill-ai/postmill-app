@@ -118,7 +118,7 @@ export class OrgPortabilityRepository {
 
   // Interrupted exports whose claim can no longer belong to a live worker. The caller
   // re-dispatches these so a crash between claim and completion cannot strand the job.
-  staleExportJobs(staleBefore: Date) {
+  staleExportJobs(staleBefore: Date, cursor?: string) {
     return this._prisma.orgPortabilityJob.findMany({
       where: {
         kind: 'export',
@@ -128,6 +128,8 @@ export class OrgPortabilityRepository {
       },
       select: { id: true, updatedAt: true, expiresAt: true },
       orderBy: { id: 'asc' },
+      take: ORG_PORTABILITY_BATCH_SIZE,
+      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
     });
   }
 
@@ -171,25 +173,36 @@ export class OrgPortabilityRepository {
         { status: { in: ORG_PORTABILITY_ACTIVE_STATUSES }, updatedAt: { lt: staleBefore } },
       ],
     };
-    const jobs = await this._prisma.orgPortabilityJob.findMany({ where });
     const expired = [];
-    for (const job of jobs) {
-      const result = await this._prisma.orgPortabilityJob.updateMany({
-        where: { ...where, id: job.id, spoolPath: job.spoolPath },
-        data: { status: 'expired', archiveKeyCiphertext: null },
+    let cursor: string | undefined;
+    for (;;) {
+      const jobs = await this._prisma.orgPortabilityJob.findMany({
+        where,
+        orderBy: { id: 'asc' },
+        take: ORG_PORTABILITY_BATCH_SIZE,
+        ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       });
-      if (result.count === 1) expired.push(job);
+      for (const job of jobs) {
+        const result = await this._prisma.orgPortabilityJob.updateMany({
+          where: { ...where, id: job.id, spoolPath: job.spoolPath },
+          data: { status: 'expired', archiveKeyCiphertext: null },
+        });
+        if (result.count === 1) expired.push(job);
+      }
+      if (jobs.length < ORG_PORTABILITY_BATCH_SIZE) return expired;
+      cursor = jobs[jobs.length - 1].id;
     }
-    return expired;
   }
 
   // Expired rows keep their spoolPath until an unlink succeeds, so a filesystem
   // failure, a crash between the status write and the unlink, or a lost Inngest
   // retry still leaves a durable pointer for the next sweep to act on.
-  expiredArchives() {
+  expiredArchives(cursor?: string) {
     return this._prisma.orgPortabilityJob.findMany({
       where: { status: 'expired', spoolPath: { not: null } },
       orderBy: { id: 'asc' },
+      take: ORG_PORTABILITY_BATCH_SIZE,
+      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
     });
   }
 

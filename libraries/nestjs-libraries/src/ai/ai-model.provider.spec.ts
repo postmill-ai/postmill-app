@@ -1240,6 +1240,24 @@ describe('AIModelProvider', () => {
         scope: 'utility',
       });
     });
+
+    it('keeps the lease when structured-output spend recording fails (KAN-2426)', async () => {
+      useRealChatOpenAi();
+      (budget.releaseReservation as any).mockClear();
+      (budget.recordSpend as any).mockRejectedValue(new Error('Prisma validation'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const model = await provider.langchainModel('utility', 'org-123');
+        const structured = model.withStructuredOutput(z.object({ title: z.string() }));
+        const result = await structured.invoke('Extract a title');
+        expect(result).toEqual({ title: 'ok' });
+        expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+        expect(budget.releaseReservation).not.toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        (budget.recordSpend as any).mockReset().mockResolvedValue(undefined);
+      }
+    });
   });
 
   describe('deferred fallback and failure accounting', () => {
@@ -4878,6 +4896,232 @@ describe('AIModelProvider', () => {
         toolCallId: 'call_1',
         output: { type: 'text', value: '' },
       });
+    });
+  });
+
+  describe('budget reservation retention on unrecorded spend (KAN-2426)', () => {
+    const failNextSpend = () => {
+      (budget.recordSpend as any).mockRejectedValue(new Error('Prisma validation'));
+      return vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    };
+    const restoreSpendMock = () => {
+      (budget.recordSpend as any).mockReset().mockResolvedValue(undefined);
+    };
+
+    it('retries spend recording with one stable charge id and treats a duplicate as recorded', async () => {
+      (budget.releaseReservation as any).mockClear();
+      (budget.recordSpend as any)
+        .mockRejectedValueOnce(Object.assign(new Error('duplicate'), { code: 'P2002' }));
+      try {
+        const result = await provider.generateText('utility', 'Hello world', { orgId: 'org-123' });
+        expect(result).toBe('Generated response');
+        expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+        const spend = (budget.recordSpend as any).mock.calls[0][0];
+        expect(spend.id).toMatch(/^ai-charge-/);
+        expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+      } finally {
+        restoreSpendMock();
+      }
+    });
+
+    it('retries transient spend failures with the same charge id', async () => {
+      (budget.releaseReservation as any).mockClear();
+      (budget.recordSpend as any)
+        .mockRejectedValueOnce(new Error('transient'))
+        .mockResolvedValueOnce(undefined);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const result = await provider.generateText('utility', 'Hello world', { orgId: 'org-123' });
+        expect(result).toBe('Generated response');
+        expect(budget.recordSpend).toHaveBeenCalledTimes(2);
+        const first = (budget.recordSpend as any).mock.calls[0][0];
+        const second = (budget.recordSpend as any).mock.calls[1][0];
+        expect(second.id).toBe(first.id);
+        expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        restoreSpendMock();
+      }
+    });
+
+    it('keeps the lease when generateText spend recording fails', async () => {
+      (budget.releaseReservation as any).mockClear();
+      const warn = failNextSpend();
+      try {
+        const result = await provider.generateText('utility', 'Hello world', { orgId: 'org-123' });
+        expect(result).toBe('Generated response');
+        expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+        expect(budget.releaseReservation).not.toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        restoreSpendMock();
+      }
+    });
+
+    it('keeps the lease when generateObject spend recording fails', async () => {
+      (budget.releaseReservation as any).mockClear();
+      const warn = failNextSpend();
+      try {
+        const result = await provider.generateObject<any>(
+          'utility',
+          'Extract data',
+          { title: z.string() },
+          { orgId: 'org-123' },
+        );
+        expect(result).toEqual({ title: 'test' });
+        expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+        expect(budget.releaseReservation).not.toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        restoreSpendMock();
+      }
+    });
+
+    it('keeps the lease when image generation spend recording fails', async () => {
+      (resolution.resolveAI as any).mockReturnValueOnce({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createImageModel: vi.fn().mockReturnValue({
+          doGenerate: vi.fn().mockResolvedValue({
+            images: ['img'],
+            usage: { inputTokens: 5, outputTokens: 0 },
+          }),
+        }),
+      });
+      (budget.releaseReservation as any).mockClear();
+      const warn = failNextSpend();
+      try {
+        const model = await provider.imageModel('utility', 'org-123');
+        const result = await model.generate('a cat');
+        expect(result).toBe('img');
+        expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+        expect(budget.releaseReservation).not.toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        restoreSpendMock();
+      }
+    });
+
+    it('keeps the lease when embedding spend recording fails', async () => {
+      (resolution.resolveAI as any).mockReturnValueOnce({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createEmbeddingModel: vi.fn().mockReturnValue({
+          doEmbed: vi.fn().mockResolvedValue({
+            embeddings: [[0.1, 0.2]],
+            usage: { inputTokens: 4, outputTokens: 0 },
+          }),
+        }),
+      });
+      (budget.releaseReservation as any).mockClear();
+      const warn = failNextSpend();
+      try {
+        const model = await provider.embeddingModel('utility', 'org-123');
+        const result = await model.doEmbed({ values: ['hello'] });
+        expect(result.embeddings).toEqual([[0.1, 0.2]]);
+        expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+        expect(budget.releaseReservation).not.toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        restoreSpendMock();
+      }
+    });
+
+    it('keeps the lease when languageModel doGenerate spend recording fails', async () => {
+      (budget.releaseReservation as any).mockClear();
+      const warn = failNextSpend();
+      try {
+        const model: any = await provider.languageModel('utility', 'org-123');
+        await model.doGenerate({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] });
+        expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+        expect(budget.releaseReservation).not.toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        restoreSpendMock();
+      }
+    });
+
+    it('keeps the lease when langchain invoke spend recording fails', async () => {
+      (budget.releaseReservation as any).mockClear();
+      const warn = failNextSpend();
+      try {
+        const model: any = await provider.langchainModel('utility', 'org-123');
+        await model.invoke([{ role: 'user', content: 'hi' }]);
+        expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+        expect(budget.releaseReservation).not.toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        restoreSpendMock();
+      }
+    });
+
+    it('keeps the lease when langchain stream spend recording fails on completion', async () => {
+      (resolution.resolveAI as any).mockReturnValueOnce({
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLangchainModel: vi.fn().mockReturnValue({
+          stream: vi.fn().mockResolvedValue({
+            async *[Symbol.asyncIterator]() {
+              yield { content: 'done', usage_metadata: { input_tokens: 2, output_tokens: 3 } };
+            },
+          }),
+        }),
+      });
+      (budget.releaseReservation as any).mockClear();
+      const warn = failNextSpend();
+      try {
+        const model: any = await provider.langchainModel('utility', 'org-123');
+        const stream = await model.stream([{ role: 'user', content: 'hi' }]);
+        for await (const _chunk of stream) {
+          // drain
+        }
+        expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+        expect(budget.releaseReservation).not.toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        restoreSpendMock();
+      }
+    });
+
+    it('keeps the lease when generateTextWithModel spend recording fails', async () => {
+      mockGetByIdentifier.mockResolvedValue({ credentials: { apiKey: 'sk-test' } });
+      (budget.releaseReservation as any).mockClear();
+      const warn = failNextSpend();
+      try {
+        const result = await provider.generateTextWithModel('org-123', 'openai', 'v1', 'gpt-4.1', {
+          prompt: 'Hello',
+        });
+        expect(result).toBe('Generated response');
+        expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+        expect(budget.releaseReservation).not.toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        restoreSpendMock();
+      }
+    });
+
+    it('keeps the lease when generateObjectWithModel spend recording fails', async () => {
+      mockGetByIdentifier.mockResolvedValue({ credentials: { apiKey: 'sk-test' } });
+      (budget.releaseReservation as any).mockClear();
+      const warn = failNextSpend();
+      try {
+        const result = await provider.generateObjectWithModel<any>(
+          'org-123',
+          'openai',
+          'v1',
+          'gpt-4.1',
+          { prompt: 'Extract data' },
+        );
+        expect(result).toEqual({ title: 'test' });
+        expect(budget.recordSpend).toHaveBeenCalledTimes(3);
+        expect(budget.releaseReservation).not.toHaveBeenCalledWith('lease-1');
+      } finally {
+        warn.mockRestore();
+        restoreSpendMock();
+      }
     });
   });
 });
