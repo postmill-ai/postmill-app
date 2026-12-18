@@ -1380,7 +1380,10 @@ export class FileService {
                 typeof options.storageProviderId === 'string' &&
                 !!options.storageProviderId
             );
-          const result = hasProviderScopedObject
+          const shouldRefreshStorageIdentity =
+            updateIdentityOptions?.unresolved === true ||
+            hasProviderScopedObject;
+          const result = shouldRefreshStorageIdentity
             ? await this._fileRepository.updateFileMetadata(
                 org,
                 file.id,

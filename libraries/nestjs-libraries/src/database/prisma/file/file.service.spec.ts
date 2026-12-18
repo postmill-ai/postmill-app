@@ -9,6 +9,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 
 import { FileService, storagePathVariants } from './file.service';
 import {
+  STORAGE_IDENTITY_KEYS_SCHEMA_KEY,
   generatedPosterUrlFromMetadata,
   storedFileStorageIdentityKeys,
 } from './storage-object-path';
@@ -3373,6 +3374,111 @@ describe('FileService — design metadata backfill', () => {
       attribution: 'Ada',
       mode: 'image',
     });
+  });
+
+  it('persists only the unresolved guard when secondary-owner lookup rejects', async () => {
+    const row = {
+      id: 'file-1',
+      path: 'https://cdn-p.example.com/org-1/design.pdesign',
+      thumbnail: 'https://cdn-q.example.com/org-1/thumb.png',
+      folderId: null,
+      storageProviderId: 'P',
+      fileSize: 100,
+      metadata: { source: 'design-export' },
+    };
+    const model = makeModel();
+    model.file.findMany
+      .mockResolvedValueOnce([row])
+      .mockResolvedValueOnce([]);
+    model.file.findFirst.mockResolvedValue({
+      path: row.path,
+      thumbnail: row.thumbnail,
+      storageProviderId: row.storageProviderId,
+      metadata: row.metadata,
+      storageIdentityKeys: [],
+    });
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+    const repository = new FileRepository({ model } as any, { model } as any);
+    const readFile = vi.fn().mockResolvedValue(
+      Buffer.from(buildPostmillFile(imageDoc, 'Image'))
+    );
+    const storage = {
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: { readFile },
+        configId: 'P',
+      }),
+      resolveStorageConfigIdsForPaths: vi
+        .fn()
+        .mockRejectedValue(new Error('secondary owner lookup failed')),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 1,
+      updated: 1,
+      skipped: 0,
+      failed: 0,
+    });
+
+    const data = model.file.updateMany.mock.calls[0][0].data;
+    expect(data.storageIdentityKeys).toEqual(['unresolved']);
+    expect(data.storageIdentityKeys).not.toContain(
+      STORAGE_IDENTITY_KEYS_SCHEMA_KEY
+    );
+  });
+
+  it('persists only the unresolved guard when config metadata lookup rejects', async () => {
+    const row = {
+      id: 'file-1',
+      path: 'https://cdn-p.example.com/org-1/design.pdesign',
+      thumbnail: 'https://cdn-q.example.com/org-1/thumb.png',
+      folderId: null,
+      storageProviderId: 'P',
+      fileSize: 100,
+      metadata: { source: 'design-export' },
+    };
+    const model = makeModel();
+    model.file.findMany
+      .mockResolvedValueOnce([row])
+      .mockResolvedValueOnce([]);
+    model.file.findFirst.mockResolvedValue({
+      path: row.path,
+      thumbnail: row.thumbnail,
+      storageProviderId: row.storageProviderId,
+      metadata: row.metadata,
+      storageIdentityKeys: [],
+    });
+    model.file.updateMany.mockResolvedValue({ count: 1 });
+    const repository = new FileRepository({ model } as any, { model } as any);
+    const readFile = vi.fn().mockResolvedValue(
+      Buffer.from(buildPostmillFile(imageDoc, 'Image'))
+    );
+    const storage = {
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: { readFile },
+        configId: 'P',
+      }),
+      resolveStorageConfigIdsForPaths: vi
+        .fn()
+        .mockResolvedValue(new Map([[row.thumbnail, 'Q']])),
+      getStorageIdentityMetadataForConfigs: vi
+        .fn()
+        .mockRejectedValue(new Error('metadata lookup failed')),
+    };
+    const service = new FileService(repository as any, storage as any);
+
+    await expect(service.backfillDesignMetadata('org-1')).resolves.toEqual({
+      scanned: 1,
+      updated: 1,
+      skipped: 0,
+      failed: 0,
+    });
+
+    const data = model.file.updateMany.mock.calls[0][0].data;
+    expect(data.storageIdentityKeys).toEqual(['unresolved']);
+    expect(data.storageIdentityKeys).not.toContain(
+      STORAGE_IDENTITY_KEYS_SCHEMA_KEY
+    );
   });
 
   it('recovers video duration and counts per-file failures without aborting', async () => {
