@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractLinks,
+  extractPermissiveLinks,
   hasLinks,
   linkRegex,
+  permissiveLinkRegex,
   replaceLinks,
+  replacePermissiveLinks,
   stripLinks,
 } from './strip.links';
 
@@ -125,6 +128,60 @@ describe('linkRegex', () => {
   it('returns a fresh global regex on every call', () => {
     const first = linkRegex();
     const second = linkRegex();
+    expect(first).not.toBe(second);
+    expect(first.global).toBe(true);
+  });
+});
+
+describe('permissive links', () => {
+  it('keeps internal comma, semicolon, and exclamation marks', () => {
+    expect(
+      extractPermissiveLinks(
+        'See https://example.com/items?ids=1,2 and https://example.com/path;jsessionid=abc and https://example.com/wow!great.'
+      )
+    ).toEqual([
+      'https://example.com/items?ids=1,2',
+      'https://example.com/path;jsessionid=abc',
+      'https://example.com/wow!great',
+    ]);
+  });
+
+  it('still trims trailing sentence punctuation and keeps balanced brackets', () => {
+    expect(
+      extractPermissiveLinks(
+        'Check (https://example.com/items?ids=1,2). Also https://en.wikipedia.org/wiki/Foo_(bar)!'
+      )
+    ).toEqual([
+      'https://example.com/items?ids=1,2',
+      'https://en.wikipedia.org/wiki/Foo_(bar)',
+    ]);
+  });
+
+  it('splits adjacent URLs separated by punctuation', () => {
+    expect(
+      extractPermissiveLinks(
+        'A https://example.com,https://example.org;https://example.net!https://example.edu B'
+      )
+    ).toEqual([
+      'https://example.com',
+      'https://example.org',
+      'https://example.net',
+      'https://example.edu',
+    ]);
+  });
+
+  it('replaces URLs without losing internal or surrounding punctuation', () => {
+    expect(
+      replacePermissiveLinks(
+        'Check (https://example.com/items?ids=1,2;sort=asc!fast).',
+        () => 'SHORT'
+      )
+    ).toBe('Check (SHORT).');
+  });
+
+  it('returns a fresh global permissive regex on every call', () => {
+    const first = permissiveLinkRegex();
+    const second = permissiveLinkRegex();
     expect(first).not.toBe(second);
     expect(first.global).toBe(true);
   });

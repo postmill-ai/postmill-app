@@ -1,11 +1,13 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import dayjs from 'dayjs';
 
 vi.mock('@postmill-ai/helpers/utils/timer', () => ({
   timer: vi.fn(async () => {}),
 }));
 import {
   InstagramProvider,
+  INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS,
   INSTAGRAM_MAX_MEDIA_UPLOAD_POLL_ATTEMPTS,
   INSTAGRAM_MAX_CAROUSEL_CONTAINER_POLL_ATTEMPTS,
   INSTAGRAM_MAX_PAGES_PAGINATION_DEPTH,
@@ -377,6 +379,162 @@ describe('InstagramProvider', () => {
       // per day in the 30-day window (today inclusive).
       expect(insightCalls.length).toBe(32);
       expect(insightCalls.every(([url]) => (url as string).startsWith('https://'))).toBe(true);
+    });
+
+    it('bounds large analytics windows and shifts offset windows backward', async () => {
+      const urls: string[] = [];
+      const undiciFetch = vi.fn(async (url: string) => {
+        urls.push(url);
+        return jsonResponse({ data: [] });
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.analytics('igId', 'access___user', 400);
+      // Series + one request per day in the bounded max window, not 400 days.
+      expect(urls).toHaveLength(INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS + 2);
+      const series = urls.find((url) =>
+        url.includes('metric=follower_count,reach')
+      )!;
+      const since = Number(new URL(series).searchParams.get('since'));
+      const until = Number(new URL(series).searchParams.get('until'));
+      expect(dayjs.unix(until).diff(dayjs.unix(since), 'day')).toBe(
+        INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS
+      );
+
+      urls.length = 0;
+      await provider.analytics('igId', 'access___user', 30, undefined, {
+        offsetDays: 30,
+      });
+      const offsetSeries = urls.find((url) =>
+        url.includes('metric=follower_count,reach')
+      )!;
+      const offsetSince = Number(new URL(offsetSeries).searchParams.get('since'));
+      const offsetUntil = Number(new URL(offsetSeries).searchParams.get('until'));
+      expect(dayjs.unix(until).diff(dayjs.unix(offsetUntil), 'day')).toBe(30);
+      expect(dayjs.unix(offsetUntil).diff(dayjs.unix(offsetSince), 'day')).toBe(
+        INSTAGRAM_ANALYTICS_MAX_WINDOW_DAYS
+      );
+    });
+
+    it('returns partial analytics results when a day request fails non-auth', async () => {
+      const firstDay = dayjs().subtract(3, 'day').startOf('day');
+      let dayRequests = 0;
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('metric=follower_count,reach')) {
+          return jsonResponse({
+            data: [
+              {
+                name: 'follower_count',
+                values: [{ value: 10, end_time: '2026-01-02T00:00:00+0000' }],
+              },
+            ],
+          });
+        }
+        dayRequests += 1;
+        if (dayRequests === 1) {
+          return jsonResponse({
+            data: [{ name: 'likes', total_value: { value: 5 } }],
+          });
+        }
+        throw new Error('temporary upstream failure');
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const result = await provider.analytics('igId', 'access___user', 3);
+
+      expect(result.find((entry) => entry.label === 'Follower Count')).toBeDefined();
+      expect(result.find((entry) => entry.label === 'Likes')?.data).toEqual([
+        { total: '5', date: firstDay.format('YYYY-MM-DD') },
+      ]);
+      // Stopped after the failed day instead of hammering the rest of the window.
+      expect(dayRequests).toBe(2);
+    });
+
+    it('propagates refresh-token errors instead of returning partial results', async () => {
+      const ports = setupPorts(
+        vi.fn(async (url: string) => {
+          if (url.includes('metric=follower_count,reach')) {
+            return jsonResponse({ data: [] });
+          }
+          throw new (ports.RefreshTokenError as any)();
+        })
+      );
+      setSocialFetchPorts(ports);
+
+      await expect(
+        provider.analytics('igId', 'access___user', 1)
+      ).rejects.toBeInstanceOf(ports.RefreshTokenError);
+    });
+
+    it('redacts the access token from analytics timeout warnings', async () => {
+      const warn = vi
+        .spyOn((provider as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+      const undiciFetch = vi.fn(async () => {
+        const err = new Error('aborted');
+        err.name = 'TimeoutError';
+        throw err;
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const result = await provider.analytics('igId', 'SECRET_TOKEN___user', 1);
+
+      expect(result).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        'Instagram analytics series request failed',
+        expect.objectContaining({ integrationId: 'igId' })
+      );
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('SECRET_TOKEN');
+      expect(logged).not.toContain('access_token');
+      warn.mockRestore();
+    });
+
+    it('redacts URL credentials from the analytics series failure warning', async () => {
+      const warn = vi
+        .spyOn((provider as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+      const undiciFetch = vi.fn(async (url: string) => {
+        throw new Error(`transport failed: ${url}`);
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      await provider.analytics('igId', 'SECRET_TOKEN___user', 1);
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('SECRET_TOKEN');
+      expect(logged).toContain('[REDACTED]');
+      warn.mockRestore();
+    });
+
+    it('redacts URL credentials from the analytics daily failure warning', async () => {
+      const warn = vi
+        .spyOn((provider as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+      const undiciFetch = vi.fn(async (url: string) => {
+        if (url.includes('metric=follower_count,reach')) {
+          return jsonResponse({
+            data: [
+              {
+                name: 'follower_count',
+                values: [{ value: 10, end_time: '2026-01-02T00:00:00+0000' }],
+              },
+            ],
+          });
+        }
+        throw new Error(`transport failed: ${url}`);
+      });
+      setSocialFetchPorts(setupPorts(undiciFetch));
+
+      const result = await provider.analytics('igId', 'SECRET_TOKEN___user', 1);
+
+      expect(result.find((entry) => entry.label === 'Follower Count')).toBeDefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('SECRET_TOKEN');
+      expect(logged).toContain('[REDACTED]');
+      warn.mockRestore();
     });
 
     it('routes pages() calls through this.fetch()', async () => {
@@ -1037,6 +1195,179 @@ describe('InstagramProvider', () => {
       expect(url).toContain('access_token=page-token');
       expect(url).not.toContain('___');
       expect(url).not.toContain('user-token');
+    });
+  });
+
+  describe('KAN-2430 — comment failure handling and credential redaction', () => {
+    const integration = {
+      internalId: 'int-1',
+      name: 'Test User',
+      profile: 'testuser',
+      picture: 'https://ex.com/pic.jpg',
+    } as Integration;
+
+    class CapturingBadBodyError extends Error {
+      constructor(
+        public identifier: string,
+        public json: string,
+        public body: unknown,
+        message = '',
+        public status?: number
+      ) {
+        super(message);
+        this.name = 'BadBodyError';
+      }
+    }
+
+    function setPortsWithCapture(
+      undiciFetch: (url: string, init?: RequestInit) => Promise<Response>
+    ) {
+      const ports = setupPorts(undiciFetch);
+      ports.BadBodyError = CapturingBadBodyError as any;
+      setSocialFetchPorts(ports);
+    }
+
+    it('createComment passes a credential-free identifier to fetch so timeout errors cannot leak the token', async () => {
+      const undiciFetch = vi.fn(async () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'TimeoutError';
+        throw err;
+      });
+      setPortsWithCapture(undiciFetch);
+      const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+      const err = await provider
+        .createComment(
+          'id',
+          'page-token___user-token',
+          'media-1',
+          'hello',
+          integration
+        )
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(Error);
+      expect(err.name).toBe('TimeoutError');
+      expect(err.message).toContain('Outbound request to instagram timed out');
+      expect(err.message).not.toContain('page-token');
+      expect(err.message).not.toContain('user-token');
+      expect(loggerError).toHaveBeenCalledTimes(1);
+      expect(loggerError.mock.calls[0][0]).not.toContain('page-token');
+      expect(loggerError.mock.calls[0][0]).not.toContain('user-token');
+    });
+
+    it('createComment redacts credentials in logged errors and rethrows the original error', async () => {
+      const original = new Error(
+        'request failed: https://graph.facebook.com/v20.0/media-1/comments?access_token=secret-token&message=hello'
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw original;
+      });
+      const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+      const err = await provider
+        .createComment('id', 'secret-token', 'media-1', 'hello', integration)
+        .catch((e) => e);
+
+      expect(err).toBe(original);
+      expect(loggerError).toHaveBeenCalledTimes(1);
+      expect(loggerError.mock.calls[0][0]).toContain('access_token=[REDACTED]');
+      expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+    });
+
+    it('createComment preserves the provider rejection instead of returning an empty comment id', async () => {
+      const undiciFetch = vi.fn(async () =>
+        jsonResponse(
+          { error: { message: 'Instagram user is restricted', code: 400, error_subcode: 2207050 } },
+          400
+        )
+      );
+      setPortsWithCapture(undiciFetch);
+      vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+      const err = await provider
+        .createComment('id', 'page-token___user-token', 'media-1', 'hello', integration)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toBe('Instagram user is restricted');
+      expect(err.status).toBe(400);
+      expect(err.identifier).toBe('instagram');
+    });
+
+    it('createComment throws when a 2xx response carries no comment id', async () => {
+      (provider as any).fetch = vi.fn(async () => jsonResponse({ success: true }));
+      vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+      setPortsWithCapture(vi.fn());
+
+      const err = await provider
+        .createComment('id', 'token', 'media-1', 'hello', integration)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toMatch(/returned no comment id/);
+    });
+
+    it('replyToComment redacts credentials in logged errors and rethrows the original error', async () => {
+      const original = new Error(
+        'request failed: https://graph.facebook.com/v20.0/parent-1/replies?access_token=secret-token'
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw original;
+      });
+      const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+      const err = await provider
+        .replyToComment('id', 'secret-token', 'media-1', 'parent-1', 'Thanks!', integration)
+        .catch((e) => e);
+
+      expect(err).toBe(original);
+      expect(loggerError).toHaveBeenCalledTimes(1);
+      expect(loggerError.mock.calls[0][0]).toContain('access_token=[REDACTED]');
+      expect(loggerError.mock.calls[0][0]).not.toContain('secret-token');
+    });
+
+    it('replyToComment passes a credential-free identifier so timeout errors cannot leak the token', async () => {
+      const undiciFetch = vi.fn(async () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'TimeoutError';
+        throw err;
+      });
+      setPortsWithCapture(undiciFetch);
+      const loggerError = vi.spyOn((provider as any).logger, 'error');
+
+      const err = await provider
+        .replyToComment(
+          'id',
+          'page-token___user-token',
+          'media-1',
+          'parent-1',
+          'Thanks!',
+          integration
+        )
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(Error);
+      expect(err.name).toBe('TimeoutError');
+      expect(err.message).toContain('Outbound request to instagram timed out');
+      expect(err.message).not.toContain('page-token');
+      expect(err.message).not.toContain('user-token');
+      expect(loggerError).toHaveBeenCalledTimes(1);
+      expect(loggerError.mock.calls[0][0]).not.toContain('page-token');
+      expect(loggerError.mock.calls[0][0]).not.toContain('user-token');
+    });
+
+    it('replyToComment throws when a 2xx response carries no comment id', async () => {
+      (provider as any).fetch = vi.fn(async () => jsonResponse({ success: true }));
+      vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+      setPortsWithCapture(vi.fn());
+
+      const err = await provider
+        .replyToComment('id', 'token', 'media-1', 'parent-1', 'Thanks!', integration)
+        .catch((e) => e);
+
+      expect(err).toBeInstanceOf(CapturingBadBodyError);
+      expect(err.message).toMatch(/returned no comment id/);
     });
   });
 });

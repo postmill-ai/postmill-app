@@ -58,7 +58,7 @@ describe('GenerateImageTool', () => {
     getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
     assertWithinQuota: ReturnType<typeof vi.fn>;
   };
-  let notificationService: { notify: ReturnType<typeof vi.fn> };
+  let notificationService: { notifyGeneratedImageNotSaved: ReturnType<typeof vi.fn> };
   let tool: GenerateImageTool;
 
   beforeEach(() => {
@@ -73,7 +73,7 @@ describe('GenerateImageTool', () => {
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }),
     };
-    notificationService = { notify: vi.fn().mockResolvedValue(undefined) };
+    notificationService = { notifyGeneratedImageNotSaved: vi.fn().mockResolvedValue(undefined) };
     tool = new GenerateImageTool(
       aiDefaults as any,
       fileService as any,
@@ -105,7 +105,7 @@ describe('GenerateImageTool', () => {
     expect(storageService.assertWithinQuota).toHaveBeenCalledWith(org.id, 3);
     expect(writeBuffer).toHaveBeenCalled();
     expect(fileService.saveFile.mock.calls[0][5]).toBe(3);
-    expect(notificationService.notify).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
   });
 
   it('checks storage admission before writing and records the real byte count', async () => {
@@ -139,19 +139,10 @@ describe('GenerateImageTool', () => {
     expect(writeBuffer).not.toHaveBeenCalled();
     expect(fileService.saveFile).not.toHaveBeenCalled();
     expect(removeFile).not.toHaveBeenCalled();
-    expect(notificationService.notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        orgId: org.id,
-        category: 'media',
-        link: '/billing',
-        targetUserIds: [user.id],
-        metadata: expect.objectContaining({
-          reason: 'storage-quota',
-          requestedBy: user.id,
-          source: 'chat-generate-image',
-        }),
-        channels: { email: false, push: false, inApp: true, comms: false },
-      }),
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'storage-quota',
     );
   });
 
@@ -163,14 +154,10 @@ describe('GenerateImageTool', () => {
     await expect(run()).rejects.toBe(saveError);
 
     expect(removeFile).toHaveBeenCalledWith('/uploads/x.png');
-    expect(notificationService.notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        link: '/files',
-        metadata: expect.objectContaining({
-          reason: 'save-failed',
-          requestedBy: user.id,
-        }),
-      }),
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'save-failed',
     );
   });
 
@@ -179,7 +166,7 @@ describe('GenerateImageTool', () => {
     const saveError = new Error('db down');
     fileService.saveFile.mockRejectedValue(saveError);
     removeFile.mockRejectedValue(new Error('storage down'));
-    notificationService.notify.mockRejectedValue(new Error('notifications down'));
+    notificationService.notifyGeneratedImageNotSaved.mockRejectedValue(new Error('notifications down'));
 
     await expect(run()).rejects.toBe(saveError);
   });
@@ -190,11 +177,24 @@ describe('GenerateImageTool', () => {
     await expect(run()).rejects.toThrow('Image download failed (502)');
 
     expect(writeBuffer).not.toHaveBeenCalled();
-    expect(notificationService.notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        link: '/files',
-        metadata: expect.objectContaining({ reason: 'save-failed' }),
-      }),
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'download-failed',
+    );
+  });
+
+  it('leaves a requester record when the paid download throws a network error', async () => {
+    const networkError = new Error('socket hang up');
+    safeFetchMock.mockRejectedValue(networkError);
+
+    await expect(run()).rejects.toBe(networkError);
+
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'download-failed',
     );
   });
 
@@ -203,7 +203,7 @@ describe('GenerateImageTool', () => {
 
     await expect(run()).rejects.toThrow('provider refused');
 
-    expect(notificationService.notify).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
   });
 
   it('denies write in headless mode before any spend', async () => {
@@ -250,6 +250,11 @@ describe('GenerateImageTool', () => {
         access: { mode: 'user' },
       })
     ).rejects.toThrow('exceeds the 512 MB limit');
+    expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      'download-failed',
+    );
   });
 
   it.each([
@@ -309,6 +314,11 @@ describe('GenerateImageTool', () => {
       expect(arrayBuffer).not.toHaveBeenCalled();
       expect(storageService.getLocalAdapterForOrg).not.toHaveBeenCalled();
       expect(fileService.saveFile).not.toHaveBeenCalled();
+      expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
+        org.id,
+        user.id,
+        'download-failed',
+      );
     },
   );
 

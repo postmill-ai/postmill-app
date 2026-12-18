@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import * as Sentry from '@sentry/nestjs';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { OutputParserException } from '@langchain/core/output_parsers';
@@ -49,6 +50,10 @@ interface ProviderModelEntry {
   reasoning?: boolean;
   capabilities?: { text?: boolean; vision?: boolean };
 }
+
+// Bounded retry for transient spend-ledger failures. If every attempt fails,
+// the admission lease is kept as a backstop instead of being released (KAN-2426).
+const SPEND_RECORD_ATTEMPTS = 3;
 
 const PROVIDER_PRICING: Record<string, { inputPer1K: number; outputPer1K: number }> = {
   openai: { inputPer1K: 0.00015, outputPer1K: 0.0006 },
@@ -1184,6 +1189,7 @@ export class AIModelProvider {
           if (!budgetCheck.allowed) {
             throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
           }
+          let retainReservation = false;
           try {
             const imageModel =
               config === primaryConfig
@@ -1199,7 +1205,7 @@ export class AIModelProvider {
               aspectRatio: undefined,
               abortSignal: opts?.signal,
             });
-            await this._recordUsage({
+            const recorded = await this._recordUsage({
               usage: result.usage,
               span,
               orgId,
@@ -1208,10 +1214,15 @@ export class AIModelProvider {
               scope,
               reservationId: budgetCheck.reservationId,
             });
+            // If the spend row could not be persisted, keep the lease until its
+            // TTL expires so concurrent calls cannot be admitted past the cap.
+            retainReservation = !recorded;
             const images = result.images as Array<string>;
             return { image: images?.[0] || '', providerId: config.providerId, modelId: config.modelId };
           } finally {
-            await this._budget.releaseReservation(budgetCheck.reservationId);
+            if (!retainReservation) {
+              await this._budget.releaseReservation(budgetCheck.reservationId);
+            }
           }
         },
         scope,
@@ -1490,6 +1501,7 @@ export class AIModelProvider {
                 if (!budgetCheck.allowed) {
                   throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
                 }
+                let retainReservation = false;
                 try {
                   const model =
                     config === primaryConfig
@@ -1499,7 +1511,7 @@ export class AIModelProvider {
                     throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
                   }
                   const result = await (model as any).doEmbed(opts);
-                  await this._recordUsage({
+                  const recorded = await this._recordUsage({
                     usage: result?.usage,
                     span,
                     orgId,
@@ -1508,10 +1520,14 @@ export class AIModelProvider {
                     scope,
                     reservationId: budgetCheck.reservationId,
                   });
+                  retainReservation = !recorded;
                   return result;
                 } finally {
-                  // No-op when recordSpend already settled the lease.
-                  await this._budget.releaseReservation(budgetCheck.reservationId);
+                  // No-op when recordSpend already settled the lease; retained
+                  // until TTL when the spend row could not be written.
+                  if (!retainReservation) {
+                    await this._budget.releaseReservation(budgetCheck.reservationId);
+                  }
                 }
               },
               scope,
@@ -1545,12 +1561,13 @@ export class AIModelProvider {
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
+      let retainReservation = false;
       try {
         const result: any = await (modelFor(attempt) as any).doGenerate({
           ...opts,
           prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
         });
-        await this._recordUsage({
+        const recorded = await this._recordUsage({
           usage: result?.usage,
           span,
           orgId,
@@ -1559,9 +1576,12 @@ export class AIModelProvider {
           scope,
           reservationId: budgetCheck.reservationId,
         });
+        retainReservation = !recorded;
         return result;
       } finally {
-        await this._budget.releaseReservation(budgetCheck.reservationId);
+        if (!retainReservation) {
+          await this._budget.releaseReservation(budgetCheck.reservationId);
+        }
       }
     };
 
@@ -1844,11 +1864,11 @@ export class AIModelProvider {
     providerId: string,
     modelId: string,
     reservationId?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const usage = result?.usage_metadata;
     // Still call through when usage is missing so a reserved lease is released
     // instead of held until its TTL.
-    await this._recordUsage({
+    return this._recordUsage({
       usage: usage
         ? {
             inputTokens: usage.input_tokens,
@@ -1904,7 +1924,8 @@ export class AIModelProvider {
     modelId: string;
     reservationId?: string;
   }) {
-    let recorded = false;
+    let spendPromise: Promise<boolean> | null = null;
+    let spendFailed = false;
     const asUsage = (metadata: any) =>
       metadata
         ? {
@@ -1912,10 +1933,14 @@ export class AIModelProvider {
             outputTokens: metadata.output_tokens ?? metadata.outputTokens,
           }
         : undefined;
-    const record = async (usage: any) => {
-      if (recorded || !usage) return;
-      recorded = true;
-      await this._recordUsage({ usage, ...args });
+    const record = async (usage: any): Promise<boolean> => {
+      if (spendPromise) return spendPromise;
+      if (!usage) return true;
+      spendPromise = this._recordUsage({ usage, ...args }).then((recorded) => {
+        if (!recorded) spendFailed = true;
+        return recorded;
+      });
+      return spendPromise;
     };
 
     return {
@@ -1943,6 +1968,7 @@ export class AIModelProvider {
       recordFromResult: async (result: any) => {
         await record(asUsage(result?.usage_metadata ?? result?.usage));
       },
+      shouldRetainLease: () => spendFailed,
     };
   }
 
@@ -2001,9 +2027,10 @@ export class AIModelProvider {
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
+      let retainReservation = false;
       try {
         const result = await (modelFor(attempt) as any).invoke(input, options);
-        await this._recordLangchainUsage(
+        const recorded = await this._recordLangchainUsage(
           result,
           span,
           scope,
@@ -2012,9 +2039,12 @@ export class AIModelProvider {
           attempt.modelId,
           budgetCheck.reservationId,
         );
+        retainReservation = !recorded;
         return result;
       } finally {
-        await this._budget.releaseReservation(budgetCheck.reservationId);
+        if (!retainReservation) {
+          await this._budget.releaseReservation(budgetCheck.reservationId);
+        }
       }
     };
 
@@ -2129,10 +2159,21 @@ export class AIModelProvider {
           if (!budgetCheck.allowed) {
             throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
           }
+          const tracker = structuredResult
+            ? this._createStructuredUsageTracker({
+                span,
+                scope,
+                orgId,
+                providerId: attempt.providerId,
+                modelId: attempt.modelId,
+                reservationId: budgetCheck.reservationId,
+              })
+            : null;
+          let retainReservation = false;
           try {
-            if (!structuredResult) {
+            if (!tracker) {
               const value = await runnableFor(attempt).invoke(input, options);
-              await this._recordLangchainUsage(
+              const recorded = await this._recordLangchainUsage(
                 value,
                 span,
                 scope,
@@ -2141,20 +2182,13 @@ export class AIModelProvider {
                 attempt.modelId,
                 budgetCheck.reservationId,
               );
+              retainReservation = !recorded;
               return value;
             }
             // Structured calls return `{ raw, parsed }`; only the raw message
             // carries usage. A schema failure is resolved by LangChain's
             // included-raw fallback, after the model call has completed, so the
             // usage is recorded here instead of being lost with the throw.
-            const tracker = this._createStructuredUsageTracker({
-              span,
-              scope,
-              orgId,
-              providerId: attempt.providerId,
-              modelId: attempt.modelId,
-              reservationId: budgetCheck.reservationId,
-            });
             const value = await runnableFor(attempt).invoke(
               input,
               this._withStructuredCallbacks(options, tracker.handler),
@@ -2163,7 +2197,12 @@ export class AIModelProvider {
             await tracker.recordFromResult(value?.raw ?? value);
             return value;
           } finally {
-            await this._budget.releaseReservation(budgetCheck.reservationId);
+            // Retain the lease if usage was seen but its spend row could not
+            // be written, even when the invoke threw after that point.
+            if (tracker?.shouldRetainLease()) retainReservation = true;
+            if (!retainReservation) {
+              await this._budget.releaseReservation(budgetCheck.reservationId);
+            }
           }
         },
         scope,
@@ -2243,6 +2282,7 @@ export class AIModelProvider {
       [Symbol.asyncIterator]: async function* (this: AIModelProvider) {
         let lastChunk: any;
         let streamCompleted = false;
+        let retainReservation = false;
         try {
           for await (const chunk of streamResult) {
             lastChunk = chunk;
@@ -2251,7 +2291,7 @@ export class AIModelProvider {
           streamCompleted = true;
           const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
           // Record through even when usage is missing so the lease is released.
-          await this._recordUsage({
+          const recorded = await this._recordUsage({
             usage: usage
               ? {
                   inputTokens: usage.input_tokens ?? usage.inputTokens,
@@ -2265,6 +2305,7 @@ export class AIModelProvider {
             scope,
             reservationId,
           });
+          retainReservation = !recorded;
           this._recordDeferredSuccess(config, orgId);
         } catch (err) {
           // A mid-stream provider failure is a real outage. Consumer
@@ -2276,8 +2317,11 @@ export class AIModelProvider {
           throw err;
         } finally {
           // Runs on normal completion, a provider error, and when the consumer
-          // stops early (`break`/`return` closes the generator).
-          await this._budget.releaseReservation(reservationId);
+          // stops early (`break`/`return` closes the generator). Keep the lease
+          // when a completed call's spend row could not be persisted.
+          if (!retainReservation) {
+            await this._budget.releaseReservation(reservationId);
+          }
         }
       }.bind(this),
     };
@@ -2421,12 +2465,12 @@ export class AIModelProvider {
     modelId: string;
     scope: AIScope;
     reservationId?: string;
-  }) {
+  }): Promise<boolean> {
     if (!args.usage) {
       // Nothing to record (providers may omit usage for embeddings/images);
       // release the lease now rather than leaving headroom held until its TTL.
       await this._budget.releaseReservation(args.reservationId);
-      return;
+      return true;
     }
 
     const promptTokens = this._usageCount(args.usage.inputTokens) || args.usage.promptTokens || 0;
@@ -2435,22 +2479,41 @@ export class AIModelProvider {
     args.span.setAttribute(TelemetryService.ATTR_GEN_AI_USAGE_OUTPUT_TOKENS, completionTokens);
 
     const estimated = this._estimateCost(promptTokens, completionTokens, args.providerId);
-    try {
-      await this._budget.recordSpend({
-        organizationId: args.orgId,
-        userId: args.userId,
-        provider: args.providerId,
-        model: args.modelId,
-        scope: args.scope,
-        inputTokens: promptTokens,
-        outputTokens: completionTokens,
-        costUsd: Number.isFinite(estimated) ? estimated : 0,
-        reservationId: args.reservationId,
-      });
-    } catch (err) {
-      // Bookkeeping must never break a generation that already succeeded.
-      console.warn(`[AIModelProvider] recordSpend failed for ${args.providerId}/${args.modelId}:`, (err as Error)?.message);
+    // Every retry of one call's spend write must reuse the same charge id: a
+    // post-commit failure retries the write, and the duplicate-key path
+    // reconciles it as the same charge instead of inserting a second row
+    // (KAN-2426, matching KAN-2396).
+    const stableChargeId = `ai-charge-${randomUUID()}`;
+    for (let attempt = 1; attempt <= SPEND_RECORD_ATTEMPTS; attempt++) {
+      try {
+        await this._budget.recordSpend({
+          id: stableChargeId,
+          organizationId: args.orgId,
+          userId: args.userId,
+          provider: args.providerId,
+          model: args.modelId,
+          scope: args.scope,
+          inputTokens: promptTokens,
+          outputTokens: completionTokens,
+          costUsd: Number.isFinite(estimated) ? estimated : 0,
+          reservationId: args.reservationId,
+        });
+        return true;
+      } catch (err) {
+        // The explicit charge id already exists (e.g. an earlier attempt
+        // committed before returning an error): the spend is recorded.
+        if ((err as { code?: string })?.code === 'P2002') return true;
+        // Bookkeeping must never break a generation that already succeeded.
+        // Report failure after the last attempt so the caller retains the
+        // reservation lease until its TTL instead of releasing headroom for
+        // an unbilled call.
+        console.warn(
+          `[AIModelProvider] recordSpend failed for ${args.providerId}/${args.modelId} (attempt ${attempt}/${SPEND_RECORD_ATTEMPTS}):`,
+          (err as Error)?.message,
+        );
+      }
     }
+    return false;
   }
 
   private async _prepareGeneration(
@@ -2531,6 +2594,7 @@ export class AIModelProvider {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, options?.orgId);
         }
 
+        let retainReservation = false;
         try {
           return await this._telemetry.startSpan(
             'ai.generateText',
@@ -2556,7 +2620,7 @@ export class AIModelProvider {
               const outputText = this._extractText(result);
               // The provider has already charged for this call, so record spend
               // before the output check — a guardrail block must not erase usage.
-              await this._recordUsage({
+              const recorded = await this._recordUsage({
                 usage: result.usage,
                 span,
                 orgId: options?.orgId,
@@ -2566,6 +2630,7 @@ export class AIModelProvider {
                 scope,
                 reservationId: budgetCheck.reservationId,
               });
+              retainReservation = !recorded;
 
               const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
               this._health.recordSuccess(config.providerId);
@@ -2575,7 +2640,9 @@ export class AIModelProvider {
             { 'ai.scope': scope },
           );
         } finally {
-          await this._budget.releaseReservation(budgetCheck.reservationId);
+          if (!retainReservation) {
+            await this._budget.releaseReservation(budgetCheck.reservationId);
+          }
         }
       },
       scope,
@@ -2614,6 +2681,7 @@ export class AIModelProvider {
           throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, options?.orgId);
         }
 
+        let retainReservation = false;
         try {
           return await this._telemetry.startSpan(
             'ai.generateObject',
@@ -2653,7 +2721,7 @@ export class AIModelProvider {
               const outputText = this._extractText(result);
               // The provider has already charged for this call, so record spend
               // before the output check — a guardrail block must not erase usage.
-              await this._recordUsage({
+              const recorded = await this._recordUsage({
                 usage: result.usage,
                 span,
                 orgId: options?.orgId,
@@ -2663,6 +2731,7 @@ export class AIModelProvider {
                 scope,
                 reservationId: budgetCheck.reservationId,
               });
+              retainReservation = !recorded;
 
               const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId: options?.orgId });
               this._health.recordSuccess(config.providerId);
@@ -2689,7 +2758,9 @@ export class AIModelProvider {
             { 'ai.scope': scope },
           );
         } finally {
-          await this._budget.releaseReservation(budgetCheck.reservationId);
+          if (!retainReservation) {
+            await this._budget.releaseReservation(budgetCheck.reservationId);
+          }
         }
       },
       scope,
@@ -2732,6 +2803,7 @@ export class AIModelProvider {
           throw new BudgetExceeded(check.reason ?? 'AI budget exceeded', 'utility', orgId);
         }
 
+        let retainReservation = false;
         try {
           const rawInput = this._extractInputText(args);
           const checkedInput = await this._guardrails.checkInput(rawInput, { orgId });
@@ -2771,7 +2843,7 @@ export class AIModelProvider {
           const outputText = this._extractText(result);
           // The provider has already charged for this call, so record spend
           // before the output check — a guardrail block must not erase usage.
-          await this._recordUsage({
+          const recorded = await this._recordUsage({
             usage: result.usage,
             span,
             orgId,
@@ -2780,13 +2852,16 @@ export class AIModelProvider {
             scope: 'utility',
             reservationId: check.reservationId,
           });
+          retainReservation = !recorded;
 
           const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
           this._health.recordSuccess(providerId);
 
           return checkedOutput;
         } finally {
-          await this._budget.releaseReservation(check.reservationId);
+          if (!retainReservation) {
+            await this._budget.releaseReservation(check.reservationId);
+          }
         }
       },
       { 'ai.provider': providerId, 'ai.model': effectiveModel },
@@ -2862,6 +2937,7 @@ export class AIModelProvider {
           throw new BudgetExceeded(check.reason ?? 'AI budget exceeded', 'utility', orgId);
         }
 
+        let retainReservation = false;
         try {
           const rawInput = this._extractInputText(args);
           const checkedInput = await this._guardrails.checkInput(rawInput, { orgId });
@@ -2891,7 +2967,7 @@ export class AIModelProvider {
           const outputText = this._extractText(result);
           // The provider has already charged for this call, so record spend
           // before the output check — a guardrail block must not erase usage.
-          await this._recordUsage({
+          const recorded = await this._recordUsage({
             usage: result.usage,
             span,
             orgId,
@@ -2900,6 +2976,7 @@ export class AIModelProvider {
             scope: 'utility',
             reservationId: check.reservationId,
           });
+          retainReservation = !recorded;
 
           const checkedOutput = await this._guardrails.checkOutput(outputText, { orgId });
           this._health.recordSuccess(providerId);
@@ -2913,7 +2990,9 @@ export class AIModelProvider {
           }
           return parsed as T;
         } finally {
-          await this._budget.releaseReservation(check.reservationId);
+          if (!retainReservation) {
+            await this._budget.releaseReservation(check.reservationId);
+          }
         }
       },
       { 'ai.provider': providerId, 'ai.model': effectiveModel },

@@ -144,6 +144,165 @@ describe('CampaignsRepository', () => {
       ).rejects.toBe(error);
     });
   });
+
+  describe('copy claim fencing', () => {
+    it('marks a copy complete only while the matching live claim exists', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const repository = new CampaignsRepository({
+        campaign: { updateMany },
+      } as any);
+
+      await expect(
+        repository.markCopyCompleted('copy-1', 'org-1', 'fingerprint-1')
+      ).resolves.toBe(true);
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'copy-1',
+          organizationId: 'org-1',
+          deletedAt: null,
+          copyIdempotencyKey: 'fingerprint-1',
+          copyCompletedAt: null,
+        },
+        data: { copyCompletedAt: expect.any(Date) },
+      });
+    });
+
+    it('reports a lost claim when the conditional completion matches no row', async () => {
+      const updateMany = vi.fn().mockResolvedValue({ count: 0 });
+      const repository = new CampaignsRepository({
+        campaign: { updateMany },
+      } as any);
+
+      await expect(
+        repository.markCopyCompleted('copy-1', 'org-1', 'fingerprint-1')
+      ).resolves.toBe(false);
+    });
+
+    it('looks up only an active claim owned by the expected key', async () => {
+      const findFirst = vi.fn().mockResolvedValue({ id: 'copy-1' });
+      const repository = new CampaignsRepository({
+        campaign: { findFirst },
+      } as any);
+
+      await expect(
+        repository.findActiveCopyClaim('copy-1', 'org-1', 'fingerprint-1')
+      ).resolves.toEqual({ id: 'copy-1' });
+
+      expect(findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 'copy-1',
+          organizationId: 'org-1',
+          deletedAt: null,
+          copyIdempotencyKey: 'fingerprint-1',
+          copyCompletedAt: null,
+        },
+        select: { id: true },
+      });
+    });
+
+    it('discards artifacts only for an already soft-deleted campaign', async () => {
+      const findFirst = vi.fn().mockResolvedValue(null);
+      const postUpdateMany = vi.fn();
+      const campaignItemDeleteMany = vi.fn();
+      const tx = {
+        campaign: { findFirst },
+        post: { updateMany: postUpdateMany },
+        campaignItem: { deleteMany: campaignItemDeleteMany },
+      };
+      const repository = new CampaignsRepository({
+        $transaction: vi.fn(async (work: (client: typeof tx) => Promise<boolean>) => work(tx)),
+      } as any);
+
+      await expect(
+        repository.discardAbandonedCopyArtifacts('copy-1', 'org-1')
+      ).resolves.toBe(false);
+      expect(findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 'copy-1',
+          organizationId: 'org-1',
+          deletedAt: { not: null },
+        },
+        select: { id: true },
+      });
+      expect(postUpdateMany).not.toHaveBeenCalled();
+      expect(campaignItemDeleteMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('releaseIncompleteCopy', () => {
+    function makeReleaseRepository(count: number) {
+      const campaignUpdateMany = vi.fn().mockResolvedValue({ count });
+      const postUpdateMany = vi.fn().mockResolvedValue({ count: 2 });
+      const campaignItemDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
+      const tx = {
+        campaign: { updateMany: campaignUpdateMany },
+        post: { updateMany: postUpdateMany },
+        campaignItem: { deleteMany: campaignItemDeleteMany },
+      };
+      const repository = new CampaignsRepository({
+        $transaction: vi.fn(async (work: (client: typeof tx) => Promise<boolean>) => work(tx)),
+      } as any);
+      return { repository, campaignUpdateMany, postUpdateMany, campaignItemDeleteMany };
+    }
+
+    it('soft-deletes the partial campaign and its drafts/tags and releases the key', async () => {
+      const {
+        repository,
+        campaignUpdateMany,
+        postUpdateMany,
+        campaignItemDeleteMany,
+      } = makeReleaseRepository(1);
+      const staleBefore = new Date('2026-12-17T10:00:00.000Z');
+
+      await expect(
+        repository.releaseIncompleteCopy('copy-1', 'org-1', staleBefore)
+      ).resolves.toBe(true);
+
+      expect(campaignUpdateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'copy-1',
+          organizationId: 'org-1',
+          deletedAt: null,
+          copyCompletedAt: null,
+          createdAt: { lt: staleBefore },
+        },
+        data: { deletedAt: expect.any(Date), copyIdempotencyKey: null },
+      });
+      expect(postUpdateMany).toHaveBeenCalledWith({
+        where: { campaignId: 'copy-1', organizationId: 'org-1', deletedAt: null },
+        data: { deletedAt: expect.any(Date) },
+      });
+      expect(campaignItemDeleteMany).toHaveBeenCalledWith({
+        where: { campaignId: 'copy-1', organizationId: 'org-1' },
+      });
+    });
+
+    it('leaves drafts/tags alone when the conditional release does not match', async () => {
+      const {
+        repository,
+        campaignUpdateMany,
+        postUpdateMany,
+        campaignItemDeleteMany,
+      } = makeReleaseRepository(0);
+
+      await expect(
+        repository.releaseIncompleteCopy('copy-1', 'org-1')
+      ).resolves.toBe(false);
+
+      expect(campaignUpdateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'copy-1',
+          organizationId: 'org-1',
+          deletedAt: null,
+          copyCompletedAt: null,
+        },
+        data: { deletedAt: expect.any(Date), copyIdempotencyKey: null },
+      });
+      expect(postUpdateMany).not.toHaveBeenCalled();
+      expect(campaignItemDeleteMany).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('CampaignsRepository.findActiveCampaigns', () => {

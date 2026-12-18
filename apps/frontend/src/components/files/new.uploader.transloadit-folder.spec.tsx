@@ -160,13 +160,17 @@ const transloaditComplete = (results: TransloaditResult[]) => ({
   ],
 });
 
-const renderUploader = (folderId?: string | null) => {
+const renderUploader = (
+  folderId?: string | null,
+  options: Record<string, unknown> = {},
+) => {
   const onUploadSuccess = vi.fn();
   const onStart = vi.fn();
   const onEnd = vi.fn();
   const view = renderHook(
     ({ folderId }: { folderId?: string | null }) =>
       useUppyUploader({
+        ...options,
         onUploadSuccess,
         onStart,
         onEnd,
@@ -450,6 +454,71 @@ describe('useUppyUploader Transloadit save-media folder', () => {
         saveAttemptKey: expect.any(String),
         folderId: 'folder-2',
       },
+    ]);
+  });
+
+  it('files a retained failed file in folder A after switching to folder B and retrying', async () => {
+    const { onUploadSuccess, rerender } = renderUploader('folder-1', {
+      preserveFilesOnError: true,
+    });
+    await act(async () => {});
+    const uppy = h.instances[0];
+
+    const fileA = {
+      ...addedFile('file-0', 'a.png'),
+      meta: { addedOrder: '0', folderId: 'folder-1' },
+    };
+    uppy.files['file-0'] = fileA;
+    await act(async () => {
+      await uppy.emit('file-added', fileA);
+      await uppy.emit('complete', {
+        successful: [],
+        failed: [{ ...fileA, error: new Error('assembly failed') }],
+        transloadit: [{ assembly_id: 'asm-failed', results: {} }],
+      });
+    });
+    expect(uppy.files['file-0']).toBeDefined();
+
+    rerender({ folderId: 'folder-2' });
+    const fileB = {
+      ...addedFile('file-1', 'b.png'),
+      meta: { addedOrder: '1', folderId: 'folder-2' },
+    };
+    uppy.files['file-1'] = fileB;
+    await act(async () => {
+      await uppy.emit('file-added', fileB);
+    });
+
+    await act(async () => {
+      fileA.error = null;
+      fileA.transloadit = { assembly: 'asm-retry' };
+      await uppy.emit('upload-retry', fileA);
+      await uppy.emit('transloadit:complete', {
+        assembly_id: 'asm-retry',
+        results: {
+          ':original': [
+            {
+              url: 'https://cdn.test/a.png',
+              name: 'a.png',
+              // Derived output keeps the add order but drops folder metadata.
+              user_meta: { addedOrder: '0' },
+            },
+          ],
+        },
+      });
+    });
+
+    expect(saveMediaBodies()).toEqual([
+      {
+        name: 'a.png',
+        originalName: 'a.png',
+        path: 'https://cdn.test/a.png',
+        saveAttemptKey: expect.any(String),
+        folderId: 'folder-1',
+      },
+    ]);
+    expect(onUploadSuccess).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'media-1' }),
     ]);
   });
 

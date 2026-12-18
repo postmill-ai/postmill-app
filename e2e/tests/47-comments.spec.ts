@@ -347,14 +347,23 @@ test('comment inbox audit', async ({ page }) => {
 test('inbox groups replies, filters by status and brand, and inserts saved replies', async ({ page }) => {
   test.setTimeout(120_000);
 
-  let apiOrigin = process.env.E2E_BACKEND_ORIGIN || '';
-  page.on('response', (res) => {
+  // Self-hosted all-in-one deployments serve the API under `/api` (the browser
+  // sees `/api/posts/inbox`, while split-origin/production serves `/posts/inbox`).
+  // Match either prefix and remember the observed API base for cleanup requests.
+  const parseApiUrl = (rawUrl: string): { url: URL; pathname: string } | null => {
     try {
-      if (new URL(res.url()).pathname === '/posts/inbox') {
-        apiOrigin = new URL(res.url()).origin;
-      }
+      const url = new URL(rawUrl);
+      return { url, pathname: url.pathname.replace(/^\/api(?=\/)/, '') };
     } catch {
-      /* ignore */
+      return null;
+    }
+  };
+  let apiBase = (process.env.E2E_BACKEND_ORIGIN || '').replace(/\/+$/, '');
+  page.on('response', (res) => {
+    const parsed = parseApiUrl(res.url());
+    if (parsed?.pathname === '/posts/inbox') {
+      const prefix = parsed.url.pathname.slice(0, -'/posts/inbox'.length);
+      apiBase = `${parsed.url.origin}${prefix}`;
     }
   });
 
@@ -389,12 +398,11 @@ test('inbox groups replies, filters by status and brand, and inserts saved repli
     await openDrawer();
     const needsReplyResponse = page.waitForResponse((r) => {
       if (r.request().method() !== 'GET') return false;
-      try {
-        const u = new URL(r.url());
-        return u.pathname === '/posts/inbox' && u.searchParams.get('status') === 'needs_reply';
-      } catch {
-        return false;
-      }
+      const parsed = parseApiUrl(r.url());
+      return (
+        parsed?.pathname === '/posts/inbox' &&
+        parsed.url.searchParams.get('status') === 'needs_reply'
+      );
     });
     await drawer.getByRole('button', { name: /^Needs Reply$/i }).click();
     expect((await needsReplyResponse).status()).toBe(200);
@@ -406,16 +414,12 @@ test('inbox groups replies, filters by status and brand, and inserts saved repli
     if (await brandButton.isVisible({ timeout: 3000 }).catch(() => false)) {
       const brandResponse = page.waitForResponse((r) => {
         if (r.request().method() !== 'GET') return false;
-        try {
-          const u = new URL(r.url());
-          return (
-            u.pathname === '/posts/inbox' &&
-            u.searchParams.get('status') === 'needs_reply' &&
-            u.searchParams.has('brandId')
-          );
-        } catch {
-          return false;
-        }
+        const parsed = parseApiUrl(r.url());
+        return (
+          parsed?.pathname === '/posts/inbox' &&
+          parsed.url.searchParams.get('status') === 'needs_reply' &&
+          parsed.url.searchParams.has('brandId')
+        );
       });
       await brandButton.click();
       expect((await brandResponse).status()).toBe(200);
@@ -458,16 +462,16 @@ test('inbox groups replies, filters by status and brand, and inserts saved repli
     const replyInput = page.getByPlaceholder(/write a reply/i).first();
     await expect(replyInput).toHaveValue(savedContent);
   } finally {
-    if (createdSavedReply && apiOrigin) {
+    if (createdSavedReply && apiBase) {
       try {
         const csrf = await page.evaluate(
           () => document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/)?.[1] || ''
         );
-        const listResponse = await page.request.get(`${apiOrigin}/posts/inbox/saved-replies`);
+        const listResponse = await page.request.get(`${apiBase}/posts/inbox/saved-replies`);
         if (listResponse.ok()) {
           const replies = await listResponse.json();
           for (const reply of replies.filter((r: any) => r.name === savedName)) {
-            await page.request.delete(`${apiOrigin}/posts/inbox/saved-replies/${reply.id}`, {
+            await page.request.delete(`${apiBase}/posts/inbox/saved-replies/${reply.id}`, {
               headers: { 'x-csrf-token': csrf },
             });
           }

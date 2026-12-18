@@ -18,7 +18,8 @@ import { UploadValidationError } from '@postmill-ai/provider-kernel';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { Organization, User } from '@prisma/client';
-import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { FileService, storagePathForLog } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
+import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
@@ -136,7 +137,7 @@ export class FilesController {
           if (removed) removedAny = true;
         } catch (cleanupErr) {
           this._logger.warn(
-            `Failed to discard stored object ${item.path} after save failure: ${(cleanupErr as Error).message}`
+            `Failed to discard stored object ${storagePathForLog(item.path)} for org=${orgId} after save failure: ${redactErrorForTelemetry(cleanupErr)}`
           );
         }
       })
@@ -726,10 +727,11 @@ export class FilesController {
   }
 
   @Post('/bulk/save')
-  @CheckPolicies(
-    [AuthorizationActions.Create, Sections.MEDIA],
-    [AuthorizationActions.Create, Sections.STORAGE]
-  )
+  // STORAGE intentionally stays out of the policy list, matching saveMedia:
+  // the guard would 402 before the handler can discard already-exported
+  // objects. FileService's quota checks (importFromPath/saveFile) enforce the
+  // same cap inside the handler, so a refusal still triggers cleanup.
+  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   async bulkSaveFiles(
     @GetOrgFromRequest() org: Organization,
