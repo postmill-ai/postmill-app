@@ -718,6 +718,26 @@ export class PostsRepository {
     }).then((posts) => posts.map(decryptPostIntegrationTokens));
   }
 
+  // Lightweight guard read for channel cleanup: one query returns the distinct
+  // (group, creationMethod) pairs for active posts in the given groups, without
+  // loading full post rows or decrypting integration tokens.
+  getGroupCreationMethods(orgId: string, groups: string[]) {
+    if (!groups.length) {
+      return Promise.resolve(
+        [] as Array<{ group: string; creationMethod: CreationMethod }>
+      );
+    }
+
+    return this._post.model.post.groupBy({
+      by: ['group', 'creationMethod'],
+      where: {
+        organizationId: orgId,
+        group: { in: groups },
+        deletedAt: null,
+      },
+    });
+  }
+
   getPostsByGroupIncludingDeleted(orgId: string, group: string) {
     return this._post.model.post.findMany({
       where: {
