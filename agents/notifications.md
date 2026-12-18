@@ -311,16 +311,14 @@ in-app only (`email: false`, `push: false`) and addressed to the initiating memb
 `targetUserIds: [job.userId]` and `inAppTargetUserId: job.userId`. Jobs without an initiating user
 skip the notice rather than falling back to an org-wide row. The synchronous `Voiceover ready`
 (`textToSpeechAndSave`) and `Transcript ready` (`storeTranscript`) notices use the same targeting
-for the requesting user and likewise skip when no requester is known. A multi-artifact generation
-keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
-`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
-`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
-`completeJob` returned true; a fan-out that stores nothing sends no notice. Every authenticated
-media/render route (`MediaController` generate/edit/video routes, `DesignController.renderVideo`,
-Deepgram transcript save) captures `@GetUserFromRequest()` and threads that requester id through
-the defaults/media/job services into `createPendingJob`; template-store video renders attribute
-their jobs to `submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated
-previews) intentionally have no requester and therefore stay silent.
+for the requesting user and likewise skip when no requester is known. Multi-artifact generations
+send the single aggregate batch-ready notice described in the media-job lifecycle success notices
+above (with all four metadata fields). Every authenticated media/render route (`MediaController`
+generate/edit/video routes, `DesignController.renderVideo`, Deepgram transcript save) captures
+`@GetUserFromRequest()` and threads that requester id through the defaults/media/job services into
+`createPendingJob`; template-store video renders attribute their jobs to
+`submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated previews)
+intentionally have no requester and therefore stay silent.
 
 ## The 10 categories — three lockstep places
 
