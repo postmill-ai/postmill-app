@@ -12,10 +12,10 @@ const stripCodeFences = (raw: string): string => {
 /**
  * Try a plain parse BEFORE handing the reply to `repair()`.
  *
- * `@reaatech/structured-repair-core` 2.0 fixed `repair()`'s string-unaware
- * `//…` comment stripping (URLs, escaped strings and comment-like text now
- * survive repair). The parse-first fast path below is still worth keeping: it
- * is cheaper than running the repair pipeline for well-formed LLM JSON and
+ * `@reaatech/structured-repair-core` 2.0's `repair()` is string-aware: it
+ * removes real JSON comments while preserving URLs, escaped strings and
+ * comment-like text. The parse-first fast path below is still worth keeping:
+ * it is cheaper than running the repair pipeline for well-formed LLM JSON and
  * avoids any unnecessary rewriting of an otherwise valid reply.
  *
  * Fences → `JSON.parse` → `schema.safeParse`; on any failure fall through to

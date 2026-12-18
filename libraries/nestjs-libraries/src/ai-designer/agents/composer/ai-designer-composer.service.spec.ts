@@ -4506,10 +4506,10 @@ describe('AiDesignerComposerService LLM revise protections', () => {
     expect(image.borderRadius).toBe(24);
   });
 
-  it('survives an https:// URL in the ops end-to-end (no comment-strip mangling)', async () => {
-    // repair() strips `//…` comments string-unaware BEFORE any parse, so
-    // `https://` used to be mangled and could void the whole op array. The
-    // parse-first helper means a valid reply never reaches repair() at all.
+  it('survives an https:// URL in the ops end-to-end', async () => {
+    // Repair 2.0 strips real JSON comments string-aware and preserves
+    // https:// URLs, escaped strings and comment-like text. parseOrRepair
+    // still parses valid JSON first so a valid reply never enters repair().
     const doc = makeDoc();
     model.generateText.mockResolvedValue(
       JSON.stringify([
