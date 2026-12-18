@@ -108,6 +108,84 @@ describe('XProvider analytics pagination', () => {
     expect(client.v2.tweets).not.toHaveBeenCalled();
   });
 
+  it('returns an incomplete outcome when a short cap page still carries next_token', async () => {
+    process.env.X_ANALYTICS_MAX_PAGE_DEPTH = '3';
+    const provider = new XProvider();
+
+    const pages = [
+      {
+        data: {
+          data: Array.from({ length: 100 }, (_, j) => ({ id: `p0-${j}` })),
+        },
+        meta: { next_token: 'tok-1' },
+      },
+      {
+        data: {
+          data: Array.from({ length: 100 }, (_, j) => ({ id: `p1-${j}` })),
+        },
+        meta: { next_token: 'tok-2' },
+      },
+      {
+        data: {
+          data: Array.from({ length: 50 }, (_, j) => ({ id: `p2-${j}` })),
+        },
+        meta: { next_token: 'tok-3' },
+      },
+    ];
+
+    const client = mockClient(pages);
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(client.v2.userTimeline).toHaveBeenCalledTimes(3);
+    expect(result.complete).toBe(false);
+    expect(result.incompleteReason).toContain('max page depth');
+    expect(client.v2.tweets).not.toHaveBeenCalled();
+  });
+
+  it('keeps paginating past a short page while next_token is present', async () => {
+    process.env.X_ANALYTICS_MAX_PAGE_DEPTH = '5';
+    const provider = new XProvider();
+
+    const pages = [
+      {
+        data: {
+          data: Array.from({ length: 100 }, (_, j) => ({ id: `p0-${j}` })),
+        },
+        meta: { next_token: 'tok-1' },
+      },
+      {
+        data: {
+          data: Array.from({ length: 50 }, (_, j) => ({ id: `p1-${j}` })),
+        },
+        meta: { next_token: 'tok-2' },
+      },
+      {
+        data: { data: [{ id: 'last-tweet' }] },
+        meta: { next_token: undefined },
+      },
+    ];
+
+    const client = mockClient(pages);
+
+    const result = await provider.analytics('user-1', 'token:secret', 7, {
+      client_id: 'app-key',
+      client_secret: 'app-secret',
+      instanceUrl: 'https://example.com',
+    });
+
+    expect(client.v2.userTimeline).toHaveBeenCalledTimes(3);
+    expect(client.v2.userTimeline).toHaveBeenLastCalledWith(
+      'user-1',
+      expect.objectContaining({ pagination_token: 'tok-2' })
+    );
+    expect(result.complete).not.toBe(false);
+  });
+
   it('returns a complete window when the cap page has no next page', async () => {
     process.env.X_ANALYTICS_MAX_PAGE_DEPTH = '3';
     const provider = new XProvider();

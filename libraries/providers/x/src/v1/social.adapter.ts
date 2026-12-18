@@ -812,12 +812,15 @@ export class XProvider extends SocialAbstract implements SocialProvider {
       allTweets.push(...tweets.data.data);
       pages++;
 
-      if (tweets.data.data.length !== 100 || !tweets.meta.next_token) {
+      // meta.next_token is the authoritative signal that another timeline
+      // page exists; a short page can still carry it.
+      const nextToken = tweets.meta?.next_token;
+      if (!nextToken) {
         hasNextPage = false;
         break;
       }
 
-      token = tweets.meta.next_token;
+      token = nextToken;
       hasNextPage = true;
     }
 
