@@ -122,7 +122,7 @@ describe('StorageCleanupService', () => {
 
     const result = await service.queueOrganizationObjects(tx, 'org-1');
 
-    expect(result).toEqual({ queued: 3, unreachable: [] });
+    expect(result).toEqual({ queued: 3 });
     expect(storage.snapshotForBase).toHaveBeenCalledWith('org-1');
     expect(storage.snapshotForFolder).not.toHaveBeenCalled();
     expect(storage.snapshotForConfig).toHaveBeenCalledWith(
@@ -170,7 +170,7 @@ describe('StorageCleanupService', () => {
 
     const result = await service.queueOrganizationObjects({} as any, 'org-1');
 
-    expect(result).toEqual({ queued: 3, unreachable: [] });
+    expect(result).toEqual({ queued: 3 });
     expect(storage.snapshotForConfig).toHaveBeenCalledWith('provider-1', 'org-1');
     expect(storage.snapshotForFolder).not.toHaveBeenCalled();
     expect(repository.createTasks).toHaveBeenCalledWith(
@@ -221,7 +221,7 @@ describe('StorageCleanupService', () => {
 
     const result = await service.queueOrganizationObjects({} as any, 'org-1');
 
-    expect(result).toEqual({ queued: 3, unreachable: [] });
+    expect(result).toEqual({ queued: 3 });
     expect(storage.resolveStorageConfigIdsForPaths).toHaveBeenCalledWith(
       'org-1',
       ['/uploads/org-1/thumb.jpg', '/uploads/org-1/poster.jpg']
@@ -274,7 +274,7 @@ describe('StorageCleanupService', () => {
 
     const result = await service.queueOrganizationObjects({} as any, 'org-1');
 
-    expect(result).toEqual({ queued: 3, unreachable: [] });
+    expect(result).toEqual({ queued: 3 });
     expect(repository.createTasks).toHaveBeenCalledWith(
       [
         expect.objectContaining({
@@ -297,7 +297,8 @@ describe('StorageCleanupService', () => {
     );
   });
 
-  it('skips secondary objects when owner resolution fails instead of queueing them on the wrong provider', async () => {
+  it('aborts erasure when secondary object owner resolution fails instead of dropping the objects', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const repository = makeRepository({
       findOrganizationFiles: vi.fn().mockResolvedValue([
         {
@@ -318,19 +319,18 @@ describe('StorageCleanupService', () => {
     });
     const service = makeService(repository, storage);
 
-    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+    await expect(
+      service.queueOrganizationObjects({} as any, 'org-1')
+    ).rejects.toThrow(/could not resolve storage owners.*erasure aborted/i);
 
-    expect(result).toEqual({
-      queued: 1,
-      unreachable: ['/uploads/org-1/thumb.jpg', '/uploads/org-1/poster.jpg'],
-    });
-    expect(repository.createTasks).toHaveBeenCalledWith(
-      [expect.objectContaining({ path: '/uploads/org-1/video.mp4' })],
-      expect.anything()
-    );
+    expect(repository.createTasks).not.toHaveBeenCalled();
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('erasure aborted');
+    warn.mockRestore();
   });
 
-  it('does not abort erasure when an adapter snapshot is unreachable', async () => {
+  it('aborts erasure when an adapter snapshot is unreachable instead of dropping the object', async () => {
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const repository = makeRepository({
       findOrganizationFiles: vi.fn().mockResolvedValue([
         { id: 'f1', path: '/uploads/ok.png', folderId: null },
@@ -357,16 +357,15 @@ describe('StorageCleanupService', () => {
     });
     const service = makeService(repository, storage);
 
-    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+    await expect(
+      service.queueOrganizationObjects({} as any, 'org-1')
+    ).rejects.toThrow(/could not resolve the storage adapter.*erasure aborted/i);
 
-    expect(result).toEqual({
-      queued: 1,
-      unreachable: ['cloud/stale.mp4'],
-    });
-    expect(repository.createTasks).toHaveBeenCalledWith(
-      [expect.objectContaining({ path: '/uploads/ok.png' })],
-      expect.anything(),
-    );
+    expect(repository.createTasks).not.toHaveBeenCalled();
+    const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).toContain('cloud/stale.mp4');
+    expect(logged).toContain('erasure aborted');
+    warn.mockRestore();
   });
 
   it('resolves each file storage provider adapter once, not once per file', async () => {
@@ -379,7 +378,37 @@ describe('StorageCleanupService', () => {
         { id: 'f5', path: 'b/5.png', storageProviderId: 'provider-b' },
         { id: 'f6', path: 'b/6.png', storageProviderId: 'provider-b' },
       ]),
-      createTasks: vi.fn().mockResolvedValue(4),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage();
+    const service = makeService(repository, storage);
+
+    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+
+    expect(storage.snapshotForConfig).toHaveBeenCalledTimes(2);
+    expect(storage.snapshotForBase).toHaveBeenCalledTimes(1);
+    expect(storage.snapshotForFolder).not.toHaveBeenCalled();
+    expect(result).toEqual({ queued: 6 });
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ path: 'a/1.png' }),
+        expect.objectContaining({ path: 'a/2.png' }),
+        expect.objectContaining({ path: 'root/3.png' }),
+        expect.objectContaining({ path: 'root/4.png' }),
+        expect.objectContaining({ path: 'b/5.png' }),
+        expect.objectContaining({ path: 'b/6.png' }),
+      ]),
+      expect.anything(),
+    );
+  });
+
+  it('does not queue any tasks when one adapter snapshot fails mid-batch', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        { id: 'f1', path: 'a/1.png', storageProviderId: 'provider-a' },
+        { id: 'f2', path: 'b/2.png', storageProviderId: 'provider-b' },
+      ]),
+      createTasks: vi.fn().mockResolvedValue(1),
     });
     const storage = makeStorage({
       snapshotForConfig: vi.fn(async (providerId: string) => {
@@ -391,24 +420,11 @@ describe('StorageCleanupService', () => {
     });
     const service = makeService(repository, storage);
 
-    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+    await expect(
+      service.queueOrganizationObjects({} as any, 'org-1')
+    ).rejects.toThrow(/b\/2\.png.*erasure aborted/i);
 
-    expect(storage.snapshotForConfig).toHaveBeenCalledTimes(2);
-    expect(storage.snapshotForBase).toHaveBeenCalledTimes(1);
-    expect(storage.snapshotForFolder).not.toHaveBeenCalled();
-    expect(result).toEqual({
-      queued: 4,
-      unreachable: ['b/5.png', 'b/6.png'],
-    });
-    expect(repository.createTasks).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        expect.objectContaining({ path: 'a/1.png' }),
-        expect.objectContaining({ path: 'a/2.png' }),
-        expect.objectContaining({ path: 'root/3.png' }),
-        expect.objectContaining({ path: 'root/4.png' }),
-      ]),
-      expect.anything(),
-    );
+    expect(repository.createTasks).not.toHaveBeenCalled();
   });
 
   it('removes queued organization tasks after commit and deletes each task', async () => {
@@ -766,17 +782,22 @@ describe('StorageCleanupService', () => {
     });
     const service = makeService(repository, storage);
 
-    const result = await service.queueOrganizationObjects({} as any, 'org-1');
+    const failure = await service
+      .queueOrganizationObjects({} as any, 'org-1')
+      .catch((error: Error) => error);
 
-    expect(result).toEqual({ queued: 0, unreachable: [signedUrl] });
+    expect(failure).toBeInstanceOf(Error);
     const logged = warn.mock.calls.map((call) => String(call[0])).join('\n');
-    expect(logged).toContain('file=f1');
-    expect(logged).toContain('https://cdn.example.com/org-1/a.png');
-    expect(logged).toContain('https://bucket.s3.amazonaws.com');
-    expect(logged).not.toContain('sekret');
-    expect(logged).not.toContain('t0k');
-    expect(logged).not.toContain('errsecret');
-    expect(logged).not.toContain('X-Amz-Signature');
+    for (const text of [logged, (failure as Error).message]) {
+      expect(text).toContain('file=f1');
+      expect(text).toContain('https://cdn.example.com/org-1/a.png');
+      expect(text).toContain('https://bucket.s3.amazonaws.com');
+      expect(text).not.toContain('sekret');
+      expect(text).not.toContain('t0k');
+      expect(text).not.toContain('errsecret');
+      expect(text).not.toContain('X-Amz-Signature');
+    }
+    expect(repository.createTasks).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
