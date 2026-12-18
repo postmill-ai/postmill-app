@@ -537,7 +537,7 @@ describe('handleWebhook pipeline', () => {
     expect(ledger.get('evt_track_marker_fail')).toBeNull();
   });
 
-  it('does not release or repeat the vendor card check when its marker write fails (KAN-2571)', async () => {
+  it('does not release or repeat the vendor card check when its marker write fails, and cancels the vendor subscription on redelivery (KAN-2571)', async () => {
     const { service, capability, subscriptionService, paymentEventRepository, ledger } = build(
       fakeCapability(),
       { allowTrial: true }
@@ -552,13 +552,71 @@ describe('handleWebhook pipeline', () => {
 
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
     expect(capability.verifyPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(capability.cancelNow).not.toHaveBeenCalled();
     expect(paymentEventRepository.release).not.toHaveBeenCalled();
 
     ledger.set('evt_card_marker_fail', new Date(Date.now() - 60_000));
     await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toBeTruthy();
     expect(capability.verifyPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(capability.cancelNow).toHaveBeenCalledTimes(1);
+    expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
     expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
     expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an indeterminate card check retryable when the vendor cancellation fails (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build(
+      fakeCapability(),
+      { allowTrial: true }
+    );
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_card_cancel_fail',
+      eventType: 'customer.subscription.created',
+      events: [activated()],
+    });
+    capability.verifyPaymentMethod.mockResolvedValue(true);
+    paymentEventRepository.recordEffect.mockRejectedValueOnce(new Error('marker write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    ledger.set('evt_card_cancel_fail', new Date(Date.now() - 60_000));
+    capability.cancelNow.mockRejectedValueOnce(new Error('vendor down'));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(capability.verifyPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(capability.cancelNow).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+
+    ledger.set('evt_card_cancel_fail', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toBeTruthy();
+    expect(capability.verifyPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(capability.cancelNow).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an indeterminate card check retryable when the adapter has no cancellation hook (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build(
+      fakeCapability({ cancelNow: undefined }),
+      { allowTrial: true }
+    );
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_card_no_cancel',
+      eventType: 'customer.subscription.created',
+      events: [activated()],
+    });
+    capability.verifyPaymentMethod.mockResolvedValue(true);
+    paymentEventRepository.recordEffect.mockRejectedValueOnce(new Error('marker write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    ledger.set('evt_card_no_cancel', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(capability.verifyPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
   });
 
   it('does not release or repeat the pending-tier vendor commit when its marker write fails (KAN-2571)', async () => {
@@ -937,6 +995,9 @@ describe('applyEvent — subscription transitions', () => {
     capability.verifyPaymentMethod.mockResolvedValue(false);
     expect(await service.applyEvent('stripe', activated())).toEqual({ ok: false });
     expect(capability.verifyPaymentMethod).toHaveBeenCalledWith({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' });
+    // A definitive rejection already cancelled the vendor subscription in the
+    // adapter, so the orchestrator must not issue a second cancellation.
+    expect(capability.cancelNow).not.toHaveBeenCalled();
     expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
 
     const noTrial = build();

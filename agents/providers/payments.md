@@ -79,7 +79,11 @@ the vendor will never accept for this payment method); the adapter must already 
 card and cancelled the vendor subscription. Transient vendor/network failures must **throw**:
 `applyEvent` lets the error escape, `handleWebhook` answers 500 and releases the claim so redelivery retries, and the
 vendor's redelivery retries the activation. Never acknowledge a transient failure as an invalid
-card — that permanently drops a legitimate trial.
+card — that permanently drops a legitimate trial. If the card-check marker write fails (or the
+process crashes after the check), the pending `PaymentEventEffect` intent is indeterminate and is
+never treated as definitive `false`: redelivery does not repeat the `$1` authorization, and the
+orchestrator calls `cancelNow` to tear down the vendor subscription before denying the trial
+(staying retryable if the cancellation fails, or if the adapter has no `cancelNow` hook).
 
 Optional hooks any provider may implement: `fetchSubscriptionState` (live-status guard before
 entering grace, and before an update clears an existing grace marker; also the authoritative-state
@@ -201,7 +205,7 @@ env table and `docs/operations-guide/subscriptions.md`.
   never cancelled automatically; an operator reconciles them and any refund.
 - Webhook handlers verify the signature first, and `receiveWebhook` must throw
   `PaymentsWebhookVerificationError` (→ 401) on failure — never return `events: []`.
-- Claim the ledger event id **before** any side effect, with a webhook processing lease; success records the durable `appliedAt` marker before clearing the lease and a failed apply releases the claim (a thrown error must stay retryable). A duplicate of an in-flight claim answers a retryable 409, an expired lease may be taken over, and a redelivery that sees `appliedAt` retries only completion (never re-applies side effects). Repeatable apply effects (tracking, notifications, vendor commits/card checks, per-event applied markers) must go through the `PaymentEventEffect` ledger: claim a pending intent before running and mark it completed with `completedAt` + result after, so a crash or post-effect marker write cannot replay them; discard a pending intent when the effect itself throws so redelivery can retry. A post-effect marker failure must keep the claim instead of releasing for a full re-apply.
+- Claim the ledger event id **before** any side effect, with a webhook processing lease; success records the durable `appliedAt` marker before clearing the lease and a failed apply releases the claim (a thrown error must stay retryable). A duplicate of an in-flight claim answers a retryable 409, an expired lease may be taken over, and a redelivery that sees `appliedAt` retries only completion (never re-applies side effects). Repeatable apply effects (tracking, notifications, vendor commits/card checks, per-event applied markers) must go through the `PaymentEventEffect` ledger: claim a pending intent before running and mark it completed with `completedAt` + result after, so a crash or post-effect marker write cannot replay them; discard a pending intent when the effect itself throws so redelivery can retry. A post-effect marker failure must keep the claim instead of releasing for a full re-apply. A pending card-check intent must not take the definitive-rejection path: the orchestrator cancels the vendor subscription before denying the trial and keeps the event retryable if teardown fails.
 - Native `verifyPurchase` derives entitlement state from the vendor's **current** transaction
   (Apple's status-item `signedTransactionInfo`), never from the receipt the app submitted. A
   replayed older receipt must not restore a tier, period, expiry, or pending schedule the store

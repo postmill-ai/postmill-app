@@ -1569,7 +1569,7 @@ export class PaymentsService {
           // `false` is a definitive card rejection (the adapter has already
           // cancelled the vendor subscription). A thrown error is transient: let
           // it propagate so the webhook stays unrecorded and the vendor retries.
-          const valid = await this._runGuardedEffect(
+          const valid = await this._runGuardedEffect<boolean | null>(
             context,
             'vendor.verifyPaymentMethod',
             () =>
@@ -1578,19 +1578,33 @@ export class PaymentsService {
                 providerSubscriptionRef: state.providerSubscriptionRef,
               }),
             {
-              encode: (value) => String(value),
-              decode: (result) => result === 'true',
-              // A crash after the intent but before the result persists leaves
-              // an unknown card-check outcome. Never repeat the $1 authorization
-              // on redelivery; fail closed so an unchecked trial is not granted.
-              pendingValue: () => {
-                this._logger.warn(
-                  `${providerId} card check for ${event.customerRef} already started without a recorded outcome; denying trial instead of repeating the charge`
-                );
-                return false;
-              },
+              encode: (value) => (value === null ? null : String(value)),
+              decode: (result) => (result === 'true' ? true : result === 'false' ? false : null),
+              // A crash or marker-write failure after the intent but before the
+              // result persists leaves an unknown card-check outcome. Never
+              // repeat the $1 authorization on redelivery. `null` is NOT the
+              // definitive false rejection (which promises the adapter already
+              // cancelled the vendor subscription): cancel the vendor
+              // subscription before denying, so the event cannot complete with
+              // an active uncancelled subscription and no local entitlement.
+              pendingValue: () => null,
             }
           );
+          if (valid === null) {
+            this._logger.warn(
+              `${providerId} card check for ${event.customerRef} already started without a recorded outcome; cancelling the vendor subscription instead of repeating the charge`
+            );
+            if (!cap.cancelNow) {
+              // Without a teardown hook we cannot safely deny the trial or mark
+              // the event complete; leave it retryable (the pending intent keeps
+              // the card check itself from repeating).
+              throw new Error(
+                `Cannot reconcile pending ${providerId} card check for ${event.customerRef}: adapter cannot cancel the vendor subscription`
+              );
+            }
+            await cap.cancelNow(event.customerRef);
+            return { ok: false };
+          }
           if (!valid) {
             return { ok: false };
           }
