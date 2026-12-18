@@ -17,6 +17,7 @@ import {
   isRefreshTokenError,
   redactError,
   safeFetch,
+  SocialCommentAmbiguousError,
   SocialRateLimitError,
   YoutubeSettingsDto,
   runSocialDelete,
@@ -1085,6 +1086,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       if (
         isRefreshTokenError(err) ||
         err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError ||
         (err instanceof Error &&
           (err.name === 'BadBodyError' || err.name === 'RefreshTokenError'))
       ) {
@@ -1112,10 +1114,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           status
         );
       }
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
       );
     }
@@ -1130,10 +1130,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           240
         )}`
       );
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
       );
     }
@@ -1162,12 +1160,26 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration,
     clientInformation?: ClientInformation
   ) {
+    let youtubeClient: ReturnType<typeof youtubeFor>;
     try {
-      const youtubeClient = youtubeFor(
+      youtubeClient = youtubeFor(
         this.channelClient(accessToken, clientInformation)
       );
+    } catch (err) {
+      this.logger.error(
+        `YouTube replyToComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
+      );
+      throw err;
+    }
 
-      const response = await youtubeClient.comments.insert({
+    let response:
+      | { data?: youtube_v3.Schema$Comment }
+      | undefined;
+    try {
+      response = await youtubeClient.comments.insert({
         part: ['snippet'],
         requestBody: {
           snippet: {
@@ -1176,25 +1188,85 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           },
         },
       });
-
-      return {
-        platformCommentId: response.data.id || '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: response.data.snippet?.authorChannelId?.value || '',
-          name: response.data.snippet?.authorDisplayName || '',
-          username: response.data.snippet?.authorChannelUrl || '',
-          picture: response.data.snippet?.authorProfileImageUrl || '',
-        },
-        content: response.data.snippet?.textOriginal || '',
-        createdAt: response.data.snippet?.publishedAt || '',
-      };
     } catch (err) {
+      const status = youtubeErrorStatus(err);
       this.logger.error(
-        `YouTube replyToComment error: ${(err as Error)?.message || 'unknown'}`
+        `YouTube replyToComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
       );
-      throw err;
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError ||
+        (err instanceof Error &&
+          (err.name === 'BadBodyError' || err.name === 'RefreshTokenError'))
+      ) {
+        throw err;
+      }
+      if (status !== undefined && status >= 400 && status < 500) {
+        const handled = this.handleErrors(youtubeErrorBody(err));
+        if (
+          status === 401 ||
+          status === 403 ||
+          handled?.type === 'refresh-token'
+        ) {
+          throw new RefreshToken(
+            this.identifier,
+            '{}',
+            '{}',
+            handled?.type === 'refresh-token'
+              ? handled.value
+              : 'Token expired or invalid, please reconnect your YouTube account.'
+          );
+        }
+        throw new BadBody(
+          this.identifier,
+          '{}',
+          '{}',
+          handled?.type === 'bad-body'
+            ? handled.value
+            : youtubeCommentRejectedMessage(status),
+          status
+        );
+      }
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
+      );
     }
+
+    const rawCommentId = response?.data?.id;
+    const platformCommentId =
+      typeof rawCommentId === 'string' ? rawCommentId.trim() : '';
+    if (!platformCommentId) {
+      this.logger.error(
+        `YouTube replyToComment response missing comment id: ${redactError(
+          JSON.stringify(response?.data ?? {}),
+          240
+        )}`
+      );
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
+      );
+    }
+
+    const snippet = response?.data?.snippet;
+
+    return {
+      platformCommentId,
+      parentPlatformCommentId: parentCommentId,
+      author: {
+        id: snippet?.authorChannelId?.value || '',
+        name: snippet?.authorDisplayName || '',
+        username: snippet?.authorChannelUrl || '',
+        picture: snippet?.authorProfileImageUrl || '',
+      },
+      content: snippet?.textOriginal || message,
+      createdAt: snippet?.publishedAt || new Date().toISOString(),
+    };
   }
 }
 

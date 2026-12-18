@@ -337,6 +337,27 @@ export class SocialRateLimitError extends Error {
 }
 
 /**
+ * Thrown when a comment write may have reached the provider but the outcome
+ * could not be confirmed (timeout/connection loss, 5xx after the request was
+ * sent, or a malformed/missing-id success response). The comment may already
+ * be public, so callers must check with the provider before retrying instead
+ * of issuing a second write. The comment-reply idempotency layer retains its
+ * claim for this error and replays the same guidance on a same-key retry.
+ */
+export class SocialCommentAmbiguousError extends Error {
+  readonly retryable = false;
+
+  constructor(
+    public readonly identifier: string,
+    message: string,
+    public readonly status?: number,
+  ) {
+    super(message);
+    this.name = 'SocialCommentAmbiguousError';
+  }
+}
+
+/**
  * Thrown when a fan-out provider write (for example a Reddit root comment on
  * multiple subreddits) has already created one or more platform-side results
  * and a later target failed. The already-created DTOs must be carried on the
