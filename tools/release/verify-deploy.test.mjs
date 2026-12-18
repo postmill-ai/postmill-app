@@ -39,6 +39,18 @@ test('evaluateSentryEnv skips when Sentry is disabled', () => {
   assert.equal(evaluateSentryEnv({}).status, 'skip');
 });
 
+test('evaluateSentryEnv skips when DEV_DISABLE_SENTRY is true or 1, even with a DSN and no release', () => {
+  for (const disabled of ['true', '1']) {
+    const result = evaluateSentryEnv({
+      NEXT_PUBLIC_SENTRY_DSN: 'https://x',
+      DEV_DISABLE_SENTRY: disabled,
+    });
+
+    assert.equal(result.status, 'skip', disabled);
+    assert.match(result.detail, /DEV_DISABLE_SENTRY/);
+  }
+});
+
 test('evaluateSentryEnv fails when the DSN is set but SENTRY_RELEASE is missing', () => {
   const result = evaluateSentryEnv({ NEXT_PUBLIC_SENTRY_DSN: 'https://x' });
 

@@ -187,6 +187,13 @@ export function sentryReleaseMatches(release, expected) {
  * with the deployed release.
  */
 export function evaluateSentryEnv(env, { expectSha } = {}) {
+  if (env.DEV_DISABLE_SENTRY === 'true' || env.DEV_DISABLE_SENTRY === '1') {
+    return {
+      status: 'skip',
+      detail: `Sentry is disabled (DEV_DISABLE_SENTRY=${env.DEV_DISABLE_SENTRY}); no release to verify.`,
+    };
+  }
+
   if (!env.NEXT_PUBLIC_SENTRY_DSN) {
     return {
       status: 'skip',
