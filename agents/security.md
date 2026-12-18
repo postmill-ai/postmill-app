@@ -520,7 +520,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   value must be `same-origin`/`none` when no URL source is present, and form content
   types with no browser source metadata fail closed. JSON without fetch metadata stays
   valid for non-browser clients; the frontend native-auth proxy forwards the browser's
-  original `Origin`, so its JSON submission passes the same check.
+  original `Origin`, so its JSON submission passes the same check. The native-auth proxy
+  itself requires same-origin browser evidence (`Sec-Fetch-Site: same-origin`, or a validated
+  same-origin `Origin`/`Referer` fallback) and rejects header-less form submissions before
+  calling the auth API or relaying `Set-Cookie`.
 - `/collaboration` WebSocket handshakes must include an `Origin` exactly matching
   `FRONTEND_URL` or `MAIN_URL`; missing and foreign origins are closed with `4003`
   before authentication (`CollaborationGateway.initialize`).
