@@ -1552,6 +1552,67 @@ describe('SocialCommentsService — controller-moved logic', () => {
         { parentCommentRaw: raw }
       );
     });
+
+    it('maps a missing provider reply id to check-before-retrying guidance', async () => {
+      repository.getCommentById = vi.fn().mockResolvedValue({
+        id: 'comment-1',
+        postId: 'post-1',
+        integrationId: 'int-1',
+        platformCommentId: 'platform-parent-1',
+      });
+      repository.upsertComment = vi.fn();
+      postsService.getPostById = vi.fn().mockResolvedValue({
+        id: 'post-1',
+        releaseId: '42',
+        integration: {
+          internalId: 'chan-1',
+          token: 'token',
+          organizationId: 'org-1',
+          providerIdentifier: 'linkedin',
+          providerVersion: 'v1',
+          providerConfigId: null,
+          tokenExpiration: null,
+        },
+      });
+      const provider = {
+        replyToComment: vi.fn().mockResolvedValue({
+          platformCommentId: '',
+          parentPlatformCommentId: 'platform-parent-1',
+          author: { id: '', name: '' },
+          content: 'Thanks!',
+          createdAt: new Date().toISOString(),
+        }),
+      };
+      integrationManager.getSocialIntegrationUnchecked = vi
+        .fn()
+        .mockReturnValue(provider);
+      integrationManager.requireClientInformation = vi
+        .fn()
+        .mockResolvedValue(undefined);
+
+      let failure: unknown;
+      try {
+        await service.replyToComment(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'Thanks!'
+        );
+      } catch (err) {
+        failure = err;
+      }
+
+      expect(failure).toBeInstanceOf(BadRequestException);
+      expect((failure as Error).message).toContain(
+        'did not confirm whether the reply was posted'
+      );
+      expect((failure as Error).message).toContain(
+        'Check the post before trying again'
+      );
+      expect((failure as Error).message).not.toContain('please try again');
+      expect(repository.upsertComment).not.toHaveBeenCalled();
+    });
   });
 
   describe('soft-deleted target guards', () => {
@@ -4380,7 +4441,7 @@ describe('SocialCommentsService — controller-moved logic', () => {
       );
     });
 
-    it('reports a single empty-id provider result as a failed reply without claiming it was posted', async () => {
+    it('tells the user to check the post before retrying a single empty-id provider result', async () => {
       const provider = {
         createComment: vi
           .fn()
@@ -4410,9 +4471,13 @@ describe('SocialCommentsService — controller-moved logic', () => {
       }
 
       expect(failure).toBeInstanceOf(BadRequestException);
-      expect((failure as Error).message).toBe(
-        'Failed to post reply — please try again'
+      expect((failure as Error).message).toContain(
+        'did not confirm whether the reply was posted'
       );
+      expect((failure as Error).message).toContain(
+        'Check the post before trying again'
+      );
+      expect((failure as Error).message).not.toContain('please try again');
       expect(repository.upsertComment).not.toHaveBeenCalled();
       expect(webhooks.dispatchEvent).not.toHaveBeenCalled();
       expect(onOutboundWritten).not.toHaveBeenCalled();
@@ -4926,14 +4991,26 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
         user,
         'empty-id-key',
       ),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    ).rejects.toMatchObject({
+      name: 'SocialCommentAmbiguousError',
+      message: expect.stringContaining(
+        'did not confirm whether the reply was posted'
+      ),
+    });
 
     expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
     expect(mockRedisDel).not.toHaveBeenCalledWith('idem:org-1:empty-id-key');
     const claimCall = mockRedisSet.mock.calls
       .filter((call) => call[0] === 'idem:org-1:empty-id-key')
       .pop();
-    expect(JSON.parse(claimCall![1])).toMatchObject({ status: 'pending' });
+    expect(JSON.parse(claimCall![1])).toMatchObject({
+      status: 'completed',
+      ambiguousError: {
+        message: expect.stringContaining(
+          'did not confirm whether the reply was posted'
+        ),
+      },
+    });
 
     mockRedisSet.mockResolvedValueOnce(null);
     mockRedisGet.mockResolvedValueOnce(claimCall![1]);
@@ -4947,7 +5024,12 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
         user,
         'empty-id-key',
       ),
-    ).resolves.toEqual({ duplicate: true });
+    ).rejects.toMatchObject({
+      name: 'SocialCommentAmbiguousError',
+      message: expect.stringContaining(
+        'did not confirm whether the reply was posted'
+      ),
+    });
     expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
   });
 

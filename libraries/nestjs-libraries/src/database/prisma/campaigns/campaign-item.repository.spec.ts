@@ -3,44 +3,64 @@ import { CampaignItemRepository } from './campaign-item.repository';
 
 function makeRepo() {
   const item = { model: { campaignItem: {} } };
+  const findFirst = vi.fn().mockResolvedValue({
+    campaignId: null,
+    state: 'PUBLISHED',
+  });
   const post = {
     model: {
       post: {
-        findFirst: vi.fn().mockResolvedValue({ campaignId: null, state: 'DRAFT' }),
+        findFirst,
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
     },
   };
   return {
     repo: new CampaignItemRepository(item as any, post as any),
-    findFirst: post.model.post.findFirst,
+    findFirst,
     updateMany: post.model.post.updateMany,
   };
 }
 
 describe('CampaignItemRepository.setPostCampaign', () => {
   it('scopes the update to the org and excludes soft-deleted posts', async () => {
-    const { repo, updateMany } = makeRepo();
+    const { repo, findFirst, updateMany } = makeRepo();
 
     await repo.setPostCampaign('org1', 'p1', 'c1');
 
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { id: 'p1', organizationId: 'org1', deletedAt: null },
+      select: { campaignId: true, state: true },
+    });
     expect(updateMany).toHaveBeenCalledWith({
       where: { id: 'p1', organizationId: 'org1', deletedAt: null },
       data: { campaignId: 'c1' },
     });
   });
 
-  it('returns the match count so callers can detect missing/foreign/deleted targets', async () => {
+  it('returns a detached draft to pending approval when tagging it into a campaign', async () => {
     const { repo, findFirst, updateMany } = makeRepo();
-    findFirst.mockResolvedValue(null);
-    updateMany.mockResolvedValue({ count: 0 });
+    findFirst.mockResolvedValue({ campaignId: null, state: 'DRAFT' });
 
-    const result = await repo.setPostCampaign('org1', 'foreign-p', 'c1');
+    await repo.setPostCampaign('org1', 'p1', 'c1');
 
-    expect(result).toEqual({ count: 0 });
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', organizationId: 'org1', deletedAt: null },
+      data: {
+        campaignId: 'c1',
+        approvalStatus: 'pending',
+        approvedById: null,
+        approvedAt: null,
+        clientApprovedBy: null,
+        clientApprovedAt: null,
+        clientChangesRequestedBy: null,
+        clientChangesRequestedAt: null,
+        clientChangeNote: null,
+      },
+    });
   });
 
-  it('returns a draft moved onto another campaign to pending approval', async () => {
+  it('returns an approved draft to pending approval when moving it to another campaign', async () => {
     const { repo, findFirst, updateMany } = makeRepo();
     findFirst.mockResolvedValue({ campaignId: 'c1', state: 'DRAFT' });
 
@@ -91,7 +111,7 @@ describe('CampaignItemRepository.setPostCampaign', () => {
     }
   );
 
-  it('keeps campaign approval state when re-tagging onto the same campaign', async () => {
+  it('keeps approval state when tagging the same campaign', async () => {
     const { repo, findFirst, updateMany } = makeRepo();
     findFirst.mockResolvedValue({ campaignId: 'c1', state: 'DRAFT' });
 
@@ -101,6 +121,16 @@ describe('CampaignItemRepository.setPostCampaign', () => {
       where: { id: 'p1', organizationId: 'org1', deletedAt: null },
       data: { campaignId: 'c1' },
     });
+  });
+
+  it('returns the match count so callers can detect missing/foreign/deleted targets', async () => {
+    const { repo, findFirst, updateMany } = makeRepo();
+    findFirst.mockResolvedValue(null);
+    updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await repo.setPostCampaign('org1', 'foreign-p', 'c1');
+
+    expect(result).toEqual({ count: 0 });
   });
 
   it('clears campaign approval state when detaching a post', async () => {

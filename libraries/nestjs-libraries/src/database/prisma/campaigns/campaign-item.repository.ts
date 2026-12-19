@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { CampaignEntityType, State } from '@prisma/client';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { campaignChangeApprovalReset } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
+import { campaignAssignmentApprovalReset } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 
 // Polymorphic campaign↔entity tags for the 8 non-post types. The POST type is
 // special-cased onto Post.campaignId (this repo also owns that write, since a
@@ -121,7 +121,7 @@ export class CampaignItemRepository {
       where: { id: postId, organizationId, deletedAt: null },
       data: {
         campaignId,
-        ...campaignChangeApprovalReset(
+        ...campaignAssignmentApprovalReset(
           current?.campaignId,
           campaignId,
           current?.state

@@ -21,9 +21,9 @@ import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { redactSecrets } from '@postmill-ai/provider-kernel';
 import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
 import {
-  campaignChangeApprovalReset,
+  ATTACHED_CAMPAIGN_APPROVAL_RESET,
+  campaignAssignmentApprovalReset,
   DETACHED_CAMPAIGN_APPROVAL_RESET,
-  MOVED_CAMPAIGN_APPROVAL_RESET,
 } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 import {
   comparePublicPostIds,
@@ -2977,7 +2977,7 @@ export class PostsRepository {
     const operations: Prisma.PrismaPromise<any>[] = [];
 
     if (campaignId !== undefined) {
-      const groupScope = {
+      const groupWhere = {
         organizationId: orgId,
         group: root.group,
         deletedAt: null,
@@ -2985,7 +2985,7 @@ export class PostsRepository {
       if (campaignId === null) {
         operations.push(
           this._post.model.post.updateMany({
-            where: groupScope,
+            where: groupWhere,
             data: {
               campaignId: null,
               ...DETACHED_CAMPAIGN_APPROVAL_RESET,
@@ -2993,47 +2993,41 @@ export class PostsRepository {
           })
         );
       } else {
-        // A group can mix DRAFT and non-draft rows, and rows can be on
-        // different campaigns (a sibling may have been tagged/untagged on its
-        // own). Derive the reset from each row's own previous campaignId
-        // rather than the requested root's: rows moving from another campaign
-        // reset by row state, while detached rows attaching (null -> target)
-        // and rows already on the target keep their approval state.
-        const movedFromAnotherCampaign = {
-          campaignId: { not: null },
-          NOT: { campaignId },
-        };
+        // A group can mix campaigns and DRAFT/non-draft rows, so approval is
+        // compared per row. Any DRAFT coming from a different campaign (or
+        // detached) starts a fresh destination-campaign review; non-draft rows
+        // moving between campaigns clear approval state to null instead of
+        // becoming pending approval. Rows already in the destination and
+        // detached non-draft rows attaching keep their approval state.
         operations.push(
           this._post.model.post.updateMany({
             where: {
-              ...groupScope,
+              ...groupWhere,
               state: State.DRAFT,
-              ...movedFromAnotherCampaign,
+              OR: [{ campaignId: null }, { campaignId: { not: campaignId } }],
             },
-            data: {
-              campaignId,
-              ...MOVED_CAMPAIGN_APPROVAL_RESET,
-            },
+            data: { campaignId, ...ATTACHED_CAMPAIGN_APPROVAL_RESET },
           })
         );
         operations.push(
           this._post.model.post.updateMany({
             where: {
-              ...groupScope,
+              ...groupWhere,
               state: { not: State.DRAFT },
-              ...movedFromAnotherCampaign,
+              campaignId: { not: null },
+              NOT: { campaignId },
             },
-            data: {
-              campaignId,
-              ...DETACHED_CAMPAIGN_APPROVAL_RESET,
-            },
+            data: { campaignId, ...DETACHED_CAMPAIGN_APPROVAL_RESET },
           })
         );
         operations.push(
           this._post.model.post.updateMany({
             where: {
-              ...groupScope,
-              OR: [{ campaignId: null }, { campaignId }],
+              ...groupWhere,
+              OR: [
+                { campaignId },
+                { campaignId: null, state: { not: State.DRAFT } },
+              ],
             },
             data: { campaignId },
           })
@@ -3075,7 +3069,7 @@ export class PostsRepository {
       where: { id, organizationId: orgId },
       data: {
         campaignId,
-        ...campaignChangeApprovalReset(
+        ...campaignAssignmentApprovalReset(
           current?.campaignId,
           campaignId,
           current?.state

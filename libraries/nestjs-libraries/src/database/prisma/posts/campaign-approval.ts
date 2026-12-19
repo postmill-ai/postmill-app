@@ -14,24 +14,25 @@ export const DETACHED_CAMPAIGN_APPROVAL_RESET = {
   clientChangeNote: null,
 } satisfies Prisma.PostUpdateManyMutationInput;
 
-// Moving a draft between two campaigns invalidates the old campaign's review:
-// the destination's reviewers have not approved it yet, so every internal and
-// client reviewer field is cleared and the draft returns to pending review.
-export const MOVED_CAMPAIGN_APPROVAL_RESET = {
+// Attaching a detached draft (or moving one to another campaign) starts a fresh
+// review for the destination campaign. Any approval state from the previous
+// campaign is historical and must not satisfy the destination's approval gate.
+export const ATTACHED_CAMPAIGN_APPROVAL_RESET = {
   ...DETACHED_CAMPAIGN_APPROVAL_RESET,
   approvalStatus: 'pending',
 } satisfies Prisma.PostUpdateManyMutationInput;
 
 /**
  * Approval-field reset for a campaign assignment change. Detaching clears the
- * whole approval state; moving a draft from one campaign to a different one
- * returns it to pending and clears its reviewer fields. Moving a non-draft
- * post clears approval state to null instead: approval only applies to drafts,
- * and a published/queued/failed post must not become displayable as pending
- * approval. Attaching a detached post (null -> campaign) and saving the same
- * campaign keep the current state.
+ * whole approval state. Assigning a draft to a different campaign, including
+ * attaching a detached draft, returns it to pending and clears its reviewer
+ * fields so the destination campaign must review it. Moving a non-draft post
+ * between two campaigns clears approval state to null instead: approval only
+ * applies to drafts, and a published/queued/failed post must not become
+ * displayable as pending approval. Attaching a detached non-draft post and
+ * saving the same campaign keep the current state.
  */
-export function campaignChangeApprovalReset(
+export function campaignAssignmentApprovalReset(
   previousCampaignId: string | null | undefined,
   nextCampaignId: string | null,
   state: State | null | undefined
@@ -39,10 +40,13 @@ export function campaignChangeApprovalReset(
   if (nextCampaignId === null) {
     return DETACHED_CAMPAIGN_APPROVAL_RESET;
   }
+  if (state === 'DRAFT') {
+    return previousCampaignId !== nextCampaignId
+      ? ATTACHED_CAMPAIGN_APPROVAL_RESET
+      : {};
+  }
   if (previousCampaignId && previousCampaignId !== nextCampaignId) {
-    return state === 'DRAFT'
-      ? MOVED_CAMPAIGN_APPROVAL_RESET
-      : DETACHED_CAMPAIGN_APPROVAL_RESET;
+    return DETACHED_CAMPAIGN_APPROVAL_RESET;
   }
   return {};
 }
