@@ -78,7 +78,10 @@ Reads forward-migration SQL (stdin or `--file`) and flags: `DROP TABLE`, `DROP C
 nullable-to-required change that fails on existing `NULL` rows). It also reports **needs a data
 pre-check** findings for `CREATE UNIQUE INDEX`, `ALTER COLUMN ... SET DATA TYPE|TYPE` changes, and
 `ALTER TABLE ... ADD [CONSTRAINT ...] FOREIGN KEY` when they target an existing table (a table
-created earlier in the same migration is exempt). Prisma's diff spells a rename as `DROP` + `ADD`,
+created earlier in the same migration is exempt only when its `CREATE TABLE` is unconditional and
+row-free — `IF NOT EXISTS` and `AS SELECT`/CTAS targets count as existing — and the exemption follows
+migration execution order through executed `DO`/`EXECUTE` bodies and decoded `U&"..."` relation
+names; SQL-standard `BEGIN ATOMIC` function bodies are not treated as executed). Prisma's diff spells a rename as `DROP` + `ADD`,
 so the rename rules only matter for hand-written migration SQL. The ADD COLUMN and SET NOT NULL
 rules are evaluated per clause, not per statement: Prisma folds many changes into one
 `ALTER TABLE`, so a nullable `ADD COLUMN` is not blamed for an unrelated `DROP NOT NULL` /

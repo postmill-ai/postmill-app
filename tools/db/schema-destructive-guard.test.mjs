@@ -3229,6 +3229,124 @@ test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides data pre-check findings', () => {
   assert.match(result.stderr, /overriding/);
 });
 
+test('treats CREATE TABLE IF NOT EXISTS and CTAS as existing tables for pre-checks', () => {
+  const conditional = runGuard(
+    'CREATE TABLE IF NOT EXISTS "User" ("id" TEXT);\n' +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");\n' +
+      'ALTER TABLE "User" ALTER COLUMN "id" SET DATA TYPE BIGINT;\n' +
+      'ALTER TABLE "User" ADD CONSTRAINT "fk" FOREIGN KEY ("id") REFERENCES "Other"("id");'
+  );
+  assert.equal(conditional.status, 1, conditional.stderr);
+  assert.match(
+    conditional.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+  assert.match(
+    conditional.stderr,
+    /\[ALTER COLUMN TYPE \(needs a data pre-check\)\] \(line 3\)/
+  );
+  assert.match(
+    conditional.stderr,
+    /\[ADD FOREIGN KEY \(needs a data pre-check\)\] \(line 4\)/
+  );
+
+  const ctas = runGuard(
+    'CREATE TABLE "Copied" AS SELECT * FROM "User";\n' +
+      'CREATE UNIQUE INDEX "Copied_email_key" ON "Copied"("email");'
+  );
+  assert.equal(ctas.status, 1, ctas.stderr);
+  assert.match(
+    ctas.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+
+  const ctasWithColumns = runGuard(
+    'CREATE TABLE "Copied" ("id" TEXT) AS SELECT "id" FROM "User";\n' +
+      'CREATE UNIQUE INDEX "Copied_id_key" ON "Copied"("id");'
+  );
+  assert.equal(ctasWithColumns.status, 1, ctasWithColumns.stderr);
+  assert.match(
+    ctasWithColumns.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+});
+
+test('decodes U&-escaped relation names for data pre-checks', () => {
+  const existing = runGuard(
+    'ALTER TABLE U&"Existing" ALTER COLUMN "a" SET DATA TYPE BIGINT;\n' +
+      'ALTER TABLE U&"Existing" ADD CONSTRAINT "fk" FOREIGN KEY ("a") REFERENCES "Other"("id");'
+  );
+  assert.equal(existing.status, 1, existing.stderr);
+  assert.match(existing.stderr, /ALTER COLUMN TYPE \(needs a data pre-check\)/);
+  assert.match(existing.stderr, /ADD FOREIGN KEY \(needs a data pre-check\)/);
+
+  const created = runGuard(
+    'CREATE TABLE U&"New" ("id" TEXT, "a" TEXT);\n' +
+      'CREATE UNIQUE INDEX "New_a_key" ON U&"New"("a");'
+  );
+  assert.equal(created.status, 0, created.stderr);
+
+  const uescape = runGuard(
+    'CREATE TABLE U&"New!0020Table" UESCAPE \'!\' ("id" TEXT, "a" TEXT);\n' +
+      'CREATE UNIQUE INDEX "New_Table_a_key" ON U&"New!0020Table" UESCAPE \'!\' ("a");'
+  );
+  assert.equal(uescape.status, 0, uescape.stderr);
+});
+
+test('masks SQL-standard BEGIN ATOMIC function bodies in data pre-checks', () => {
+  const registers = runGuard(
+    'CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC\n' +
+      '  CREATE TABLE "User" ("id" text);\n' +
+      'END;\n' +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");'
+  );
+  assert.equal(registers.status, 1, registers.stderr);
+  assert.match(
+    registers.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 4\)/
+  );
+
+  const onlyInside = runGuard(
+    'CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC\n' +
+      '  ALTER TABLE "User" ALTER COLUMN "a" SET DATA TYPE BIGINT;\n' +
+      '  CREATE UNIQUE INDEX "User_email_key" ON "User"("email");\n' +
+      '  ALTER TABLE "User" ADD CONSTRAINT "fk" FOREIGN KEY ("a") REFERENCES "Other"("id");\n' +
+      'END;'
+  );
+  assert.equal(onlyInside.status, 0, onlyInside.stderr);
+});
+
+test('shares created tables in order across executed DO and EXECUTE scopes', () => {
+  const doAfter = runGuard(
+    'CREATE TABLE "New" ("id" text, "a" text);\n' +
+      'DO $$ BEGIN CREATE UNIQUE INDEX "n_a_key" ON "New"("a"); END $$;'
+  );
+  assert.equal(doAfter.status, 0, doAfter.stderr);
+
+  const doBefore = runGuard(
+    'DO $$ BEGIN CREATE TABLE "New" ("id" text, "a" text); END $$;\n' +
+      'CREATE UNIQUE INDEX "n_a_key" ON "New"("a");'
+  );
+  assert.equal(doBefore.status, 0, doBefore.stderr);
+
+  const executeAfter = runGuard(
+    'CREATE TABLE "New" ("id" text, "a" text);\n' +
+      "DO $$ BEGIN EXECUTE 'CREATE UNIQUE INDEX \"n_a_key\" ON \"New\"(\"a\")'; END $$;"
+  );
+  assert.equal(executeAfter.status, 0, executeAfter.stderr);
+
+  const functionBody = runGuard(
+    'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$\n' +
+      'BEGIN CREATE TABLE "User" ("id" text); END $$;\n' +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");'
+  );
+  assert.equal(functionBody.status, 1, functionBody.stderr);
+  assert.match(
+    functionBody.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 3\)/
+  );
+});
+
 test('--ignore-data-prechecks keeps destructive findings but suppresses pre-checks', () => {
   const precheckOnly = spawnSync(
     process.execPath,
@@ -3304,8 +3422,8 @@ test('optional COLUMN support does not change results for committed migrations',
     '20261212120000_analytics_org_cascade',
     '20261213120000_campaign_copy_idempotency',
     '20261215000000_media_job_credit_metering',
-    '20261217000000_file_save_attempt_key',
     '20261218150000_email_log_delivery_identity_unique_idx',
+    '20261219000000_file_save_attempt_key_concurrent_idx',
   ]);
 });
 
