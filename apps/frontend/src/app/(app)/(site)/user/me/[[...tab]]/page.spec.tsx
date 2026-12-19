@@ -106,7 +106,7 @@ describe('ProfilePage sessions', () => {
     renderPage();
 
     fireEvent.click(
-      await screen.findByRole('button', { name: 'Log out all other sessions' })
+      await screen.findByRole('button', { name: 'Log out all devices' })
     );
 
     await waitFor(() => {
