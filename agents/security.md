@@ -660,7 +660,7 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   masking. Raw errors never reach chat; credentials, attachment contents and stacks must not be logged or
   sent to Sentry.
 
-## MCP scopes — `allowedScopes` is a ceiling
+## MCP scopes — `allowedScopes` and the user's role are ceilings
 
 - Every MCP request must hold `mcp:read` (`DEFAULT_MCP_SCOPES`); that is the only required
   scope. `mcpsettings.allowedScopes` is an allow-list **ceiling**: `createMcpScopeStrategy`
@@ -672,6 +672,16 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   MCP entirely. The MCP entrypoints and the strategy read `mcpsettings` from
   `AiSettingsManager` per request (never capture it at boot), so disabling MCP or
   revoking a scope applies without a restart.
+- The granting user's **current organization role** is a second ceiling shared by both
+  credential types (`orgApiKeyMcpScopes` / `clampMcpScopesToRole` in
+  `libraries/nestjs-libraries/src/chat/mcp-scopes.ts`): only a system `owner`/`admin` role
+  (or a role-less platform super-admin) may hold `mcp:posts:write`; `viewer`, `member`,
+  `editor`, and custom roles are capped at `mcp:read`. `resolveAuthContext` intersects
+  OAuth `pos_` token scopes with that ceiling on every request, so a consent scope alone
+  never grants write tools and a demotion takes effect immediately. `POST /oauth/authorize`
+  (`apps/backend/src/api/routes/oauth.controller.ts`) resolves the approver's effective
+  role through `RolesService` and clamps the persisted scope with
+  `clampConsentScopeToRole` at consent time; a missing enabled membership fails closed.
 - Cookie-authenticated web-agent (`access.mode = 'user'`) and comms (`'comms'`) turns are
   **not** authorized by mode. `CopilotController` / `CommsAgentActivity` resolve the member's
   effective role permissions once per turn; every registered tool enforces the exact
