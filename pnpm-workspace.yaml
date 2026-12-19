@@ -115,6 +115,12 @@ overrides:
   # (GHSA-c4gv-fww2-jp3r, GHSA-v36f-rjg3-3v46, GHSA-9g4r-f5gq-qjrr, GHSA-7487-9gcw-9w8w,
   # GHSA-v674-7268-hvqh), pulled by firebase-admin through faye-websocket.
   'websocket-driver@<0.8.1': '>=0.8.1 <0.9'
+  # css-what >=2.0.0/3.0.0 <8.1.0: moderate selector parsing advisories
+  # (GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4, GHSA-9j36-46c5-8qff), pulled by
+  # cheerio-select and css-select via @langchain/community and
+  # @reaatech/hybrid-rag-ingestion. css-what 8.1.x is patched (ESM-only, supported by
+  # require(esm) on Node >=24).
+  'css-what@>=3.0.0 <8.1.0': '>=8.1.0 <9'
   # happy-dom <21.0.4: high SSRF via CSS/IFrame subresource loading (GHSA-834v-8h66-3h79);
   # v21 disables both by default. Vitest's peer range is `*` (no suite uses the happy-dom
   # environment — configs run jsdom/node) and @wyw-in-js/transform only evaluates styles in
