@@ -122,11 +122,11 @@ function makeController(opts: MakeControllerOptions = {}) {
   return { controller, runner, permissions, storage, orgSettings };
 }
 
-// Every run that persists an artifact must be storage-gated before the paid
-// provider call, but the sync STT branch returns transcript text only (no File
-// row, no media job), so it must still run for an org at its storage cap
-// (KAN-1698). The hosted cap is destination-aware so a BYO-bound destination
-// is not falsely refused (KAN-1175).
+// Every paid run that may persist a result must be storage-gated before the
+// provider call. Sync STT normally returns inline text, but a prediction that
+// outlives the bounded wait persists a transcript document (KAN-2579), so it
+// shares the sync-image admission contract (KAN-1698/KAN-1175): the static
+// storage entitlement and destination-aware hosted headroom are checked first.
 describe('ReplicateStudioController — paid run storage gate', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -144,7 +144,7 @@ describe('ReplicateStudioController — paid run storage gate', () => {
     ]);
   });
 
-  it('run/sync stays MEDIA-only at route level (storage is operation-aware)', () => {
+  it('run/sync stays MEDIA-only at route level (storage is checked before the provider call)', () => {
     const policies = Reflect.getMetadata(
       CHECK_POLICIES_KEY,
       ReplicateStudioController.prototype.runSync
@@ -254,7 +254,12 @@ describe('ReplicateStudioController — paid run storage gate', () => {
       'org-1',
       's3-1'
     );
-    expect(runner.runSync).toHaveBeenCalled();
+    expect(runner.runSync).toHaveBeenCalledWith('org-1', 'user-1', {
+      modelId: 'black-forest-labs/flux-dev',
+      input: { prompt: 'a cat' },
+      operation: 'image',
+      folderId: 'byo-folder',
+    });
   });
 
   it('refuses an image run into an unmounted BYO folder before the paid call', async () => {
@@ -364,11 +369,54 @@ describe('ReplicateStudioController — paid run storage gate', () => {
     expect(runner.runAsync).toHaveBeenCalled();
   });
 
-  it('does not gate the sync STT branch on storage', async () => {
+  it('refuses a sync STT run when the plan has no storage capability', async () => {
     const { controller, runner, permissions, storage } = makeController({
       storage: false,
-      capped: true,
     });
+
+    await expect(
+      controller.runSync(
+        {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
+          operation: 'stt',
+        } as any,
+        org,
+        user
+      )
+    ).rejects.toBeInstanceOf(SubscriptionException);
+
+    expect(permissions.check).toHaveBeenCalledWith(
+      'org-1',
+      org.createdAt,
+      'USER',
+      [[AuthorizationActions.Create, Sections.STORAGE]]
+    );
+    expect(storage.assertHostedStorageHeadroom).not.toHaveBeenCalled();
+    expect(runner.runSync).not.toHaveBeenCalled();
+  });
+
+  it('refuses an over-cap sync STT run before the provider call', async () => {
+    const { controller, runner, storage } = makeController({ capped: true });
+
+    await expect(
+      controller.runSync(
+        {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
+          operation: 'stt',
+        } as any,
+        org,
+        user
+      )
+    ).rejects.toMatchObject({ status: 402 });
+
+    expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', null);
+    expect(runner.runSync).not.toHaveBeenCalled();
+  });
+
+  it('admits a sync STT run with storage headroom and returns its transcript', async () => {
+    const { controller, runner, storage } = makeController();
     runner.runSync.mockResolvedValue({
       status: 'succeeded',
       kind: 'text',
@@ -386,13 +434,41 @@ describe('ReplicateStudioController — paid run storage gate', () => {
     );
 
     expect(result).toEqual({ status: 'succeeded', kind: 'text', text: 'hello world' });
-    expect(permissions.check).not.toHaveBeenCalled();
-    expect(storage.resolveAdapterForFolderWithConfigId).not.toHaveBeenCalled();
-    expect(storage.assertHostedStorageHeadroom).not.toHaveBeenCalled();
+    expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', null);
     expect(runner.runSync).toHaveBeenCalledWith('org-1', 'user-1', {
       modelId: 'openai/whisper',
       input: { audio: 'https://example.com/a.mp3' },
       operation: 'stt',
+    });
+  });
+
+  it('admits a sync STT run into an entitled BYO-bound folder', async () => {
+    const { controller, runner, storage } = makeController({
+      folderConfigId: 's3-1',
+    });
+
+    await controller.runSync(
+      {
+        modelId: 'openai/whisper',
+        input: { audio: 'https://example.com/a.mp3' },
+        operation: 'stt',
+        folderId: 'byo-folder',
+      } as any,
+      org,
+      user
+    );
+
+    expect(storage.resolveAdapterForFolderWithConfigId).toHaveBeenCalledWith(
+      'byo-folder',
+      'org-1',
+      { forWrite: true }
+    );
+    expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', 's3-1');
+    expect(runner.runSync).toHaveBeenCalledWith('org-1', 'user-1', {
+      modelId: 'openai/whisper',
+      input: { audio: 'https://example.com/a.mp3' },
+      operation: 'stt',
+      folderId: 'byo-folder',
     });
   });
 });

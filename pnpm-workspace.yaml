@@ -168,6 +168,10 @@ overrides:
   # find-my-way <=9.6.0: high HTTP/2 DDoS (GHSA-c96f-x56v-gq3h), pulled by fastify via
   # @reaatech/agent-auth-proxy-server. Bump to patched 9.7+ (same major).
   'find-my-way@<=9.6.0': '>=9.7.0 <10'
+  # @grpc/grpc-js >=1.14.0 <1.14.5: high improper authentication via getAuthContext
+  # (GHSA-m9gg-hp2v-232j / CVE-2026-101916), pulled by @google-cloud/secret-manager ->
+  # google-gax. Bump to patched 1.14.5+ in the same major.
+  '@grpc/grpc-js@>=1.14.0 <1.14.5': '>=1.14.5 <1.15'
   # @ag-ui/mastra 1.1.2 calls tokenUsageFromAiSdkUsage, added in @ag-ui/core 0.0.58 —
   # but the graph resolved 0.0.54/0.0.57 (via @copilotkit/*), so ESM loaders (vitest
   # apps/backend suite) fail at import time ("does not provide an export"). CJS prod
@@ -177,10 +181,52 @@ overrides:
   # distinct query results, leading to eventual OOM. Pulled by @babel/helper-
   # compilation-targets and friends. Bump to patched 4.28.7 (same major).
   'browserslist@<=4.28.6': '>=4.28.7 <5'
+  # css-what >=2.0.0 <8.1.0: moderate selector parser/DoS advisories (GHSA-2xp8-p559-r942,
+  # GHSA-4x64-245j-54h4, GHSA-9j36-46c5-8qff). Bump to patched 8.1.x; Node 24 require(esm)
+  # loads it from cheerio-select's CJS code.
+  'css-what@>=2.0.0 <8.1.0': '>=8.1.0 <9'
   # ibm-cloud-sdk-core 5.4.8 pins file-type 16.5.4, which has a moderate infinite-loop
   # DoS in the ASF parser (GHSA-5v7r-6r5c-r473, patched >=21.3.1). 5.9.8 pins the
   # CJS-compatible file-type 21.3.4; a direct file-type override would break CJS.
   'ibm-cloud-sdk-core@<5.9.8': '>=5.9.8 <6'
+
+  # Migrated from the resurrected package.json pnpm.overrides block (it shadowed this
+  # file's overrides). Keep pnpm-workspace.yaml as the single source of truth.
+  'axios': '^1.20.0'
+  'follow-redirects': '^1.16.2'
+  'node-forge': '^1.4.2'
+  'fastify': '^5.12.5'
+  'piscina': '^4.9.4'
+  'probe-image-size': '^7.4.0'
+  'basic-ftp': '^6.2.2'
+  '@fastify/busboy': '^3.2.2'
+  'form-data': '^2.5.6'
+  'happy-dom': '^21.0.4'
+  'ip-address': '^10.3.1'
+  'js-yaml': '^4.3.2'
+  '@opentelemetry/propagator-jaeger': '^2.9.0'
+  'protobufjs': '^8.4.1'
+  'ws': '^8.23.0'
+  'proxy-addr': '^2.0.8'
+  'handlebars': '^4.7.10'
+  'fast-jwt': '^6.3.1'
+  'source-map-js': '^1.2.2'
+  'shell-quote': '^1.11.0'
+  '@modelcontextprotocol/sdk': '^1.31.0'
+  '@mastra/mcp>@modelcontextprotocol/client': '2.2.0'
+  '@mastra/mcp>@modelcontextprotocol/node': '2.1.1'
+  '@mastra/mcp>@modelcontextprotocol/server': '^2.3.0'
+  '@mastra/core>@modelcontextprotocol/server': '^2.3.0'
+  'graphql-yoga': '^5.24.4'
+  '@graphql-yoga/plugin-defer-stream': '^3.24.4'
+  'sharp': '^0.35.5'
+  'compression': '^1.8.2'
+  'dompurify': '^3.5.0'
+  'body-parser@>=1.0.0 <1.20.9': '1.20.9'
+  'body-parser@>=2.0.0 <2.4.0': '2.4.0'
+  'multer@>=2.0.0 <2.5.0': '2.5.0'
+  'undici@>=7.30.0 <7.30.1': '7.30.1'
+  'systeminformation': '^5.33.16'
 
 onlyBuiltDependencies:
   - bcrypt

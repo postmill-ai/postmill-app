@@ -512,6 +512,481 @@ test('still blocks DROP TABLE, DROP COLUMN and DROP CONSTRAINT', () => {
   assert.match(result.stderr, /DROP CONSTRAINT/);
 });
 
+test('does not flag DROP TABLE for temporary tables created in the same migration', () => {
+  // Regression: a TEMP table is session-local, so creating and dropping it in
+  // one migration is not a destructive schema change (KAN-2670).
+  const sql =
+    'CREATE TEMP TABLE "_EmailLog_delivery_ranked" AS SELECT 1;\n' +
+    'DROP TABLE "_EmailLog_delivery_ranked";\n' +
+    'CREATE TEMPORARY TABLE IF NOT EXISTS scratch (id int);\n' +
+    'DROP TABLE IF EXISTS scratch;\n' +
+    'CREATE LOCAL TEMP TABLE "pg_temp"."Quoted Name" (id int);\n' +
+    'DROP TABLE "pg_temp"."Quoted Name";\n' +
+    'CREATE TEMP TABLE "pg_temp"."Bare Name" (id int);\n' +
+    'DROP TABLE "Bare Name";\n' +
+    'CREATE GLOBAL TEMPORARY TABLE schema.scratch2 (id int);\n' +
+    'DROP TABLE schema.scratch2;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('still flags persistent DROP TABLE when a temporary table exists', () => {
+  const sql =
+    'CREATE TEMP TABLE scratch (id int);\n' +
+    'DROP TABLE public.scratch;\n' +
+    'DROP TABLE persistent;\n' +
+    '-- CREATE TEMP TABLE "Gone";\n' +
+    'DROP TABLE "Gone";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 5\)/);
+});
+
+test('does not treat non-executed data or function bodies as temporary-table creations', () => {
+  const sql =
+    'COMMENT ON SCHEMA public IS $$CREATE TEMP TABLE "Gone" (id int)$$;\n' +
+    'DROP TABLE "Gone";\n' +
+    'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN CREATE TEMP TABLE gone (id int); END $$;\n' +
+    'DROP TABLE gone;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/);
+});
+
+test('keeps DROP TABLE inside a function body flagged even when a temporary table exists', () => {
+  const sql =
+    'CREATE TEMP TABLE gone (id int);\n' +
+    'CREATE FUNCTION drop_it() RETURNS void LANGUAGE plpgsql AS $$ BEGIN DROP TABLE gone; END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.doesNotMatch(result.stderr, /\(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('flags a second DROP TABLE after the temporary table was consumed', () => {
+  const sql =
+    'CREATE TEMP TABLE gone (id int);\n' +
+    'DROP TABLE gone;\n' +
+    'DROP TABLE gone;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.doesNotMatch(result.stderr, /\(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
+test('does not let a later CREATE TEMP TABLE excuse an earlier DROP TABLE', () => {
+  const sql = 'DROP TABLE "Gone";\nCREATE TEMP TABLE "Gone" (id int);';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+});
+
+test('folds only ASCII letters when matching temporary table names', () => {
+  const unquotedCreated = runGuard(
+    'CREATE TEMP TABLE Ä (id int);\nDROP TABLE "ä";'
+  );
+  assert.equal(unquotedCreated.status, 1, unquotedCreated.stderr);
+  assert.match(unquotedCreated.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const quotedCreated = runGuard(
+    'CREATE TEMP TABLE "ä" (id int);\nDROP TABLE Ä;'
+  );
+  assert.equal(quotedCreated.status, 1, quotedCreated.stderr);
+  assert.match(quotedCreated.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('allows a top-level DROP TABLE after an unconditional DO block creates the temporary table', () => {
+  const sql =
+    'DO $$ BEGIN CREATE TEMP TABLE gone (id int); END $$;\n' +
+    'DROP TABLE gone;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not let a conditional DO body excuse a persistent DROP TABLE', () => {
+  const sql =
+    'DO $$ BEGIN IF true THEN CREATE TEMP TABLE "Gone" (id int); END IF; END $$;\n' +
+    'DROP TABLE "Gone";';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('keeps a DROP TABLE inside a DO body flagged even for a live temporary table', () => {
+  const sql =
+    'CREATE TEMP TABLE gone (id int);\n' +
+    'DO $$ BEGIN DROP TABLE gone; END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('does not register a U&-escaped temporary table under a misparsed name', () => {
+  const created = runGuard(
+    'CREATE TEMP TABLE U&"foo" (id int);\n' +
+    'DROP TABLE u;'
+  );
+  assert.equal(created.status, 1, created.stderr);
+  assert.match(created.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const misparsed = runGuard(
+    'CREATE TEMP TABLE U&"foo" (id int);\n' +
+    'DROP TABLE "&""foo";'
+  );
+  assert.equal(misparsed.status, 1, misparsed.stderr);
+  assert.match(misparsed.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const dropped = runGuard(
+    'CREATE TEMP TABLE u (id int);\n' +
+    'DROP TABLE U&"foo";'
+  );
+  assert.equal(dropped.status, 1, dropped.stderr);
+  assert.match(dropped.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('clears tracked temporary tables on DISCARD TEMP, TEMPORARY and ALL', () => {
+  for (const mode of ['TEMP', 'TEMPORARY', 'ALL']) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `DISCARD ${mode};\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${mode}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  }
+
+  const recreated = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      'DISCARD ALL;\n' +
+      'CREATE TEMP TABLE gone (id int);\n' +
+      'DROP TABLE gone;'
+  );
+  assert.equal(recreated.status, 0, recreated.stderr);
+});
+
+test('does not treat SQL-standard BEGIN ATOMIC function bodies as executable', () => {
+  const createsInside = runGuard(
+    'CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC CREATE TEMP TABLE gone (id int); END;\n' +
+      'DROP TABLE gone;'
+  );
+  assert.equal(createsInside.status, 1, createsInside.stderr);
+  assert.match(createsInside.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const dropsInside = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      'CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC DROP TABLE gone; END;'
+  );
+  assert.equal(dropsInside.status, 1, dropsInside.stderr);
+  assert.match(dropsInside.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('masks a SQL-standard function body through nested CASE expressions', () => {
+  const sql =
+    'CREATE TEMP TABLE keep (id int);\n' +
+    'CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC\n' +
+    '  SELECT CASE WHEN true THEN 1 ELSE 0 END;\n' +
+    '  CREATE TEMP TABLE gone (id int);\n' +
+    'END;\n' +
+    'DROP TABLE keep;';
+  const kept = runGuard(sql);
+  assert.equal(kept.status, 0, kept.stderr);
+
+  const dropped = runGuard(`${sql}\nDROP TABLE gone;`);
+  assert.equal(dropped.status, 1, dropped.stderr);
+  assert.match(dropped.stderr, /\[DROP TABLE\] \(line 7\)/);
+});
+
+test('does not end SQL-standard body masking on a non-ASCII identifier starting with END', () => {
+  for (const suffix of ['©', '😀']) {
+    const sql =
+      'CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC\n' +
+      `  SELECT 0 AS end${suffix};\n` +
+      '  CREATE TEMP TABLE gone (id int);\n' +
+      'END;\n' +
+      'DROP TABLE gone;';
+    const result = runGuard(sql);
+    assert.equal(result.status, 1, `${suffix}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 5\)/, suffix);
+  }
+});
+
+test('clears tracked temporary tables on DISCARD inside a DO block', () => {
+  for (const statement of ['DISCARD TEMP;', 'DISCARD TEMPORARY;', 'DISCARD ALL;']) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `DO $$ BEGIN ${statement} END $$;\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+
+  const dynamic = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      "DO $$ BEGIN EXECUTE 'DISCARD TEMP'; END $$;\n" +
+      'DROP TABLE gone;'
+  );
+  assert.equal(dynamic.status, 1, dynamic.stderr);
+  assert.match(dynamic.stderr, /\[DROP TABLE\] \(line 3\)/);
+
+  const unresolved = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      "DO $$ DECLARE cmd text := 'DISCARD TEMP'; BEGIN EXECUTE cmd; END $$;\n" +
+      'DROP TABLE gone;'
+  );
+  assert.equal(unresolved.status, 1, unresolved.stderr);
+  assert.match(unresolved.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
+test('clears temporary tables rolled back in an explicit transaction', () => {
+  for (const end of ['ROLLBACK', 'ABORT']) {
+    const result = runGuard(
+      'BEGIN;\n' +
+        'CREATE TEMP TABLE gone (id int);\n' +
+        `${end};\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${end}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/, end);
+  }
+
+  const savepoint = runGuard(
+    'BEGIN;\n' +
+      'CREATE TEMP TABLE keep (id int);\n' +
+      'SAVEPOINT s;\n' +
+      'CREATE TEMP TABLE gone (id int);\n' +
+      'ROLLBACK TO SAVEPOINT s;\n' +
+      'DROP TABLE keep;\n' +
+      'DROP TABLE gone;'
+  );
+  assert.equal(savepoint.status, 1, savepoint.stderr);
+  assert.doesNotMatch(savepoint.stderr, /\(line 6\)/);
+  assert.match(savepoint.stderr, /\[DROP TABLE\] \(line 7\)/);
+
+  const baseline = runGuard(
+    'CREATE TEMP TABLE keep (id int);\n' +
+      'BEGIN;\n' +
+      'CREATE TEMP TABLE gone (id int);\n' +
+      'ROLLBACK;\n' +
+      'DROP TABLE keep;\n' +
+      'DROP TABLE gone;'
+  );
+  assert.equal(baseline.status, 1, baseline.stderr);
+  assert.doesNotMatch(baseline.stderr, /\(line 5\)/);
+  assert.match(baseline.stderr, /\[DROP TABLE\] \(line 6\)/);
+});
+
+test('drops ON COMMIT DROP temporary tables when the transaction commits', () => {
+  const dropped = runGuard(
+    'BEGIN;\n' +
+      'CREATE TEMP TABLE gone (id int) ON COMMIT DROP;\n' +
+      'COMMIT;\n' +
+      'DROP TABLE gone;'
+  );
+  assert.equal(dropped.status, 1, dropped.stderr);
+  assert.match(dropped.stderr, /\[DROP TABLE\] \(line 4\)/);
+
+  const kept = runGuard(
+    'BEGIN;\n' +
+      'CREATE TEMP TABLE keep (id int);\n' +
+      'COMMIT;\n' +
+      'DROP TABLE keep;'
+  );
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.match(kept.stdout, /no destructive statements found/);
+});
+
+test('drops ON COMMIT DROP temporary tables at the end of an implicit statement transaction', () => {
+  const cases = [
+    ['CREATE TEMP TABLE gone (id int) ON COMMIT DROP;\nDROP TABLE gone;', 2],
+    ['DO $$ BEGIN CREATE TEMP TABLE gone (id int) ON COMMIT DROP; END $$;\nDROP TABLE gone;', 2],
+    ['CREATE TEMP TABLE gone (id int) ON COMMIT DROP;\nBEGIN;\nDROP TABLE gone;', 3],
+  ];
+  for (const [sql, line] of cases) {
+    const result = runGuard(sql);
+    assert.equal(result.status, 1, `${sql}: ${result.stderr}`);
+    assert.match(result.stderr, new RegExp(`\\[DROP TABLE\\] \\(line ${line}\\)`), sql);
+  }
+});
+
+test('clears tracked temporary tables on dynamic DISCARD built by assignment expressions inside DO', () => {
+  const statements = [
+    "DO $$ DECLARE cmd text := 'DISCARD ' || 'TEMP'; BEGIN EXECUTE cmd; END $$;",
+    "DO $$ DECLARE cmd text := concat('DISCARD ', 'TEMP'); BEGIN EXECUTE cmd; END $$;",
+    "DO $$ DECLARE mode text := 'TEMP'; BEGIN EXECUTE 'DISCARD ' || mode; END $$;",
+    "DO $$ DECLARE cmd text := format('DISCARD %s', 'TEMP'); BEGIN EXECUTE cmd; END $$;",
+    "DO $$ BEGIN EXECUTE 'DISCARD ' || 'TEMP'; END $$;",
+    "DO $$ BEGIN EXECUTE concat('DISCARD ', 'TEMP'); END $$;",
+    "DO $$ BEGIN EXECUTE format('DISCARD %s', 'TEMP'); END $$;",
+    "DO $$ BEGIN EXECUTE 'DISCARD ' || lower('TEMP'); END $$;",
+  ];
+  for (const statement of statements) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+});
+
+test('consumes temporary tables dropped by dynamic DROP TABLE inside DO', () => {
+  const statements = [
+    "DO $$ BEGIN EXECUTE 'DROP ' || 'TABLE gone'; END $$;",
+    "DO $$ BEGIN EXECUTE concat('DROP ', 'TABLE gone'); END $$;",
+    "DO $$ BEGIN EXECUTE format('DROP %s', 'TABLE gone'); END $$;",
+    "DO $$ BEGIN EXECUTE format('DROP TABLE %I', 'gone'); END $$;",
+    "DO $$ BEGIN EXECUTE 'DROP TABLE ' || quote_ident('gone'); END $$;",
+    "DO $$ DECLARE cmd text := 'DROP ' || 'TABLE gone'; BEGIN EXECUTE cmd; END $$;",
+    "DO $$ DECLARE cmd text := concat('DROP ', 'TABLE gone'); BEGIN EXECUTE cmd; END $$;",
+    "DO $$ DECLARE cmd text := format('DROP %s', 'TABLE gone'); BEGIN EXECUTE cmd; END $$;",
+  ];
+  for (const statement of statements) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+});
+
+test('decodes E-string escapes in DO bodies so dynamic drops consume temporary tables', () => {
+  const variants = [
+    String.raw`DO E'BEGIN EXECUTE \'DROP\x20TABLE gone\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DROP\040TABLE gone\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DROP\u0020TABLE gone\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DROP\U00000020TABLE gone\'; END';`,
+  ];
+  for (const statement of variants) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+
+  const uncalled = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      String.raw`DO E'BEGIN EXECUTE \'DROP\040TABLE gone\'; END';` +
+      '\nDROP TABLE gone;'
+  );
+  assert.equal(uncalled.status, 1, uncalled.stderr);
+  assert.match(uncalled.stderr, /\[DROP TABLE\] \(line 3\)/);
+
+  const untouched = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      "DO E'BEGIN NULL; END';\n" +
+      'DROP TABLE gone;'
+  );
+  assert.equal(untouched.status, 0, untouched.stderr);
+  assert.match(untouched.stdout, /no destructive statements found/);
+});
+
+test('decodes E-string escapes in DO bodies so dynamic DISCARD clears temporary tables', () => {
+  const variants = [
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\x20TEMP\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\040TEMP\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\u0020TEMP\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\U00000020TEMP\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\x20TEMPORARY\'; END';`,
+    String.raw`DO E'BEGIN EXECUTE \'DISCARD\x20ALL\'; END';`,
+  ];
+  for (const statement of variants) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+});
+
+test('decodes U& Unicode escape string bodies and UESCAPE clauses in DO blocks', () => {
+  const variants = [
+    String.raw`DO U&'BEGIN EXECUTE ''DROP\0020TABLE gone''; END';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP\+000020TABLE gone''; END';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE '!';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE E'!';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE E'\041';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE E'\x21';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DISCARD\0020TEMP''; END';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DISCARD\+000020TEMP''; END';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DISCARD!0020TEMP''; END' UESCAPE '!';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DISCARD!0020TEMP''; END' UESCAPE e'!';`,
+  ];
+  for (const statement of variants) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+});
+
+test('accepts dollar-quoted UESCAPE clauses in U& code bodies and stays conservative when unresolved', () => {
+  const variants = [
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE $$!$$;`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE $esc$!$esc$;`,
+    String.raw`DO U&'BEGIN EXECUTE ''DISCARD!0020TEMP''; END' UESCAPE $$!$$;`,
+  ];
+  for (const statement of variants) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+
+  const untouched = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      String.raw`DO U&'BEGIN NULL; END' UESCAPE $$!$$;` +
+      '\nDROP TABLE gone;'
+  );
+  assert.equal(untouched.status, 0, untouched.stderr);
+  assert.match(untouched.stdout, /no destructive statements found/);
+
+  const unresolved = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      String.raw`DO U&'BEGIN NULL; END' UESCAPE $$!!$$;` +
+      '\nDROP TABLE gone;'
+  );
+  assert.equal(unresolved.status, 1, unresolved.stderr);
+  assert.match(unresolved.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
 test('ignores DROP keywords in SQL comments', () => {
   const sql =
     '-- DROP TABLE is only a comment\n' +
@@ -704,6 +1179,71 @@ test('still blocks a DROP in a single-quoted DO or function body', () => {
   assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
   assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
   assert.doesNotMatch(result.stderr, /\(line 4\)/);
+});
+
+test('decodes octal, hex, form-feed, and Unicode escapes in E-string literals', () => {
+  // Regression for KAN-2695: PostgreSQL E-strings decode these escapes, so
+  // escaped destructive keywords must be visible to the guard.
+  const sql =
+    `DO $$ BEGIN EXECUTE E'\\104ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\x44ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\u0044ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\U00000044ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\fDROP TABLE z'; END $$;\n` +
+    `DO E'BEGIN \\104ROP TABLE z; END';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  for (let line = 1; line <= 6; line++) {
+    assert.match(result.stderr, new RegExp(`\\[DROP TABLE\\] \\(line ${line}\\)`));
+  }
+});
+
+test('truncates overflow octal E-string escapes to a byte like PostgreSQL', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE E'\\504ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\777'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\104ROP TABLE z'; END $$;`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
+test('decodes \\v E-string escapes as vertical-tab whitespace', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE E'\\vDROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'DROP\\vTABLE z'; END $$;\n` +
+    `DO E'BEGIN \\vALTER TABLE x RENAME TO y; END';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  for (let line = 1; line <= 3; line++) {
+    assert.match(result.stderr, new RegExp(`\\[(DROP TABLE|RENAME TABLE)\\] \\(line ${line}\\)`));
+  }
+});
+
+test('decodes E-string escapes before the NOT NULL clause check', () => {
+  const sql = `DO E'BEGIN ALTER TABLE x \\101DD COLUMN c TEXT NOT NULL; END';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+});
+
+test('maps an octal escape that decodes to a newline to the original line', () => {
+  const sql = "DO E'BEGIN\\012ALTER TABLE x RENAME TO y; END';";
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+});
+
+test('does not over-decode doubled backslashes or incomplete E-string escapes', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE E'\\\\104ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\x4ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE '\\104ROP TABLE z'; END $$;\n` +
+    `ALTER TABLE x ALTER COLUMN c SET DEFAULT E'\\104ROP TABLE z';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
 });
 
 test('still blocks a DROP in a U& Unicode string code body', () => {
@@ -1107,6 +1647,31 @@ test('decodes E-string escapes in UESCAPE clauses before validating them', () =>
   assert.equal(findings.length, 5, result.stderr);
 });
 
+test('flags renames and drops after dollar-quoted UESCAPE clauses in code bodies', () => {
+  // The dollar-quoted clause must also stay attached to the U&"..." identifier
+  // token when the ALTER TABLE runs inside a DO block, EXECUTE string or
+  // function body, and a bare column DROP must still be reported.
+  const sql =
+    'DO $do$ BEGIN ALTER TABLE U&"tbl" UESCAPE $$!$$ RENAME TO y; END $do$;\n' +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE U&\"tbl\" UESCAPE $$!$$ RENAME a TO b'; END $do$;\n" +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE U&"tbl" UESCAPE $q$!$q$ RENAME TO y; END $fn$ LANGUAGE plpgsql;\n' +
+    'ALTER TABLE U&"tbl" UESCAPE $$!$$ DROP b;\n' +
+    'ALTER TABLE U&"tbl" UESCAPE $$!$$ OWNER TO app;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 4\)/);
+  assert.doesNotMatch(result.stderr, /\(line 5\)/);
+  const findings = result.stderr.match(
+    /\[(?:RENAME (?:TABLE|COLUMN|CONSTRAINT)|DROP COLUMN)\]/g
+  );
+  assert.equal(findings?.length, 4, result.stderr);
+});
+
 test('flags bare column drops after Unicode-escaped quoted table names', () => {
   const sql =
     'ALTER TABLE U&"x" DROP a;\n' +
@@ -1193,6 +1758,87 @@ test('flags renames in commented or punctuated code bodies', () => {
   assert.equal(findings.length, 6, result.stderr);
 });
 
+test('flags renames around an unquoted identifier named execute in code bodies', () => {
+  // Regression for KAN-2655: `execute` is only a plpgsql EXECUTE keyword at a
+  // statement boundary. A table or column named execute must stay visible to
+  // the rename scan instead of consuming the following RENAME/TO clause.
+  const sql =
+    'DO $$ BEGIN ALTER TABLE execute RENAME TO y; END $$;\n' +
+    'DO $$ BEGIN ALTER TABLE x RENAME execute TO y; END $$;\n' +
+    'DO $$ BEGIN ALTER TABLE execute RENAME COLUMN a TO b; END $$;\n' +
+    'DO $$ BEGIN ALTER TABLE x RENAME COLUMN execute TO y; END $$;\n' +
+    "DO 'BEGIN ALTER TABLE execute RENAME TO y; END';\n" +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE execute RENAME TO y; END $fn$ LANGUAGE plpgsql;\n' +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE execute RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME execute TO y'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 8\)/);
+});
+
+test('keeps detecting EXECUTE after plpgsql statement boundaries', () => {
+  const sql =
+    'DO $$\n' +
+    'BEGIN\n' +
+    "  EXECUTE 'ALTER TABLE a RENAME TO b';\n" +
+    '  IF true THEN\n' +
+    "    EXECUTE 'ALTER TABLE c RENAME TO d';\n" +
+    '  ELSE\n' +
+    "    EXECUTE 'ALTER TABLE e RENAME TO f';\n" +
+    '  END IF;\n' +
+    '  FOR i IN 1..2 LOOP\n' +
+    "    EXECUTE 'ALTER TABLE g RENAME TO h';\n" +
+    '  END LOOP;\n' +
+    'END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 10\)/);
+});
+
+test('keeps detecting dynamic EXECUTE in every plpgsql command context', () => {
+  // Regression for KAN-2655 review: dynamic EXECUTE can run its command string
+  // after RETURN QUERY, FOR ... IN, OPEN ... FOR and a statement label, not only
+  // after BEGIN/THEN/ELSE/LOOP or a semicolon.
+  const sql =
+    'CREATE FUNCTION f() RETURNS SETOF text AS $$\n' +
+    'BEGIN\n' +
+    "  RETURN QUERY EXECUTE 'ALTER TABLE a RENAME TO b';\n" +
+    'END $$ LANGUAGE plpgsql;\n' +
+    'DO $$\n' +
+    'BEGIN\n' +
+    "  FOR r IN EXECUTE 'ALTER TABLE c RENAME TO d' LOOP\n" +
+    '    NULL;\n' +
+    '  END LOOP;\n' +
+    '  OPEN "my cursor" FOR EXECUTE \'ALTER TABLE e RENAME TO f\';\n' +
+    "  <<lbl>> EXECUTE 'ALTER TABLE g RENAME TO h';\n" +
+    '  <<other>>\n' +
+    "    EXECUTE 'ALTER TABLE i RENAME COLUMN old TO new';\n" +
+    'END $$;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 10\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 11\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 13\)/);
+});
+
 test('does not flag commented or string-literal rename text inside a code body', () => {
   // A comment or a non-executed literal inside a DO block or function body is
   // data; only the code around it and EXECUTE arguments run at migration time.
@@ -1224,6 +1870,44 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(result.status, 1);
   const findings = result.stderr.match(/\[RENAME TABLE\]/g) ?? [];
   assert.equal(findings.length, 4, result.stderr);
+});
+
+test('flags renames built by EXECUTE with every non-ASCII dollar-quote tag form', () => {
+  // Regression for KAN-2659: readExecuteExpression used its own Unicode-letter
+  // tag pattern, so valid PostgreSQL tags starting with a symbol, emoji,
+  // combining mark or non-ASCII digit were flattened to placeholders.
+  for (const [kind, tag] of NON_ASCII_TAGS) {
+    const sql = `DO $$ BEGIN EXECUTE ${tag}ALTER TABLE x RENAME TO y${tag}; END $$;`;
+
+    const result = runGuard(sql);
+
+    assert.equal(result.status, 1, `${kind} tag: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /\[RENAME TABLE\]/, `${kind} tag`);
+  }
+});
+
+test('flags renames whose EXECUTE literals carry type casts', () => {
+  // A cast's type name is expression syntax, not a runtime value; it must not
+  // leave a ` x ` placeholder between concatenated literals (KAN-2658).
+  const sql =
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x '::text) || 'RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x '::text || 'RENAME COLUMN a TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || ('x'::varchar(50)) || ' RENAME CONSTRAINT old TO new'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident('x')::text || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE CAST('ALTER TABLE x ' AS text) || 'RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE CAST(('ALTER TABLE x ' || 'RENAME COLUMN a TO b') AS varchar(50)); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 6\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 6, result.stderr);
 });
 
 test('treats E and U& string literal prefixes as literal syntax in EXECUTE', () => {
@@ -1261,6 +1945,39 @@ test('treats E and U& string literal prefixes as literal syntax in EXECUTE', () 
   assert.match(controlResult.stderr, /\[RENAME COLUMN\] \(line 2\)/);
 });
 
+test('treats N-prefixed string literals as literal syntax in EXECUTE and code bodies', () => {
+  // PostgreSQL accepts N/n-prefixed string constants as ordinary (non-escape)
+  // strings. The prefix is part of the literal token, not a runtime operand:
+  // it must not inject a placeholder between adjacent EXECUTE command-string
+  // fragments, and must not stop a DO/function body literal opening code
+  // (KAN-2701).
+  const renames =
+    "DO $$ BEGIN EXECUTE N'ALTER TABLE x RENAME a' || N' TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE n'ALTER TABLE x ' || n'RENAME TO y'; END $$;\n" +
+    "DO N'BEGIN ALTER TABLE x RENAME TO y; END';\n" +
+    "CREATE FUNCTION f() RETURNS void AS N'BEGIN ALTER TABLE x RENAME TO y; END' LANGUAGE plpgsql;";
+
+  const renameResult = runGuard(renames);
+
+  assert.equal(renameResult.status, 1, renameResult.stderr);
+  assert.match(renameResult.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(renameResult.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(renameResult.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(renameResult.stderr, /\[RENAME TABLE\] \(line 4\)/);
+
+  const drops =
+    "DO $$ BEGIN EXECUTE N'DROP' || N' TABLE z'; END $$;\n" +
+    "DO n'BEGIN DROP TABLE w; END';";
+  const dropResult = runGuard(drops);
+  assert.equal(dropResult.status, 1, dropResult.stderr);
+  assert.match(dropResult.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(dropResult.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const clean = "DO $$ BEGIN EXECUTE N'SELECT 1' || N' FROM t'; END $$;";
+  const cleanResult = runGuard(clean);
+  assert.equal(cleanResult.status, 0, cleanResult.stderr);
+});
+
 test('flags renames whose EXECUTE literals carry COLLATE clauses', () => {
   // A COLLATE clause and its collation name are expression syntax, not a
   // runtime value; they must not leave a placeholder that splits the command
@@ -1284,6 +2001,32 @@ test('flags renames whose EXECUTE literals carry COLLATE clauses', () => {
   assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
   const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
   assert.equal(findings.length, 6, result.stderr);
+});
+
+test('handles qualified, multi-word, array and quoted EXECUTE cast types', () => {
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || (x::pg_catalog.text) || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || ('x'::character varying(50)[]) || ' RENAME COLUMN a TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || (x::timestamp with time zone) || ' RENAME CONSTRAINT old TO new'; END $$;\n" +
+    "DO $$\n  BEGIN\n    EXECUTE ('ALTER TABLE x '::\"MyType\")\n      || 'RENAME TO y';\n  END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+});
+
+test('does not treat clean EXECUTE cast expressions as destructive', () => {
+  const sql =
+    "DO $$ BEGIN EXECUTE ('SELECT 1'::text); END $$;\n" +
+    "DO $$ BEGIN EXECUTE CAST('SELECT 1' AS text); END $$;";
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
 });
 
 test('does not treat clean EXECUTE COLLATE expressions as destructive', () => {
@@ -1324,11 +2067,86 @@ test('flags renames whose EXECUTE literals carry Unicode-escaped COLLATE names',
   assert.equal(findings.length, 8, result.stderr);
 });
 
+test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped COLLATE names', () => {
+  // Any PostgreSQL Sconst is a valid UESCAPE value, including dollar-quoted
+  // `$$!$$` and `$q$!$q$` forms; consume the whole clause so it does not split
+  // the flattened EXECUTE command string.
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE $$!$$ || ' TO y'; END $do$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE pg_catalog.U&\"C\" UESCAPE $q$!$q$ || ' TO b'; END $$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE \"pg_catalog\".U&\"C\" UESCAPE $$!$$ || ' TO y'; END $do$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+});
+
+test('recognizes E-string escaped UESCAPE clauses on Unicode-escaped COLLATE names', () => {
+  // PostgreSQL decodes E-string escapes before validating the UESCAPE value as
+  // a single character. Hex, octal and Unicode escapes that decode to `!` must
+  // consume the clause so split EXECUTE renames stay visible (KAN-2693 review).
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE E'\\x21' || ' TO y'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE pg_catalog.U&\"C\" UESCAPE E'\\x21' || ' TO b'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE \"pg_catalog\".U&\"C\" UESCAPE E'\\041' || ' TO y'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE U&\"C\" UESCAPE E'\\041' || ' TO b'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE E'\\u0021' || ' TO y'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE U&\"C\" UESCAPE E'\\u0021' || ' TO b'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE E'\\U00000021' || ' TO y'; END $do$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  for (const line of [1, 3, 5, 7]) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  for (const line of [2, 4, 6]) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME COLUMN\\] \\(line ${line}\\)`));
+  }
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 7, result.stderr);
+});
+
 test('does not treat clean Unicode-escaped EXECUTE COLLATE expressions as destructive', () => {
   const sql =
     "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\"; END $$;\n" +
     "DO $$ BEGIN EXECUTE ('SELECT 1' COLLATE pg_catalog.U&\"C\"); END $$;\n" +
     "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\" UESCAPE '!'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags renames whose COLLATE UESCAPE clause is dollar-quoted', () => {
+  // PostgreSQL accepts dollar-quoted Sconst values after UESCAPE. The clause is
+  // part of the U&"..." collation name, not a runtime operand between adjacent
+  // EXECUTE literals (KAN-2702).
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE $$!$$ || ' TO y'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE U&\"C\" UESCAPE $q$!$q$ || ' TO b'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE pg_catalog.U&\"C\" UESCAPE $q$;$q$ || ' TO y'; END $do$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 3, result.stderr);
+});
+
+test('does not treat clean dollar-quoted COLLATE UESCAPE expressions as destructive', () => {
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\" UESCAPE $$!$$; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE ('SELECT 1' COLLATE pg_catalog.U&\"C\" UESCAPE $q$!$q$); END $do$;";
 
   const result = runGuard(sql);
 

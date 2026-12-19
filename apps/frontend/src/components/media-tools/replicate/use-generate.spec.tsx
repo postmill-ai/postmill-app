@@ -80,6 +80,87 @@ describe('useGenerate routing', () => {
   });
 });
 
+describe('useGenerate timed-out STT polling', () => {
+  it('KAN-2579: keeps a pending STT sync run polling as a text result', async () => {
+    fetchMock.mockResolvedValue(
+      ok({ status: 'pending', kind: 'text', jobId: 'job-stt' })
+    );
+    useReplicateStore.setState({
+      selectedCategory: 'stt',
+      selectedModel: {
+        id: 'openai/whisper',
+        name: 'Whisper',
+        coverImageUrl: null,
+        warm: false,
+        versionId: 'v1',
+        inputSchema: {
+          required: ['audio'],
+          properties: { audio: { type: 'string', title: 'Audio' } },
+        },
+      },
+      formInput: { audio: 'https://example.com/a.mp3' },
+      saveFolderId: null,
+    });
+
+    const { result } = renderHook(() => useGenerate());
+    await act(async () => {
+      await result.current();
+    });
+
+    const state = useReplicateStore.getState();
+    expect(state.runState).toBe('running');
+    expect(state.result).toEqual({
+      kind: 'text',
+      urls: [],
+      jobId: 'job-stt',
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/media/replicate/run/sync');
+    expect(JSON.parse((init as RequestInit).body as string).operation).toBe('stt');
+  });
+});
+
+describe('useGenerate selection changes', () => {
+  it('KAN-2687: ignores a run response when the model selection changed in flight', async () => {
+    let resolveFetch!: (value: Response) => void;
+    fetchMock.mockReturnValue(
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      })
+    );
+    const { result } = renderHook(() => useGenerate());
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      useReplicateStore.getState().setSelectedModel({
+        id: 'other/model',
+        name: 'Other Model',
+        coverImageUrl: null,
+        warm: false,
+        versionId: 'v1',
+        inputSchema: {
+          required: ['prompt'],
+          properties: { prompt: { type: 'string', title: 'Prompt' } },
+        },
+      });
+    });
+
+    await act(async () => {
+      resolveFetch(ok({ status: 'pending', jobId: 'job-old' }));
+      await pending;
+    });
+
+    const state = useReplicateStore.getState();
+    expect(state.selectedModel?.id).toBe('other/model');
+    expect(state.runState).toBe('idle');
+    expect(state.result).toBeNull();
+  });
+});
+
 describe('useGenerate overlapping attempts', () => {
   const deferredFetch = () => {
     const resolvers: Array<(value: Response) => void> = [];
