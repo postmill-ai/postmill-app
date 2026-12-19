@@ -180,7 +180,12 @@ export function useGenerate() {
         store.addToHistory({ jobId: data.jobId || '', modelId: model.id });
       } else if (data.jobId) {
         // Async or sync-timed-out: keep running, the result panel polls the job.
-        store.setResult({ kind: operation as 'image' | 'video' | 'audio', urls: [], jobId: data.jobId });
+        // A timed-out STT run resolves to transcript text, not a media URL.
+        store.setResult({
+          kind: operation === 'stt' ? 'text' : (operation as 'image' | 'video' | 'audio'),
+          urls: [],
+          jobId: data.jobId,
+        });
         store.addToHistory({ jobId: data.jobId, modelId: model.id });
       } else {
         throw new Error(data.error || t('generation_failed', 'Generation failed'));
