@@ -36,6 +36,7 @@ describe('AiRagRepository', () => {
       },
       aIRagSourceVersion: {
         upsert: vi.fn(),
+        findUnique: vi.fn().mockResolvedValue(null),
         createMany: vi.fn().mockResolvedValue({ count: 0 }),
       },
       post: {
@@ -211,6 +212,37 @@ describe('AiRagRepository', () => {
         select: { version: true },
       });
       expect(result).toBe(7n);
+    });
+  });
+
+  describe('getCurrentSourceVersion', () => {
+    it('reads the source version without mutating it', async () => {
+      model.aIRagSourceVersion.findUnique.mockResolvedValue({ version: 7n });
+
+      await expect(repository.getCurrentSourceVersion('org-1', 'post', 'p1')).resolves.toBe(7n);
+      expect(model.aIRagSourceVersion.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_sourceType_sourceId: {
+            organizationId: 'org-1',
+            sourceType: 'post',
+            sourceId: 'p1',
+          },
+        },
+        select: { version: true },
+      });
+      expect(model.aIRagSourceVersion.upsert).not.toHaveBeenCalled();
+    });
+
+    it('returns zero when the source has never allocated a version', async () => {
+      model.aIRagSourceVersion.findUnique.mockResolvedValue(null);
+
+      await expect(repository.getCurrentSourceVersion('org-1', 'post', 'p1')).resolves.toBe(0n);
+    });
+
+    it('coerces a non-bigint version to bigint', async () => {
+      model.aIRagSourceVersion.findUnique.mockResolvedValue({ version: 5 });
+
+      await expect(repository.getCurrentSourceVersion('org-1', 'post', 'p1')).resolves.toBe(5n);
     });
   });
 
