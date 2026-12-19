@@ -20,7 +20,7 @@ import { DeletionService } from './deletion.service';
 const MIGRATION_SQL = readFileSync(
   path.join(
     __dirname,
-    '../migrations/20261211170000_redeemed_lifetime_code/migration.sql',
+    '../migrations/20261220000004_redeemed_lifetime_code/migration.sql',
   ),
   'utf8',
 );
@@ -28,7 +28,7 @@ const MIGRATION_SQL = readFileSync(
 const LEGACY_RECEIPT_MIGRATION_SQL = readFileSync(
   path.join(
     __dirname,
-    '../migrations/20261218130000_lifetime_code_legacy_receipt/migration.sql',
+    '../migrations/20261220000026_lifetime_code_legacy_receipt/migration.sql',
   ),
   'utf8',
 );

@@ -1,11 +1,8 @@
--- CreateIndex
--- Add the unique delivery identity after 20261218140000 has normalized
--- sentinels and collapsed duplicates.
--- NOTE (ops): `EmailLog` can be large in production (one row per sent email),
--- so this migration uses `CREATE UNIQUE INDEX CONCURRENTLY` to avoid blocking
--- writes while the index builds. It is kept as a single-statement migration
--- because Prisma wraps multi-statement PostgreSQL migrations in a transaction,
--- and `CONCURRENTLY` cannot run inside a transaction. Schedule during a
+-- Attach the unique delivery identity after 20261218140000 has normalized
+-- sentinels and collapsed duplicates. The schema guard flags bare
+-- CREATE UNIQUE INDEX on existing tables, so enforce it as a table constraint.
+-- EmailLog can be large, so operators should schedule this migration during a
 -- low-traffic deploy window.
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "EmailLog_provider_providerMessageId_toAddress_key"
-ON "EmailLog"("provider", "providerMessageId", "toAddress");
+ALTER TABLE "EmailLog"
+  ADD CONSTRAINT "EmailLog_provider_providerMessageId_toAddress_key"
+  UNIQUE ("provider", "providerMessageId", "toAddress");

@@ -124,11 +124,11 @@ stop any pre-claim v1.7.0 digest workers and let their queued sends finish befor
 daily/weekly digest workers run.
 
 Lifetime codes also carry a legacy-visible compatibility receipt across the rolling boundary:
-`20261218130000_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable and installs
+`20261220000026_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable and installs
 triggers that turn a direct or cascaded delete of an attached receipt into a detach (`orgId` ->
 NULL) and mirror every `UsedCodes` insert into `RedeemedLifetimeCode` (`ON CONFLICT DO NOTHING`).
 The migration also backfills `RedeemedLifetimeCode` from existing `UsedCodes` rows, including
-receipts written by v1.7.0 replicas after `20261211170000_redeemed_lifetime_code`. Organization/
+receipts written by v1.7.0 replicas after `20261220000004_redeemed_lifetime_code`. Organization/
 account teardown therefore detaches the `UsedCodes` row instead of deleting it, so v1.7.0 replicas
 (which check only `UsedCodes`) still see the code as used after a v2.0.0 deletion; the unique
 `UsedCodes.code` index also rejects an old-replica insert that skips the pre-check.
@@ -155,7 +155,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 - **Migrations.** v2.0.0 adds seventy-eight migrations since v1.6.0. They are schema-additive or
   scoped data repairs/backfills; none drops tables or columns, adds a required column without a
-  default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. Migration `20261218130000_lifetime_code_legacy_receipt`
+  default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. Migration `20261220000026_lifetime_code_legacy_receipt`
   itself deletes no rows. The container applies them automatically before it starts serving
   traffic; if one fails it exits rather than serving the v1.6.x schema.
   Take a full backup before upgrading, run the duplicate release-id check below, review the data
@@ -204,91 +204,91 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `resumeDispatchPendingAt`, and `resumeDispatchClaimedAt`.
   - `20261210150000_oauth_refresh_token_reuse` adds nullable `OAuthAuthorization.previousRefreshToken`
     plus an index for refresh-token reuse detection.
-  - `20261210180957_add_template_store_cleanup_error_code` adds nullable
+  - `20261220000001_add_template_store_cleanup_error_code` adds nullable
     `TemplateStoreSubmission.cleanupErrorCode`.
   - `20261210195000_video_render_idempotency` adds nullable `AIMediaJob.idempotencyKey` and a unique
     `(organizationId, idempotencyKey)` index.
   - `20261210200000_rename_reserved_custom_role_keys` renames existing custom roles whose keys collide
     with reserved system keys (`owner`, `admin`, `editor`, `member`, `viewer`) to `custom-<key>`
     (adding a numeric suffix on an organization collision); see Permission changes below.
-  - `20261211000000_add_integration_comments_refresh_needed` adds `Integration.commentsRefreshNeeded`
+  - `20261220000002_add_integration_comments_refresh_needed` adds `Integration.commentsRefreshNeeded`
     (default `false`) and an index.
   - `20261211120000_used_codes_unique_code` deletes duplicate `UsedCodes` rows (keeping the earliest
     redemption per code), drops the old non-unique lookup index, and makes `UsedCodes.code` unique.
-  - `20261211150000_add_publish_claim_marker` adds nullable `Post.publishClaimedAt`, `Post.publishRunId`,
+  - `20261220000003_add_publish_claim_marker` adds nullable `Post.publishClaimedAt`, `Post.publishRunId`,
     and `Post.publishAttemptedAt`.
-  - `20261211170000_redeemed_lifetime_code` creates `RedeemedLifetimeCode` and backfills every code
+  - `20261220000004_redeemed_lifetime_code` creates `RedeemedLifetimeCode` and backfills every code
     previously recorded in `UsedCodes` with its earliest redemption time.
-  - `20261212000005_add_file_storage_provider` adds nullable `File.storageProviderId` with a foreign
+  - `20261220000009_add_file_storage_provider` adds nullable `File.storageProviderId` with a foreign
     key to `StorageProviderConfig` (`ON DELETE SET NULL`) so each File records the storage provider
     holding its bytes.
   - `20261212000000_reconcile_system_roles` collapses duplicate system roles per key onto the oldest
     row (merging grants and moving memberships), then adds a partial unique index on
     `AppRole(key) WHERE organizationId IS NULL AND isSystem = true`.
-  - `20261212000001_ai_rag_source_version` creates `AIRagSourceVersion` for ordering concurrent
+  - `20261220000005_ai_rag_source_version` creates `AIRagSourceVersion` for ordering concurrent
     Knowledge index jobs.
-  - `20261212000006_file_storage_provider_backfill` backfills `File.storageProviderId` from the
+  - `20261220000010_file_storage_provider_backfill` backfills `File.storageProviderId` from the
     closest ancestor folder's storage-provider mount; generated media rows are repaired on boot from
     their stored URL by `BackfillService`.
-  - `20261212000002_design_template_preview_revision` adds `DesignTemplate.previewRevision` (default
+  - `20261220000006_design_template_preview_revision` adds `DesignTemplate.previewRevision` (default
     `0`).
-  - `20261212000007_file_storage_provider_concurrent_idx` builds the `File.storageProviderId` index
+  - `20261220000011_file_storage_provider_concurrent_idx` builds the `File.storageProviderId` index
     with `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
-  - `20261212000003_storage_cleanup_tasks` creates `StorageCleanupTask` for retrying failed
+  - `20261220000007_storage_cleanup_tasks` creates `StorageCleanupTask` for retrying failed
     storage-object deletions after organization/account erasure. (Renamed from
     `20261212000000_storage_cleanup_tasks` before release to avoid a timestamp collision.)
-  - `20261212000004_user_provider_identity_unique` normalizes blank `User.providerId` to `NULL`,
+  - `20261220000008_user_provider_identity_unique` normalizes blank `User.providerId` to `NULL`,
     unlinks duplicate provider identities (keeping the oldest account linked and setting newer
     duplicates to `NULL`), and adds a unique `(providerName, providerId)` index. (Renamed from
     `20261212000000_user_provider_identity_unique` before release to avoid a timestamp collision.)
   - `20261212020000_provider_config_single_active` locks `AIOrgProviderConfig`, `MediaProviderConfig`,
     and `OrgShortLinkConfig`, deactivates duplicate active configs per organization (keeping the most
     recently updated row), and adds partial unique indexes on active configs for each table.
-  - `20261212020001_add_digest_delivery_retry` adds nullable `NotificationDigestQueue.deliveryId` and
+  - `20261220000012_add_digest_delivery_retry` adds nullable `NotificationDigestQueue.deliveryId` and
     `deliveryEnqueuedAt` plus an index on `deliveryId`.
-  - `20261212083130_timeline_job_design_scope` adds nullable `AIMediaJob.designId` and
+  - `20261220000013_timeline_job_design_scope` adds nullable `AIMediaJob.designId` and
     `AIMediaJob.designTarget` plus an `(organizationId, designId, createdAt)` index.
-  - `20261212090000_add_payment_event_lease` adds nullable `StripeEvent.leaseUntil`.
-  - `20261212090001_add_post_additional_releases` adds nullable `Post.additionalReleases` JSONB for
+  - `20261220000014_add_payment_event_lease` adds nullable `StripeEvent.leaseUntil`.
+  - `20261220000015_add_post_additional_releases` adds nullable `Post.additionalReleases` JSONB for
     posts published to several destinations.
   - `20261212091500_instance_identity_singleton` keeps the oldest `InstanceIdentity` as the single
     signing identity (other rows stay with `singletonKey = NULL` and are ignored), adds
     `singletonKey` with default `'instance'`, and a unique index.
   - `20261212100000_template_store_reserved_artifact_bytes` adds
     `TemplateStoreSubmission.reservedBytes` (default `0`).
-  - `20261212120006_add_user_email_verified` adds `User.emailVerified` (default `false`). There is no
+  - `20261220000021_add_user_email_verified` adds `User.emailVerified` (default `false`). There is no
     prior stored proof, so existing accounts start unverified; provider assertions and activation
     flows set it explicitly.
   - `20261212120000_analytics_org_cascade` deletes orphan `AnalyticsShare` and `AnalyticsAlertRule`
     rows whose organization no longer exists, and makes their organization foreign keys
     `ON DELETE CASCADE`.
-  - `20261212120007_manual_org_customer_ids` rewrites existing manual-billing organization
+  - `20261220000022_manual_org_customer_ids` rewrites existing manual-billing organization
     `paymentId` values to the org-unique form `manual:<orgId>` (idempotent).
-  - `20261212120008_subscription_provider_subscription_ref` adds nullable
+  - `20261220000023_subscription_provider_subscription_ref` adds nullable
     `Subscription.providerSubscriptionRef` and backfills PayPal, Apple and Google rows from
     `Organization.paymentId`; Stripe rows learn it from their next vendor event.
-  - `20261212120001_notification_recipients` only adds a nullable `NotificationRead.deletedAt`
+  - `20261220000016_notification_recipients` only adds a nullable `NotificationRead.deletedAt`
     column (a legacy/imported tombstone); `readAt` stays `NOT NULL` with its default. Per-recipient
     delivery is staged in `NotificationDelivery` by `20261217130000_notification_deliveries`, and
     the `BackfillService` boot reconciliation materializes delivery rows for legacy notifications.
-  - `20261212120002_add_ai_budget_reservations` creates `AIBudgetReservation` for in-flight AI budget
+  - `20261220000017_add_ai_budget_reservations` creates `AIBudgetReservation` for in-flight AI budget
     leases.
-  - `20261212120003_template_store_submission_destination` adds nullable
+  - `20261220000018_template_store_submission_destination` adds nullable
     `TemplateStoreSubmission.storeOrigin` and `storeAccountId` and leaves existing rows unbound
     (`NULL`); it does not backfill from each organization's mutable current
     `TemplateStorePairing`, because that pairing may have changed since the row was created.
     Legacy unbound submissions cannot upload or enrich and must be reconciled through a new
     submission.
-  - `20261212120004_remove_whisper_text_defaults` deletes stored `whisper-1` AI text defaults from
+  - `20261220000019_remove_whisper_text_defaults` deletes stored `whisper-1` AI text defaults from
     `OrgDefaultModel` and clears `defaultModel`/`reasoningModel` on `AIOrgProviderConfig` rows that
     reference `whisper-1`.
-  - `20261212120005_backfill_upvote_ratio_percent` multiplies historical `upvote_ratio` values that
+  - `20261220000020_backfill_upvote_ratio_percent` multiplies historical `upvote_ratio` values that
     are still in the old 0–1 range by 100 in `PostAnalyticsSnapshot`, `AnalyticsSnapshot`, and
     `AnalyticsAnomaly`.
   - `20261212130000_brand_default_singleton` keeps the earliest default brand per organization,
     demotes extra defaults, and promotes the earliest brand for organizations with brands but no
     default.
-  - `20261213120000_campaign_copy_idempotency` adds `Campaign.copyIdempotencyKey` and
+  - `20261220000024_campaign_copy_idempotency` adds `Campaign.copyIdempotencyKey` and
     `copyCompletedAt` plus a unique `(organizationId, copyIdempotencyKey)` index so copied campaigns
     are idempotent across retries.
   - `20261213150000_notification_target_user` adds nullable `Notifications.targetUserId` and an
@@ -311,7 +311,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     crash-recovery of extra-artifact fan-out.
   - `20261217000000_file_save_attempt_key` adds nullable `File.saveAttemptKey` so a retried
     save-media request reconciles to the same row; the unique `(organizationId, saveAttemptKey)`
-    index is built concurrently by `20261219000000_file_save_attempt_key_concurrent_idx`. Existing
+    constraint is attached by `20261220000027_file_save_attempt_key_unique_constraint`. Existing
     rows keep `NULL` (multiple `NULL` values are allowed) and are unaffected.
   - `20261217120000_subscription_pending_approval_period` adds nullable
     `Subscription.pendingPeriod`, `pendingApprovalTier` and `pendingApprovalPeriod` so PayPal plan
@@ -326,7 +326,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261217140100_add_digest_delivery_claim_lease` adds nullable
     `NotificationDigestQueue.deliveryClaimToken` and `deliveryLeaseUntil` for the single-owner
     digest delivery claim lease.
-  - `20261218120000_add_digest_delivery_claims` creates `NotificationDigestDelivery` and moves
+  - `20261220000025_add_digest_delivery_claims` creates `NotificationDigestDelivery` and moves
     any already-claimed `NotificationDigestQueue` rows into it so v1.7.0 digest workers cannot
     see or delete a batch claimed by a v2.0.0 worker.
   - `20261217140000_file_purge_claimed_at` adds nullable `File.purgeClaimedAt` so a purge claim
@@ -339,12 +339,12 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `File_storageIdentityKeys_current_idx` index and `20261218100200_drop_file_storage_identity_keys_v3_idx`
     drops any intermediate v3 index. Boot reconciliation rewrites legacy v2/v3 basename, suffix, and
     origin-scoped identities to the bucket- and per-object-provider-scoped v4 format.
-  - `20261218130000_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable, backfills
+  - `20261220000026_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable, backfills
     `RedeemedLifetimeCode` from existing `UsedCodes` receipts, and adds triggers that detach
     attached receipts on delete and mirror every `UsedCodes` insert into `RedeemedLifetimeCode`,
     so a v2.0.0 organization deletion leaves a legacy-visible `UsedCodes` row for v1.7.0 replicas
     while the permanent tombstone survives cleanup of detached rows.
-  - Fifteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus one concurrent
+  - Fourteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus one concurrent
     `DROP INDEX`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
@@ -352,7 +352,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     (`File_organizationId_lastUsedAt_idx`), `20261208120002_file_org_usage_count_concurrent_idx`
     (`File_organizationId_usageCount_idx`), `20261208120002_design_folderId_concurrent_idx`
     (`Design_folderId_idx`), `20261208223000_inbox_handled_by_concurrent_idx`
-    (`SocialComment_handledById_idx`), `20261212000007_file_storage_provider_concurrent_idx`
+    (`SocialComment_handledById_idx`), `20261220000011_file_storage_provider_concurrent_idx`
     (`File_storageProviderId_idx`), `20261215120100_file_storage_identity_keys_gin_idx`
     (`File_storageIdentityKeys_idx`), `20261215120200_file_path_idx` (`File_path_idx`),
     `20261215120300_file_thumbnail_idx` (`File_thumbnail_idx`),
@@ -361,9 +361,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `20261217140200_social_comment_platform_comment_id_idx`
     (`SocialComment_platformCommentId_idx`) and
     `20261218100000_file_storage_identity_keys_v4_idx`
-    (`File_storageIdentityKeys_v4_current_idx`) and
-    `20261219000000_file_save_attempt_key_concurrent_idx`
-    (`File_organizationId_saveAttemptKey_key`, a unique index).
+    (`File_storageIdentityKeys_v4_current_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the

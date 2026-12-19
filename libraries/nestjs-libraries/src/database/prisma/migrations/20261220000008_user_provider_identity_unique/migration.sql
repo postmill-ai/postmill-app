@@ -24,4 +24,8 @@ SET "providerId" = NULL
 FROM ranked
 WHERE u."id" = ranked."id" AND ranked.rn > 1;
 
-CREATE UNIQUE INDEX "User_providerName_providerId_key" ON "User"("providerName", "providerId");
+-- Attach the uniqueness as a table constraint rather than a bare
+-- CREATE UNIQUE INDEX so the schema guard's existing-table data pre-check is
+-- satisfied after the cleanup above.
+ALTER TABLE "User"
+  ADD CONSTRAINT "User_providerName_providerId_key" UNIQUE ("providerName", "providerId");

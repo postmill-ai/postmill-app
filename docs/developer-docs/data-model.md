@@ -280,11 +280,11 @@ include `TemplateStoreRegistration` and `TemplateStorePairing`
 (`20261207022459_add_subscription_cancellation_feedback`), `FileUsageEvent`
 (`20261207123621_add_file_usage`), `CalendarShare` plus the `CalendarShareScope` enum
 (`20261207161542_add_calendar_share`), `InboxSavedReply` (`20261208222653_inbox_phase1`),
-`RedeemedLifetimeCode` (`20261211170000_redeemed_lifetime_code`), the legacy-visible `UsedCodes`
-receipt change (`20261218130000_lifetime_code_legacy_receipt`), `AIRagSourceVersion`
-(`20261212000001_ai_rag_source_version`), `StorageCleanupTask`
-(`20261212000003_storage_cleanup_tasks`), `AIBudgetReservation`
-(`20261212120002_add_ai_budget_reservations`) and `NotificationDelivery`
+`RedeemedLifetimeCode` (`20261220000004_redeemed_lifetime_code`), the legacy-visible `UsedCodes`
+receipt change (`20261220000026_lifetime_code_legacy_receipt`), `AIRagSourceVersion`
+(`20261220000005_ai_rag_source_version`), `StorageCleanupTask`
+(`20261220000007_storage_cleanup_tasks`), `AIBudgetReservation`
+(`20261220000017_add_ai_budget_reservations`) and `NotificationDelivery`
 (`20261217130000_notification_deliveries`). The others add nullable or defaulted columns
 (`Subscription` schedule/expiry stamps, `File` usage, storage provenance
 (`storageProviderId`, `storageIdentityKeys`), save-media reconciliation (`saveAttemptKey`) and purge
@@ -303,7 +303,7 @@ client-approval/publish/repeat/resume fields and `additionalReleases`, `SocialCo
 `20261207210000_add_imported_posts` adds the
 `IMPORT` value to `CreationMethod`, and `20261206125000_allow_undated_channelless_drafts` drops
 `NOT NULL` from `Post.publishDate` and `Post.integrationId`;
-`20261212120001_notification_recipients` only adds nullable `NotificationRead.deletedAt` (`readAt`
+`20261220000016_notification_recipients` only adds nullable `NotificationRead.deletedAt` (`readAt`
 stays `NOT NULL` with its default), with per-recipient delivery staged in `NotificationDelivery` and
 materialized for legacy notifications by `BackfillService` on boot;
 `20261214100000_audit_log_org_deletion_tombstone` makes `AuditLog.organizationId` nullable;
