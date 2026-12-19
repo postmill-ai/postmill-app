@@ -48,9 +48,10 @@ type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
 // cursors must not hold the request open forever.
 const MAX_SELECTOR_PAGES = 100;
 
-// A commentThreads.insert call that may have reached YouTube but whose result
-// was lost cannot safely be retried automatically (or by an immediate manual
-// retry): a second insert would publish a duplicate public comment thread.
+// A commentThreads.insert or comments.insert call that may have reached
+// YouTube but whose result was lost cannot safely be retried automatically (or
+// by an immediate manual retry): a second insert would publish a duplicate
+// public comment.
 const YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE =
   'YouTube may have posted the comment, but the response could not be confirmed. Check YouTube before retrying to avoid posting a duplicate.';
 
