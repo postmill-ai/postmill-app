@@ -1503,29 +1503,184 @@ export class PostsRepository {
   // automatically. Surface them as a retryable failure so the user (who may have
   // re-posted by hand already) decides whether to publish; never dispatch an
   // unexpected months-old post on the first sweep after an outage or upgrade.
+  //
+  // KAN-2776: thread children (`parentPostId` set) need the same treatment as
+  // roots — the finder only dispatches root rows, so a stranded QUEUE child can
+  // never be published automatically — but their stored `publishDate` is the
+  // shared root schedule, not their actual due time. The root run waits each
+  // child's `delay` sequentially, so a long thread's later children can still be
+  // legitimately scheduled more than 2 days after the root date. Only age out a
+  // child once its own scheduled due time (root publish date + cumulative
+  // sibling delays, or a child retry's fresh publish date + its delay) is more
+  // than 2 days overdue, and never while its root is actively publishing.
   async flagAgedOutQueueAsError(): Promise<number> {
-    const { count } = await this._post.model.post.updateMany({
+    const cutoff = dayjs.utc().subtract(2, 'day').toDate();
+    const queuedWhere = {
+      state: 'QUEUE' as const,
+      deletedAt: null,
+      integrationId: { not: null },
+      pausedAt: null,
+      organization: { pausedAt: null },
+    };
+
+    // Roots keep the original age window: their publishDate is their schedule.
+    const { count: rootCount } = await this._post.model.post.updateMany({
       where: {
-        state: 'QUEUE',
-        deletedAt: null,
-        integrationId: { not: null },
-        pausedAt: null,
-        organization: { pausedAt: null },
-        // KAN-2776: include thread children (parentPostId non-null). The finder
-        // only dispatches root rows, so an aged-out child QUEUE row can never be
-        // published automatically; flagging it retryable ERROR is the only path
-        // back to the user's Retry action (and heals rows stranded by older
-        // stale-recovery resets).
-        publishDate: {
-          lt: dayjs.utc().subtract(2, 'day').toDate(),
-        },
+        ...queuedWhere,
+        parentPostId: null,
+        publishDate: { lt: cutoff },
       },
       data: {
         state: 'ERROR',
         error: AGED_OUT_QUEUE_ERROR,
       },
     });
-    return count;
+
+    const candidates = await this._post.model.post.findMany({
+      where: {
+        ...queuedWhere,
+        parentPostId: { not: null },
+        publishDate: { lt: cutoff },
+      },
+      select: {
+        id: true,
+        parentPostId: true,
+        publishDate: true,
+        delay: true,
+        group: true,
+        organizationId: true,
+      },
+    });
+
+    if (!candidates.length) {
+      return rootCount;
+    }
+
+    const groups = Array.from(
+      new Set(candidates.map((post: any) => post.group).filter(Boolean))
+    );
+    const threadRows = groups.length
+      ? await this._post.model.post.findMany({
+          where: { group: { in: groups }, deletedAt: null },
+          select: {
+            id: true,
+            parentPostId: true,
+            publishDate: true,
+            delay: true,
+            state: true,
+            updatedAt: true,
+            group: true,
+            organizationId: true,
+          },
+        })
+      : [];
+    const postsById = new Map<string, any>();
+    for (const row of threadRows) {
+      postsById.set(row.id, row);
+    }
+    // Always use the freshest candidate snapshot if the group query omitted a
+    // row (for example a mock/partial query), so the child itself is present.
+    for (const row of candidates) {
+      if (!postsById.has(row.id)) {
+        postsById.set(row.id, row);
+      }
+    }
+
+    const now = dayjs.utc();
+    const clampDelayMinutes = (value: unknown) => {
+      const minutes = Number(value ?? 0);
+      return Number.isFinite(minutes)
+        ? Math.min(1440, Math.max(0, minutes))
+        : 0;
+    };
+    const flagChildIds: string[] = [];
+
+    for (const child of candidates) {
+      if (!child.publishDate) {
+        continue;
+      }
+      const childPublishDate = dayjs.utc(child.publishDate);
+      let dueDate = childPublishDate.add(
+        clampDelayMinutes(child.delay),
+        'minute'
+      );
+
+      // Walk the thread chain up to its root to derive the child's actual
+      // scheduled due time. The root's `delay` is ignored by the publisher
+      // (only follow-ups sleep), and each subsequent item waits its own delay.
+      const chain: any[] = [];
+      const seen = new Set<string>();
+      let current: any = child;
+      let root: any = null;
+      while (current && !seen.has(current.id)) {
+        seen.add(current.id);
+        chain.unshift(current);
+        if (!current.parentPostId) {
+          root = current;
+          break;
+        }
+        const parent = postsById.get(current.parentPostId);
+        if (!parent) {
+          break;
+        }
+        current = parent;
+      }
+
+      if (root?.publishDate) {
+        // A root currently publishing with a fresh claim is alive; its children
+        // are about to be scheduled/waited for by that run, even if the shared
+        // root publishDate is old (for example a recovered/post-now run).
+        if (
+          root.state === 'PUBLISHING' &&
+          root.updatedAt &&
+          dayjs.utc(root.updatedAt).isAfter(now.subtract(3, 'hour'))
+        ) {
+          continue;
+        }
+
+        const rootPublishDate = dayjs.utc(root.publishDate);
+        let cumulativeDelay = 0;
+        for (let index = 1; index < chain.length; index++) {
+          cumulativeDelay += clampDelayMinutes(chain[index]?.delay);
+        }
+        const scheduledFromRoot = rootPublishDate.add(
+          cumulativeDelay,
+          'minute'
+        );
+        // A retried child has its own fresh publishDate set by retryPost; it
+        // waits that date (already passed for this run) plus its own delay, not
+        // the original root/sibling schedule.
+        const isRetriedChild = childPublishDate.isAfter(rootPublishDate);
+        dueDate = isRetriedChild
+          ? childPublishDate.add(clampDelayMinutes(child.delay), 'minute')
+          : scheduledFromRoot;
+      }
+
+      if (dueDate.isBefore(dayjs.utc(cutoff))) {
+        flagChildIds.push(child.id);
+      }
+    }
+
+    if (!flagChildIds.length) {
+      return rootCount;
+    }
+
+    const { count: childCount } = await this._post.model.post.updateMany({
+      where: {
+        ...queuedWhere,
+        parentPostId: { not: null },
+        id: { in: flagChildIds },
+        // Re-check the age predicate so a child retried/rescheduled between
+        // the read and this write is not flipped to ERROR.
+        publishDate: { lt: cutoff },
+      },
+      data: {
+        state: 'ERROR',
+        error: AGED_OUT_QUEUE_ERROR,
+      },
+    });
+
+    return rootCount + childCount;
   }
 
   // KAN-1084: older PUBLISHING rows fall outside recoverStalePublishing's 2-day

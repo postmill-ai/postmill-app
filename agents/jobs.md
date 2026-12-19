@@ -189,7 +189,10 @@ It partitions stale rows:
   it. A **thread child** (`parentPostId` set) is flagged `ERROR` instead (KAN-2776): the
   finder only dispatches root rows and `Retry` accepts only `ERROR`, so a reset child would be
   stranded in an unreachable `QUEUE` state. It follows the same cancel/review-notice flagged
-  path so a lingering run stops and the user can retry the follow-up.
+  path so a lingering run stops and the user can retry the follow-up. A retried child claims
+  only after its comment-delay and resume wait, immediately before the provider attempt
+  (KAN-2776), so a live delayed retry is never left claimed-but-unattempted during the wait;
+  the claim → attempt gap remains the only window that can be flagged as dead.
 - **attempted** (`publishAttemptedAt` set) — the outcome is unknown; the provider may have
   accepted the post. Move the row to `ERROR` with `STALE_PUBLISHING_REVIEW_MESSAGE`, send
   `post/cancel` so any lingering run stops, and send the neutral
@@ -210,7 +213,12 @@ nor the reset can leave a row nonterminal forever:
 
 - `flagAgedOutQueueAsError` — eligible QUEUE rows whose `publishDate` is more than 2 days
   overdue move to `ERROR` with `AGED_OUT_QUEUE_ERROR` ("missed its scheduled time"), including
-  thread children (KAN-2776), which the root-only finder never dispatches. They are **not**
+  thread children (KAN-2776), which the root-only finder never dispatches. Child rows share the
+  root `publishDate` but are actually published after the root run waits each child's `delay`
+  sequentially, so a child is aged out only once its own due time (root `publishDate` +
+  cumulative comment delays, or a retried child's fresh `publishDate` + its delay) is more
+  than 2 days overdue, and never while its root is actively `PUBLISHING` under a fresh claim;
+  long active threads are therefore not flagged as missed-schedule errors. They are **not**
   dispatched, so a months-old post is never published unexpectedly on the first sweep after an
   outage or upgrade. There is no `post/cancel`, no notification burst, and `Retry` (which
   accepts `ERROR`) reschedules them when the user chooses.

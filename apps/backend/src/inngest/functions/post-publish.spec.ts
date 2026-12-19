@@ -284,7 +284,6 @@ describe('runPostPublish handler', () => {
 
     expect(activity.claimForPublish).toHaveBeenCalledTimes(1);
     expect(activity.postSocial).not.toHaveBeenCalled();
-    expect(activity.getPostsList).not.toHaveBeenCalled();
   });
 
   it('0.7 — proceeds to post when claimForPublish wins the race (1)', async () => {
@@ -488,6 +487,137 @@ describe('runPostPublish handler', () => {
     ).toBe(false);
   });
 
+  it('KAN-2776 — a live retried child waits its comment delay before claiming, so stale recovery does not flag it mid-delay', async () => {
+    const claimedAt = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() + 60 * 1000).toISOString(),
+      publishClaimedAt: null,
+      publishAttemptedAt: null,
+      delay: 240,
+      integration: root.integration,
+    };
+
+    const updateMany = vi.fn(async (args: any) => {
+      const where = args.where || {};
+      if (where.state === 'QUEUE' && where.id === child.id) {
+        if (child.state !== 'QUEUE') return { count: 0 };
+        Object.assign(child, args.data);
+        // Simulate a claim that has already crossed the 3-hour stale grace,
+        // as the hourly sweep observes it during the delayed run.
+        if (args.data.state === 'PUBLISHING') {
+          child.publishClaimedAt = claimedAt;
+        }
+        return { count: 1 };
+      }
+      if (
+        where.state === 'PUBLISHING' &&
+        where.id === child.id &&
+        args.data.publishAttemptedAt
+      ) {
+        if (child.state !== 'PUBLISHING') return { count: 0 };
+        child.publishAttemptedAt = args.data.publishAttemptedAt;
+        return { count: 1 };
+      }
+      if (where.id?.in?.includes(child.id)) {
+        if (child.state !== where.state) return { count: 0 };
+        Object.assign(child, args.data);
+        return { count: 1 };
+      }
+      return { count: 0 };
+    });
+    const findMany = vi.fn(async () => {
+      if (child.state !== 'PUBLISHING') return [];
+      return [
+        {
+          id: child.id,
+          organizationId: child.organizationId,
+          parentPostId: child.parentPostId,
+          publishClaimedAt: child.publishClaimedAt,
+          publishAttemptedAt: child.publishAttemptedAt,
+          integration: { name: 'X' },
+        },
+      ];
+    });
+    const updateManyAndReturn = vi.fn(async (args: any) => {
+      if (
+        child.state !== 'PUBLISHING' ||
+        !args.where.id.in.includes(child.id)
+      ) {
+        return [];
+      }
+      Object.assign(child, args.data);
+      return [{ id: child.id }];
+    });
+    const repository = Object.create(
+      PostsRepository.prototype
+    ) as PostsRepository;
+    (repository as any)._post = {
+      model: { post: { findMany, updateMany, updateManyAndReturn } },
+    };
+
+    const order: string[] = [];
+    const recoveryResults: any[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async (id: string, orgId: string, runId: string) => {
+        order.push('claim');
+        return repository.claimForPublish(id, orgId, runId);
+      }),
+      markPublishAttempt: vi.fn((id: string, orgId: string) => {
+        order.push('attempt');
+        return repository.markPublishAttempt(id, orgId);
+      }),
+      postComment: vi.fn(async () => {
+        order.push('comment');
+        return [{ id: child.id, postId: 'c1', releaseURL: 'http://x/c1' }];
+      }),
+      updatePost: vi.fn(async (id: string) => {
+        order.push('update');
+        if (id === child.id) child.state = 'PUBLISHED';
+      }),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const step = {
+      ...baseStep,
+      sleep: vi.fn(async (id: string) => {
+        if (id === 'wait-comment-delay') {
+          order.push('delay');
+          // The hourly stale sweep runs while the retried child is waiting on
+          // its 240-minute comment delay.
+          recoveryResults.push(await repository.recoverStalePublishing());
+        }
+      }),
+    };
+
+    await handler({
+      step,
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(
+      step.sleep.mock.calls.some(
+        ([id, ms]: any[]) => id === 'wait-comment-delay' && ms === 240 * 60000
+      )
+    ).toBe(true);
+    expect(order).toEqual(['delay', 'claim', 'attempt', 'comment', 'update']);
+    expect(recoveryResults).toEqual([{ reset: 0, flagged: [] }]);
+    expect(child.state).toBe('PUBLISHED');
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
   it('KAN-2776 — a retried child that dies between claim and attempt stamp is flagged ERROR for retry, not reset to an unreachable QUEUE', async () => {
     const claimedAt = new Date(Date.now() - 4 * 60 * 60 * 1000);
     const root = rootPost({
@@ -573,9 +703,10 @@ describe('runPostPublish handler', () => {
     const dyingStep = {
       ...baseStep,
       run: vi.fn(async (id: string, fn: () => any) => {
-        // The run dies after claim-publish commits PUBLISHING, before the
-        // post-comment step can stamp publishAttemptedAt.
-        if (id === 'get-posts-list') {
+        // The run commits claim-publish (PUBLISHING) and dies before the next
+        // step can stamp publishAttemptedAt.
+        if (id === 'claim-publish') {
+          await fn();
           throw new Error('run terminated');
         }
         return fn();

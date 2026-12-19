@@ -331,18 +331,24 @@ const runPostPublish = (postActivity: PostActivity) =>
     let currentOccurrenceIso = toIsoString(currentOccurrenceDate);
     const currentRepeatGeneration =
       repeatGeneration ?? (firstPost as any).repeatGeneration ?? 0;
-    const claimed = await step.run('claim-publish', () =>
-      repeat
-        ? postActivity.claimForRepeat(
-            postId,
-            organizationId,
-            currentRepeatGeneration,
-            new Date(currentOccurrenceDate)
-          )
-        : postActivity.claimForPublish(postId, organizationId, runId)
-    );
-    if (!claimed) {
-      return;
+    // Repeat occurrences claim their generation up front (their state stays
+    // PUBLISHED). Normal/retried publishes claim inside the item loop right
+    // before the provider attempt: a retried thread child can wait up to a day
+    // on its configured comment delay, and claiming it before that wait would
+    // leave a live run looking like an abandoned child to the stale sweep
+    // (KAN-2776).
+    if (repeat) {
+      const claimed = await step.run('claim-publish', () =>
+        postActivity.claimForRepeat(
+          postId,
+          organizationId,
+          currentRepeatGeneration,
+          new Date(currentOccurrenceDate)
+        )
+      );
+      if (!claimed) {
+        return;
+      }
     }
 
     const postsListBefore = await step.run('get-posts-list', () =>
@@ -473,6 +479,40 @@ const runPostPublish = (postActivity: PostActivity) =>
         attemptedLastCommentId = existingRetryState.pendingLastCommentId;
       }
 
+      if (i > 0) {
+        if (postsList[i].delay) {
+          await step.sleep(
+            'wait-comment-delay',
+            60000 * Math.min(1440, Math.max(0, Number(postsList[i].delay ?? 0)))
+          );
+        }
+
+        if (await waitForResume(`comment-${i}`)) {
+          return;
+        }
+      }
+
+      // Claim immediately before the provider attempt. For a retried thread
+      // child this happens after the comment-delay/resume wait above, so a
+      // live run is never left claimed-but-unattempted while it sleeps
+      // (KAN-2776); a genuinely dead run that claimed here and never stamped
+      // the attempt is still flagged ERROR by recoverStalePublishing.
+      if (isResumedChildRetry && i === resumeIndex) {
+        const childClaimed = await step.run('claim-publish', () =>
+          postActivity.claimForPublish(postsList[i].id, organizationId, runId)
+        );
+        if (!childClaimed) {
+          return;
+        }
+      } else if (i === 0 && !repeat) {
+        const claimed = await step.run('claim-publish', () =>
+          postActivity.claimForPublish(postsList[i].id, organizationId, runId)
+        );
+        if (!claimed) {
+          return;
+        }
+      }
+
       // Publish only. Once this succeeds the provider has accepted the post, so
       // a later bookkeeping failure must never be reported as a publish failure
       // (KAN-938). `update-post` and `notify-published` live outside this try.
@@ -507,28 +547,18 @@ const runPostPublish = (postActivity: PostActivity) =>
             );
             publishResult = result;
           } else {
-            if (postsList[i].delay) {
-              await step.sleep(
-                'wait-comment-delay',
-                60000 * Math.min(1440, Math.max(0, Number(postsList[i].delay ?? 0)))
-              );
-            }
-
-            if (await waitForResume(`comment-${i}`)) {
-              return;
-            }
-
             const commentStep = await step.run(
               'post-comment',
               async (): Promise<any> => {
                 if (isResumedChildRetry && i === resumeIndex) {
-                  // KAN-2756: a retried thread child is claimed PUBLISHING by
-                  // this run. Stamp it immediately before the provider call,
-                  // inside the existing step id so in-flight runs replay their
-                  // memo. A run that dies before this point never reached the
-                  // provider and is safe for stale recovery to re-queue; one
-                  // that dies after is flagged ERROR for review, not reset to
-                  // a QUEUE the finder never re-dispatches.
+                  // KAN-2756: a retried thread child was just claimed
+                  // PUBLISHING by this run. Stamp the attempt immediately
+                  // before the provider call, inside the existing step id so
+                  // in-flight runs replay their memo. A run that dies before
+                  // this point never reached the provider and is safe for
+                  // stale recovery to re-queue; one that dies after is flagged
+                  // ERROR for review, not reset to a QUEUE the finder never
+                  // re-dispatches.
                   await postActivity.markPublishAttempt(
                     postsList[i].id,
                     organizationId
