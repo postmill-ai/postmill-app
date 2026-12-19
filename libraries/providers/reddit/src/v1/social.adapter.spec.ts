@@ -727,34 +727,35 @@ describe('RedditProvider.post — submit websocket', () => {
 
   it('recovers the published id from the submitted listing when the socket stays silent', async () => {
     const urls: string[] = [];
+    const submitTime = 1_766_150_400;
     mockSubmitWithSubmittedLookup(
       [
         child({
           id: 'older',
           title: 'one',
           subreddit: 'one',
-          created_utc: 100,
+          created_utc: submitTime - 3600,
           permalink: '/r/one/comments/older/a_title/',
         }),
         child({
           id: 'abc123',
           title: 'one',
           subreddit: 'one',
-          created_utc: 200,
+          created_utc: submitTime + 2,
           permalink: '/r/one/comments/abc123/a_title/',
         }),
         child({
           id: 'wrong-title',
           title: 'two',
           subreddit: 'one',
-          created_utc: 300,
+          created_utc: submitTime + 3,
           permalink: '/r/one/comments/wrong-title/a_title/',
         }),
         child({
           id: 'wrong-subreddit',
           title: 'one',
           subreddit: 'two',
-          created_utc: 400,
+          created_utc: submitTime + 4,
           permalink: '/r/two/comments/wrong-subreddit/a_title/',
         }),
       ],
@@ -762,6 +763,7 @@ describe('RedditProvider.post — submit websocket', () => {
     );
     vi.useFakeTimers();
     try {
+      vi.setSystemTime(submitTime * 1000);
       const promise = new RedditProvider().post('post-1', 'token', details);
 
       await vi.advanceTimersByTimeAsync(30_000);
@@ -778,25 +780,55 @@ describe('RedditProvider.post — submit websocket', () => {
     }
   });
 
+  it('ignores an older same-title same-subreddit post and reports outcome_unknown', async () => {
+    const submitTime = 1_766_150_400;
+    mockSubmitWithSubmittedLookup([
+      child({
+        id: 'previous-post',
+        title: 'one',
+        subreddit: 'one',
+        created_utc: submitTime - 3600,
+        permalink: '/r/one/comments/previous-post/a_title/',
+      }),
+    ]);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(submitTime * 1000);
+      const promise = new RedditProvider().post('post-1', 'token', details);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      const [response] = await promise;
+
+      expect(response.status).toBe('outcome_unknown');
+      expect(response.postId).toBe('');
+      expect(response.releaseURL).toBe('');
+      expect(response.error).toContain('Publish outcome unknown');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reports outcome_unknown when the submitted-listing lookup finds no match', async () => {
+    const submitTime = 1_766_150_400;
     mockSubmitWithSubmittedLookup([
       child({
         id: 'other',
         title: 'unrelated title',
         subreddit: 'one',
-        created_utc: 200,
+        created_utc: submitTime + 2,
         permalink: '/r/one/comments/other/a_title/',
       }),
       child({
         id: 'wrong-subreddit',
         title: 'one',
         subreddit: 'two',
-        created_utc: 300,
+        created_utc: submitTime + 3,
         permalink: '/r/two/comments/wrong-subreddit/a_title/',
       }),
     ]);
     vi.useFakeTimers();
     try {
+      vi.setSystemTime(submitTime * 1000);
       const promise = new RedditProvider().post('post-1', 'token', details);
 
       await vi.advanceTimersByTimeAsync(30_000);

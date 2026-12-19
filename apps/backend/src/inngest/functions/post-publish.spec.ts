@@ -494,13 +494,25 @@ describe('runPostPublish handler', () => {
 
     await handler({ step: makeStep(), event: runEvent() });
 
+    const releaseURL =
+      'https://www.reddit.com/r/one/comments/abc123/a_title/';
     expect(activity.savePartialPost).toHaveBeenCalledWith(
       'post-1',
       'abc123',
-      'https://www.reddit.com/r/one/comments/abc123/a_title/',
+      releaseURL,
       'org-1'
     );
     expect(activity.notifyPostPublishOutcomeUnknown).toHaveBeenCalledTimes(1);
+    const notifyCall =
+      activity.notifyPostPublishOutcomeUnknown.mock.calls[0];
+    expect(notifyCall[3]).toContain('r/one');
+    expect(notifyCall[3]).toContain(releaseURL);
+    expect(notifyCall[4]).toBe(releaseURL);
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][3]).toContain(releaseURL);
     expect(activity.notifyPostFailed).not.toHaveBeenCalled();
     expect(activity.updatePost).not.toHaveBeenCalled();
   });

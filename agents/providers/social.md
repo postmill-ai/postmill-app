@@ -81,7 +81,7 @@ export type PostResponse = {
 };
 ```
 
-`status: 'outcome_unknown'` (`SOCIAL_POST_STATUS_OUTCOME_UNKNOWN` in the kernel) means the provider accepted a write that may already be live but could not confirm its platform id. The publish pipeline must not reject it as `error`/`failed`: it marks the post `ERROR` for review with a verification message and calls `notifyPostPublishOutcomeUnknown` (no `post.failed` webhook, no duplicate-inviting retry). If some fan-out targets did resolve, their ids/links stay in `postId`/`releaseURL` and are preserved for reconciliation.
+`status: 'outcome_unknown'` (`SOCIAL_POST_STATUS_OUTCOME_UNKNOWN` in the kernel) means the provider accepted a write that may already be live but could not confirm its platform id. The publish pipeline must not reject it as `error`/`failed`: it marks the post `ERROR` for review with a verification message and calls `notifyPostPublishOutcomeUnknown` (no `post.failed` webhook, no duplicate-inviting retry). If some fan-out targets did resolve, their ids/links stay in `postId`/`releaseURL`, are preserved for reconciliation, and the outcome-unknown review notice names each resolved destination with its release URL.
 
 A provider that publishes one logical post to several destinations (Reddit subreddits, Lemmy communities, Farcaster channels) may join both `postId` and `releaseURL` with commas, as Reddit/Lemmy/Warpcast do. Consumers must split `releaseURL` with `splitReleaseUrls()` from `@postmill-ai/helpers/utils/release.urls` rather than opening the whole string as one link; `splitReleaseIds()` in the kernel covers the matching `releaseId`/`postId` case.
 

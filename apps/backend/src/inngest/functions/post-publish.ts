@@ -13,6 +13,10 @@ import {
   SocialPostPartialError,
   splitReleaseIds,
 } from '@postmill-ai/provider-kernel';
+import {
+  formatReleaseUrlsWithDestinations,
+  splitReleaseUrls,
+} from '@postmill-ai/helpers/utils/release.urls';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { capitalize, sortBy } from 'lodash';
@@ -605,7 +609,7 @@ const runPostPublish = (postActivity: PostActivity) =>
             // the memoized publish result), not fall into the publish-failure
             // catch below.
             handlingOutcomeUnknown = true;
-            const reviewMessage =
+            const baseReviewMessage =
               typeof outcomeUnknownResponse.error === 'string' &&
               outcomeUnknownResponse.error.trim()
                 ? redactError(outcomeUnknownResponse.error.trim(), 500)
@@ -618,6 +622,11 @@ const runPostPublish = (postActivity: PostActivity) =>
               typeof outcomeUnknownResponse.releaseURL === 'string'
                 ? outcomeUnknownResponse.releaseURL.trim()
                 : '';
+            const resolvedSummary =
+              formatReleaseUrlsWithDestinations(unknownReleaseURL);
+            const reviewMessage = resolvedSummary
+              ? `${baseReviewMessage} Already published: ${resolvedSummary}.`
+              : baseReviewMessage;
             if (unknownPostId) {
               await step.run('save-partial-outcome-unknown', async () => {
                 if (typeof postActivity.savePartialPost === 'function') {
@@ -639,15 +648,29 @@ const runPostPublish = (postActivity: PostActivity) =>
                 i === 0 ? postsList : [postsList[i]]
               )
             );
-            await step.run('notify-outcome-unknown', () =>
-              postActivity.notifyPostPublishOutcomeUnknown(
-                post.organizationId,
-                post?.integration?.name ??
-                  capitalize(post?.integration?.providerIdentifier ?? ''),
-                post.id,
-                reviewMessage
-              )
-            );
+            const integrationName =
+              post?.integration?.name ??
+              capitalize(post?.integration?.providerIdentifier ?? '');
+            if (splitReleaseUrls(unknownReleaseURL).length) {
+              await step.run('notify-outcome-unknown', () =>
+                postActivity.notifyPostPublishOutcomeUnknown(
+                  post.organizationId,
+                  integrationName,
+                  post.id,
+                  reviewMessage,
+                  unknownReleaseURL
+                )
+              );
+            } else {
+              await step.run('notify-outcome-unknown', () =>
+                postActivity.notifyPostPublishOutcomeUnknown(
+                  post.organizationId,
+                  integrationName,
+                  post.id,
+                  reviewMessage
+                )
+              );
+            }
             if (i === 0) {
               return;
             }

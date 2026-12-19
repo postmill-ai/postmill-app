@@ -993,6 +993,31 @@ describe('PostActivity.notifyPostPublishOutcomeUnknown', () => {
     expect(notifiedMessage).not.toContain('live-secret');
     expect(notifiedMessage).toContain('access_token=[REDACTED]');
   });
+
+  it('forwards resolved release URLs to the outcome-unknown notice', async () => {
+    const notifyPostPublishOutcomeUnknown = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishOutcomeUnknown },
+    });
+    const releaseURL =
+      'https://www.reddit.com/r/one/comments/abc123/a_title/';
+
+    await activity.notifyPostPublishOutcomeUnknown(
+      'org-1',
+      'Reddit',
+      'p1',
+      `Publish outcome unknown: verify the channel. Already published: r/one (${releaseURL}).`,
+      releaseURL
+    );
+
+    expect(notifyPostPublishOutcomeUnknown).toHaveBeenCalledWith(
+      'org-1',
+      'Reddit',
+      'p1',
+      expect.stringContaining(releaseURL),
+      releaseURL
+    );
+  });
 });
 
 describe('PostActivity.importPublishedPosts', () => {

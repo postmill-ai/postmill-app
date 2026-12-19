@@ -41,6 +41,12 @@ import { metadata as providerMetadata } from './metadata';
 // @ts-ignore
 if (!global.WebSocket) global.WebSocket = WebSocket;
 
+// Reddit's created_utc is integer seconds and its clock can differ slightly
+// from ours. Only an item created at/after the submit attempt (minus this
+// margin) can be attributed to that attempt; anything older may be a prior
+// post with the same title and subreddit.
+const SUBMIT_LOOKUP_CLOCK_SKEW_SECONDS = 60;
+
 export class RedditProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(RedditProvider.name);
   override maxConcurrentJob = 1; // Reddit has strict rate limits (1 request per second)
@@ -368,15 +374,18 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
   /**
    * The submit websocket can stay silent/close even though Reddit accepted and
    * published the post. Recover the live id by reading the authenticated
-   * account's newest submitted item matching the post title and subreddit.
-   * This runs after the write, so every failure is swallowed as an unknown
-   * outcome — never thrown retriably (which would re-submit the post) and never
-   * logged with raw transport details that may carry credentials.
+   * account's newest submitted item matching the post title and subreddit that
+   * was created by this submit attempt (no older than the submit start minus a
+   * small clock-skew margin). This runs after the write, so every failure is
+   * swallowed as an unknown outcome — never thrown retriably (which would
+   * re-submit the post) and never logged with raw transport details that may
+   * carry credentials.
    */
   private async resolveSubmittedPost(
     accessToken: string,
     title: string,
-    subreddit: string
+    subreddit: string,
+    submitStartedAtSeconds: number
   ): Promise<{ id: string; name: string; url: string } | undefined> {
     try {
       const me = await (
@@ -410,18 +419,32 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       const expectedSubreddit = String(subreddit || '')
         .replace(/^\/?r\//i, '')
         .toLowerCase();
+      const earliestCreatedUtc =
+        submitStartedAtSeconds - SUBMIT_LOOKUP_CLOCK_SKEW_SECONDS;
       const matches = (Array.isArray(listing?.data?.children)
         ? listing.data.children
         : []
       )
-        .filter(
-          (child: any) =>
-            child?.kind === 't3' &&
-            String(child?.data?.title || '').trim() === String(title || '').trim() &&
+        .filter((child: any) => {
+          if (child?.kind !== 't3') return false;
+          if (
+            String(child?.data?.title || '').trim() !==
+            String(title || '').trim()
+          ) {
+            return false;
+          }
+          if (
             String(child?.data?.subreddit || '')
               .replace(/^\/?r\//i, '')
-              .toLowerCase() === expectedSubreddit
-        )
+              .toLowerCase() !== expectedSubreddit
+          ) {
+            return false;
+          }
+          const createdUtc = Number(child?.data?.created_utc);
+          return (
+            Number.isFinite(createdUtc) && createdUtc >= earliestCreatedUtc
+          );
+        })
         .map((child: any) => child.data)
         .sort(
           (a: any, b: any) =>
@@ -588,6 +611,9 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
           sr: firstPostSettings.value.subreddit.replace('/r/', '').toLowerCase(),
         };
 
+        // Capture the attempt start immediately before the write so the
+        // submitted-listing fallback can ignore older same-title posts.
+        const submitStartedAtSeconds = Date.now() / 1000;
         const all = await (
           await this.fetch('https://oauth.reddit.com/api/submit', {
             method: 'POST',
@@ -634,7 +660,8 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         const resolved = await this.resolveSubmittedPost(
           accessToken,
           postData.title,
-          postData.sr
+          postData.sr,
+          submitStartedAtSeconds
         );
         return {
           redditId: resolved?.id ?? '',
