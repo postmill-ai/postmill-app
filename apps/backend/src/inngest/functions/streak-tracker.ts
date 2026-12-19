@@ -15,6 +15,13 @@ export const createStreakTracker = (
           event: 'streak/cancel',
           if: 'async.data.organizationId == event.data.organizationId',
         },
+        {
+          // A new start supersedes any earlier tracker for the same org, so
+          // concurrent publishes can never leave duplicate active trackers
+          // (and therefore duplicate reminders/end writes) behind.
+          event: 'streak/start',
+          if: 'async.data.organizationId == event.data.organizationId',
+        },
       ],
       triggers: [streakStartEvent],
     },

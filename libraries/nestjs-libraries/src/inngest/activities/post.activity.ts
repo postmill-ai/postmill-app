@@ -840,16 +840,22 @@ export class PostActivity {
       const streakPostId = newPosts?.[0]?.id ?? posts?.[0]?.id ?? 'unknown';
       const streakEventKey = `${integration.organizationId}_${streakPostId}_${uuidv4()}`;
       try {
-        await inngest.send({
-          name: 'streak/cancel',
-          data: { organizationId: integration.organizationId },
-          id: `streak_cancel_${streakEventKey}`,
-        });
-        await inngest.send({
-          name: 'streak/start',
-          data: { organizationId: integration.organizationId },
-          id: `streak_${streakEventKey}`,
-        });
+        // Send the cancel/start pair in one batch request so a rejected send
+        // cannot leave the previous tracker cancelled without a replacement,
+        // and concurrent publishes cannot interleave another channel's cancel
+        // between this publish's cancel and start.
+        await inngest.send([
+          {
+            name: 'streak/cancel',
+            data: { organizationId: integration.organizationId },
+            id: `streak_cancel_${streakEventKey}`,
+          },
+          {
+            name: 'streak/start',
+            data: { organizationId: integration.organizationId },
+            id: `streak_${streakEventKey}`,
+          },
+        ]);
       } catch (err) {
         this.logger.warn(
           `Post published for org ${integration.organizationId}, but streak/cancel or streak/start could not be sent: ${redactError(

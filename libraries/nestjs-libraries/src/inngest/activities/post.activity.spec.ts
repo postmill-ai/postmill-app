@@ -454,9 +454,7 @@ describe('postSocial streak/start best-effort after publish (KAN-912)', () => {
     };
     const publishResult = [{ postId: 'x1', id: 'p1' }];
     const postSpy = vi.fn().mockResolvedValue(publishResult);
-    sendMock
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('Inngest event API unavailable'));
+    sendMock.mockRejectedValueOnce(new Error('Inngest event API unavailable'));
     const { activity } = build({
       _postService: {
         updateTags: vi.fn().mockResolvedValue([post]),
@@ -484,8 +482,13 @@ describe('postSocial streak/start best-effort after publish (KAN-912)', () => {
     ).resolves.toBe(publishResult);
 
     expect(postSpy).toHaveBeenCalledTimes(1);
-    expect(sendMock).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'streak/start' })
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(sendMock).toHaveBeenCalledWith([
+      expect.objectContaining({ name: 'streak/cancel' }),
+      expect.objectContaining({ name: 'streak/start' }),
+    ]);
+    expect(Logger.prototype.warn).toHaveBeenCalledWith(
+      expect.stringContaining('streak/cancel')
     );
     expect(Logger.prototype.warn).toHaveBeenCalledWith(
       expect.stringContaining('streak/start')
@@ -526,24 +529,26 @@ describe('postSocial streak cancel-and-restart event ids (KAN-2759)', () => {
     settings: '{}',
   });
 
-  it('emits streak/cancel then streak/start with unique ids after publish', async () => {
+  it('emits streak/cancel then streak/start in one batch with unique ids after publish', async () => {
     const { activity } = buildActivity();
 
     await activity.postSocial(integration, [post('p1') as any]);
 
-    const events = sendMock.mock.calls.map(([event]) => event as any);
-    expect(events.map((event) => event.name)).toEqual([
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    const batch = sendMock.mock.calls[0][0] as any[];
+    expect(Array.isArray(batch)).toBe(true);
+    expect(batch.map((event) => event.name)).toEqual([
       'streak/cancel',
       'streak/start',
     ]);
-    for (const event of events) {
+    for (const event of batch) {
       expect(event.data).toEqual({ organizationId: 'org-1' });
       expect(event.id).toBeTruthy();
       expect(event.id).not.toBe('streak_org-1');
     }
-    expect(events[0].id).toMatch(/^streak_cancel_org-1_p1_[0-9a-f-]{36}$/);
-    expect(events[1].id).toMatch(/^streak_org-1_p1_[0-9a-f-]{36}$/);
-    expect(events[0].id).not.toBe(events[1].id);
+    expect(batch[0].id).toMatch(/^streak_cancel_org-1_p1_[0-9a-f-]{36}$/);
+    expect(batch[1].id).toMatch(/^streak_org-1_p1_[0-9a-f-]{36}$/);
+    expect(batch[0].id).not.toBe(batch[1].id);
   });
 
   it('uses distinct cancel/start ids for every publish, including consecutive-day repeats of one post', async () => {
@@ -560,14 +565,13 @@ describe('postSocial streak cancel-and-restart event ids (KAN-2759)', () => {
       '2026-12-02T09:00:00.000Z'
     );
 
-    const events = sendMock.mock.calls.map(([event]) => event as any);
-    expect(events.map((event) => event.name)).toEqual([
-      'streak/cancel',
-      'streak/start',
-      'streak/cancel',
-      'streak/start',
+    expect(sendMock).toHaveBeenCalledTimes(2);
+    const batches = sendMock.mock.calls.map(([batch]) => batch as any[]);
+    expect(batches.map((batch) => batch.map((event) => event.name))).toEqual([
+      ['streak/cancel', 'streak/start'],
+      ['streak/cancel', 'streak/start'],
     ]);
-    const ids = events.map((event) => event.id);
+    const ids = batches.flat().map((event) => event.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
 
@@ -578,11 +582,26 @@ describe('postSocial streak cancel-and-restart event ids (KAN-2759)', () => {
     await activity.postSocial(integration, [post('p2') as any]);
 
     const cancelIds = sendMock.mock.calls
-      .map(([event]) => event as any)
+      .map(([batch]) => batch as any[])
+      .flat()
       .filter((event) => event.name === 'streak/cancel')
       .map((event) => event.id);
     expect(cancelIds).toHaveLength(2);
     expect(new Set(cancelIds).size).toBe(2);
+  });
+
+  it('sends only one batched request when the batch rejects', async () => {
+    const { activity } = buildActivity();
+    sendMock.mockRejectedValueOnce(new Error('Inngest event API unavailable'));
+
+    await expect(
+      activity.postSocial(integration, [post('p1') as any])
+    ).resolves.toEqual([{ postId: 'x1', id: 'p1' }]);
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(sendMock.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ name: 'streak/cancel' }),
+      expect.objectContaining({ name: 'streak/start' }),
+    ]);
   });
 });
 
