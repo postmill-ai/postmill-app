@@ -626,6 +626,8 @@ describe('WordpressProvider.replyToComment KAN-2529 regression', () => {
 
       expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
       expect(err.message).toContain('Check WordPress before retrying');
+      expect(err.retryable).toBe(false);
+      expect(err.identifier).toBe('wordpress');
     }
   });
 
