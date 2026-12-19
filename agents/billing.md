@@ -112,7 +112,7 @@ Per-section enforcement inside `check()`:
   `StorageService.assertWithinQuota(org, bytes, configId)` / `assertWithinProviderQuota`:
   a mounted BYO provider waives it only for writes resolved to that provider, never for
   platform/root writes. Pre-paid routes whose artifact persists after the provider call
-  (`/media/generate-image-with-prompt`, Replicate Studio `run/sync` image and `run/async`)
+  (`/media/generate-image-with-prompt`, Replicate Studio `run/sync` image/STT and `run/async`)
   run `StorageService.assertHostedStorageHeadroom(org, configId)` before the paid call,
   resolving the destination from the folder (sync) or media-provider binding (async).
   The guard runs before multipart bodies are parsed, so it cannot make this call itself.
@@ -502,13 +502,20 @@ super-admin branch to the billing path.
   lifetime plan is refused with a 400 before any vendor read or write — a lifetime row cannot be
   modified, so the grant would rebind the org without changing its plan.
 - **Organization/account erasure cancels a vendor-billed subscription first.**
-  `DeletionService` calls `PaymentsService.cancelForOrganizationDeletion` for the deleted
-  organization and for every sole-member organization on account deletion, outside the Prisma
-  teardown transaction and before any rows are removed. A non-manual, non-lifetime row is
-  cancelled immediately through the adapter's `cancelNow` (base plan and add-ons); if the
-  provider is unconfigured, cannot cancel, or the vendor call fails, deletion is refused with a
-  clear error and the organization/account stays intact. Manual and lifetime rows have no vendor
-  subscription and still delete.
+  `PaymentsService.prepareOrganizationDeletion` preflights every organization an erasure will
+  remove (provider, customer ref, and — when the adapter supports it — the live vendor state,
+  with the same row-based dunning fallback as the plan grant; a canceled/absent vendor state
+  needs no vendor write, a lookup failure refuses). Only after every target preflights does
+  `cancelPreparedOrganizationDeletion` call the adapter's `cancelNow` (base plan and add-ons),
+  outside the Prisma teardown transaction and before any rows are removed. Manual and lifetime
+  rows have no vendor subscription and still delete. Account deletion first writes durable
+  `OrganizationDeletionIntent` claims under the membership/owner locks, and membership admission
+  refuses organizations with a pending claim, so a concurrent join cannot preserve an
+  organization whose vendor subscription was already cancelled. The cancellation outcome stays
+  on the intent until the local teardown commits (the organization delete cascades it); if the
+  local transaction fails after a vendor cancellation, the error tells the caller to retry and
+  the intent records the failure so the retry finishes the erasure rather than leaving a
+  surviving organization with a cancelled subscription.
 - **A failed local grant after vendor cancellation is recoverable.** `grantSubscription` persists
   a `SubscriptionGrantIntent` with the previous binding/plan snapshot before calling `cancelNow`,
   marks the vendor cancellation outcome on it, and clears it only after `addSubscription` succeeds.

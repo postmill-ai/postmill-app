@@ -12,6 +12,11 @@ const mockDigestQueue = {
     deleteMany: vi.fn(),
   },
 };
+const mockDeletionIntent = {
+  organizationDeletionIntent: {
+    findUnique: vi.fn().mockResolvedValue(null),
+  },
+};
 const mockOrganization = {
   organization: {
     update: vi.fn(),
@@ -24,6 +29,7 @@ const mockOrganization = {
       user: mockUser.user,
       organization: mockOrganization.organization,
       userOrganization: mockUserOrg.userOrganization,
+      organizationDeletionIntent: mockDeletionIntent.organizationDeletionIntent,
       appRole: mockAppRole.appRole,
       notificationDigestQueue: mockDigestQueue.notificationDigestQueue,
       notificationDigestDelivery: mockDigestQueue.notificationDigestDelivery,
@@ -352,6 +358,18 @@ describe('OrganizationRepository', () => {
       userModel.findFirst.mockResolvedValue(null);
       userOrgModel.findUnique.mockResolvedValue(null);
       orgModel.findFirst.mockResolvedValue(null);
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toBe(false);
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
+    it('skips the join while the organization has a durable deletion claim', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      mockDeletionIntent.organizationDeletionIntent.findUnique.mockResolvedValueOnce({
+        id: 'claim-1',
+      });
 
       await expect(
         repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
@@ -710,6 +728,18 @@ describe('OrganizationRepository', () => {
       userModel.findFirst.mockResolvedValue(null);
       userModel.create.mockResolvedValue({ id: 'u-1', email: body.email });
       userOrgModel.create.mockResolvedValue({ id: 'uo-1', organizationId: 'org-1' });
+    });
+
+    it('refuses an invited account while the organization has a deletion claim', async () => {
+      mockDeletionIntent.organizationDeletionIntent.findUnique.mockResolvedValueOnce({
+        id: 'claim-1',
+      });
+
+      await expect(
+        repository.createInvitedUser(body, false, 'ip', 'ua', invite)
+      ).rejects.toThrow('Organization is being deleted');
+      expect(userModel.create).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
     });
 
     it('creates the user and invited membership without creating an organization', async () => {

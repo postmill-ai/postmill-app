@@ -91,6 +91,13 @@ export interface MediaCredentialOptions {
   credentials?: Record<string, string>;
 }
 
+// Optional poll-time context for adapters whose status endpoint returns a
+// different result shape per operation (e.g. Replicate STT returns transcript
+// text instead of an artifact URL).
+export interface MediaPollOptions extends MediaCredentialOptions {
+  operation?: string;
+}
+
 export interface MediaGenerateOptions extends MediaCredentialOptions {
   model?: string;
   size?: string;
@@ -169,6 +176,11 @@ export interface MediaSlideshowResult {
 export interface MediaPollResult {
   status: 'pending' | 'completed' | 'failed';
   artifactUrl?: string;
+  // Inline text result for text-producing operations (STT transcripts). When
+  // present on a completed poll the lifecycle stores it as a document rather
+  // than downloading artifactUrl.
+  text?: string;
+  segments?: { text: string; start?: number; end?: number }[];
   slideshow?: MediaSlideshowResult;
   // Additional finished artifacts from the SAME generation (e.g. Suno returns 2 clips). The
   // primary lands as the job's artifact; each extra is landed by the lifecycle as its own
@@ -246,7 +258,7 @@ export interface MediaCapability {
    */
   videoOrientationApplies?(options: MediaGenerateOptions): boolean;
 
-  pollJob?(jobId: string, options?: MediaCredentialOptions): Promise<MediaPollResult>;
+  pollJob?(jobId: string, options?: MediaPollOptions): Promise<MediaPollResult>;
   listModels?(operation: MediaOperation, options?: MediaCredentialOptions): Promise<MediaModelOption[]>;
   testConnection?(options?: MediaCredentialOptions): Promise<MediaTestConnectionResult>;
 

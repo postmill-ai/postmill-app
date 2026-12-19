@@ -423,6 +423,17 @@ export class OrganizationRepository {
         // admission lock used when billing is enabled.
         await lockOrganizationForMembership(tx, orgId);
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
+        const deletionClaim = await tx.organizationDeletionIntent.findUnique({
+          where: { organizationId: orgId },
+          select: { id: true },
+        });
+        if (deletionClaim) {
+          Logger.warn(
+            `addUserToOrg: org=${orgId} is being deleted`,
+            OrganizationRepository.name
+          );
+          return false;
+        }
         const inviteConsumed = await tx.user.findFirst({
           where: { inviteId: id },
           select: { id: true },
@@ -610,8 +621,12 @@ export class OrganizationRepository {
 
     const organization = await this._organization.model.organization.findFirst({
       where: { id: orgId },
-      select: { subscription: true },
+      select: { subscription: true, organizationDeletionIntent: { select: { id: true } } },
     });
+
+    if (organization?.organizationDeletionIntent) {
+      return 'invitation_join_failed';
+    }
 
     if (
       !(await this._seatAvailable(
@@ -645,6 +660,13 @@ export class OrganizationRepository {
       // erasing as its sole-member organization.
       await lockOrganizationForMembership(tx, invite.orgId);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${invite.id}, 0))`;
+      const deletionClaim = await tx.organizationDeletionIntent.findUnique({
+        where: { organizationId: invite.orgId },
+        select: { id: true },
+      });
+      if (deletionClaim) {
+        throw new BadRequestException('Organization is being deleted');
+      }
       await this._assertInviteOpen(tx, invite);
 
       const existingUser = await tx.user.findFirst({
@@ -844,6 +866,13 @@ export class OrganizationRepository {
         // Hold the per-organization lock even when billing is disabled so
         // account deletion cannot erase this org while a member is added.
         await lockOrganizationForMembership(tx, orgId);
+        const deletionClaim = await tx.organizationDeletionIntent.findUnique({
+          where: { organizationId: orgId },
+          select: { id: true },
+        });
+        if (deletionClaim) {
+          throw new BadRequestException('Organization is being deleted');
+        }
         if (billingEnabled()) {
           const organization = await tx.organization.findFirst({
             where: { id: orgId },

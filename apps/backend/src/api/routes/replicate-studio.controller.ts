@@ -51,12 +51,12 @@ export class ReplicateStudioController {
     private readonly _orgMediaProviderSettings: OrgMediaProviderSettingsService,
   ) {}
 
-  // The run routes need operation-aware admission: run/async always persists
-  // an artifact, but run/sync's STT branch returns transcript text only (no
-  // File row, no media job). The static STORAGE policy only proves the plan
-  // offers storage; the hosted byte cap is destination-aware and enforced
-  // before the paid provider call so an entitled BYO destination is admitted
-  // while a platform write is refused once the hosted meter is full.
+  // Every paid run route persists its eventual result (an artifact, or a
+  // transcript document when a sync prediction outlives the bounded wait), so
+  // the static STORAGE policy is part of admission. The hosted byte cap is
+  // destination-aware and enforced before the paid provider call so an
+  // entitled BYO destination is admitted while a platform write is refused
+  // once the hosted meter is full.
   private async _assertStoragePlan(org: Organization) {
     const ability = await this._permissionsService.check(
       org.id,
@@ -152,12 +152,14 @@ export class ReplicateStudioController {
   }
 
   @Post('/run/sync')
-  // Sync image runs persist an artifact, so the hosted storage meter is part of
-  // their billing gate: an org with no storage headroom must be refused before
-  // the paid Replicate prediction, not later at the save-url import. The check
-  // is operation-aware because the STT branch returns transcript text only
-  // (no File row, no media job) and must not be blocked by a storage cap. MEDIA
-  // itself is never paywalled, but stays documented as part of the entitlement.
+  // A sync image run persists an artifact and a sync STT run persists a
+  // transcript document when the bounded wait times out, so both need the
+  // storage entitlement and hosted headroom before the paid Replicate
+  // prediction (not later at completion or save-url import). Fast STT runs
+  // return inline text, but admission cannot predict whether the provider will
+  // finish within the wait, so the persisted-output contract is the safe gate.
+  // MEDIA itself is never paywalled, but stays documented as part of the
+  // entitlement.
   @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
@@ -166,23 +168,14 @@ export class ReplicateStudioController {
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
   ) {
-    if (body.operation === 'image') {
-      await this._assertStoragePlan(org);
-      const configId = await this._folderStorageConfigId(org.id, body.folderId);
-      await this._storageService.assertHostedStorageHeadroom(org.id, configId);
-      return this._runner.runSync(org.id, user.id, {
-        modelId: body.modelId,
-        input: body.input,
-        operation: body.operation,
-      });
-    }
-
-    // STT: no credit gate, no credit consumption, and no artifact write — so
-    // no storage admission either.
+    await this._assertStoragePlan(org);
+    const configId = await this._folderStorageConfigId(org.id, body.folderId);
+    await this._storageService.assertHostedStorageHeadroom(org.id, configId);
     return this._runner.runSync(org.id, user.id, {
       modelId: body.modelId,
       input: body.input,
       operation: body.operation,
+      ...(body.folderId ? { folderId: body.folderId } : {}),
     });
   }
 

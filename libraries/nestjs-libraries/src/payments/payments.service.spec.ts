@@ -3720,6 +3720,100 @@ describe('organization deletion cancellation', () => {
     ).rejects.toThrow(/no stripe customer reference is stored/);
     expect(capability.cancelNow).not.toHaveBeenCalled();
   });
+
+  it('deletes a store organization whose vendor state is canceled even though cancelNow is unavailable', async () => {
+    const fetchSubscriptionState = vi.fn().mockResolvedValue(state({ status: 'canceled' }));
+    const { service, subscriptionService } = build(
+      fakeCapability({ name: 'apple', cancelNow: undefined, fetchSubscriptionState }),
+      { paymentProvider: 'apple', paymentId: '2000000123' }
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'apple',
+      isLifetime: false,
+      deletedAt: null,
+      cancelAt: null,
+      gracePeriodEnd: null,
+    });
+
+    await expect(
+      service.cancelForOrganizationDeletion('org-1')
+    ).resolves.toBeUndefined();
+    expect(fetchSubscriptionState).toHaveBeenCalledWith({ customerRef: '2000000123' });
+  });
+
+  it('deletes a stale store organization when the vendor has no live state and the row cannot bill', async () => {
+    const fetchSubscriptionState = vi.fn().mockResolvedValue(null);
+    const { service, subscriptionService } = build(
+      fakeCapability({ name: 'google', cancelNow: undefined, fetchSubscriptionState }),
+      { paymentProvider: 'google', paymentId: 'purchase-token' }
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'google',
+      isLifetime: false,
+      deletedAt: null,
+      cancelAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
+      gracePeriodEnd: null,
+    });
+
+    await expect(
+      service.cancelForOrganizationDeletion('org-1')
+    ).resolves.toBeUndefined();
+    expect(fetchSubscriptionState).toHaveBeenCalledWith({ customerRef: 'purchase-token' });
+  });
+
+  it('refuses a genuinely live store subscription when cancelNow is unavailable', async () => {
+    const fetchSubscriptionState = vi.fn().mockResolvedValue(state({ status: 'active' }));
+    const { service, subscriptionService } = build(
+      fakeCapability({ name: 'apple', cancelNow: undefined, fetchSubscriptionState }),
+      { paymentProvider: 'apple', paymentId: '2000000456' }
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'apple',
+      isLifetime: false,
+      deletedAt: null,
+    });
+
+    await expect(
+      service.cancelForOrganizationDeletion('org-1')
+    ).rejects.toThrow(/Postmill cannot cancel/);
+    expect(fetchSubscriptionState).toHaveBeenCalledWith({ customerRef: '2000000456' });
+  });
+
+  it('treats an absent store state with a live local dunning grace as live', async () => {
+    const fetchSubscriptionState = vi.fn().mockResolvedValue(null);
+    const { service, subscriptionService } = build(
+      fakeCapability({ name: 'google', cancelNow: undefined, fetchSubscriptionState }),
+      { paymentProvider: 'google', paymentId: 'dunning-token' }
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'google',
+      isLifetime: false,
+      deletedAt: null,
+      cancelAt: null,
+      gracePeriodEnd: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    });
+
+    await expect(
+      service.cancelForOrganizationDeletion('org-1')
+    ).rejects.toThrow(/Postmill cannot cancel/);
+  });
+
+  it('refuses deletion when the live vendor-state lookup fails', async () => {
+    const fetchSubscriptionState = vi.fn().mockRejectedValue(new Error('store outage'));
+    const { service, capability, subscriptionService } = build(
+      fakeCapability({ fetchSubscriptionState })
+    );
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      isLifetime: false,
+      deletedAt: null,
+    });
+
+    await expect(
+      service.cancelForOrganizationDeletion('org-1')
+    ).rejects.toThrow(/Could not verify.*store outage/);
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+  });
 });
 
 describe('operator plan grants', () => {

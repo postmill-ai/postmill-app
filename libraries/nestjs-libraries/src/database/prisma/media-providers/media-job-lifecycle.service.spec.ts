@@ -644,6 +644,62 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       );
     });
 
+    it('KAN-2579: polls an STT job with the stt operation and stores the transcript text', async () => {
+      const { service, jobs, pollJob, orgSettings, storageAdapter, mediaRepository, notificationService } =
+        makeService();
+      jobs.set('job-stt', makeJob({
+        id: 'job-stt',
+        operation: 'stt',
+        provider: 'replicate',
+        artifactUrl: 'pending://pred-stt',
+      }));
+      orgSettings.getConfigForProvider.mockResolvedValue({
+        credentials: { apiKey: 'replicate-key' },
+        storageProviderId: null,
+        storageRootFolderId: 'root-1',
+        version: 'v1',
+      });
+      pollJob.mockResolvedValue({
+        status: 'completed',
+        text: 'hello from the transcript',
+        segments: [{ text: 'hello from the transcript', start: 0, end: 2 }],
+        metadata: { provider: 'replicate' },
+      });
+
+      expect(await service.processJob('job-stt')).toBe('completed');
+
+      expect(pollJob).toHaveBeenCalledWith('pred-stt', {
+        credentials: { apiKey: 'replicate-key' },
+        operation: 'stt',
+      });
+      expect(storageAdapter.writeBuffer).toHaveBeenCalledWith(
+        Buffer.from('hello from the transcript', 'utf-8'),
+        'text/plain',
+      );
+      expect(orgSettings.getStandardFolderId).toHaveBeenCalledWith('org-1', 'root-1', 'documents');
+      expect(mediaRepository.saveGeneratedMedia).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({
+          type: 'document',
+          metadata: expect.objectContaining({
+            provider: 'replicate',
+            source: 'stt',
+            mime: 'text/plain',
+            segments: [{ text: 'hello from the transcript', start: 0, end: 2 }],
+          }),
+        }),
+      );
+      expect(jobs.get('job-stt')!.status).toBe('completed');
+      expect(jobs.get('job-stt')!.artifactUrl).toBe('/uploads/org-1/artifact.mp4');
+      expect(notificationService.notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Transcript ready',
+          message: 'Your transcript is ready in Files.',
+          targetUserIds: ['user-1'],
+        }),
+      );
+    });
+
     it('treats transient poll errors as pending (retried next sweep)', async () => {
       const { service, jobs, pollJob } = makeService();
       jobs.set('job-1', makeJob());
@@ -4340,6 +4396,36 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(ok).toBe('lost');
       expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
       expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('KAN-2579: reverses the charge when a paid STT transcript cannot be stored', async () => {
+      const { service, job, jobs, storageService, budget, storageAdapter, mediaRepository } =
+        bufferCtx({ operation: 'stt' });
+      storageService.assertWithinQuota.mockRejectedValue(
+        new HttpException('Hosted storage limit reached.', 402),
+      );
+
+      const ok = await service.completeJobWithBuffer(
+        job,
+        Buffer.from('hello world', 'utf-8'),
+        'text/plain',
+        { provider: 'replicate', source: 'stt', mime: 'text/plain' },
+        undefined,
+        job.folderId,
+      );
+
+      expect(ok).toBe('failed');
+      expect(jobs.get('job-1')!.status).toBe('failed');
+      expect(jobs.get('job-1')!.error).toContain('Hosted storage limit reached.');
+      expect(storageAdapter.writeBuffer).not.toHaveBeenCalled();
+      expect(mediaRepository.saveGeneratedMedia).not.toHaveBeenCalled();
+      expect(budget.creditSpend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organizationId: 'org-1',
+          chargeId: 'media-charge-job-1',
+          idempotencyKey: 'media-refund-job-1',
+        }),
+      );
     });
 
     it('fails the job and reports failure when storage throws', async () => {

@@ -199,6 +199,13 @@ export const useReplicateStore = create<ReplicateState>((set, get) => ({
       formInput: defaultsFromSchema(model, get().canvasAspectRatio),
       enhanceFlags: {},
       estimate: null,
+      // A result/error belongs to the previous model's selection; clear it so
+      // it cannot render under the new model or keep polling the old job.
+      runState: 'idle',
+      result: null,
+      resultMeta: null,
+      error: null,
+      budgetExceeded: false,
     }),
 
   setFormInput: (input) => set({ formInput: input }),
