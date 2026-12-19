@@ -11,7 +11,7 @@ import { FileDetailsPanel } from '@postmill-ai/frontend/components/files/file-de
 import { FilePreviewModal } from '@postmill-ai/frontend/components/files/file-preview-modal';
 import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { FileUploader, type UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
+import { FileUploader, type FileUploaderHandle, type UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
 import type { UploadFailure } from '@postmill-ai/frontend/components/files/new.uploader';
 import { useUploadCompletionNotice } from '@postmill-ai/frontend/components/files/use-upload-completion-notice';
 import { CheckmarkIcon, CloseIcon } from '@postmill-ai/frontend/components/ui/icons';
@@ -224,6 +224,7 @@ export const FileManager: FC<{
   const mediaDirectory = useMediaDirectory();
   const { openFile: openFileInDesigner, pendingFileId: designerPendingFileId } = useOpenFileInDesigner();
   const [page, setPage] = useState(0);
+  const uploaderRef = useRef<FileUploaderHandle>(null);
   const [search, setSearch] = useState('');
   const [debouncedSearch] = useDebounce(search, 300);
   // Only a host without `urlSync` keeps the open folder in state; with it, the
@@ -1135,6 +1136,7 @@ export const FileManager: FC<{
             action={
               canCreateMedia ? (
                 <FileUploader
+                  ref={uploaderRef}
                   folderId={selectedFolderId}
                   folderName={selectedFolderName}
                   folderHref={selectedFolderHref}
@@ -1372,14 +1374,9 @@ export const FileManager: FC<{
                   {t('clear_filters', 'Clear filters')}
                 </EmptyStateAction>
               ) : standalone && canCreateMedia ? (
-                <FileUploader
-                  folderId={selectedFolderId}
-                  folderName={selectedFolderName}
-                  folderHref={selectedFolderHref}
-                  onUploadComplete={handleUploadComplete}
-                  variant="header"
-                  label={t('upload_your_first_file', 'Upload your first file')}
-                />
+                <EmptyStateAction onClick={() => uploaderRef.current?.open()}>
+                  {t('upload_your_first_file', 'Upload your first file')}
+                </EmptyStateAction>
               ) : undefined}
             />
           ) : viewMode === 'grid' ? (
