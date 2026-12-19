@@ -100,6 +100,15 @@ export function getEnvClientInfo(identifier: string): EnvClientInfo | undefined 
   };
 }
 
+// True for id-only OAuth providers (VK, Whop) whose setup collects only a
+// clientId (PKCE, no clientSecret), so a BYO org config legitimately stores no
+// clientSecret. Mirrors the env mapping shape (no clientSecretEnv).
+export function isIdOnlyChannel(identifier: string): boolean {
+  const mapping = MAP_BY_IDENTIFIER[identifier];
+  if (!mapping || mapping.isTokenOnly) return false;
+  return Boolean(mapping.clientIdEnv) && !mapping.clientSecretEnv;
+}
+
 // True when the deployment env provides a usable platform app for this provider.
 export function isEnvEnabled(identifier: string): boolean {
   return getEnvClientInfo(identifier) !== undefined;
