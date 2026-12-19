@@ -2138,27 +2138,35 @@ describe('NotificationService', () => {
       );
     });
 
-    it('preserves ordinary prose and post content while redacting credential-named metadata', async () => {
+    it('preserves user-authored notification text and metadata while redacting error fields', async () => {
       mockGetTeam.mockResolvedValue({
         users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
       });
       const prose =
-        'This is basic information about the release; error code: 500, key: value, a bearer of good news.';
+        'Use https://shop.example/?code=X password: y — Signature: Bob (basic information, error code: 500, key: value).';
 
       await service.notify({
         orgId: 'org-1',
-        category: 'announcements',
-        title: 'Basic information',
+        category: 'comments',
+        title: 'New reply from Signature: Bob',
         message: prose,
         metadata: {
           postId: 'post-1',
           code: 'E123',
           key: 'not-secret',
-          access_token: 'SECRET123',
+          content: prose,
+          replyMessage: 'password: y',
+          authorName: 'Signature: Bob',
+          token: 'user-value',
+          secret: 'user-value',
+          signature: 'Bob',
+          cookie: 'user-value',
+          password: 'y',
+          error:
+            'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out',
           nested: {
-            client_secret: 'SECRET456',
-            refreshToken: ['SECRET789'],
-            label: 'Release notes',
+            errMessage: 'client_secret=SECRET456',
+            content: prose,
           },
         },
         channels: { email: true, push: true, inApp: true, comms: false },
@@ -2166,22 +2174,31 @@ describe('NotificationService', () => {
 
       expect(emailService.sendEmail).toHaveBeenCalledWith(
         'a@b.com',
-        'Basic information',
+        'New reply from Signature: Bob',
         prose,
         'top',
         undefined
       );
       const created = mockCreateNotification.mock.calls[0][0];
+      expect(created.title).toBe('New reply from Signature: Bob');
       expect(created.content).toBe(prose);
       expect(created.metadata).toEqual({
         postId: 'post-1',
         code: 'E123',
         key: 'not-secret',
-        access_token: '[REDACTED]',
+        content: prose,
+        replyMessage: 'password: y',
+        authorName: 'Signature: Bob',
+        token: 'user-value',
+        secret: 'user-value',
+        signature: 'Bob',
+        cookie: 'user-value',
+        password: 'y',
+        error:
+          'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out',
         nested: {
-          client_secret: '[REDACTED]',
-          refreshToken: '[REDACTED]',
-          label: 'Release notes',
+          errMessage: 'client_secret=[REDACTED]',
+          content: prose,
         },
       });
     });
@@ -2192,7 +2209,7 @@ describe('NotificationService', () => {
       });
       mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'instant' });
       const content =
-        'This is basic information about the release; error code: 500, key: value, a bearer of good news.';
+        'Use https://shop.example/?code=SAVE20 password: y — Signature: Bob (basic information, error code: 500, key: value).';
 
       await service.notifyCommentDigest('org-1', 8, [
         {

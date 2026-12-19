@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { redactSecrets, redactSecretsDeep, redactUrl } from './redact';
+import {
+  redactErrorFields,
+  redactSecrets,
+  redactSecretsDeep,
+  redactUrl,
+} from './redact';
 
 describe('redactSecrets', () => {
   it('redacts access_token and other secret query params', () => {
@@ -160,6 +165,54 @@ describe('redactSecretsDeep', () => {
       nested: { client_secret: 'SECRET789' },
     });
     expect(redactSecretsDeep(once)).toEqual(once);
+  });
+});
+
+describe('redactErrorFields', () => {
+  it('redacts only provider-error fields and leaves user-authored fields untouched', () => {
+    const prose = 'Use https://shop.example/?code=X password: y — Signature: Bob';
+    const out = redactErrorFields({
+      content: prose,
+      authorName: 'Signature: Bob',
+      replyMessage: 'password: y',
+      signature: 'Bob',
+      error:
+        'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out',
+      nested: {
+        errMessage: 'client_secret=SECRET456',
+        content: prose,
+      },
+    });
+
+    expect(out).toEqual({
+      content: prose,
+      authorName: 'Signature: Bob',
+      replyMessage: 'password: y',
+      signature: 'Bob',
+      error:
+        'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out',
+      nested: {
+        errMessage: 'client_secret=[REDACTED]',
+        content: prose,
+      },
+    });
+  });
+
+  it('deep-redacts structured error values', () => {
+    const out = redactErrorFields({
+      error: {
+        message: 'access_token=SECRET123',
+        access_token: 'SECRET2',
+        keep: 'plain',
+      },
+    });
+    expect(out).toEqual({
+      error: {
+        message: 'access_token=[REDACTED]',
+        access_token: '[REDACTED]',
+        keep: 'plain',
+      },
+    });
   });
 });
 
