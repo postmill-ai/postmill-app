@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   latestFailures: false,
   preflightFailures: false,
   resumeResponse: null as any,
+  cancelResponse: null as any,
   emptyLatest: false,
   statusTimes: [] as number[],
 }));
@@ -128,6 +129,9 @@ const routeFetch = (url: string, init?: any) => {
   if (url === '/template-store/submissions/submission-1/retry' && init?.method === 'POST') {
     return Promise.resolve(mocks.resumeResponse || response(makeSubmission('queued')));
   }
+  if (url === '/template-store/submissions/submission-1/cancel' && init?.method === 'POST') {
+    return Promise.resolve(mocks.cancelResponse || response({ cancelled: true }));
+  }
   if (url === '/template-store/submissions/submission-1') {
     mocks.statusTimes.push(Date.now());
     return Promise.resolve(mocks.statusFailures ? response({ message: 'Unavailable' }, false, 500) : response(mocks.submission));
@@ -175,6 +179,7 @@ beforeEach(() => {
   mocks.latestFailures = false;
   mocks.preflightFailures = false;
   mocks.resumeResponse = null;
+  mocks.cancelResponse = null;
   mocks.emptyLatest = false;
   mocks.statusTimes = [];
   mocks.status = {
@@ -293,6 +298,141 @@ describe('SellDesignDialog review states', () => {
 
     expect(await screen.findByText('This listing belongs to a different store account. Reconnect that account in Settings to refresh its status.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Resume submission' })).toBeNull();
+  });
+
+  it('offers cancel and a new submission for a legacy unbound active submission and cancels before reopening the form', async () => {
+    mocks.latest = makeSubmission('ready', { errorCode: 'destination_mismatch', destinationUnbound: true });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText('Original store account not recorded')).toBeTruthy();
+    expect(screen.getByText(/created before Postmill recorded its store account/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Resume submission' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Cancel submission' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new submission' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/template-store/submissions/submission-1/cancel', { method: 'POST' }));
+    expect(await screen.findByText('Mock listing form')).toBeTruthy();
+    expect(mocks.decisionOpen).not.toHaveBeenCalled();
+  });
+
+  it('cancels a legacy unbound active submission from its progress actions', async () => {
+    mocks.latest = makeSubmission('ready', { destinationUnbound: true });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel submission' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/template-store/submissions/submission-1/cancel', { method: 'POST' }));
+    expect(await screen.findByText('The submission was cancelled')).toBeTruthy();
+    expect(screen.getByText(/created before Postmill recorded its store account/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start a new submission' })).toBeTruthy();
+  });
+
+  it('requires duplicate-risk confirmation and cancels a legacy unbound uncertain submission before a new attempt', async () => {
+    mocks.latest = makeSubmission('uncertain', { destinationUnbound: true });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Start a new submission' }));
+
+    await waitFor(() => expect(mocks.decisionOpen).toHaveBeenCalledTimes(1));
+    expect(mocks.decisionOpen.mock.calls[0][0].description).toMatch(/duplicate listing/);
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/template-store/submissions/submission-1/cancel', { method: 'POST' }));
+    expect(await screen.findByText('Mock listing form')).toBeTruthy();
+  });
+
+  it('requires duplicate-risk confirmation before starting a new submission from a legacy accepted listing', async () => {
+    mocks.latest = makeSubmission('live', { destinationUnbound: true, storeTemplateId: 'tpl-1' });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText('Your design is live')).toBeTruthy();
+    expect(screen.getByText(/created before Postmill recorded its store account/)).toBeTruthy();
+    expect(screen.queryByText(/Reconnect that account/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new submission' }));
+
+    await waitFor(() => expect(mocks.decisionOpen).toHaveBeenCalledTimes(1));
+    expect(mocks.decisionOpen.mock.calls[0][0].description).toMatch(/duplicate listing/);
+    expect(await screen.findByText('Mock listing form')).toBeTruthy();
+    expect(mocks.fetch.mock.calls.some(([url]: any[]) => url === '/template-store/submissions/submission-1/cancel')).toBe(false);
+  });
+
+  it('keeps duplicate-risk confirmation after cancelling a legacy unbound uncertain submission and shows non-misleading cancelled copy', async () => {
+    mocks.latest = makeSubmission('uncertain', { destinationUnbound: true });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel submission' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/template-store/submissions/submission-1/cancel', { method: 'POST' }));
+    expect(await screen.findByText('The submission was cancelled')).toBeTruthy();
+    expect(screen.getByText(/may already have been accepted by the store/)).toBeTruthy();
+    expect(screen.queryByText('No listing was created from this attempt.')).toBeNull();
+    expect(mocks.decisionOpen).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new submission' }));
+
+    await waitFor(() => expect(mocks.decisionOpen).toHaveBeenCalledTimes(1));
+    expect(mocks.decisionOpen.mock.calls[0][0].description).toMatch(/duplicate listing/);
+    expect(await screen.findByText('Mock listing form')).toBeTruthy();
+  });
+
+  it('requires duplicate-risk confirmation after reopening a cancelled legacy upload', async () => {
+    mocks.latest = makeSubmission('cancelled', {
+      destinationUnbound: true,
+      destinationUnboundDuplicateRisk: true,
+      errorCode: 'upload_outcome_unknown',
+    });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText(/may already have been accepted by the store/)).toBeTruthy();
+    expect(screen.queryByText('No listing was created from this attempt.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new submission' }));
+
+    await waitFor(() => expect(mocks.decisionOpen).toHaveBeenCalledTimes(1));
+    expect(mocks.decisionOpen.mock.calls[0][0].description).toMatch(/duplicate listing/);
+    expect(await screen.findByText('Mock listing form')).toBeTruthy();
+  });
+
+  it.each([
+    ['destination_mismatch', /Cancel it/],
+    ['handler_unavailable', /Resume submission/],
+  ])('shows legacy failure copy for an unbound %s failure without naming hidden actions', async (errorCode, hiddenAction) => {
+    mocks.latest = makeSubmission('failed', { errorCode, destinationUnbound: true });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText(/created before Postmill recorded its store account, so it cannot be resumed or refreshed\. Start a new submission/)).toBeTruthy();
+    expect(screen.queryByText(hiddenAction)).toBeNull();
+    expect(screen.queryByText(/Reconnect that account/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Resume submission' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel submission' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Start a new submission' })).toBeTruthy();
+  });
+
+  it('shows legacy destination copy on reconciliation without naming a hidden cancel action', async () => {
+    mocks.latest = makeSubmission('needs_reconciliation', { errorCode: 'destination_mismatch', destinationUnbound: true });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText(/created before Postmill recorded its store account, so it cannot be resumed or refreshed\. Start a new submission/)).toBeTruthy();
+    expect(screen.queryByText(/Cancel it/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel submission' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Start a new submission anyway' })).toBeTruthy();
+  });
+
+  it('reports cancellation failures without leaving the legacy progress view', async () => {
+    mocks.latest = makeSubmission('ready', { destinationUnbound: true });
+    mocks.submission = mocks.latest;
+    mocks.cancelResponse = response({ message: 'Cancellation is temporarily unavailable' }, false, 400);
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel submission' }));
+
+    expect(await screen.findByText('Cancellation is temporarily unavailable')).toBeTruthy();
+    expect(screen.getByText('Original store account not recorded')).toBeTruthy();
   });
 
   it('offers to resume a submission whose Inngest handler was unavailable', async () => {
