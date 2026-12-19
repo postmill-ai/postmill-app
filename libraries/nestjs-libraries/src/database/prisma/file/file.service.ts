@@ -1571,6 +1571,13 @@ export class FileService {
     if (!canonical) {
       throw new BadRequestException(`Invalid ${field} path`);
     }
+    // Legacy publicUrl-less adapters (R2, MediaLocker) persist provider-relative
+    // paths (for example `/abc.jpg` or a bare key), which never match the
+    // organization's public URL prefixes. Only absolute HTTP(S) URLs can be
+    // external references, so apply the prefix rejection to those alone.
+    if (!/^https?:\/\//i.test(value)) {
+      return canonical;
+    }
     const getter = (
       this._storageService as unknown as {
         getOrgStoragePublicPrefixes?: (
