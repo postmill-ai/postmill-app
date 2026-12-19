@@ -131,6 +131,30 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     getRefundDecision: vi.fn().mockImplementation(async (provider: string, chargeId: string) => {
       return refundDecisions.get(refundDecisionKey(provider, chargeId)) ?? null;
     }),
+    beginRefundDecision: vi.fn().mockImplementation(async (data: any) => {
+      const key = refundDecisionKey(data.provider, data.chargeId);
+      const existing = refundDecisions.get(key);
+      if (existing && !existing.pending) {
+        return false;
+      }
+      const now = new Date();
+      refundDecisions.set(key, {
+        id: existing?.id ?? `prd_${key}`,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        provider: data.provider,
+        chargeId: data.chargeId,
+        organizationId: data.organizationId,
+        cancelSubscription: data.cancelSubscription,
+        pending: true,
+        attemptId: data.attemptId,
+        cancelled: false,
+        cancellationError: null,
+        subscriptionId: data.subscriptionId ?? null,
+        providerSubscriptionRef: data.providerSubscriptionRef ?? null,
+      });
+      return true;
+    }),
     recordRefundDecision: vi.fn().mockImplementation(async (data: any) => {
       const key = refundDecisionKey(data.provider, data.chargeId);
       const existing = refundDecisions.get(key);
@@ -140,6 +164,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
         pending: data.pending ?? false,
+        attemptId: data.attemptId ?? existing?.attemptId ?? null,
         subscriptionId: data.subscriptionId ?? null,
         providerSubscriptionRef: data.providerSubscriptionRef ?? null,
         cancellationError: data.cancellationError ?? null,
@@ -163,11 +188,17 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
         }
       }
     }),
-    deleteRefundDecisions: vi.fn().mockImplementation(async (provider: string, chargeIds: string[]) => {
-      for (const chargeId of chargeIds) {
-        refundDecisions.delete(refundDecisionKey(provider, chargeId));
+    deletePendingRefundDecisions: vi.fn().mockImplementation(
+      async (provider: string, chargeIds: string[], attemptId: string) => {
+        for (const chargeId of chargeIds) {
+          const key = refundDecisionKey(provider, chargeId);
+          const existing = refundDecisions.get(key);
+          if (existing && existing.pending && existing.attemptId === attemptId) {
+            refundDecisions.delete(key);
+          }
+        }
       }
-    }),
+    ),
     hasEffect: vi.fn().mockImplementation(async (id: string, key: string) => effects.has(effectKey(id, key))),
     getEffectResult: vi.fn().mockImplementation(async (id: string, key: string) => {
       const effect = effects.get(effectKey(id, key));
@@ -3952,14 +3983,12 @@ describe('refund-charges cancellation choice', () => {
     });
 
     expect(capability.refund).toHaveBeenCalledWith('cus_1', ['ch_1']);
-    expect(paymentEventRepository.recordRefundDecision).toHaveBeenNthCalledWith(1, {
+    expect(paymentEventRepository.beginRefundDecision).toHaveBeenNthCalledWith(1, {
       provider: 'stripe',
       chargeId: 'ch_1',
       organizationId: 'org-1',
       cancelSubscription: true,
-      pending: true,
-      cancelled: false,
-      cancellationError: null,
+      attemptId: expect.any(String),
       subscriptionId: null,
       providerSubscriptionRef: null,
     });
@@ -3972,7 +4001,7 @@ describe('refund-charges cancellation choice', () => {
       cancelled: true,
       cancellationError: null,
     });
-    expect(paymentEventRepository.recordRefundDecision.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(paymentEventRepository.beginRefundDecision.mock.invocationCallOrder[0]).toBeLessThan(
       capability.refund.mock.invocationCallOrder[0]
     );
     expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
@@ -4000,14 +4029,12 @@ describe('refund-charges cancellation choice', () => {
       cancelled: false,
     });
 
-    expect(paymentEventRepository.recordRefundDecision).toHaveBeenNthCalledWith(1, {
+    expect(paymentEventRepository.beginRefundDecision).toHaveBeenNthCalledWith(1, {
       provider: 'stripe',
       chargeId: 'ch_1',
       organizationId: 'org-1',
       cancelSubscription: false,
-      pending: true,
-      cancelled: false,
-      cancellationError: null,
+      attemptId: expect.any(String),
       subscriptionId: null,
       providerSubscriptionRef: null,
     });
@@ -4016,14 +4043,20 @@ describe('refund-charges cancellation choice', () => {
       chargeId: 'ch_1',
       organizationId: 'org-1',
       cancelSubscription: false,
+      attemptId: expect.any(String),
       pending: false,
       cancelled: false,
       cancellationError: null,
       subscriptionId: null,
       providerSubscriptionRef: null,
     });
-    expect(paymentEventRepository.recordRefundDecision).toHaveBeenCalledTimes(3);
-    expect(paymentEventRepository.deleteRefundDecisions).toHaveBeenCalledWith('stripe', ['ch_2']);
+    expect(paymentEventRepository.beginRefundDecision).toHaveBeenCalledTimes(2);
+    expect(paymentEventRepository.recordRefundDecision).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.deletePendingRefundDecisions).toHaveBeenCalledWith(
+      'stripe',
+      ['ch_2'],
+      expect.any(String)
+    );
     expect(paymentEventRepository.refundDecisions.has('stripe:ch_2')).toBe(false);
     expect(capability.cancelNow).not.toHaveBeenCalled();
     expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
@@ -4039,7 +4072,11 @@ describe('refund-charges cancellation choice', () => {
       failed: ['ch_foreign'],
       cancelled: false,
     });
-    expect(paymentEventRepository.deleteRefundDecisions).toHaveBeenCalledWith('stripe', ['ch_foreign']);
+    expect(paymentEventRepository.deletePendingRefundDecisions).toHaveBeenCalledWith(
+      'stripe',
+      ['ch_foreign'],
+      expect.any(String)
+    );
     expect(paymentEventRepository.refundDecisions.size).toBe(0);
     expect(capability.cancelNow).not.toHaveBeenCalled();
     expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
@@ -4068,6 +4105,25 @@ describe('refund-charges cancellation choice', () => {
       /Refunded ch_1 but apple cannot cancel the subscription/
     );
     expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+  });
+
+  it('rejects providers without a refund capability before writing any decision rows', async () => {
+    const base = fakeCapability({ name: 'apple', refund: undefined, cancelNow: undefined });
+    const cap = {
+      ...base,
+      capabilities: { ...base.capabilities, refunds: false },
+    };
+    const { service, paymentEventRepository } = build(cap, {
+      paymentId: '2000000123',
+      paymentProvider: 'apple',
+    });
+
+    await expect(service.refundCharges('org-1', ['ch_1'])).rejects.toBeInstanceOf(
+      PaymentsUnsupportedOperationError
+    );
+    expect(paymentEventRepository.beginRefundDecision).not.toHaveBeenCalled();
+    expect(paymentEventRepository.recordRefundDecision).not.toHaveBeenCalled();
+    expect(paymentEventRepository.refundDecisions.size).toBe(0);
   });
 });
 
@@ -4241,16 +4297,23 @@ describe('refund and dispute webhook events', () => {
     });
 
     expect(inFlightResult).toEqual({ ok: true, revoked: false });
-    expect(paymentEventRepository.recordRefundDecision).toHaveBeenCalledWith(
+    expect(paymentEventRepository.beginRefundDecision).toHaveBeenCalledWith(
       expect.objectContaining({
         chargeId: 'ch_1',
         cancelSubscription: false,
-        pending: true,
+        attemptId: expect.any(String),
         subscriptionId: 'sub_old',
         providerSubscriptionRef: 'sub_vendor_old',
       })
     );
-    expect(paymentEventRepository.recordRefundDecision.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(paymentEventRepository.refundDecisions.get('stripe:ch_1')).toMatchObject({
+      pending: false,
+      cancelled: false,
+      cancelSubscription: false,
+      subscriptionId: 'sub_old',
+      providerSubscriptionRef: 'sub_vendor_old',
+    });
+    expect(paymentEventRepository.beginRefundDecision.mock.invocationCallOrder[0]).toBeLessThan(
       capability.refund.mock.invocationCallOrder[0]
     );
     expect(capability.cancelNow).not.toHaveBeenCalled();
@@ -4283,10 +4346,7 @@ describe('refund and dispute webhook events', () => {
       deletedAt: null,
     });
     capability.refund.mockResolvedValue({ refunded: ['ch_1'], failed: [] });
-    const store = paymentEventRepository.recordRefundDecision.getMockImplementation()!;
-    paymentEventRepository.recordRefundDecision
-      .mockImplementationOnce(store)
-      .mockRejectedValueOnce(new Error('db write failed'));
+    paymentEventRepository.recordRefundDecision.mockRejectedValueOnce(new Error('db write failed'));
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
 
     await expect(service.refundCharges('org-1', ['ch_1'], false)).resolves.toEqual({
@@ -4308,6 +4368,130 @@ describe('refund and dispute webhook events', () => {
         action: 'billing.charge.refunded',
         metadata: expect.objectContaining({ operatorDecision: 'keep' }),
       })
+    );
+  });
+
+  it('preserves a finalized keep-active decision across a failed refund retry', async () => {
+    process.env.ADMIN_NOTIFICATIONS_EMAIL = 'ops@example.com';
+    const { service, capability, subscriptionService, notificationService, audit, paymentEventRepository } = build();
+    const live = {
+      id: 'sub_old',
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_vendor_old',
+      subscriptionTier: 'TEAM',
+      deletedAt: null,
+    };
+    subscriptionService.getSubscription.mockResolvedValue(live);
+    capability.refund.mockResolvedValueOnce({ refunded: ['ch_1'], failed: [] });
+
+    await expect(service.refundCharges('org-1', ['ch_1'], false)).resolves.toEqual({
+      refunded: ['ch_1'],
+      failed: [],
+      cancelled: false,
+    });
+    const finalized = paymentEventRepository.refundDecisions.get('stripe:ch_1');
+    expect(finalized).toMatchObject({
+      cancelSubscription: false,
+      pending: false,
+      cancelled: false,
+    });
+
+    // A retry (single or mixed batch) must not overwrite/delete the finalized
+    // decision when the vendor reports the charge as failed.
+    capability.refund.mockResolvedValueOnce({ refunded: [], failed: ['ch_1', 'ch_2'] });
+    await expect(service.refundCharges('org-1', ['ch_1', 'ch_2'])).resolves.toEqual({
+      refunded: [],
+      failed: ['ch_1', 'ch_2'],
+      cancelled: false,
+    });
+    expect(paymentEventRepository.refundDecisions.get('stripe:ch_1')).toBe(finalized);
+    expect(paymentEventRepository.refundDecisions.has('stripe:ch_2')).toBe(false);
+
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await expect(service.applyEvent('stripe', chargeEvent())).resolves.toEqual({
+      ok: true,
+      revoked: false,
+    });
+    warn.mockRestore();
+
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'billing.charge.refunded',
+        metadata: expect.objectContaining({
+          autoRevoked: false,
+          operatorDecision: 'keep',
+          chargeId: 'ch_1',
+        }),
+      })
+    );
+    expect(notificationService.sendEmail).toHaveBeenCalledWith(
+      'ops@example.com',
+      expect.stringMatching(/Billing alert: refund/),
+      expect.stringContaining('kept active by operator refund decision')
+    );
+  });
+
+  it('preserves a finalized cancellation decision across a failed retry and delayed resubscribed webhook', async () => {
+    process.env.ADMIN_NOTIFICATIONS_EMAIL = 'ops@example.com';
+    const { service, capability, subscriptionService, notificationService, audit, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      id: 'sub_old',
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_vendor_old',
+      subscriptionTier: 'TEAM',
+      deletedAt: null,
+    });
+    capability.refund.mockResolvedValueOnce({ refunded: ['ch_1'], failed: [] });
+
+    await expect(service.refundCharges('org-1', ['ch_1'])).resolves.toEqual({
+      refunded: ['ch_1'],
+      failed: [],
+      cancelled: true,
+    });
+    const finalized = paymentEventRepository.refundDecisions.get('stripe:ch_1');
+    expect(finalized).toMatchObject({
+      cancelSubscription: true,
+      pending: false,
+      cancelled: true,
+    });
+
+    capability.refund.mockResolvedValueOnce({ refunded: [], failed: ['ch_1'] });
+    await expect(service.refundCharges('org-1', ['ch_1'])).resolves.toEqual({
+      refunded: [],
+      failed: ['ch_1'],
+      cancelled: false,
+    });
+    expect(paymentEventRepository.refundDecisions.get('stripe:ch_1')).toBe(finalized);
+
+    subscriptionService.getSubscription.mockResolvedValue({
+      id: 'sub_new',
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_vendor_new',
+      subscriptionTier: 'PRO',
+      deletedAt: null,
+    });
+    subscriptionService.deleteSubscription.mockClear();
+    audit.record.mockClear();
+    capability.cancelNow.mockClear();
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    await expect(service.applyEvent('stripe', chargeEvent())).resolves.toEqual({
+      ok: true,
+      revoked: true,
+    });
+    warn.mockRestore();
+
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'billing.subscription.changed' })
+    );
+    expect(notificationService.sendEmail).toHaveBeenCalledWith(
+      'ops@example.com',
+      expect.stringMatching(/Billing alert: refund/),
+      expect.stringContaining('already cancelled by the operator refund')
     );
   });
 

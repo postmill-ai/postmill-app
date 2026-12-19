@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { randomUUID } from 'crypto';
 
 /** Outcome of claiming a webhook event id for processing. */
 export type PaymentEventClaimOutcome = 'claimed' | 'applied' | 'in_progress' | 'done';
@@ -21,6 +22,7 @@ export interface PaymentRefundDecisionRecord {
   organizationId: string | null;
   cancelSubscription: boolean;
   pending: boolean;
+  attemptId: string | null;
   cancelled: boolean;
   cancellationError: string | null;
   subscriptionId: string | null;
@@ -331,6 +333,7 @@ export class PaymentEventRepository {
     cancelSubscription: boolean;
     cancelled: boolean;
     pending?: boolean;
+    attemptId?: string | null;
     cancellationError?: string | null;
     subscriptionId?: string | null;
     providerSubscriptionRef?: string | null;
@@ -338,6 +341,7 @@ export class PaymentEventRepository {
     const pending = data.pending ?? false;
     const subscriptionId = data.subscriptionId ?? null;
     const providerSubscriptionRef = data.providerSubscriptionRef ?? null;
+    const attemptId = data.attemptId ?? null;
     return this._refundDecisionModel.upsert({
       where: {
         provider_chargeId: {
@@ -351,6 +355,7 @@ export class PaymentEventRepository {
         organizationId: data.organizationId,
         cancelSubscription: data.cancelSubscription,
         pending,
+        attemptId,
         cancelled: data.cancelled,
         cancellationError: data.cancellationError ?? null,
         subscriptionId,
@@ -360,12 +365,76 @@ export class PaymentEventRepository {
         organizationId: data.organizationId,
         cancelSubscription: data.cancelSubscription,
         pending,
+        attemptId,
         cancelled: data.cancelled,
         cancellationError: data.cancellationError ?? null,
         subscriptionId,
         providerSubscriptionRef,
       },
     });
+  }
+
+  /**
+   * Reserve an attempt-scoped pending decision for a charge before the vendor
+   * refund call. A finalized decision (pending=false) is durable and is never
+   * overwritten or deleted by a later retry: return false so the caller leaves
+   * it intact unless the vendor confirms a new refund. An existing pending row
+   * from another attempt can be taken over so a crashed attempt cannot wedge
+   * the charge forever.
+   */
+  async beginRefundDecision(data: {
+    provider: string;
+    chargeId: string;
+    organizationId: string | null;
+    cancelSubscription: boolean;
+    attemptId: string;
+    subscriptionId?: string | null;
+    providerSubscriptionRef?: string | null;
+  }): Promise<boolean> {
+    const inserted = await this._refundDecisionModel.createMany({
+      data: [
+        {
+          id: randomUUID(),
+          provider: data.provider,
+          chargeId: data.chargeId,
+          organizationId: data.organizationId,
+          cancelSubscription: data.cancelSubscription,
+          pending: true,
+          attemptId: data.attemptId,
+          cancelled: false,
+          cancellationError: null,
+          subscriptionId: data.subscriptionId ?? null,
+          providerSubscriptionRef: data.providerSubscriptionRef ?? null,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    if (inserted.count === 1) {
+      return true;
+    }
+    const existing = await this._refundDecisionModel.findUnique({
+      where: {
+        provider_chargeId: { provider: data.provider, chargeId: data.chargeId },
+      },
+      select: { pending: true },
+    });
+    if (!existing?.pending) {
+      return false;
+    }
+    const claimed = await this._refundDecisionModel.updateMany({
+      where: { provider: data.provider, chargeId: data.chargeId, pending: true },
+      data: {
+        organizationId: data.organizationId,
+        cancelSubscription: data.cancelSubscription,
+        pending: true,
+        attemptId: data.attemptId,
+        cancelled: false,
+        cancellationError: null,
+        subscriptionId: data.subscriptionId ?? null,
+        providerSubscriptionRef: data.providerSubscriptionRef ?? null,
+      },
+    });
+    return claimed.count === 1;
   }
 
   async getRefundDecision(
@@ -392,16 +461,26 @@ export class PaymentEventRepository {
     });
   }
 
-  /** Remove prewritten decisions for charges the vendor did not refund. */
-  async deleteRefundDecisions(
+  /**
+   * Remove only the pending decisions written by this attempt for charges the
+   * vendor did not refund. Finalized rows and pending rows owned by another
+   * attempt are preserved.
+   */
+  async deletePendingRefundDecisions(
     provider: string,
-    chargeIds: string[]
+    chargeIds: string[],
+    attemptId: string
   ): Promise<void> {
     if (chargeIds.length === 0) {
       return;
     }
     await this._refundDecisionModel.deleteMany({
-      where: { provider, chargeId: { in: chargeIds } },
+      where: {
+        provider,
+        chargeId: { in: chargeIds },
+        pending: true,
+        attemptId,
+      },
     });
   }
 

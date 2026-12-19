@@ -8,6 +8,7 @@ CREATE TABLE "PaymentRefundDecision" (
     "organizationId" TEXT,
     "cancelSubscription" BOOLEAN NOT NULL,
     "pending" BOOLEAN NOT NULL DEFAULT false,
+    "attemptId" TEXT,
     "cancelled" BOOLEAN NOT NULL DEFAULT false,
     "cancellationError" TEXT,
     "subscriptionId" TEXT,

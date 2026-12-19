@@ -470,16 +470,17 @@ model PaymentEventEffect {
 }
 
 // Durable per-charge record of the operator refund path's cancellation choice.
-// Written for every requested charge BEFORE the vendor refund call so an
-// in-flight/asynchronous charge.refunded webhook can honor
-// cancelSubscription=false and can recognize a default-path cancellation
-// instead of reporting the subscription as left active. `pending` marks the
-// request's vendor call/cancellation as not yet finalized; rows for charges
-// that were not refunded are removed. The recorded `subscriptionId` /
-// `providerSubscriptionRef` identify the local subscription row this operator
-// action cancelled, so a delayed webhook cannot tear down a later
-// resubscription. Not tied to an organization FK: the decision concerns the
-// vendor charge and must survive org deletion.
+// Reserved with an attempt-scoped `pending` row for every requested charge
+// BEFORE the vendor refund call so an in-flight/asynchronous charge.refunded
+// webhook can honor cancelSubscription=false and can recognize a default-path
+// cancellation instead of reporting the subscription as left active. `pending`
+// marks the request's vendor call/cancellation as not yet finalized; only
+// pending rows owned by the current `attemptId` are removed for charges that
+// were not refunded, so a failed retry never destroys a finalized decision. The
+// recorded `subscriptionId` / `providerSubscriptionRef` identify the local
+// subscription row this operator action cancelled, so a delayed webhook cannot
+// tear down a later resubscription. Not tied to an organization FK: the
+// decision concerns the vendor charge and must survive org deletion.
 model PaymentRefundDecision {
   id                      String   @id @default(cuid())
   provider                String
@@ -487,6 +488,7 @@ model PaymentRefundDecision {
   organizationId          String?
   cancelSubscription      Boolean
   pending                 Boolean  @default(false)
+  attemptId               String?
   cancelled               Boolean  @default(false)
   cancellationError       String?
   subscriptionId          String?

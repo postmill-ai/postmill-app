@@ -6,6 +6,7 @@ import {
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { Organization } from '@prisma/client';
 import {
   NormalizedPaymentEvent,
@@ -1141,36 +1142,39 @@ export class PaymentsService {
       subscriptionId: trackedSubscription?.id ?? null,
       providerSubscriptionRef: trackedSubscription?.providerSubscriptionRef ?? null,
     };
+    // Resolve the refund capability before writing any durable decision rows:
+    // providers that cannot refund (Apple/Google) must reject the request
+    // without leaving orphan pending markers behind.
+    const refund = this._require(binding, 'refund');
+    const attemptId = randomUUID();
     // Persist the intended per-charge decision BEFORE calling the vendor
     // refund. Stripe can emit charge.refunded while refunds.create is still in
     // flight, so the webhook must already see the operator's choice (and the
     // subscription identity this operator action is cancelling). A failure to
-    // write the marker aborts before any money moves.
+    // write the marker aborts before any money moves. Finalized decisions from
+    // an earlier refund are never overwritten by this prewrite.
     try {
       await Promise.all(
         chargeIds.map((chargeId) =>
-          this._paymentEventRepository.recordRefundDecision({
+          this._paymentEventRepository.beginRefundDecision({
             ...decisionBase,
             chargeId,
-            pending: true,
-            cancelled: false,
-            cancellationError: null,
+            attemptId,
           })
         )
       );
     } catch (err) {
       await this._paymentEventRepository
-        .deleteRefundDecisions(binding.providerId, chargeIds)
+        .deletePendingRefundDecisions(binding.providerId, chargeIds, attemptId)
         .catch(() => undefined);
       throw err;
     }
-    const refund = this._require(binding, 'refund');
     let result: Awaited<ReturnType<typeof refund>>;
     try {
       result = await refund(customerRef, chargeIds);
     } catch (err) {
       await this._paymentEventRepository
-        .deleteRefundDecisions(binding.providerId, chargeIds)
+        .deletePendingRefundDecisions(binding.providerId, chargeIds, attemptId)
         .catch((cleanupErr) => {
           this._logger.warn(
             `Could not clean up pending refund decisions for org ${organizationId}: ${
@@ -1184,7 +1188,7 @@ export class PaymentsService {
     const notRefunded = chargeIds.filter((chargeId) => !refunded.has(chargeId));
     if (notRefunded.length) {
       await this._paymentEventRepository
-        .deleteRefundDecisions(binding.providerId, notRefunded)
+        .deletePendingRefundDecisions(binding.providerId, notRefunded, attemptId)
         .catch((cleanupErr) => {
           this._logger.warn(
             `Could not clean up refund decisions for unrefunded charges ${notRefunded.join(
@@ -1205,6 +1209,7 @@ export class PaymentsService {
           this._paymentEventRepository.recordRefundDecision({
             ...decisionBase,
             chargeId,
+            attemptId,
             pending: false,
             cancelled,
             cancellationError,
