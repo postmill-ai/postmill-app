@@ -706,6 +706,48 @@ test('still blocks a DROP in a single-quoted DO or function body', () => {
   assert.doesNotMatch(result.stderr, /\(line 4\)/);
 });
 
+test('decodes octal, hex, form-feed, and Unicode escapes in E-string literals', () => {
+  // Regression for KAN-2695: PostgreSQL E-strings decode these escapes, so
+  // escaped destructive keywords must be visible to the guard.
+  const sql =
+    `DO $$ BEGIN EXECUTE E'\\104ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\x44ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\u0044ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\U00000044ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\fDROP TABLE z'; END $$;\n` +
+    `DO E'BEGIN \\104ROP TABLE z; END';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  for (let line = 1; line <= 6; line++) {
+    assert.match(result.stderr, new RegExp(`\\[DROP TABLE\\] \\(line ${line}\\)`));
+  }
+});
+
+test('decodes E-string escapes before the NOT NULL clause check', () => {
+  const sql = `DO E'BEGIN ALTER TABLE x \\101DD COLUMN c TEXT NOT NULL; END';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+});
+
+test('maps an octal escape that decodes to a newline to the original line', () => {
+  const sql = "DO E'BEGIN\\012ALTER TABLE x RENAME TO y; END';";
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+});
+
+test('does not over-decode doubled backslashes or incomplete E-string escapes', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE E'\\\\104ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\x4ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE '\\104ROP TABLE z'; END $$;\n` +
+    `ALTER TABLE x ALTER COLUMN c SET DEFAULT E'\\104ROP TABLE z';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('still blocks a DROP in a U& Unicode string code body', () => {
   const sql =
     `DO U&'BEGIN DROP TABLE "A"; END';\n` +
