@@ -1617,11 +1617,16 @@ export class AIModelProvider {
       if (!budgetCheck.allowed) {
         throw new BudgetExceeded(budgetCheck.reason || 'Budget exceeded', scope, orgId);
       }
+      const sanitizedPrompt = this._sanitizePromptToolOutputs(
+        opts?.prompt,
+        attempt.providerId,
+        attempt.modelId,
+      );
       let response: any;
       try {
         response = await (modelFor(attempt) as any).doStream({
           ...streamOpts,
-          prompt: this._sanitizePromptToolOutputs(opts?.prompt, attempt.providerId, attempt.modelId),
+          prompt: sanitizedPrompt,
         });
       } catch (err) {
         await this._budget.releaseReservation(budgetCheck.reservationId);
@@ -1634,8 +1639,9 @@ export class AIModelProvider {
       // `streamText` (CopilotKit's BuiltInAgent on /copilot/chat) reads `stream`
       // directly and never calls it, so watch the stream's own `finish` part.
       let settled = false;
-      let outcome: 'success' | 'failure' | 'released' | null = null;
+      let outcome: 'success' | 'failure' | 'released' | 'cancelled' | null = null;
       let deferredSuccessRecorded = false;
+      let forwardedText = '';
       if (deferSuccess) {
         response[STREAM_SUCCESS_CALLBACK] = () => {
           if (outcome !== 'success' || deferredSuccessRecorded) return;
@@ -1660,17 +1666,45 @@ export class AIModelProvider {
           this._recordDeferredSuccess(attempt, orgId);
         }
       };
+      // The provider still bills input and generated output when the caller
+      // stops early, even though no terminal usage part arrives. Record a
+      // conservative token estimate and settle the lease without counting the
+      // cancellation as provider success or failure (KAN-2725).
+      const settleCancelled = async () => {
+        if (settled) return;
+        settled = true;
+        outcome = 'cancelled';
+        const recorded = await this._recordUsage({
+          usage: {
+            inputTokens: this._estimatePromptTokens(sanitizedPrompt),
+            outputTokens: this._estimateTokensFromText(forwardedText),
+          },
+          span,
+          orgId,
+          providerId: attempt.providerId,
+          modelId: attempt.modelId,
+          scope,
+          reservationId: budgetCheck.reservationId,
+        });
+        // Retain the lease as a backstop when the estimated spend row could
+        // not be persisted, matching the completed-stream contract.
+        if (recorded) {
+          await this._budget.releaseReservation(budgetCheck.reservationId);
+        }
+      };
       // A stream that errors or is cancelled never reaches a clean finish part.
       // Free the lease in that case rather than holding the cap for its TTL,
       // and count a real outage against the provider's breaker.
       const settleFailure = async (err: unknown) => {
         if (settled) return;
+        if (isCallerCancellation(err)) {
+          await settleCancelled();
+          return;
+        }
         settled = true;
         outcome = 'failure';
         await this._budget.releaseReservation(budgetCheck.reservationId);
-        if (!isCallerCancellation(err)) {
-          this._recordDeferredFailure(err, attempt, orgId);
-        }
+        this._recordDeferredFailure(err, attempt, orgId);
       };
       const releaseLease = async () => {
         if (settled) return;
@@ -1714,6 +1748,7 @@ export class AIModelProvider {
       if (sourceStream && typeof sourceStream.getReader === 'function') {
         const sourceReader = sourceStream.getReader();
         let finishUsage: any;
+        const streamPartDeltaText = (part: any) => this._streamPartDeltaText(part);
         // Hand the consumer a wrapper we control so cancellation (chat Stop,
         // client disconnect) and read errors both release the lease.
         response.stream = new ReadableStream({
@@ -1733,6 +1768,7 @@ export class AIModelProvider {
                 controller.enqueue(value);
                 return;
               }
+              forwardedText += streamPartDeltaText(value);
               if (value?.type === 'finish') {
                 finishUsage = value.usage;
                 // AI SDK v2 emits `finishReason` as a string; v3 adapters
@@ -1762,11 +1798,12 @@ export class AIModelProvider {
             }
           },
           async cancel(reason) {
-            // If the provider already reported usage, settle it; otherwise the
-            // call produced no billable result and the lease is released. A
-            // caller cancel is never a provider failure.
+            // If the provider already reported usage, settle it; otherwise
+            // record an estimate for the prompt and deltas already forwarded
+            // before settling the lease. A caller cancel is never a provider
+            // failure (KAN-2725, KAN-1920).
             if (finishUsage) await settleSuccess(finishUsage);
-            else await releaseLease();
+            else await settleCancelled();
             try {
               await sourceReader.cancel(reason);
             } catch {
@@ -2097,6 +2134,7 @@ export class AIModelProvider {
         orgId,
         attempt,
         budgetCheck.reservationId,
+        input,
       );
     };
 
@@ -2280,6 +2318,7 @@ export class AIModelProvider {
             orgId,
             attempt,
             budgetCheck.reservationId,
+            input,
           );
         },
         scope,
@@ -2303,15 +2342,19 @@ export class AIModelProvider {
     orgId: string | undefined,
     config: ResolvedConfig,
     reservationId?: string,
+    input?: any,
   ): AsyncIterable<any> {
     return {
       [Symbol.asyncIterator]: async function* (this: AIModelProvider) {
         let lastChunk: any;
         let streamCompleted = false;
+        let streamErrored = false;
         let retainReservation = false;
+        let forwardedText = '';
         try {
           for await (const chunk of streamResult) {
             lastChunk = chunk;
+            forwardedText += this._langchainChunkText(chunk);
             yield chunk;
           }
           streamCompleted = true;
@@ -2337,14 +2380,42 @@ export class AIModelProvider {
           // A mid-stream provider failure is a real outage. Consumer
           // cancellation (`break`/`return`) completes the generator without an
           // error, so it never reaches this branch.
+          streamErrored = true;
           if (!streamCompleted) {
-            this._recordDeferredFailure(err, config, orgId);
+            if (isCallerCancellation(err)) {
+              const recorded = await this._recordLangchainCancelledUsage(
+                input,
+                forwardedText,
+                span,
+                scope,
+                orgId,
+                config,
+                reservationId,
+              );
+              retainReservation = !recorded;
+            } else {
+              this._recordDeferredFailure(err, config, orgId);
+            }
           }
           throw err;
         } finally {
           // Runs on normal completion, a provider error, and when the consumer
-          // stops early (`break`/`return` closes the generator). Keep the lease
-          // when a completed call's spend row could not be persisted.
+          // stops early (`break`/`return` closes the generator). Consumer
+          // cancellation still bills the prompt and generated output, so record
+          // an estimate before settling the lease (KAN-2725). Keep the lease
+          // when a spend row could not be persisted.
+          if (!streamCompleted && !streamErrored) {
+            const recorded = await this._recordLangchainCancelledUsage(
+              input,
+              forwardedText,
+              span,
+              scope,
+              orgId,
+              config,
+              reservationId,
+            );
+            retainReservation = !recorded;
+          }
           if (!retainReservation) {
             await this._budget.releaseReservation(reservationId);
           }
@@ -3105,6 +3176,99 @@ export class AIModelProvider {
         updated.text = checkedOutput;
       }
       return updated;
+    });
+  }
+
+  private _estimateTokensFromText(text: string): number {
+    if (!text) return 0;
+    return Math.max(1, Math.ceil(text.length / 4));
+  }
+
+  private _estimatePromptTokens(prompt: unknown): number {
+    const fragments: string[] = [];
+    const visit = (value: unknown, depth: number): void => {
+      if (depth > 8 || value == null) return;
+      if (typeof value === 'string') {
+        if (value) fragments.push(value);
+        return;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item, depth + 1);
+        return;
+      }
+      if (typeof value !== 'object') {
+        fragments.push(String(value));
+        return;
+      }
+      const record = value as Record<string, unknown>;
+      if (typeof record.text === 'string') fragments.push(record.text);
+      if (typeof record.content === 'string') fragments.push(record.content);
+      else if (record.content !== undefined) visit(record.content, depth + 1);
+      if (typeof record.value === 'string') fragments.push(record.value);
+      else if (record.value !== undefined) visit(record.value, depth + 1);
+      if (record.output !== undefined) visit(record.output, depth + 1);
+      for (const key of ['input', 'messages', 'prompt'] as const) {
+        if (record[key] !== undefined) visit(record[key], depth + 1);
+      }
+      if (record.args !== undefined) {
+        try {
+          fragments.push(JSON.stringify(record.args));
+        } catch {
+          // Best-effort estimation only.
+        }
+      }
+      if (record.result !== undefined) {
+        try {
+          fragments.push(JSON.stringify(record.result));
+        } catch {
+          // Best-effort estimation only.
+        }
+      }
+    };
+    visit(prompt, 0);
+    return this._estimateTokensFromText(fragments.join('\n'));
+  }
+
+  private _streamPartDeltaText(value: any): string {
+    if (!value || typeof value !== 'object') return '';
+    if (typeof value.delta === 'string') return value.delta;
+    if (typeof value.textDelta === 'string') return value.textDelta;
+    return '';
+  }
+
+  private _langchainChunkText(chunk: any): string {
+    const content = chunk?.content;
+    if (typeof content === 'string') return content;
+    if (!Array.isArray(content)) return '';
+    return content
+      .map((part: any) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part.text === 'string') return part.text;
+        return '';
+      })
+      .join('');
+  }
+
+  private async _recordLangchainCancelledUsage(
+    input: any,
+    forwardedText: string,
+    span: { setAttribute: (key: string, value: any) => void },
+    scope: AIScope,
+    orgId: string | undefined,
+    config: ResolvedConfig,
+    reservationId?: string,
+  ): Promise<boolean> {
+    return this._recordUsage({
+      usage: {
+        inputTokens: this._estimatePromptTokens(input),
+        outputTokens: this._estimateTokensFromText(forwardedText),
+      },
+      span,
+      orgId,
+      providerId: config.providerId,
+      modelId: config.modelId,
+      scope,
+      reservationId,
     });
   }
 
