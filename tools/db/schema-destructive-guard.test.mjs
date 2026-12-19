@@ -1261,6 +1261,31 @@ test('treats E and U& string literal prefixes as literal syntax in EXECUTE', () 
   assert.match(controlResult.stderr, /\[RENAME COLUMN\] \(line 2\)/);
 });
 
+test('decodes Unicode escapes and UESCAPE clauses in U& EXECUTE literals', () => {
+  // PostgreSQL decodes `U&'...'` Unicode escapes with the literal's escape
+  // character: backslash by default, or the character from its own UESCAPE
+  // clause. Both forms are literal syntax and must not split the command string
+  // or leave the escapes undecoded (KAN-2700).
+  const sql = [
+    String.raw`DO $$ BEGIN EXECUTE U&'ALTER TABLE x RENAME\0020TO y'; END $$;`,
+    String.raw`DO $$ BEGIN EXECUTE U&'ALTER TABLE x RENAME!0020TO y' UESCAPE '!'; END $$;`,
+    String.raw`DO $$ BEGIN EXECUTE U&'ALTER TABLE x RENAME\+000020TO y'; END $$;`,
+    String.raw`DO $$ BEGIN EXECUTE U&'ALTER TABLE x RENAME!0020COLUMN a TO b' UESCAPE '!'; END $$;`,
+    String.raw`DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&'!0020TO y' UESCAPE '!'; END $$;`,
+  ].join('\n');
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 5, result.stderr);
+});
+
 test('flags renames whose EXECUTE literals carry COLLATE clauses', () => {
   // A COLLATE clause and its collation name are expression syntax, not a
   // runtime value; they must not leave a placeholder that splits the command

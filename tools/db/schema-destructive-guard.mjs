@@ -1062,8 +1062,43 @@ function readExecuteExpression(
         else if (sql[j] === "'") break;
         else j++;
       }
-      appendDecoded(sql.slice(quote + 1, Math.min(j, limit)), quote + 1, escapePrefix);
-      i = Math.min(j + 1, limit);
+      const body = sql.slice(quote + 1, Math.min(j, limit));
+      let literalEnd = Math.min(j + 1, limit);
+      if (unicodePrefix) {
+        // PostgreSQL decodes Unicode escapes in `U&'...'` after lexing, using
+        // the escape character from an optional following `UESCAPE '...'`
+        // clause (backslash by default). Both are part of the literal token.
+        let escapeChar = '\\';
+        if (j < limit) {
+          const at = skipWhitespaceAndComments(sql, literalEnd);
+          if (at < limit) {
+            const word = IDENTIFIER_WORD.exec(sql.slice(at, at + 128));
+            if (
+              word &&
+              word[0].toUpperCase() === 'UESCAPE' &&
+              at + word[0].length <= limit
+            ) {
+              const valueAt = skipWhitespaceAndComments(sql, at + word[0].length);
+              if (valueAt < limit) {
+                const constant = readUescapeString(sql, valueAt);
+                if (
+                  constant &&
+                  constant.end <= limit &&
+                  isValidUescapeValue(constant.value)
+                ) {
+                  escapeChar = constant.value;
+                  literalEnd = constant.end;
+                }
+              }
+            }
+          }
+        }
+        const decoded = decodeUniversalStringWithMap(body, escapeChar);
+        appendContent(decoded.code, (k) => quote + 1 + decoded.map[k]);
+      } else {
+        appendDecoded(body, quote + 1, true);
+      }
+      i = literalEnd;
       continue;
     }
     if (char === "'") {
@@ -2168,6 +2203,53 @@ function decodeDoubledQuotesWithMap(text) {
       code += text[i];
       map.push(i);
     }
+  }
+  return { code, map };
+}
+
+// Decode the body of a PostgreSQL `U&'...'` string literal with `escapeChar`
+// (backslash unless the literal has a `UESCAPE` clause): doubled escape
+// characters and doubled quotes stand for themselves, `<escape>XXXX` and
+// `<escape>+XXXXXX` decode to the code point. Map each decoded UTF-16 code
+// unit back to the source offset where it began, so findings still report the
+// original line.
+function decodeUniversalStringWithMap(text, escapeChar = '\\') {
+  let code = '';
+  const map = [];
+  const appendValue = (value, sourceIndex) => {
+    for (let k = 0; k < value.length; k++) {
+      code += value[k];
+      map.push(sourceIndex);
+    }
+  };
+  for (let i = 0; i < text.length; ) {
+    if (text[i] === "'" && text[i + 1] === "'") {
+      appendValue("'", i);
+      i += 2;
+      continue;
+    }
+    if (text.startsWith(escapeChar, i)) {
+      const next = i + escapeChar.length;
+      if (text.startsWith(escapeChar, next)) {
+        appendValue(escapeChar, i);
+        i = next + escapeChar.length;
+        continue;
+      }
+      const plus = text[next] === '+';
+      const hexStart = next + (plus ? 1 : 0);
+      const hexLen = plus ? 6 : 4;
+      const hex = text.slice(hexStart, hexStart + hexLen);
+      if (hex.length === hexLen && /^[0-9a-fA-F]+$/.test(hex)) {
+        const codePoint = Number.parseInt(hex, 16);
+        if (codePoint <= 0x10ffff) {
+          appendValue(String.fromCodePoint(codePoint), i);
+          i = hexStart + hexLen;
+          continue;
+        }
+      }
+    }
+    appendValue(text[i], i);
+    i++;
   }
   return { code, map };
 }
