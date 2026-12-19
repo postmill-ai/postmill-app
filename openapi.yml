@@ -365,6 +365,21 @@ paths:
           description: ""
       tags:
         - Auth
+  /auth/verify-email:
+    post:
+      operationId: AuthController_verifyEmail
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyEmailDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Auth
   /auth/resend-activation:
     post:
       operationId: AuthController_resendActivation
@@ -1173,6 +1188,19 @@ paths:
       responses:
         "201":
           description: ""
+      tags:
+        - User
+  /user/email-verification:
+    post:
+      operationId: UsersController_requestEmailVerification
+      parameters: []
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - User
   /user/change-password:
@@ -3151,7 +3179,14 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque keyset cursor returned by a previous page (public API). Numeric offsets from older clients are still accepted.
+          description: Legacy numeric offset cursor for the next page (public API). Start of the next slice; up to 10,000.
+          schema:
+            minimum: 0
+            type: number
+        - name: nextCursor
+          required: false
+          in: query
+          description: Opaque keyset cursor returned as `nextCursor` by a previous page (public API).
           schema:
             type: string
         - name: display
@@ -10392,7 +10427,14 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque keyset cursor returned by a previous page (public API). Numeric offsets from older clients are still accepted.
+          description: Legacy numeric offset cursor for the next page (public API). Start of the next slice; up to 10,000.
+          schema:
+            minimum: 0
+            type: number
+        - name: nextCursor
+          required: false
+          in: query
+          description: Opaque keyset cursor returned as `nextCursor` by a previous page (public API).
           schema:
             type: string
         - name: display
@@ -10402,7 +10444,7 @@ paths:
             type: string
       responses:
         "200":
-          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is an opaque keyset cursor for the next page; it is null when the last page is reached.
+          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is the legacy numeric offset for the next page and is null on the last page or when paging with `nextCursor`; `nextCursor` is the opaque keyset cursor for the next page and is null on the last page.
       security:
         - bearer: []
         - api-key: []
@@ -11947,6 +11989,14 @@ components:
         - code
         - password
         - repeatPassword
+    VerifyEmailDto:
+      type: object
+      properties:
+        code:
+          type: string
+          minLength: 5
+      required:
+        - code
     ResendActivationDto:
       type: object
       properties:
@@ -13984,6 +14034,13 @@ components:
           type: array
           items:
             type: string
+        cancelSubscription:
+          type: boolean
+          description: |-
+            Cancel the organization's vendor subscription immediately after a refund
+            succeeds. Defaults to true so a refunded customer cannot keep renewing;
+            pass false when the refund is a goodwill/partial refund that should leave
+            the subscription running.
       required:
         - chargeIds
     AddSubscriptionDto:

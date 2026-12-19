@@ -27,8 +27,8 @@ function makeMigrations(entries) {
   return root;
 }
 
-function runGuard(dir) {
-  const args = [guard, ...(dir ? ['--dir', dir] : [])];
+function runGuard(dir, extraArgs = []) {
+  const args = [guard, ...(dir ? ['--dir', dir] : []), ...extraArgs];
   return spawnSync(process.execPath, args, { encoding: 'utf8' });
 }
 
@@ -119,6 +119,81 @@ test('fails when an allowlisted timestamp has more than its intentional pair', (
     assert.match(result.stderr, /20261208120001_extra_migration/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('pins the four allowlisted names instead of allowing any pair', () => {
+  const root = makeMigrations([
+    '20261208120001_add_design_user_named',
+    '20261208120001_renamed_extra_migration',
+  ]);
+  try {
+    const result = runGuard(root);
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /duplicate migration timestamp prefix/);
+    assert.match(result.stderr, /20261208120001_renamed_extra_migration/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('pins the allowlisted names across their expected pairings', () => {
+  const root = makeMigrations([
+    '20261208120001_add_design_user_named',
+    '20261208120001_file_org_usage_count_concurrent_idx',
+  ]);
+  try {
+    const result = runGuard(root);
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /20261208120001/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('passes when a new migration sorts after the latest base migration', () => {
+  const base = makeMigrations([
+    '20261218000000_existing_last',
+    '20261217000000_existing_earlier',
+  ]);
+  const current = makeMigrations([
+    '20261217000000_existing_earlier',
+    '20261218000000_existing_last',
+    '20261219000000_new_migration',
+  ]);
+  try {
+    const result = runGuard(current, ['--base-dir', base]);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /no disallowed duplicate timestamps/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+    rmSync(current, { recursive: true, force: true });
+  }
+});
+
+test('fails when a new migration sorts before the latest base migration', () => {
+  const base = makeMigrations([
+    '20261218000000_existing_last',
+    '20261217000000_existing_earlier',
+  ]);
+  const current = makeMigrations([
+    '20261217000000_existing_earlier',
+    '20261217595959_new_too_early',
+    '20261218000000_existing_last',
+  ]);
+  try {
+    const result = runGuard(current, ['--base-dir', base]);
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /new migration\(s\) do not sort after existing migrations/);
+    assert.match(result.stderr, /latest base migration: 20261218000000_existing_last/);
+    assert.match(result.stderr, /20261217595959_new_too_early/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+    rmSync(current, { recursive: true, force: true });
   }
 });
 

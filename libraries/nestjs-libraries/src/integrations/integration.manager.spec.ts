@@ -1248,6 +1248,50 @@ describe('IntegrationManager', () => {
       });
     });
 
+    it('resolves a stored token-only org config over the platform env app', async () => {
+      stubEnvApp('telegram');
+      const getDecryptedConfigs = vi.fn().mockResolvedValue([
+        {
+          id: 'cfg-tg',
+          organizationId: 'org-token-only',
+          identifier: 'telegram',
+          name: 'Telegram Bot',
+          version: 'v1',
+          enabled: true,
+          clientId: 'bot-token-1',
+          clientSecret: undefined,
+          additionalConfig: undefined,
+          redirectUri: undefined,
+          scopes: undefined,
+          setupNotes: undefined,
+          vpnSelection: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ]);
+      const orgManager = new OrgProviderConfigManager({
+        getDecryptedConfigs,
+      } as any);
+      const realManager = new IntegrationManager(
+        orgManager,
+        fakeKernel,
+        fakeResolutionService(fakeKernel)
+      );
+
+      const result = await realManager.getClientInformation(
+        'telegram',
+        'org-token-only',
+        'cfg-tg'
+      );
+
+      expect(result).toEqual({
+        client_id: 'bot-token-1',
+        client_secret: '',
+        instanceUrl: '',
+        version: 'v1',
+      });
+    });
+
     it('resolves a stored id-only OAuth org config over the platform env app', async () => {
       stubEnvApp('vk');
       const getDecryptedConfigs = vi.fn().mockResolvedValue([

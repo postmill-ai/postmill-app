@@ -243,8 +243,10 @@ describe('shared Sentry scrubber', () => {
 
   it.each([
     '/auth/activate',
+    '/auth/verify-email',
     'https://app.example.test/api/auth/activate',
-  ])('redacts the account activation code on %s', (url) => {
+    'https://app.example.test/api/auth/verify-email',
+  ])('redacts the account activation/verification code on %s', (url) => {
     const event = scrubEvent({
       request: {
         url,
@@ -279,7 +281,7 @@ describe('shared Sentry scrubber', () => {
     expect(event.request.data).not.toContain('reset-token');
   });
 
-  it('redacts the activation and reset tokens in link paths', () => {
+  it('redacts the activation, reset and verification tokens in link paths', () => {
     const event = scrubEvent({
       request: {
         url: 'https://app.example.test/auth/activate/activation-jwt',
@@ -294,6 +296,11 @@ describe('shared Sentry scrubber', () => {
         to: '/auth/activate/activation-jwt',
       },
     });
+    const verifyEvent = scrubEvent({
+      request: {
+        url: 'https://app.example.test/auth/verify-email/verify-jwt',
+      },
+    });
 
     expect(event.request.url).toBe(
       'https://app.example.test/auth/activate/[REDACTED]'
@@ -305,6 +312,9 @@ describe('shared Sentry scrubber', () => {
       from: '/auth/forgot/[REDACTED]',
       to: '/auth/activate/[REDACTED]',
     });
+    expect(verifyEvent.request.url).toBe(
+      'https://app.example.test/auth/verify-email/[REDACTED]'
+    );
     expect(scrubUrl('https://app.example.test/api/auth/forgot-return')).toBe(
       'https://app.example.test/api/auth/forgot-return'
     );
@@ -312,6 +322,7 @@ describe('shared Sentry scrubber', () => {
     expect(JSON.stringify(event)).not.toContain('reset-token');
     expect(JSON.stringify(breadcrumb)).not.toContain('activation-jwt');
     expect(JSON.stringify(breadcrumb)).not.toContain('reset-token');
+    expect(JSON.stringify(verifyEvent)).not.toContain('verify-jwt');
   });
 
   it('keeps a body field named code on non-OAuth routes', () => {

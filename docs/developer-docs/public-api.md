@@ -52,9 +52,11 @@ Two credential types are accepted:
 | API key | `pm_live_` | Settings → Developers |
 | OAuth access token | `pos_` | OAuth app authorization flow |
 
-API keys are per-user, per-org. The resolved org and user's role are attached to the request, and decorated routes enforce the granting user's current effective RBAC permissions. Billing entitlements are enforced on public v1 — every route outside `/public/v1/analytics/*` requires the plan's API entitlement, and on the analytics surface every **mutating** route does (reads keep the documented header-credential read parity) — and creating or rotating an API key requires the same entitlement. OAuth tokens are constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
+API keys are per-user, per-org. The resolved org and user's role are attached to the request, and every permission-gated route enforces the granting user's current effective RBAC permissions — for API-key and OAuth calls as well as session cookies. A credential created by a viewer or a custom-role member that lacks a handler's permission receives **`403`** on that route (v1.6.0 only role-gated cookie sessions and allowed non-cookie credentials through); role changes take effect immediately without reissuing the credential. OAuth tokens are also constrained to the scopes the user approved (`mcp:read`, `mcp:posts:write`).
 
-When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have a **live** subscription: the row exists, is not soft-deleted, its dunning grace window (if any) has not lapsed, and it is not more than 24 hours past `cancelAt`. Otherwise the request returns `401`. A subscription without the API entitlement (for example **Starter**) returns **`402`** from the gated routes, including API-key creation, rotation, and the mutating analytics routes. Keys created while an org had the entitlement keep their record after a downgrade but get `402` on every route outside `/public/v1/analytics/*` and on analytics mutations; revoking and listing them remains available.
+Billing entitlements are enforced on public v1 — every route outside `/public/v1/analytics/*` requires the plan's API entitlement, **including its GET/read routes** (`GET /public/v1/posts`, `/integrations`, `/is-connected`, `/integration-settings/:id`, `/find-slot`, `/find-slot/:id`, `/notifications`, `/generate-video/:id`, `/posts/:id/missing` and `/social/:integration`), as well as uploads, media generation, notifications and integration writes; creating or rotating an API key requires the same entitlement. On the analytics surface every **mutating** route requires the entitlement, while reads keep the documented header-credential read parity.
+
+When billing is enabled (`billingEnabled()` — at least one payment provider configured), the org must have a **live** subscription: the row exists, is not soft-deleted, its dunning grace window (if any) has not lapsed, and it is not more than 24 hours past `cancelAt`. Otherwise the request returns `401`. A subscription without the API entitlement (for example **Starter**) returns **`402`** from the gated routes, including those GET reads, API-key creation, rotation, and the mutating analytics routes (v1.6.0 gated only `POST /public/v1/posts`, `GET /public/v1/social/:integration` and `PUT /public/v1/posts/:id/status`). Keys created while an org had the entitlement keep their record after a downgrade but get `402` on every route outside `/public/v1/analytics/*` — reads included — and on analytics mutations; revoking and listing them remains available.
 
 ## Rate limiting
 
@@ -66,14 +68,15 @@ Public v1 routes are rate-limited by `API_LIMIT` (default **600 requests/hour** 
 
 ## Pagination
 
-`GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor }`; pass the opaque `cursor` from the previous response to fetch the next page. `cursor` is `null` on the last page. Channel-less drafts (posts with no integration) are omitted.
+`GET /public/v1/posts` returns at most **100** posts per call (also the default page size). The response is always the paged shape `{ posts, cursor, nextCursor }`; pass the opaque `nextCursor` from the previous response to fetch the next page. `nextCursor` is the opaque keyset cursor and is `null` on the last page. `cursor` is the legacy numeric offset for the next page, is `null` on the last page, and is also `null` on any page fetched with `nextCursor` (do not mix the two pagination styles). Legacy callers can keep sending the numeric `cursor` and advancing it by the page size. Channel-less drafts (posts with no integration) are omitted.
 
 A post with a release URL also carries `releaseURLs`, the URL of every destination it published to (several entries for a post to several subreddits, one entry for a single destination), and its `releaseURL` is the first of them. Use that array instead of splitting `releaseURL` on commas. A post without a release URL has no `releaseURLs` field, and its `releaseURL` is returned as stored.
 
 | Param | Description |
 |-------|-------------|
 | `?limit=` | 1–100; defaults to 100, hard-capped at 100. |
-| `?cursor=` | Opaque keyset cursor returned by the previous page. Legacy numeric offsets up to 10,000 are still accepted; larger offsets return `400`. |
+| `?nextCursor=` | Opaque keyset cursor returned as `nextCursor` by the previous page. |
+| `?cursor=` | Legacy numeric offset returned as `cursor` by the previous page. Offsets up to 10,000 are accepted; larger offsets return `400`. |
 
 ## Idempotency
 
@@ -347,7 +350,8 @@ Common status codes:
 
 - `400` — Validation error, missing fields, or malformed dates.
 - `401` — Missing or invalid API key/OAuth token, or no live subscription.
-- `403` — Insufficient OAuth scope or RBAC permission.
+- `402` — Plan lacks the API entitlement (including public v1 GET/read routes outside `/public/v1/analytics/*`, so existing Starter API keys/OAuth tokens are refused there too).
+- `403` — Insufficient OAuth scope or granting member's RBAC permission (applies to API-key and OAuth calls on permission-gated routes).
 - `404` — Unknown resource.
 - `409` — Idempotency conflict.
 - `410` — Requested provider version has been retired.

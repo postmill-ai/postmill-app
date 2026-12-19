@@ -185,6 +185,25 @@ describe('OrgProviderConfigManager', () => {
       expect(info?.client_id).toBe('app-123');
     });
 
+    it('returns the stored bot token as client_id for a token-only named config', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          id: 'cfg-line',
+          identifier: 'line',
+          enabled: false,
+          clientId: 'line-channel-access-token',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      const info = await manager.getClientInfoById('org-1', 'cfg-line');
+      expect(info).toEqual({
+        client_id: 'line-channel-access-token',
+        client_secret: '',
+        instanceUrl: '',
+      });
+    });
+
     it('returns the stored Application ID as client_id for an id-only named config', async () => {
       mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
         makeConfig({

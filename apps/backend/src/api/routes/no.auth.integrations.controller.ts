@@ -380,6 +380,10 @@ export class NoAuthIntegrationsController {
         rootId ? String(rootId) : undefined
       );
 
+    if (!createUpdate) {
+      throw new HttpException('Integration not found', 404);
+    }
+
     // A new (or re-connected) channel must show up in the composer/calendar
     // immediately — otherwise the 60s list cache serves a stale list and the
     // user thinks the connect failed.
@@ -602,7 +606,9 @@ export class NoAuthIntegrationsController {
         Buffer.from(body.cookies, 'base64').toString()
       ),
       undefined,
-      integration.providerVersion ?? undefined
+      integration.providerVersion ?? undefined,
+      undefined,
+      integration.id
     );
 
     return { success: true };

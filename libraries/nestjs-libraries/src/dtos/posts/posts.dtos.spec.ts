@@ -274,6 +274,29 @@ describe('GetPostsDto window bound (task 4.3b)', () => {
       'isWithinWindowOf'
     );
   });
+
+  it('parses a legacy numeric cursor and accepts an opaque nextCursor', async () => {
+    const dto = plainToInstance(GetPostsDto, {
+      ...base,
+      endDate: '2026-01-31T00:00:00.000Z',
+      cursor: '25',
+      nextCursor: 'opaque-token',
+    });
+    expect(dto.cursor).toBe(25);
+    expect(dto.nextCursor).toBe('opaque-token');
+    expect(await validate(dto)).toHaveLength(0);
+  });
+
+  it('rejects a non-numeric legacy cursor', async () => {
+    const dto = plainToInstance(GetPostsDto, {
+      ...base,
+      endDate: '2026-01-31T00:00:00.000Z',
+      cursor: 'opaque-token',
+    });
+    expect(errFor(await validate(dto), 'cursor')?.constraints).toHaveProperty(
+      'isNumber'
+    );
+  });
 });
 
 describe('ShouldShortlinkDto (task 4.1f)', () => {

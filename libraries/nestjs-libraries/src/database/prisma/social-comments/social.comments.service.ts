@@ -72,6 +72,19 @@ export const VALID_COMMENT_STATUSES: readonly string[] = Object.values(CommentSt
 // surfacing the server's English text (KAN-925).
 export const COMMENT_REPLY_UNSUPPORTED_CODE = 'comment_reply_unsupported';
 
+// A provider rejected the access token before any reply write, and the forced
+// refresh after that rejection failed. It is a typed 400 so the reply
+// idempotency layer recognizes it as a definite pre-dispatch failure and
+// releases the key for a same-key retry after reconnecting.
+export class ChannelReconnectRequiredException extends BadRequestException {
+  constructor(
+    message = 'Token expired — please reconnect this channel'
+  ) {
+    super(message);
+    this.name = 'ChannelReconnectRequiredException';
+  }
+}
+
 // A provider result without a platform id cannot prove the outward reply was
 // not created. Tell the person to check the channel before retrying instead of
 // inviting a retry that could publish a duplicate.
@@ -357,6 +370,7 @@ export class SocialCommentsService {
 
   private _isDefinitePreDispatchFailure(err: unknown): boolean {
     if (
+      err instanceof ChannelReconnectRequiredException ||
       err instanceof SocialRateLimitError ||
       err instanceof RefreshToken ||
       err instanceof NotEnoughScopes
@@ -732,12 +746,23 @@ export class SocialCommentsService {
       forceRefresh ||
       (integration.tokenExpiration && dayjs(integration.tokenExpiration).isBefore(dayjs()))
     ) {
-      const refreshed = await this._runWithChannelEgress(integration, () =>
-        this._refreshIntegrationService.refresh(integration)
-      );
+      let refreshed: Awaited<ReturnType<RefreshIntegrationService['refresh']>>;
+      try {
+        refreshed = await this._runWithChannelEgress(integration, () =>
+          this._refreshIntegrationService.refresh(integration)
+        );
+      } catch (err) {
+        if (!forceRefresh) {
+          throw err;
+        }
+        // The provider rejected the token before any write, and the forced
+        // refresh after that rejection also failed. Keep the failure definite
+        // so the reply idempotency claim is released.
+        throw new ChannelReconnectRequiredException();
+      }
       if (!refreshed || !refreshed.accessToken) {
         await this._integrationService.disconnectChannel(integration.organizationId, integration);
-        throw new BadRequestException('Token expired — please reconnect this channel');
+        throw new ChannelReconnectRequiredException();
       }
       token = refreshed.accessToken;
       if (provider.refreshWait) {

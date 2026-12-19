@@ -234,7 +234,10 @@ export async function proxy(request: NextRequest) {
   // could not join the invited workspace, so it must stay reachable while
   // signed in (and must not bounce to its own returnUrl before showing it).
   if (nextUrl.pathname.startsWith('/auth') && authCookie) {
-    if (nextUrl.pathname === NATIVE_INVITE_OUTCOME_PATH) {
+    if (
+      nextUrl.pathname === NATIVE_INVITE_OUTCOME_PATH ||
+      nextUrl.pathname.startsWith('/auth/verify-email/')
+    ) {
       return topResponse;
     }
     const returnUrl = safeReturnUrl(nextUrl.searchParams);
