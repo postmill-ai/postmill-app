@@ -3633,7 +3633,6 @@ test('optional COLUMN support does not change results for committed migrations',
     '20261215000000_media_job_credit_metering',
     '20261218150000_email_log_delivery_identity_unique_idx',
     '20261219000000_file_save_attempt_key_concurrent_idx',
-    '20261219120000_user_provider_identity_partial_unique',
   ]);
 });
 
