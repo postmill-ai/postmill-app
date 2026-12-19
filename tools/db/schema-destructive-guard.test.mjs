@@ -1163,6 +1163,81 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('flags renames whose EXECUTE literals carry COLLATE clauses', () => {
+  // A COLLATE clause and its collation name are expression syntax, not a
+  // runtime value; they must not leave a placeholder that splits the command
+  // string (KAN-2663).
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE' COLLATE \"C\" || ' x RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE \"C\" || ' TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENAME' COLLATE pg_catalog.\"C\") || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE \"My\"\"Collation\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENAME' COLLATE \"S\" . \"C\") || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident('x') COLLATE \"C\" || ' RENAME TO y'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 6, result.stderr);
+});
+
+test('does not treat clean EXECUTE COLLATE expressions as destructive', () => {
+  const sql =
+    "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE \"C\"; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('SELECT 1' COLLATE pg_catalog.\"C\"); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags renames whose EXECUTE literals carry Unicode-escaped COLLATE names', () => {
+  // PostgreSQL parses `U&"C"` (with optional `UESCAPE '...'`) as a quoted
+  // identifier, optionally schema-qualified. It is still a collation name, not
+  // a runtime value, so it must not split the concatenated command string
+  // (KAN-2666). Note: keywords split across adjacent literals (`RENA` || `ME`)
+  // also depend on KAN-2657's concatenation flattening.
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE pg_catalog.U&\"C\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE U&\"C\" || ' TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE u&\"C\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE \"pg_catalog\".U&\"C\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"My\"\"Collation\" || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE '!' || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE pg_catalog.U&\"C\" UESCAPE '!' || ' TO y'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  for (const line of [1, 2, 4, 5, 6, 7, 8]) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 8, result.stderr);
+});
+
+test('does not treat clean Unicode-escaped EXECUTE COLLATE expressions as destructive', () => {
+  const sql =
+    "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\"; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('SELECT 1' COLLATE pg_catalog.U&\"C\"); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\" UESCAPE '!'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('treats execute as an identifier in SQL CASE THEN and ELSE results', () => {
   // Regression for KAN-2665: THEN/ELSE inside a SQL CASE expression are not
   // plpgsql statement boundaries. A column named execute is an identifier, so
