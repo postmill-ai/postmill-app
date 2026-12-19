@@ -1060,12 +1060,18 @@ export function useUppyUploader(props: {
     // make that listener early-return, dropping the message.
     const filesAwaitingErrorMessage = new Set<string>();
 
+    const activeUploadFileIds = () => {
+      const currentUploads = uppy.getState().currentUploads ?? {};
+      return new Set(
+        Object.values(currentUploads).flatMap((upload: any) =>
+          Array.isArray(upload?.fileIDs) ? upload.fileIDs : []
+        )
+      );
+    };
+
     const isInActiveTransloaditUpload = (fileId: string) => {
       if (transloaditRef.current.length === 0) return false;
-      const currentUploads = uppy.getState().currentUploads ?? {};
-      return Object.values(currentUploads).some((upload: any) =>
-        (upload?.fileIDs ?? []).includes(fileId)
-      );
+      return activeUploadFileIds().has(fileId);
     };
 
     const flushFailedFiles = () => {
@@ -1092,6 +1098,26 @@ export function useUppyUploader(props: {
       // Wait for the synchronous error/upload-error burst to settle before
       // deciding whether the failed file can be removed.
       queueMicrotask(flushFailedFiles);
+    };
+
+    // A run can fail before any uploader runs: Transloadit assembly creation,
+    // for example, emits `upload-error` and then throws, so Uppy emits `error`
+    // and removes the run without ever emitting `complete`. Surfaces that opt
+    // into removeFailedFilesOnComplete cannot rely on the `complete` cleanup
+    // for those files; drop errored files once no active upload owns them.
+    // `flushFailedFiles` still waits for the async upload-error listener to
+    // report the message before removing the file.
+    const deferFailedFilesFromAbortedRuns = () => {
+      if (!removeFailedFilesOnCompleteRef.current) return;
+      const activeFileIds = activeUploadFileIds();
+      const stateFiles = Object.values(uppy.getState().files ?? {});
+      let added = false;
+      for (const stateFile of stateFiles as any[]) {
+        if (!stateFile?.error || activeFileIds.has(stateFile.id)) continue;
+        pendingFailedFiles.add(stateFile.id);
+        added = true;
+      }
+      if (added) queueMicrotask(flushFailedFiles);
     };
 
     const removeSuccessfulFiles = (fileIds: string[]) => {
@@ -2027,6 +2053,7 @@ export function useUppyUploader(props: {
         // failure keeps its sibling in the queue and `complete` releases it.
         awaitingEnd = true;
         releaseLockIfIdle();
+        deferFailedFilesFromAbortedRuns();
       }
       // An ordinary error in one overlapping run must not drop the shared
       // NO_WORKSPACE deferral while another run is still active or queued;
@@ -2062,9 +2089,9 @@ export function useUppyUploader(props: {
       }
       // The per-file event carries the file that failed; remove only that one.
       // Keep it until the async listener below has reported the server message.
-      if (file?.id && !preserveFilesOnErrorRef.current) {
+      if (file?.id) {
         filesAwaitingErrorMessage.add(file.id);
-        deferFailedFile(file.id);
+        if (!preserveFilesOnErrorRef.current) deferFailedFile(file.id);
       }
     });
     uppy.on('upload-progress', () => {
@@ -2207,7 +2234,15 @@ export function useUppyUploader(props: {
         // still deferred by `isInActiveTransloaditUpload` until the run ends.
         filesAwaitingErrorMessage.delete(file.id);
         pendingErrorReports -= 1;
-        if (!preserveFilesOnErrorRef.current) queueMicrotask(flushFailedFiles);
+        if (removeFailedFilesOnCompleteRef.current) {
+          deferFailedFilesFromAbortedRuns();
+        }
+        if (
+          !preserveFilesOnErrorRef.current ||
+          pendingFailedFiles.has(file.id)
+        ) {
+          queueMicrotask(flushFailedFiles);
+        }
         if (pendingErrorReports === 0) {
           // The detached teardown may have been deferred for this report. Run
           // it after any queued failed-file cleanup so a late failure still
