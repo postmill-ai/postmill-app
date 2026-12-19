@@ -50,8 +50,9 @@ function readInput() {
 /**
  * Split `sql` on `delimiter` (',' or ';') at the top level only. Delimiters inside
  * parentheses (e.g. DECIMAL(10,2), VARCHAR(255)), quoted identifiers, string
- * literals, or comments do not split. Returns the start/end offsets so callers
- * can slice a masked copy for parsing and the original text for reporting.
+ * literals (including dollar-quoted ones), or comments do not split. Returns the
+ * start/end offsets so callers can slice a masked copy for parsing and the
+ * original text for reporting.
  */
 function splitTopLevelSpans(sql, delimiter) {
   const spans = [];
@@ -94,6 +95,14 @@ function splitTopLevelSpans(sql, delimiter) {
       inBlockComment = true;
       i++;
       continue;
+    }
+    if (char === '$') {
+      const tag = dollarTagAt(sql, i);
+      if (tag) {
+        const close = sql.indexOf(tag[0], i + tag[0].length);
+        i = close === -1 ? sql.length : close + tag[0].length - 1;
+        continue;
+      }
     }
     if (char === "'" || char === '"') {
       quote = char;
@@ -431,6 +440,71 @@ function isValidUescapeValue(value) {
   return Array.from(value).length === 1 && !/[0-9a-fA-F+'"\s]/u.test(value);
 }
 
+// Decode a PostgreSQL E'...' string body: backslash escapes (`\b`, `\f`, `\n`,
+// `\r`, `\t`, octal `\ooo`, hex `\xhh`, Unicode `\uXXXX`/`\UXXXXXXXX`, and any
+// other escaped character literally) plus doubled single quotes. Used for the
+// UESCAPE value, which must be validated after decoding.
+function decodeEString(text) {
+  let value = '';
+  for (let i = 0; i < text.length; ) {
+    if (text[i] === "'" && text[i + 1] === "'") {
+      value += "'";
+      i += 2;
+      continue;
+    }
+    if (text[i] !== '\\') {
+      value += text[i];
+      i++;
+      continue;
+    }
+    const next = text[i + 1];
+    if (next === undefined) {
+      value += '\\';
+      i++;
+      continue;
+    }
+    if (next === 'b' || next === 'f' || next === 'n' || next === 'r' || next === 't') {
+      value += { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }[next];
+      i += 2;
+      continue;
+    }
+    if (next >= '0' && next <= '7') {
+      let digits = next;
+      let j = i + 2;
+      while (j < text.length && digits.length < 3 && text[j] >= '0' && text[j] <= '7') {
+        digits += text[j++];
+      }
+      value += String.fromCharCode(Number.parseInt(digits, 8));
+      i = j;
+      continue;
+    }
+    if (next === 'x' && /[0-9a-fA-F]/.test(text[i + 2] ?? '')) {
+      let digits = text[i + 2];
+      let j = i + 3;
+      if (/[0-9a-fA-F]/.test(text[j] ?? '')) digits += text[j++];
+      value += String.fromCharCode(Number.parseInt(digits, 16));
+      i = j;
+      continue;
+    }
+    if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) {
+      value += String.fromCodePoint(Number.parseInt(text.slice(i + 2, i + 6), 16));
+      i += 6;
+      continue;
+    }
+    if (next === 'U' && /^[0-9a-fA-F]{8}$/.test(text.slice(i + 2, i + 10))) {
+      const codePoint = Number.parseInt(text.slice(i + 2, i + 10), 16);
+      if (codePoint <= 0x10ffff) {
+        value += String.fromCodePoint(codePoint);
+        i += 10;
+        continue;
+      }
+    }
+    value += next;
+    i += 2;
+  }
+  return value;
+}
+
 // Read a PostgreSQL Sconst starting at `start` (`'...'`, `E'...'`, `U&'...'`,
 // `$$...$$` or `$tag$...$tag$`), returning its decoded value and end offset, or
 // null when it is not a closed string constant.
@@ -454,7 +528,7 @@ function readUescapeString(sql, start) {
     }
     if (!closed) return null;
     const body = sql.slice(bodyStart, j - 1);
-    return { value: escapes ? unescapeE(body) : body.replaceAll("''", "'"), end: j };
+    return { value: escapes ? decodeEString(body) : body.replaceAll("''", "'"), end: j };
   }
   if (
     (char === 'U' || char === 'u') &&

@@ -1064,6 +1064,49 @@ test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped identifiers', 
   assert.doesNotMatch(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
 });
 
+test('flags renames with semicolons inside dollar-quoted UESCAPE clauses', () => {
+  // `;` is an allowed single-character UESCAPE value, and statement splitting
+  // must not treat the semicolon inside a dollar-quoted Sconst as a delimiter.
+  const sql =
+    'ALTER TABLE U&"x" UESCAPE $$;$$ RENAME TO y;\n' +
+    'ALTER TABLE U&"x" UESCAPE $q$;$q$ RENAME COLUMN a TO b;\n' +
+    'ALTER TABLE x RENAME U&"a" UESCAPE $$;$$ TO b;\n' +
+    'ALTER TABLE x RENAME U&"a" UESCAPE $q$;$q$ TO b;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 4, result.stderr);
+});
+
+test('decodes E-string escapes in UESCAPE clauses before validating them', () => {
+  // PostgreSQL E-string escapes can encode the single-character UESCAPE value
+  // (`!` or `;`). The decoded value must be validated so the clause is consumed
+  // and the following RENAME action is still found.
+  const sql =
+    "ALTER TABLE U&\"x\" UESCAPE E'\\x21' RENAME TO y;\n" +
+    "ALTER TABLE U&\"x\" UESCAPE E'\\041' RENAME COLUMN a TO b;\n" +
+    "ALTER TABLE x RENAME U&\"a\" UESCAPE E'\\u0021' TO b;\n" +
+    "ALTER TABLE x RENAME U&\"a\" UESCAPE E'\\U00000021' TO b;\n" +
+    "ALTER TABLE U&\"x\" UESCAPE E'\\x3b' RENAME TO y;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 5, result.stderr);
+});
+
 test('flags bare column drops after Unicode-escaped quoted table names', () => {
   const sql =
     'ALTER TABLE U&"x" DROP a;\n' +
