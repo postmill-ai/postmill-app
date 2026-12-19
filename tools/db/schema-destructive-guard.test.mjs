@@ -2681,15 +2681,326 @@ test('standalone object statements and ALTER COLUMN DROP subactions stay clean',
   assert.match(result.stdout, /no destructive statements found/);
 });
 
-test('stops CR-only line comments before destructive ALTER TABLE and DROP statements', () => {
+test('recognizes Unicode-escaped quoted schema and function qualifiers on format calls', () => {
+  // PostgreSQL also accepts U&"..." (with an optional UESCAPE clause) for
+  // schema and function names. Treat the whole qualified call as call syntax so
+  // the qualifier does not inject a placeholder between split keywords.
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg_catalog\".format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA'||u&\"pg_catalog\".format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"format\"('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"pg_catalog\".U&\"format\"('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form\\0061t\"('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE '!'('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&\"pg_catalog\".format(' TO %I', 'y'); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  for (let line = 1; line <= 7; line++) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
+test('recognizes nested U& UESCAPE, N-prefixed and newline-concatenated UESCAPE clauses on format qualifiers', () => {
+  // PostgreSQL accepts any Sconst as the UESCAPE value: a U& string constant
+  // with its own UESCAPE clause, an N-prefixed constant, or adjacent literals
+  // separated by a newline. Consume the whole clause so the Unicode-escaped
+  // qualifier remains call syntax on both function and schema qualifiers.
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE U&'!0021' UESCAPE '!'('ME TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg!005f_catalog\" UESCAPE U&'!0021' UESCAPE '!'.format('ME TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || pg_catalog.U&\"form!0061t\" UESCAPE N'!'(' TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&\"pg!005f_catalog\" UESCAPE N'!'.format(' TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE ''\n" +
+    "'!'('ME TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg!005f_catalog\" UESCAPE ''\n" +
+    "'!'.format('ME TO %I', 'y'); END $do$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  for (const line of [1, 2, 3, 4, 5, 7]) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
+test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped format qualifiers', () => {
+  // PostgreSQL accepts any Sconst as the UESCAPE value, including dollar-quoted
+  // strings (`$$!$$` and `$q$!$q$`). Consume the whole clause on both function
+  // and schema qualifiers so the qualifier stays call syntax. The outer DO
+  // bodies use a distinct tag wherever the inner literal uses `$$`.
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE $$!$$('ME TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || pg_catalog.U&\"format\" UESCAPE $$!$$(' TO %I', 'y'); END $do$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE $q$!$q$('ME TO %I', 'y'); END $$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg!005f_catalog\" UESCAPE $$!$$.format('ME TO %I', 'y'); END $do$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg_catalog\" UESCAPE $q$!$q$.format('ME TO %I', 'y'); END $$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&\"pg_catalog\" UESCAPE $$!$$.format(' TO %I', 'y'); END $do$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  for (let line = 1; line <= 6; line++) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
+test('does not treat a dollar-quoted literal ending in UESCAPE as an inner clause', () => {
+  const sql =
+    'SELECT $$note UESCAPE$$;\n' +
+    'ALTER TABLE x RENAME TO y;\n' +
+    'DROP TABLE z;\n' +
+    'SELECT $q$note UESCAPE$q$;\n' +
+    'ALTER TABLE x RENAME TO y;\n' +
+    'DROP TABLE z;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 6\)/);
+});
+
+test('maps split EXECUTE keywords across expression whitespace to the source line', () => {
+  const sql =
+    "DO $$\n" +
+    "BEGIN\n" +
+    "  EXECUTE 'ALTER TABLE x RENA'   ||\n" +
+    "    'ME TO y';\n" +
+    "END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
+test('blocks DROP and RENAME statements split across U& literals with UESCAPE clauses', () => {
+  // Regression for KAN-2690: a U&'...' literal and its optional UESCAPE '...'
+  // clause are literal syntax, not run-time operands. Flattening must not leave
+  // a placeholder between literal fragments that hides DROP TABLE or turns
+  // RENAME TABLE into RENAME COLUMN.
+  const sql =
+    `DO $$ BEGIN EXECUTE 'DROP' || U&' TAB' UESCAPE '!' || 'LE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'DROP' || u&' TAB' uescape '!' || 'LE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'DROP' || U&' TAB' UESCAPE E'!' || 'LE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'DROP' || U&' TAB' /* comment */ UESCAPE '!' || 'LE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&' TO y' UESCAPE '!'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  const renames = result.stderr.match(/\[RENAME TABLE\]/g) ?? [];
+  assert.equal(tables.length, 4, result.stderr);
+  assert.equal(renames.length, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
+test('blocks split statements with dollar-quoted UESCAPE escape strings', () => {
+  // Regression for the KAN-2690 review: PostgreSQL accepts dollar-quoted
+  // string literals after UESCAPE (`UESCAPE $$!$$`, `UESCAPE $q$!$q$`). They
+  // are part of the U&'...' literal syntax, not runtime operands, so they must
+  // not leave a placeholder between adjacent command-string fragments.
+  const sql =
+    `DO $do$ BEGIN EXECUTE 'DROP' || U&' TAB' UESCAPE $$!$$ || 'LE z'; END $do$;\n` +
+    `DO $$ BEGIN EXECUTE 'DROP' || U&' TAB' UESCAPE $q$!$q$ || 'LE z'; END $$;\n` +
+    `DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&' TO y' UESCAPE $q$!$q$; END $do$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  const renames = result.stderr.match(/\[RENAME TABLE\]/g) ?? [];
+  assert.equal(tables.length, 2, result.stderr);
+  assert.equal(renames.length, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
+test('does not treat clean dollar-quoted UESCAPE clauses as destructive', () => {
+  const sql =
+    `DO $do$ BEGIN EXECUTE 'SELECT 1' || U&' AS t' UESCAPE $$!$$; END $do$;\n` +
+    `DO $$ BEGIN EXECUTE 'SELECT ' || u&'1' uescape $q$!$q$; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('does not treat clean U& EXECUTE literals and UESCAPE clauses as destructive', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE 'SELECT 1' || U&' AS t' UESCAPE '!'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'SELECT ' || u&'1' uescape '!'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'SELECT ' || u || ' FROM t'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('decodes Unicode escapes in U& string literals that hide destructive keywords', () => {
+  // Regression for KAN-2694: PostgreSQL decodes `\0044` (and `!0044` with
+  // UESCAPE) to `D`, so the guard must scan the decoded command text.
+  const sql =
+    `DO $$ BEGIN EXECUTE U&'\\0044ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE U&'!0044ROP TABLE z' UESCAPE '!'; END $$;\n` +
+    `DO U&'\\0044ROP TABLE z';\n` +
+    `CREATE FUNCTION f() RETURNS void AS U&'BEGIN \\0044ROP TABLE z; END' LANGUAGE plpgsql;`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/);
+});
+
+test('decodes U& escapes in EXECUTE renames, six-digit escapes, and E-string UESCAPE', () => {
+  const sql =
+    `DO $do$ BEGIN EXECUTE u&'\\+000041LTER TABLE x \\0052ENAME TO y'; END $do$;\n` +
+    `DO $do$ BEGIN EXECUTE U&'!0041LTER TABLE x !0052ENAME TO y' UESCAPE E'!'; END $do$;\n` +
+    `DO $do$ BEGIN EXECUTE U&'!0041LTER TABLE x !0044ROP COLUMN c' UESCAPE $$!$$; END $do$;\n` +
+    `DO U&'BEGIN ALTER TABLE x !0052ENAME TO y; END' UESCAPE '!';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+});
+
+test('decodes U& escapes before the NOT NULL clause check', () => {
+  const sql =
+    `DO U&'BEGIN ALTER TABLE x ADD COLUMN c TEXT NOT NULL; END';\n` +
+    `DO $do$ BEGIN EXECUTE U&'!0041LTER TABLE x ADD COLUMN c TEXT NOT NULL' UESCAPE '!'; END $do$;`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal((result.stderr.match(/ADD COLUMN NOT NULL \(no DEFAULT\)/g) ?? []).length, 2);
+});
+
+test('maps U& escaped body findings to their original source line', () => {
+  const sql = "DO U&'BEGIN\n  ALTER TABLE x \\0052ENAME TO y;\nEND';";
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+});
+
+test('does not over-decode U& literals with doubled escapes or a custom UESCAPE', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE U&'\\\\0044ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE U&'\\0044ROP TABLE z' UESCAPE '!'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE '\\0044ROP TABLE z'; END $$;\n` +
+    `ALTER TABLE x ALTER COLUMN c SET DEFAULT U&'\\0044ROP TABLE z';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('recognizes N-prefixed UESCAPE clauses on Unicode-escaped COLLATE names', () => {
+  // PostgreSQL accepts N'...'/n'...' national character string literals as
+  // SCONSTs equivalent to plain single-quoted strings, so a split EXECUTE
+  // rename with an N-prefixed UESCAPE must still be flagged (KAN-2699).
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE N'!' || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE pg_catalog.U&\"C\" UESCAPE N'!' || ' TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE \"pg_catalog\".U&\"C\" UESCAPE n'!' || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE U&\"C\" UESCAPE N'!' || ' TO b'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 4, result.stderr);
+});
+
+test('flags semicolon-valued dollar-quoted UESCAPE renames in code bodies', () => {
+  // The dollar-quoted UESCAPE semicolon must not split DO blocks, function
+  // bodies or flattened EXECUTE command strings before the RENAME action.
+  const sql =
+    'DO $do$ BEGIN ALTER TABLE U&"x" UESCAPE $$;$$ RENAME TO y; END $do$;\n' +
+    'DO $do$ BEGIN ALTER TABLE U&"x" UESCAPE $q$;$q$ RENAME COLUMN a TO b; END $do$;\n' +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE U&\"x\" UESCAPE $$;$$ RENAME COLUMN a TO b'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE U&\"x\" UESCAPE $q$;$q$ RENAME TO y'; END $do$;\n" +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE U&"x" UESCAPE $$;$$ RENAME TO y; END $fn$ LANGUAGE plpgsql;\n' +
+    'ALTER TABLE U&"x" UESCAPE $$;$$ OWNER TO app;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.doesNotMatch(result.stderr, /\(line 6\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 5, result.stderr);
+});
+
+test('flags renames after Unicode-escaped identifiers with dollar-quoted UESCAPE', () => {
+  // KAN-2698: UESCAPE takes any PostgreSQL Sconst, including dollar-quoted
+  // strings. The dollar-quoted clause belongs to the U&"..." identifier token,
+  // so consuming it must not stop tokenAt/masking from seeing the action.
+  const sql =
+    'ALTER TABLE U&"x" UESCAPE $$!$$ RENAME TO y;\n' +
+    'ALTER TABLE U&"x" UESCAPE $$!$$ RENAME COLUMN a TO b;\n' +
+    'ALTER TABLE U&"x" UESCAPE $$!$$ RENAME a TO b;\n' +
+    'ALTER TABLE public.U&"x" UESCAPE $q$!$q$ RENAME TO y;\n' +
+    'DO $do$ BEGIN ALTER TABLE U&"x" UESCAPE $$!$$ RENAME TO y; END $do$;\n' +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE U&\"x\" UESCAPE $$!$$ RENAME COLUMN a TO b'; END $do$;\n" +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE U&"x" UESCAPE $esc$!$esc$ RENAME TO y; END $fn$ LANGUAGE plpgsql;\n' +
+    'ALTER TABLE U&"x" UESCAPE $$!$$ DROP a;\n' +
+    'ALTER TABLE U&"x" UESCAPE $$!$$ OWNER TO app;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 6\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 8\)/);
+  assert.doesNotMatch(result.stderr, /\(line 9\)/);
+  const findings = result.stderr.match(
+    /\[(?:RENAME (?:TABLE|COLUMN|CONSTRAINT)|DROP COLUMN)\]/g
+  );
+  assert.equal(findings?.length, 8, result.stderr);
+});
+
+test('stops CR-only line comments before UESCAPE clauses', () => {
+  // PostgreSQL ends a `--` line comment at either CR or LF. A nested U&
+  // string constant may carry its own UESCAPE clause after such a comment;
+  // the clause reader must not swallow the rest of the migration. Simple
+  // UESCAPE clauses (directly after a U& identifier or literal) must also
+  // resume after the CR.
   const sql = [
-    'ALTER TABLE "x" --c\rRENAME TO y;',
-    'ALTER TABLE "x" DROP --c\rCOLUMN a;',
-    'DROP --c\rTABLE "x";',
-    '--c\rDROP TABLE "y";',
-    'ALTER TABLE "x" ADD COLUMN a TEXT --c\rNOT NULL;',
-    'ALTER TABLE "x" ALTER COLUMN a --c\rSET NOT NULL;',
-    'ALTER TABLE "x" ADD COLUMN a TEXT, --c\rADD COLUMN b TEXT NOT NULL;',
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\rUESCAPE \'!\' RENAME TO y;',
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\rUESCAPE \'!\' DROP a;',
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\rUESCAPE \'!\' DROP COLUMN a;',
+    "DO $$ BEGIN EXECUTE U&'ALTER TABLE x RENAME!0020' UESCAPE U&'!0021' --c\rUESCAPE '!' || 'TO y'; END $$;",
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE U&'!0021' --c\rUESCAPE '!' || ' TO y'; END $$;",
+    'ALTER TABLE U&"x" --c\rUESCAPE \'!\' RENAME TO y;',
+    // LF, CRLF, and clean controls keep their existing behavior.
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\nUESCAPE \'!\' RENAME TO y;',
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\r\nUESCAPE \'!\' RENAME TO y;',
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\rUESCAPE \'!\' OWNER TO app;',
   ].join('\n');
 
   const result = runGuard(sql);
@@ -2697,35 +3008,39 @@ test('stops CR-only line comments before destructive ALTER TABLE and DROP statem
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
   assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
-  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
-  assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/);
-  assert.match(result.stderr, /\[ADD COLUMN NOT NULL \(no DEFAULT\)\]/);
-  assert.match(result.stderr, /\[ALTER COLUMN SET NOT NULL\]/);
-  assert.match(result.stderr, /\bADD COLUMN b TEXT NOT NULL\b/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 8\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 10\)/);
+  assert.doesNotMatch(result.stderr, /\(line 11\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
 });
 
-test('stops CR-only line comments inside EXECUTE expressions', () => {
+test('decodes Unicode escapes and UESCAPE clauses in U& EXECUTE literals', () => {
+  // PostgreSQL decodes `U&'...'` Unicode escapes with the literal's escape
+  // character: backslash by default, or the character from its own UESCAPE
+  // clause. Both forms are literal syntax and must not split the command string
+  // or leave the escapes undecoded (KAN-2700).
   const sql = [
-    "DO $$ BEGIN EXECUTE 'DROP' --c\r || ' TABLE x'; END $$;",
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || --c\r ' TO y'; END $$;",
-    "DO $$ BEGIN EXECUTE 'SELECT 1' || --c\r ' DROP TABLE z'; END $$;",
+    String.raw`DO $$ BEGIN EXECUTE U&'ALTER TABLE x RENAME\0020TO y'; END $$;`,
+    String.raw`DO $$ BEGIN EXECUTE U&'ALTER TABLE x RENAME!0020TO y' UESCAPE '!'; END $$;`,
+    String.raw`DO $$ BEGIN EXECUTE U&'ALTER TABLE x RENAME\+000020TO y'; END $$;`,
+    String.raw`DO $$ BEGIN EXECUTE U&'ALTER TABLE x RENAME!0020COLUMN a TO b' UESCAPE '!'; END $$;`,
+    String.raw`DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&'!0020TO y' UESCAPE '!'; END $$;`,
   ].join('\n');
 
   const result = runGuard(sql);
 
   assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
   assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
-  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
-});
-
-test('keeps LF and CRLF line comments terminating before renames', () => {
-  for (const separator of ['\n', '\r\n']) {
-    const result = runGuard(`ALTER TABLE "x" --c${separator}RENAME TO y;`);
-
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
-  }
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 5, result.stderr);
 });
 
 test('optional COLUMN support does not change results for committed migrations', () => {
@@ -2771,4 +3086,51 @@ test('empty input exits 2', () => {
 
   assert.equal(result.status, 2);
   assert.match(result.stderr, /empty input/);
+});
+
+test('stops CR-only line comments before destructive ALTER TABLE and DROP statements', () => {
+  const sql = [
+    'ALTER TABLE "x" --c\rRENAME TO y;',
+    'ALTER TABLE "x" DROP --c\rCOLUMN a;',
+    'DROP --c\rTABLE "x";',
+    '--c\rDROP TABLE "y";',
+    'ALTER TABLE "x" ADD COLUMN a TEXT --c\rNOT NULL;',
+    'ALTER TABLE "x" ALTER COLUMN a --c\rSET NOT NULL;',
+    'ALTER TABLE "x" ADD COLUMN a TEXT, --c\rADD COLUMN b TEXT NOT NULL;',
+  ].join('\n');
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[ADD COLUMN NOT NULL \(no DEFAULT\)\]/);
+  assert.match(result.stderr, /\[ALTER COLUMN SET NOT NULL\]/);
+  assert.match(result.stderr, /\bADD COLUMN b TEXT NOT NULL\b/);
+});
+
+test('stops CR-only line comments inside EXECUTE expressions', () => {
+  const sql = [
+    "DO $$ BEGIN EXECUTE 'DROP' --c\r || ' TABLE x'; END $$;",
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || --c\r ' TO y'; END $$;",
+    "DO $$ BEGIN EXECUTE 'SELECT 1' || --c\r ' DROP TABLE z'; END $$;",
+  ].join('\n');
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
+test('keeps LF and CRLF line comments terminating before renames', () => {
+  for (const separator of ['\n', '\r\n']) {
+    const result = runGuard(`ALTER TABLE "x" --c${separator}RENAME TO y;`);
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  }
 });
