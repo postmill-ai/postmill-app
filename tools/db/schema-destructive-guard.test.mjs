@@ -694,6 +694,106 @@ test('masks a SQL-standard function body through nested CASE expressions', () =>
   assert.match(dropped.stderr, /\[DROP TABLE\] \(line 7\)/);
 });
 
+test('does not end SQL-standard body masking on a non-ASCII identifier starting with END', () => {
+  for (const suffix of ['©', '😀']) {
+    const sql =
+      'CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC\n' +
+      `  SELECT 0 AS end${suffix};\n` +
+      '  CREATE TEMP TABLE gone (id int);\n' +
+      'END;\n' +
+      'DROP TABLE gone;';
+    const result = runGuard(sql);
+    assert.equal(result.status, 1, `${suffix}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 5\)/, suffix);
+  }
+});
+
+test('clears tracked temporary tables on DISCARD inside a DO block', () => {
+  for (const statement of ['DISCARD TEMP;', 'DISCARD TEMPORARY;', 'DISCARD ALL;']) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `DO $$ BEGIN ${statement} END $$;\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+
+  const dynamic = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      "DO $$ BEGIN EXECUTE 'DISCARD TEMP'; END $$;\n" +
+      'DROP TABLE gone;'
+  );
+  assert.equal(dynamic.status, 1, dynamic.stderr);
+  assert.match(dynamic.stderr, /\[DROP TABLE\] \(line 3\)/);
+
+  const unresolved = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      "DO $$ DECLARE cmd text := 'DISCARD TEMP'; BEGIN EXECUTE cmd; END $$;\n" +
+      'DROP TABLE gone;'
+  );
+  assert.equal(unresolved.status, 1, unresolved.stderr);
+  assert.match(unresolved.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
+test('clears temporary tables rolled back in an explicit transaction', () => {
+  for (const end of ['ROLLBACK', 'ABORT']) {
+    const result = runGuard(
+      'BEGIN;\n' +
+        'CREATE TEMP TABLE gone (id int);\n' +
+        `${end};\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${end}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/, end);
+  }
+
+  const savepoint = runGuard(
+    'BEGIN;\n' +
+      'CREATE TEMP TABLE keep (id int);\n' +
+      'SAVEPOINT s;\n' +
+      'CREATE TEMP TABLE gone (id int);\n' +
+      'ROLLBACK TO SAVEPOINT s;\n' +
+      'DROP TABLE keep;\n' +
+      'DROP TABLE gone;'
+  );
+  assert.equal(savepoint.status, 1, savepoint.stderr);
+  assert.doesNotMatch(savepoint.stderr, /\(line 6\)/);
+  assert.match(savepoint.stderr, /\[DROP TABLE\] \(line 7\)/);
+
+  const baseline = runGuard(
+    'CREATE TEMP TABLE keep (id int);\n' +
+      'BEGIN;\n' +
+      'CREATE TEMP TABLE gone (id int);\n' +
+      'ROLLBACK;\n' +
+      'DROP TABLE keep;\n' +
+      'DROP TABLE gone;'
+  );
+  assert.equal(baseline.status, 1, baseline.stderr);
+  assert.doesNotMatch(baseline.stderr, /\(line 5\)/);
+  assert.match(baseline.stderr, /\[DROP TABLE\] \(line 6\)/);
+});
+
+test('drops ON COMMIT DROP temporary tables when the transaction commits', () => {
+  const dropped = runGuard(
+    'BEGIN;\n' +
+      'CREATE TEMP TABLE gone (id int) ON COMMIT DROP;\n' +
+      'COMMIT;\n' +
+      'DROP TABLE gone;'
+  );
+  assert.equal(dropped.status, 1, dropped.stderr);
+  assert.match(dropped.stderr, /\[DROP TABLE\] \(line 4\)/);
+
+  const kept = runGuard(
+    'BEGIN;\n' +
+      'CREATE TEMP TABLE keep (id int);\n' +
+      'COMMIT;\n' +
+      'DROP TABLE keep;'
+  );
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.match(kept.stdout, /no destructive statements found/);
+});
+
 test('ignores DROP keywords in SQL comments', () => {
   const sql =
     '-- DROP TABLE is only a comment\n' +

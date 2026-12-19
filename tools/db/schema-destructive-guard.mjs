@@ -543,11 +543,11 @@ function matchingTemporaryTableKeys(parts, liveTemporaryTables) {
   return keys;
 }
 
-// Collect `CREATE [GLOBAL|LOCAL] [TEMP|TEMPORARY] TABLE` and `DROP TABLE`
-// events in executable masked SQL, in source order. Comments, quoted strings
-// and quoted identifiers are already blanked in `maskedScope`.
-function collectTempTableEvents(maskedScope) {
-  const scan = maskQuotedIdentifiers(maskedScope);
+// Collect `CREATE [GLOBAL|LOCAL] [TEMP|TEMPORARY] TABLE`, `DROP TABLE` and
+// `DISCARD TEMP|TEMPORARY|ALL` events in executable masked SQL, in source
+// order. Comments, quoted strings and quoted identifiers are already blanked in
+// `maskedScope`.
+function collectTempTableEvents(maskedScope, scan = maskQuotedIdentifiers(maskedScope)) {
   const events = [];
   const createPattern =
     /\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP|TEMPORARY)\s+TABLE\b/gi;
@@ -561,8 +561,69 @@ function collectTempTableEvents(maskedScope) {
     if (!isStandaloneKeyword(scan, match.index, match[0].length)) continue;
     events.push({ kind: 'DROP', index: match.index, length: match[0].length });
   }
+  const discardPattern = /\bDISCARD\s+(?:TEMP(?:ORARY)?|ALL)\b/gi;
+  while ((match = discardPattern.exec(scan))) {
+    if (!isStandaloneKeyword(scan, match.index, match[0].length)) continue;
+    events.push({ kind: 'DISCARD', index: match.index, length: match[0].length });
+  }
   events.sort((a, b) => a.index - b.index);
   return events;
+}
+
+// Apply one executable temporary-table event. `source` is the original SQL the
+// offsets refer to, `sourceOffset` shifts `event.index` into it, and `scan` is
+// the masked copy used for clause checks.
+function applyTempTableEvent(
+  source,
+  sourceOffset,
+  scan,
+  event,
+  { liveTemporaryTables, onCommitDropTables, exemptTemporaryDrops, allowExempt, allowCreate }
+) {
+  const keywordStart = sourceOffset + event.index;
+  if (event.kind === 'DISCARD') {
+    // DISCARD TEMP/TEMPORARY/ALL removes every session-local temporary relation.
+    liveTemporaryTables.clear();
+    onCommitDropTables?.clear();
+    return;
+  }
+  if (event.kind === 'CREATE') {
+    if (!allowCreate) return;
+    const afterClause = skipIfExistsClause(source, keywordStart + event.length);
+    const name = relationNameAt(source, afterClause);
+    if (name) {
+      const key = JSON.stringify(name.parts);
+      liveTemporaryTables.add(key);
+      const statementEnd = scan.indexOf(';', event.index);
+      const statement = scan.slice(
+        event.index,
+        statementEnd === -1 ? scan.length : statementEnd
+      );
+      if (onCommitDropTables && /\bON\s+COMMIT\s+DROP\b/i.test(statement)) {
+        onCommitDropTables.add(key);
+      }
+    }
+    return;
+  }
+  const targets = dropTableTargetsAt(source, keywordStart, event.length);
+  if (!targets) {
+    // An unparseable target list might consume any live temporary relation;
+    // clear the set so a later drop is checked conservatively.
+    liveTemporaryTables.clear();
+    onCommitDropTables?.clear();
+    return;
+  }
+  const matchedKeys = targets.map((parts) =>
+    matchingTemporaryTableKeys(parts, liveTemporaryTables)
+  );
+  const allTemporary = matchedKeys.every((keys) => keys.size > 0);
+  for (const keys of matchedKeys) {
+    for (const key of keys) {
+      liveTemporaryTables.delete(key);
+      onCommitDropTables?.delete(key);
+    }
+  }
+  if (allowExempt && allTemporary) exemptTemporaryDrops.add(keywordStart);
 }
 
 // Apply executable CREATE/DROP TABLE events to the live temporary-table set in
@@ -575,32 +636,17 @@ function applyTempTableEvents(
   source,
   sourceOffset,
   maskedScope,
-  { liveTemporaryTables, exemptTemporaryDrops, allowExempt, allowCreate = true }
+  { liveTemporaryTables, onCommitDropTables, exemptTemporaryDrops, allowExempt, allowCreate = true }
 ) {
-  for (const event of collectTempTableEvents(maskedScope)) {
-    const keywordStart = sourceOffset + event.index;
-    if (event.kind === 'CREATE') {
-      if (!allowCreate) continue;
-      const afterClause = skipIfExistsClause(source, keywordStart + event.length);
-      const name = relationNameAt(source, afterClause);
-      if (name) liveTemporaryTables.add(JSON.stringify(name.parts));
-      continue;
-    }
-    const targets = dropTableTargetsAt(source, keywordStart, event.length);
-    if (!targets) {
-      // An unparseable target list might consume any live temporary relation;
-      // clear the set so a later drop is checked conservatively.
-      liveTemporaryTables.clear();
-      continue;
-    }
-    const matchedKeys = targets.map((parts) =>
-      matchingTemporaryTableKeys(parts, liveTemporaryTables)
-    );
-    const allTemporary = matchedKeys.every((keys) => keys.size > 0);
-    for (const keys of matchedKeys) {
-      for (const key of keys) liveTemporaryTables.delete(key);
-    }
-    if (allowExempt && allTemporary) exemptTemporaryDrops.add(keywordStart);
+  const scan = maskQuotedIdentifiers(maskedScope);
+  for (const event of collectTempTableEvents(maskedScope, scan)) {
+    applyTempTableEvent(source, sourceOffset, scan, event, {
+      liveTemporaryTables,
+      onCommitDropTables,
+      exemptTemporaryDrops,
+      allowExempt,
+      allowCreate,
+    });
   }
 }
 
@@ -649,9 +695,8 @@ function maskSqlStandardFunctionBodies(masked) {
   const scan = maskQuotedIdentifiers(masked);
   const chars = masked.split('');
   const readWord = (index) => {
-    if (!/[\p{L}_]/u.test(scan[index] ?? '')) return null;
     if (IDENTIFIER_CHAR.test(scan[index - 1] ?? '')) return null;
-    const match = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(scan.slice(index, index + 128));
+    const match = IDENTIFIER_WORD.exec(scan.slice(index, index + 128));
     return match
       ? { text: match[0].toUpperCase(), end: index + match[0].length }
       : null;
@@ -705,14 +750,114 @@ function maskSqlStandardFunctionBodies(masked) {
 function findTemporaryTableDropExemptions(sql) {
   const exemptTemporaryDrops = new Set();
   const liveTemporaryTables = new Set();
+  const onCommitDropTables = new Set();
+  let transaction = null;
+
+  const snapshotState = () => ({
+    tables: new Set(liveTemporaryTables),
+    onCommitDrop: new Set(onCommitDropTables),
+  });
+  const restoreState = (snapshot) => {
+    liveTemporaryTables.clear();
+    for (const key of snapshot.tables) liveTemporaryTables.add(key);
+    onCommitDropTables.clear();
+    for (const key of snapshot.onCommitDrop) onCommitDropTables.add(key);
+  };
+  const identifierAfter = (text, pattern) => {
+    const match = pattern.exec(text);
+    if (!match) return { matched: false, name: null };
+    const token = tokenAt(text, match[0].length);
+    if (!isIdentifierToken(token.token)) return { matched: true, name: null };
+    return { matched: true, name: normalizedIdentifier(text, token) };
+  };
+
   const { masked, bodies } = maskForRenameScan(sql, false);
   const tempScan = maskSqlStandardFunctionBodies(masked);
   for (const span of splitTopLevelSpans(tempScan, ';')) {
     const stmtMasked = tempScan.slice(span.start, span.end);
     const scannable = maskQuotedIdentifiers(stmtMasked);
+
+    // Track explicit transaction/savepoint boundaries so a rolled-back
+    // temporary table is not treated as live after the rollback.
+    if (/^\s*(?:BEGIN\b|START\s+TRANSACTION\b)/i.test(stmtMasked)) {
+      if (!transaction) {
+        transaction = { baseline: snapshotState(), savepoints: [] };
+      }
+      continue;
+    }
+    if (/^\s*(?:COMMIT|END)\b/i.test(stmtMasked)) {
+      // COMMIT drops ON COMMIT DROP temporary tables; ordinary temporary tables
+      // survive. Without an explicit transaction an ON COMMIT DROP table is also
+      // gone when its statement's implicit transaction ends.
+      for (const key of onCommitDropTables) liveTemporaryTables.delete(key);
+      onCommitDropTables.clear();
+      transaction = null;
+      continue;
+    }
+    const rollbackTo = identifierAfter(
+      stmtMasked,
+      /^\s*ROLLBACK(?:\s+(?:WORK|TRANSACTION))?\s+TO\s+(?:SAVEPOINT\s+)?/i
+    );
+    if (rollbackTo.matched) {
+      if (transaction && rollbackTo.name) {
+        const index = transaction.savepoints.findIndex(
+          (savepoint) => savepoint.name === rollbackTo.name
+        );
+        if (index === -1) {
+          liveTemporaryTables.clear();
+          onCommitDropTables.clear();
+        } else {
+          restoreState(transaction.savepoints[index].snapshot);
+          transaction.savepoints.splice(index + 1);
+        }
+      } else {
+        liveTemporaryTables.clear();
+        onCommitDropTables.clear();
+      }
+      continue;
+    }
+    const release = identifierAfter(
+      stmtMasked,
+      /^\s*RELEASE\s+(?:SAVEPOINT\s+)?/i
+    );
+    if (release.matched) {
+      if (transaction && release.name) {
+        const index = transaction.savepoints.findIndex(
+          (savepoint) => savepoint.name === release.name
+        );
+        if (index !== -1) transaction.savepoints.splice(index);
+      }
+      continue;
+    }
+    const savepoint = identifierAfter(stmtMasked, /^\s*SAVEPOINT\s+/i);
+    if (savepoint.matched) {
+      if (transaction && savepoint.name) {
+        const index = transaction.savepoints.findIndex(
+          (entry) => entry.name === savepoint.name
+        );
+        if (index !== -1) transaction.savepoints.splice(index);
+        transaction.savepoints.push({
+          name: savepoint.name,
+          snapshot: snapshotState(),
+        });
+      }
+      continue;
+    }
+    if (/^\s*(?:ROLLBACK|ABORT)\b/i.test(stmtMasked)) {
+      if (transaction) {
+        restoreState(transaction.baseline);
+        transaction = null;
+      } else {
+        liveTemporaryTables.clear();
+        onCommitDropTables.clear();
+      }
+      continue;
+    }
+
     if (/^\s*DISCARD\s+(?:TEMP(?:ORARY)?|ALL)\b/i.test(scannable)) {
       // DISCARD TEMP/TEMPORARY/ALL drops every session-local temporary relation.
       liveTemporaryTables.clear();
+      onCommitDropTables.clear();
       continue;
     }
     if (/^\s*DO\b/i.test(scannable)) {
@@ -727,17 +872,63 @@ function findTemporaryTableDropExemptions(sql) {
         const flowControl =
           /\b(?:IF|ELSIF|ELSE|CASE|WHEN|LOOP|FOR|FOREACH|WHILE|EXCEPTION|RETURN|RAISE|EXECUTE|PERFORM)\b/i;
         const ambiguous = flowControl.test(maskQuotedIdentifiers(nestedTempScan));
-        applyTempTableEvents(code, 0, nestedTempScan, {
-          liveTemporaryTables,
-          exemptTemporaryDrops,
-          allowExempt: false,
+        const mainScan = maskQuotedIdentifiers(nestedTempScan);
+        const queued = collectTempTableEvents(nestedTempScan, mainScan).map((event) => ({
+          order: event.index,
+          source: code,
+          sourceOffset: 0,
+          scan: mainScan,
+          event,
           allowCreate: !ambiguous,
-        });
+        }));
+        // Dynamic EXECUTE command strings run at migration time too: recognize
+        // DISCARD inside them (including unresolved variable assignments kept as
+        // data bodies) so a later persistent drop is not exempted.
+        for (const inner of nested.bodies) {
+          let bodyCode;
+          let orderForEvent;
+          if (inner.synthetic) {
+            bodyCode = inner.code;
+            const map = inner.map;
+            orderForEvent = (index) =>
+              map && map.length > 0
+                ? map[Math.min(index, map.length - 1)]
+                : inner.end ?? code.length;
+          } else {
+            bodyCode = decodeCodeBody(code, inner);
+            orderForEvent = (index) => inner.start + index;
+          }
+          if (!bodyCode || bodyCode.trim().length === 0) continue;
+          const maskedBody = maskForRenameScan(bodyCode, false).masked;
+          const bodyScan = maskQuotedIdentifiers(maskedBody);
+          for (const event of collectTempTableEvents(maskedBody, bodyScan)) {
+            if (event.kind !== 'DISCARD') continue;
+            queued.push({
+              order: orderForEvent(event.index),
+              source: bodyCode,
+              sourceOffset: 0,
+              scan: bodyScan,
+              event,
+              allowCreate: false,
+            });
+          }
+        }
+        queued.sort((a, b) => a.order - b.order);
+        for (const item of queued) {
+          applyTempTableEvent(item.source, item.sourceOffset, item.scan, item.event, {
+            liveTemporaryTables,
+            onCommitDropTables,
+            exemptTemporaryDrops,
+            allowExempt: false,
+            allowCreate: item.allowCreate,
+          });
+        }
       }
       continue;
     }
     applyTempTableEvents(sql, span.start, stmtMasked, {
       liveTemporaryTables,
+      onCommitDropTables,
       exemptTemporaryDrops,
       allowExempt: true,
     });
