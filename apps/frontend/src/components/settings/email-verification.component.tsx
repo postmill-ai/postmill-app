@@ -13,6 +13,7 @@ export const EmailVerificationComponent: FC = () => {
   const user = useUser();
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState(false);
+  const [locallyVerified, setLocallyVerified] = useState(false);
   const [error, setError] = useState('');
 
   const send = useCallback(async () => {
@@ -25,6 +26,11 @@ export const EmailVerificationComponent: FC = () => {
       const result = response.ok
         ? await response.json().catch(() => null)
         : null;
+      if (response.ok && result?.alreadyVerified) {
+        setLocallyVerified(true);
+        setSent(false);
+        return;
+      }
       if (!response.ok || !result?.sent) {
         const body = response.ok
           ? null
@@ -56,7 +62,7 @@ export const EmailVerificationComponent: FC = () => {
   }
 
   const email = user.email || '';
-  const verified = user.emailVerified === true;
+  const verified = user.emailVerified === true || locallyVerified;
   const verifiable = !!email && !isPlaceholderLoginEmail(email);
 
   return (

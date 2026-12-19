@@ -55,6 +55,19 @@ describe('EmailVerificationComponent', () => {
     });
   });
 
+  it('switches to verified when the server reports the address is already verified', async () => {
+    fetchMock.mockResolvedValue(
+      response({ sent: false, alreadyVerified: true })
+    );
+    render(<EmailVerificationComponent />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send verification email' }));
+
+    await screen.findByText('Verified');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Send verification email' })).toBeNull();
+  });
+
   it('shows the server error when the email cannot be sent', async () => {
     fetchMock.mockResolvedValue(
       response({ message: 'Email delivery is not configured' }, false)
