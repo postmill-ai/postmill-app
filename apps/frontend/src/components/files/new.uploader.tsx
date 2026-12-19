@@ -1874,7 +1874,7 @@ export function useUppyUploader(props: {
         // leaving the tab holding the redirect for four timed retries.
         shouldRetry: (xhr: XMLHttpRequest) =>
           !isNoWorkspaceUploadResponse(xhr) &&
-          (xhr.status === 0 || xhr.status >= 500 || xhr.status === 403),
+          (xhr.status === 0 || xhr.status >= 500),
         // XHRUpload reports the raw response before its `upload-error`/`error`
         // events. Record the revoked workspace here so the `error` handler
         // knows to keep the batch (and its file metadata) until `complete`
