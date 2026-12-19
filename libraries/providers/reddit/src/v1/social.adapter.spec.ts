@@ -685,6 +685,26 @@ describe('RedditProvider.post — submit websocket', () => {
     vi.useRealTimers();
   });
 
+  const mockSubmitWithSubmittedLookup = (
+    submittedChildren: any[],
+    urls: string[] = []
+  ) =>
+    setupPorts(async (url) => {
+      urls.push(url);
+      if (url.includes('/api/submit')) {
+        return jsonResponse({
+          json: { data: { websocket_url: 'wss://reddit.test/submit' } },
+        });
+      }
+      if (url.includes('/api/v1/me')) {
+        return jsonResponse({ name: 'alice' });
+      }
+      if (url.includes('/user/alice/submitted')) {
+        return jsonResponse({ data: { children: submittedChildren } });
+      }
+      return jsonResponse({});
+    });
+
   it('resolves with the fallback when the socket never sends a message', async () => {
     mockWebsocketSubmit();
     vi.useFakeTimers();
@@ -698,10 +718,122 @@ describe('RedditProvider.post — submit websocket', () => {
       expect(sockets[0].url).toBe('wss://reddit.test/submit');
       expect(response.postId).toBe('');
       expect(response.releaseURL).toBe('');
+      expect(response.status).toBe('outcome_unknown');
       expect(sockets[0].close).toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('recovers the published id from the submitted listing when the socket stays silent', async () => {
+    const urls: string[] = [];
+    mockSubmitWithSubmittedLookup(
+      [
+        child({
+          id: 'older',
+          title: 'one',
+          subreddit: 'one',
+          created_utc: 100,
+          permalink: '/r/one/comments/older/a_title/',
+        }),
+        child({
+          id: 'abc123',
+          title: 'one',
+          subreddit: 'one',
+          created_utc: 200,
+          permalink: '/r/one/comments/abc123/a_title/',
+        }),
+        child({
+          id: 'wrong-title',
+          title: 'two',
+          subreddit: 'one',
+          created_utc: 300,
+          permalink: '/r/one/comments/wrong-title/a_title/',
+        }),
+        child({
+          id: 'wrong-subreddit',
+          title: 'one',
+          subreddit: 'two',
+          created_utc: 400,
+          permalink: '/r/two/comments/wrong-subreddit/a_title/',
+        }),
+      ],
+      urls
+    );
+    vi.useFakeTimers();
+    try {
+      const promise = new RedditProvider().post('post-1', 'token', details);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      const [response] = await promise;
+
+      expect(urls.some((url) => url.includes('/user/alice/submitted'))).toBe(true);
+      expect(response.postId).toBe('abc123');
+      expect(response.releaseURL).toBe(
+        'https://www.reddit.com/r/one/comments/abc123/a_title/'
+      );
+      expect(response.status).toBe('published');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports outcome_unknown when the submitted-listing lookup finds no match', async () => {
+    mockSubmitWithSubmittedLookup([
+      child({
+        id: 'other',
+        title: 'unrelated title',
+        subreddit: 'one',
+        created_utc: 200,
+        permalink: '/r/one/comments/other/a_title/',
+      }),
+      child({
+        id: 'wrong-subreddit',
+        title: 'one',
+        subreddit: 'two',
+        created_utc: 300,
+        permalink: '/r/two/comments/wrong-subreddit/a_title/',
+      }),
+    ]);
+    vi.useFakeTimers();
+    try {
+      const promise = new RedditProvider().post('post-1', 'token', details);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      const [response] = await promise;
+
+      expect(response.status).toBe('outcome_unknown');
+      expect(response.postId).toBe('');
+      expect(response.releaseURL).toBe('');
+      expect(response.error).toContain('Publish outcome unknown');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports outcome_unknown without throwing when the submitted lookup fails', async () => {
+    const provider = new RedditProvider();
+    vi.spyOn((provider as any).logger, 'warn').mockImplementation(() => {});
+    setupPorts(async (url) => {
+      if (url.includes('/api/submit')) {
+        return jsonResponse({
+          json: { data: { websocket_url: 'wss://reddit.test/submit' } },
+        });
+      }
+      if (url.includes('/api/v1/me')) {
+        throw new Error('lookup unavailable https://oauth.reddit.com/?token=secret');
+      }
+      return jsonResponse({});
+    });
+
+    const promise = provider.post('post-1', 'token', details);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    sockets[0].emit('close');
+    const [response] = await promise;
+
+    expect(response.status).toBe('outcome_unknown');
+    expect(response.postId).toBe('');
+    expect(response.releaseURL).toBe('');
   });
 
   it('resolves with the fallback without throwing when the socket errors', async () => {
