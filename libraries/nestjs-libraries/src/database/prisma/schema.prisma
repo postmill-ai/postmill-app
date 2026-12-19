@@ -275,6 +275,9 @@ model File {
   storageProviderId  String?
   tags               String?    // JSON: string[]
   description        String?
+  // Generated media may stamp readyNoticePending/readyNoticePendingAt here;
+  // the minutely ready-notice sweep reads it through the partial index
+  // File_readyNoticePending_createdAt_idx (migration 20261219100000).
   metadata           Json?
   lastUsedAt         DateTime?
   usageCount         Int                 @default(0)

@@ -1,6 +1,9 @@
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { postPublishEvent } from '@postmill-ai/nestjs-libraries/inngest/inngest.types';
-import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
+import {
+  PostActivity,
+  NO_ACTIVE_PLAN_MESSAGE,
+} from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import {
   RefreshTokenError,
   BadBodyError,
@@ -271,6 +274,25 @@ const runPostPublish = (postActivity: PostActivity) =>
           organizationId,
           'Already posted',
           [firstPost]
+        )
+      );
+      return;
+    }
+
+    // KAN-2707: a workspace with no live plan must fail the scheduled post with
+    // an actionable error rather than the generic "No Post" produced when the
+    // fetch helpers used to hide the post. Checked after the stale-event no-op
+    // so a duplicate event cannot flip an already-published post to ERROR.
+    const hasActivePlan = await step.run('check-active-plan', () =>
+      postActivity.hasActivePublishingPlan(organizationId)
+    );
+    if (!hasActivePlan) {
+      await step.run('mark-error-no-active-plan', () =>
+        postActivity.changeState(
+          postId,
+          'ERROR',
+          organizationId,
+          NO_ACTIVE_PLAN_MESSAGE
         )
       );
       return;
