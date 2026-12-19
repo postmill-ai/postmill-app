@@ -451,36 +451,45 @@ export class IntegrationRepository {
       ? AuthService.fixedEncryption(refreshToken)
       : '';
 
+    // Token rotation writes the provider's single-use refresh token and must
+    // not be starved by Prisma's 2s/5s interactive-transaction defaults under
+    // pool pressure: a P2028 here drops the rotated credentials and strands the
+    // channel until the user reconnects. Match the post-save transaction's
+    // explicit budgets.
     return this._transaction.model.$transaction(async (tx) => {
       // Connecting a channel is an admission decision, not just an upsert: the
       // `@CheckPolicies` guard counted channels before this request reached the
       // repository, so a concurrent connect for the last free slot could both
       // pass. Take the same per-org channel lock as `enableChannel`, then verify
-      // that this write did not push the org past its effective cap. Re-auth of
-      // an already-counted channel is excluded below, matching the gate's
-      // refresh exemption.
+      // that this write did not push the org past its effective cap. A token
+      // rotation or re-auth of an already-live row never changes the counted
+      // channel population, so it skips the lock and count entirely — waiting
+      // on another connect's lock is what risks losing a rotated single-use
+      // refresh token.
       const enforceCap = billingEnabled();
-      if (enforceCap) {
-        await acquireQuotaLock(tx, org, 'channels');
-      }
-      const occupiedBefore = enforceCap
-        ? await this._channelSlotsInUse(tx, org)
-        : 0;
-      // Read the target row before the write. A reconnect of a live row —
-      // including one flagged `refreshNeeded` — is not a new channel and must
-      // keep working at the cap, exactly as the CHANNEL gate exempts refreshes.
-      // Only a fresh insert or a soft-deleted revival adds a slot.
-      const prior = enforceCap
-        ? await tx.integration.findUnique({
-            where: {
-              organizationId_internalId: {
-                organizationId: org,
-                internalId,
-              },
-            },
-            select: { deletedAt: true },
-          })
+      const target = {
+        where: {
+          organizationId_internalId: {
+            organizationId: org,
+            internalId,
+          },
+        },
+        select: { deletedAt: true },
+      };
+      const existing = enforceCap
+        ? await tx.integration.findUnique(target)
         : null;
+      const liveRefresh = !!existing && !existing.deletedAt;
+
+      let prior = existing;
+      let occupiedBefore = 0;
+      if (enforceCap && !liveRefresh) {
+        await acquireQuotaLock(tx, org, 'channels');
+        occupiedBefore = await this._channelSlotsInUse(tx, org);
+        // Re-read under the lock so the cap decision sees rows committed while
+        // we waited for the lock.
+        prior = await tx.integration.findUnique(target);
+      }
 
       const upsert = await tx.integration.upsert({
       where: {
@@ -562,7 +571,7 @@ export class IntegrationRepository {
       // Check right after the target row's upsert: the shared one-time-token
       // propagation below can clear `refreshNeeded` on sibling rows during a
       // background refresh, which is not a connect creating a new channel.
-      if (enforceCap && (!prior || prior.deletedAt)) {
+      if (enforceCap && !liveRefresh && (!prior || prior.deletedAt)) {
         await this._assertNoChannelOvershoot(tx, org, occupiedBefore);
       }
 
@@ -598,7 +607,7 @@ export class IntegrationRepository {
     }
 
       return upsert;
-    });
+    }, { timeout: 30000, maxWait: 10000 });
   }
   needsToBeRefreshed() {
     return this._integration.model.integration.findMany({

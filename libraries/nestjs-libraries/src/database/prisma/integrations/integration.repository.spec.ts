@@ -858,6 +858,31 @@ describe('IntegrationRepository', () => {
       expect(mockIntegration.upsert).toHaveBeenCalled();
     });
 
+    it('gives the write transaction explicit maxWait/timeout budgets', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(2);
+
+      await connect();
+
+      expect(transactionRepo.model.$transaction).toHaveBeenLastCalledWith(
+        expect.any(Function),
+        { timeout: 30000, maxWait: 10000 }
+      );
+    });
+
+    it('skips the channel lock and count when refreshing an existing live channel', async () => {
+      mockIntegration.findUnique.mockResolvedValue({ deletedAt: null });
+
+      await connect('existing-channel');
+
+      expect(mockQueryRaw).not.toHaveBeenCalled();
+      expect(mockIntegration.count).not.toHaveBeenCalled();
+      expect(mockSubscription.findFirst).not.toHaveBeenCalled();
+      expect(mockIntegration.upsert).toHaveBeenCalled();
+    });
+
     it('refuses a connect that would exceed the effective channel cap', async () => {
       mockSubscription.findFirst.mockResolvedValue(subscription(2));
       mockIntegration.count
