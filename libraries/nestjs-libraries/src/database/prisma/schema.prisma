@@ -49,6 +49,7 @@ model Organization {
   signatures          Signatures[]
   subscription        Subscription?
   subscriptionGrantIntent SubscriptionGrantIntent?
+  organizationDeletionIntent OrganizationDeletionIntent?
   cancellationFeedback SubscriptionCancellationFeedback[]
   tags                Tags[]
   usedCodes           UsedCodes[]
@@ -275,6 +276,9 @@ model File {
   storageProviderId  String?
   tags               String?    // JSON: string[]
   description        String?
+  // Generated media may stamp readyNoticePending/readyNoticePendingAt here;
+  // the minutely ready-notice sweep reads it through the partial index
+  // File_readyNoticePending_createdAt_idx (migration 20261219100000).
   metadata           Json?
   lastUsedAt         DateTime?
   usageCount         Int                 @default(0)
@@ -410,6 +414,27 @@ model SubscriptionGrantIntent {
   createdAt               DateTime         @default(now())
   updatedAt               DateTime         @updatedAt
   organization            Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}
+
+// Durable claim and recovery record for an organization/account erasure. Written
+// under the organization membership lock before any irreversible payment-vendor
+// cancellation, so membership admission can refuse a join while the vendor call
+// is in flight. The vendor cancellation outcome survives a failed local teardown
+// (the retry completes the erasure and the organization delete cascades this row).
+model OrganizationDeletionIntent {
+  id                String            @id @default(cuid())
+  organizationId    String            @unique
+  requestedByUserId String?
+  provider          String?
+  customerRef       String?
+  status            String            @default("pending")
+  vendorCanceledAt  DateTime?
+  lastError         String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  organization      Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([status])
 }

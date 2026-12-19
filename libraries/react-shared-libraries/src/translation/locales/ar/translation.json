@@ -9475,5 +9475,8 @@
   "email_verification_link_invalid": "رابط التحقق هذا غير صالح أو منتهي الصلاحية.",
   "request_new_verification_link": "طلب رابط جديد",
   "confirm_your_email_address": "أكّد هذا العنوان لحساب Postmill الخاص بك.",
-  "verify_email_address": "تحقق من عنوان البريد الإلكتروني"
+  "verify_email_address": "تحقق من عنوان البريد الإلكتروني",
+"re_enable_member": "إعادة تفعيل العضو",
+  "re_enable_team_member_failed": "تعذر إعادة تفعيل عضو الفريق",
+  "team_member_reenabled": "تمت إعادة تفعيل عضو الفريق"
 }

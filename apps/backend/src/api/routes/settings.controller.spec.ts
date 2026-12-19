@@ -7,6 +7,7 @@ const mockInviteTeamMember = vi.fn();
 const mockGetTeam = vi.fn();
 const mockChangeTeamMemberRole = vi.fn();
 const mockDeleteTeamMember = vi.fn();
+const mockReEnableTeamMember = vi.fn();
 const mockGetShortlinkPreference = vi.fn();
 const mockUpdateShortlinkPreference = vi.fn();
 
@@ -19,6 +20,7 @@ vi.mock(
       getTeam = mockGetTeam;
       changeTeamMemberRole = mockChangeTeamMemberRole;
       deleteTeamMember = mockDeleteTeamMember;
+      reEnableTeamMember = mockReEnableTeamMember;
       getShortlinkPreference = mockGetShortlinkPreference;
       updateShortlinkPreference = mockUpdateShortlinkPreference;
     },
@@ -106,12 +108,23 @@ describe('SettingsController', () => {
     expect(result).toEqual({ id: 'uo-1' });
   });
 
+  it('reEnableTeamMember delegates to the service with the acting user', async () => {
+    mockReEnableTeamMember.mockResolvedValue({ id: 'uo-1' });
+    const user = { id: 'user-1', isSuperAdmin: false } as any;
+
+    const result = await controller.reEnableTeamMember(org, user, 'user-2');
+
+    expect(mockReEnableTeamMember).toHaveBeenCalledWith(org, user, 'user-2');
+    expect(result).toEqual({ id: 'uo-1' });
+  });
+
   it('gates every team-mutating route on members:manage, matching the UI and RolesController', () => {
     for (const method of [
       'inviteTeamMember',
       'changeTeamMemberRole',
       'createTeamUser',
       'deleteTeamMember',
+      'reEnableTeamMember',
     ]) {
       expect(permissionOf(method), method).toEqual({
         resource: 'members',
@@ -168,6 +181,9 @@ describe('SettingsController', () => {
     ]);
     expect(policiesOf('deleteTeamMember')).toEqual([
       [AuthorizationActions.Delete, Sections.TEAM_MEMBERS],
+    ]);
+    expect(policiesOf('reEnableTeamMember')).toEqual([
+      [AuthorizationActions.Create, Sections.TEAM_MEMBERS],
     ]);
   });
 });

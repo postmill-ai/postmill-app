@@ -309,9 +309,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261216000001_media_job_extra_artifact_batch` adds nullable `AIMediaJob.extraArtifactsJson`,
     `extraBatchPending` (default `false`) and an `(extraBatchPending, updatedAt)` index for
     crash-recovery of extra-artifact fan-out.
-  - `20261217000000_file_save_attempt_key` adds nullable `File.saveAttemptKey` and a unique
-    `(organizationId, saveAttemptKey)` index so a retried save-media request reconciles to the same
-    row. Existing rows keep `NULL` (multiple `NULL` values are allowed) and are unaffected.
+  - `20261217000000_file_save_attempt_key` adds nullable `File.saveAttemptKey` so a retried
+    save-media request reconciles to the same row; the unique `(organizationId, saveAttemptKey)`
+    index is built concurrently by `20261219000000_file_save_attempt_key_concurrent_idx`. Existing
+    rows keep `NULL` (multiple `NULL` values are allowed) and are unaffected.
   - `20261217120000_subscription_pending_approval_period` adds nullable
     `Subscription.pendingPeriod`, `pendingApprovalTier` and `pendingApprovalPeriod` so PayPal plan
     revisions wait for the next billing cycle and an abandoned approval is not applied at renewal.
@@ -343,7 +344,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     attached receipts on delete and mirror every `UsedCodes` insert into `RedeemedLifetimeCode`,
     so a v2.0.0 organization deletion leaves a legacy-visible `UsedCodes` row for v1.7.0 replicas
     while the permanent tombstone survives cleanup of detached rows.
-  - Fourteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus one concurrent
+  - Fifteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus one concurrent
     `DROP INDEX`:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
@@ -360,7 +361,9 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `20261217140200_social_comment_platform_comment_id_idx`
     (`SocialComment_platformCommentId_idx`) and
     `20261218100000_file_storage_identity_keys_v4_idx`
-    (`File_storageIdentityKeys_v4_current_idx`).
+    (`File_storageIdentityKeys_v4_current_idx`) and
+    `20261219000000_file_save_attempt_key_concurrent_idx`
+    (`File_organizationId_saveAttemptKey_key`, a unique index).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the
@@ -377,7 +380,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   for duplicate release ids, so
   [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
   upgrade.
-- **Concurrent index builds.** The thirteen index migrations do not block writes to `Post`, `File`,
+- **Concurrent index builds.** The fifteen index migrations do not block writes to `Post`, `File`,
   `Design` or `SocialComment`, but they take longer on large tables (`Post` is usually the largest),
   and the new container serves nothing until every migration, including these index builds, has
   finished, so redeploy in a maintenance window. `CONCURRENTLY` cannot run inside a transaction, so
@@ -386,7 +389,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   ```sql
   SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
   ```
-  Ten of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
+  Twelve of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
   other three fail because the index already exists. In either case, drop the index named above,
   mark the migration rolled back, then rerun [Verify migrations](#_5-verify-migrations). For example:
   ```bash

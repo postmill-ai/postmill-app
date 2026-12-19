@@ -9131,5 +9131,8 @@
   "email_verification_link_invalid": "此验证链接无效或已过期。",
   "request_new_verification_link": "请求新链接",
   "confirm_your_email_address": "确认此地址以用于您的 Postmill 账户。",
-  "verify_email_address": "验证邮箱地址"
+  "verify_email_address": "验证邮箱地址",
+"re_enable_member": "重新启用成员",
+  "re_enable_team_member_failed": "重新启用团队成员失败",
+  "team_member_reenabled": "团队成员已重新启用"
 }

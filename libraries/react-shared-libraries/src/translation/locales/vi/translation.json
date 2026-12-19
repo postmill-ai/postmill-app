@@ -9131,5 +9131,8 @@
   "email_verification_link_invalid": "Liên kết xác minh này không hợp lệ hoặc đã hết hạn.",
   "request_new_verification_link": "Yêu cầu liên kết mới",
   "confirm_your_email_address": "Xác nhận địa chỉ này cho tài khoản Postmill của bạn.",
-  "verify_email_address": "Xác minh địa chỉ email"
+  "verify_email_address": "Xác minh địa chỉ email",
+"re_enable_member": "Kích hoạt lại thành viên",
+  "re_enable_team_member_failed": "Không thể kích hoạt lại thành viên nhóm",
+  "team_member_reenabled": "Thành viên nhóm đã được kích hoạt lại"
 }

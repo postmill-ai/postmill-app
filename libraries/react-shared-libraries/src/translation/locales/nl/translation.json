@@ -9131,5 +9131,8 @@
   "email_verification_link_invalid": "Deze verificatielink is ongeldig of verlopen.",
   "request_new_verification_link": "Een nieuwe link aanvragen",
   "confirm_your_email_address": "Bevestig dit adres voor je Postmill-account.",
-  "verify_email_address": "E-mailadres verifiëren"
+  "verify_email_address": "E-mailadres verifiëren",
+"re_enable_member": "Lid opnieuw inschakelen",
+  "re_enable_team_member_failed": "Kan teamlid niet opnieuw inschakelen",
+  "team_member_reenabled": "Teamlid opnieuw ingeschakeld"
 }

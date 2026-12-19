@@ -9131,5 +9131,8 @@
   "email_verification_link_invalid": "This verification link is invalid or has expired.",
   "request_new_verification_link": "Request a new link",
   "confirm_your_email_address": "Confirm this address for your Postmill account.",
-  "verify_email_address": "Verify email address"
+  "verify_email_address": "Verify email address",
+"re_enable_member": "Re-enable",
+  "re_enable_team_member_failed": "Failed to re-enable team member",
+  "team_member_reenabled": "Team member re-enabled"
 }

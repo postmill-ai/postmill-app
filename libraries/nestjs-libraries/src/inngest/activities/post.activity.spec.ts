@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Logger } from '@nestjs/common';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
@@ -16,7 +16,10 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
   webhookTimeoutMs: () => 10000,
 }));
 
-import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
+import {
+  PostActivity,
+  NO_ACTIVE_PLAN_MESSAGE,
+} from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import { RefreshTokenError } from '@postmill-ai/nestjs-libraries/inngest/errors';
 import {
   getVpnDispatcher,
@@ -63,6 +66,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
   delete process.env.STRIPE_PUBLISHABLE_KEY;
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('PostActivity.claimForPublish (0.7)', () => {
@@ -236,6 +243,118 @@ describe('PostActivity.getPost null guard (4.4b)', () => {
     });
 
     await expect(activity.getPost('org-1', 'missing')).resolves.toBe(false);
+  });
+});
+
+describe('PostActivity.hasActivePublishingPlan (KAN-2707)', () => {
+  it('allows publishing without a subscription lookup when billing is disabled', async () => {
+    const getSubscription = vi.fn();
+    const { activity } = build({
+      _subscriptionService: { getSubscription },
+    });
+
+    await expect(
+      activity.hasActivePublishingPlan('org-1')
+    ).resolves.toBe(true);
+    expect(getSubscription).not.toHaveBeenCalled();
+  });
+
+  it('returns false when billing is enabled and the workspace has no subscription row', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+    const getSubscription = vi.fn().mockResolvedValue(null);
+    const { activity } = build({
+      _subscriptionService: { getSubscription },
+    });
+
+    await expect(
+      activity.hasActivePublishingPlan('org-1')
+    ).resolves.toBe(false);
+    expect(getSubscription).toHaveBeenCalledWith('org-1');
+  });
+
+  it('returns true for a live subscription row', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+    const { activity } = build({
+      _subscriptionService: {
+        getSubscription: vi.fn().mockResolvedValue({
+          subscriptionTier: 'PRO',
+          deletedAt: null,
+          gracePeriodEnd: null,
+          cancelAt: null,
+        }),
+      },
+    });
+
+    await expect(
+      activity.hasActivePublishingPlan('org-1')
+    ).resolves.toBe(true);
+  });
+
+  it.each([
+    ['a lapsed grace window', { gracePeriodEnd: new Date(Date.now() - 1000) }],
+    [
+      'a cancelAt past its slack',
+      { cancelAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000) },
+    ],
+    ['a soft-deleted row', { deletedAt: new Date() }],
+  ])('treats %s as no active plan', async (_label, liveness) => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+    const { activity } = build({
+      _subscriptionService: {
+        getSubscription: vi.fn().mockResolvedValue(liveness),
+      },
+    });
+
+    await expect(
+      activity.hasActivePublishingPlan('org-1')
+    ).resolves.toBe(false);
+  });
+
+  it('getPost stays post-only so missing-post and missing-plan cases stay distinct', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+    const getSubscription = vi.fn();
+    const { activity } = build({
+      _postService: {
+        getPostById: vi.fn().mockResolvedValue({ id: 'p1', deletedAt: null }),
+      },
+      _subscriptionService: { getSubscription },
+    });
+
+    const post = await activity.getPost('org-1', 'p1');
+
+    expect(post).toMatchObject({ id: 'p1' });
+    expect(getSubscription).not.toHaveBeenCalled();
+  });
+});
+
+describe('postSocial publish billing gate (KAN-2707)', () => {
+  it('refuses to call the provider when the subscription is not live', async () => {
+    vi.stubEnv('STRIPE_PUBLISHABLE_KEY', 'pk_test');
+    const post = {
+      id: 'p1',
+      content: 'Hello',
+      campaignId: null,
+      image: '[]',
+      settings: '{}',
+    };
+    const getSocialIntegration = vi.fn();
+    const { activity } = build({
+      _postService: { updateTags: vi.fn(), updateMedia: vi.fn() },
+      _subscriptionService: {
+        getSubscription: vi.fn().mockResolvedValue({
+          gracePeriodEnd: new Date(Date.now() - 1000),
+        }),
+      },
+      _integrationManager: { getSocialIntegration },
+    });
+
+    await expect(
+      activity.postSocial(
+        { id: 'int-1', organizationId: 'org-1', providerIdentifier: 'x' } as any,
+        [post as any]
+      )
+    ).rejects.toThrow(NO_ACTIVE_PLAN_MESSAGE);
+    expect(getSocialIntegration).not.toHaveBeenCalled();
   });
 });
 

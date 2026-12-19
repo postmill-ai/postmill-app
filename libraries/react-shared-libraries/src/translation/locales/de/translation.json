@@ -9131,5 +9131,8 @@
   "email_verification_link_invalid": "Dieser Bestätigungslink ist ungültig oder abgelaufen.",
   "request_new_verification_link": "Neuen Link anfordern",
   "confirm_your_email_address": "Bestätigen Sie diese Adresse für Ihr Postmill-Konto.",
-  "verify_email_address": "E-Mail-Adresse bestätigen"
+  "verify_email_address": "E-Mail-Adresse bestätigen",
+"re_enable_member": "Mitglied erneut aktivieren",
+  "re_enable_team_member_failed": "Team-Mitglied konnte nicht erneut aktiviert werden",
+  "team_member_reenabled": "Team-Mitglied erneut aktiviert"
 }

@@ -9131,5 +9131,8 @@
   "email_verification_link_invalid": "この確認リンクは無効または期限切れです。",
   "request_new_verification_link": "新しいリンクをリクエスト",
   "confirm_your_email_address": "Postmill アカウントのメールアドレスとしてこのアドレスを確認してください。",
-  "verify_email_address": "メールアドレスを確認する"
+  "verify_email_address": "メールアドレスを確認する",
+"re_enable_member": "メンバーを再有効化",
+  "re_enable_team_member_failed": "チームメンバーの再有効化に失敗しました",
+  "team_member_reenabled": "チームメンバーを再有効化しました"
 }

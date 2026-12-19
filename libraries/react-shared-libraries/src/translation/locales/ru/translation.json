@@ -9303,5 +9303,8 @@
   "email_verification_link_invalid": "Эта ссылка для подтверждения недействительна или устарела.",
   "request_new_verification_link": "Запросить новую ссылку",
   "confirm_your_email_address": "Подтвердите этот адрес для вашей учётной записи Postmill.",
-  "verify_email_address": "Подтвердить адрес электронной почты"
+  "verify_email_address": "Подтвердить адрес электронной почты",
+"re_enable_member": "Повторно включить участника",
+  "re_enable_team_member_failed": "Не удалось повторно включить участника команды",
+  "team_member_reenabled": "Участник команды повторно включён"
 }

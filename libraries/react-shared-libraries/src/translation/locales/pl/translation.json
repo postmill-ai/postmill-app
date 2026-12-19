@@ -9311,5 +9311,8 @@
   "email_verification_link_invalid": "Ten link weryfikacyjny jest nieprawidłowy lub wygasł.",
   "request_new_verification_link": "Poproś o nowy link",
   "confirm_your_email_address": "Potwierdź ten adres dla swojego konta Postmill.",
-  "verify_email_address": "Zweryfikuj adres e-mail"
+  "verify_email_address": "Zweryfikuj adres e-mail",
+"re_enable_member": "Ponownie włącz członka",
+  "re_enable_team_member_failed": "Nie udało się ponownie włączyć członka zespołu",
+  "team_member_reenabled": "Członek zespołu został ponownie włączony"
 }

@@ -9139,5 +9139,8 @@
   "email_verification_link_invalid": "Ce lien de vérification est invalide ou a expiré.",
   "request_new_verification_link": "Demander un nouveau lien",
   "confirm_your_email_address": "Confirmez cette adresse pour votre compte Postmill.",
-  "verify_email_address": "Vérifier l'adresse e-mail"
+  "verify_email_address": "Vérifier l'adresse e-mail",
+"re_enable_member": "Réactiver le membre",
+  "re_enable_team_member_failed": "Impossible de réactiver le membre de l’équipe",
+  "team_member_reenabled": "Membre de l’équipe réactivé"
 }

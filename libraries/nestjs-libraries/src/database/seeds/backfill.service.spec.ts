@@ -3119,7 +3119,7 @@ describe('BackfillService — Mastodon favourites into post lastLikes', () => {
   });
 });
 
-describe('BackfillService — file storage provenance (KAN-1171)', () => {
+describe('BackfillService — file storage provenance reconciliation (KAN-1171/KAN-2743)', () => {
   const originalFrontend = process.env.FRONTEND_URL;
 
   afterEach(() => {
@@ -3127,7 +3127,7 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
     else process.env.FRONTEND_URL = originalFrontend;
   });
 
-  it('repairs moved rows from the stored path (cases A and B)', async () => {
+  it('reconciles NULL rows from the stored path and leaves populated rows untouched', async () => {
     process.env.FRONTEND_URL = 'https://app.example.com';
     const tx = makeTx();
     tx.storageProviderConfig.findMany.mockResolvedValue([
@@ -3149,37 +3149,47 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
           path: 'https://cdn.r2.example.com/a.png',
           storageProviderId: null,
         },
-        // B: generated into BYO, then moved to the Files root.
+        // B: already carries a folder-derived value; never overwrite it (even
+        // though this mocked page ignores the NULL filter).
         {
           id: 'b',
           organizationId: 'org-1',
           path: 'https://app.example.com/uploads/b.png',
           storageProviderId: 'r2-1',
         },
-        // Already correct: no write.
+        // Already correct: NULL platform path resolves to NULL (no write).
         {
           id: 'c',
           organizationId: 'org-1',
-          path: 'https://unknown.example.com/c.png',
-          storageProviderId: 'r2-1',
+          path: 'https://app.example.com/uploads/c.png',
+          storageProviderId: null,
+        },
+        // Unmatched NULL path: keep the value it already had (no write).
+        {
+          id: 'd',
+          organizationId: 'org-1',
+          path: 'https://unknown.example.com/d.png',
+          storageProviderId: null,
         },
       ] as any)
       .mockResolvedValueOnce([]);
 
     await (makeService(tx) as any).backfillFileStorageProvenance(tx);
 
+    expect(tx.file.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { storageProviderId: null },
+        orderBy: { id: 'asc' },
+      }),
+    );
     expect(tx.file.updateMany).toHaveBeenCalledWith({
       where: { id: 'a', storageProviderId: null },
       data: { storageProviderId: 'r2-1' },
     });
-    expect(tx.file.updateMany).toHaveBeenCalledWith({
-      where: { id: 'b', storageProviderId: 'r2-1' },
-      data: { storageProviderId: null },
-    });
-    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
   });
 
-  it('selects endpoint and repairs rows moved to/from a custom-endpoint S3 provider', async () => {
+  it('selects endpoint and repairs NULL rows moved to a custom-endpoint S3 provider', async () => {
     process.env.FRONTEND_URL = 'https://app.example.com';
     const tx = makeTx();
     tx.storageProviderConfig.findMany.mockResolvedValue([
@@ -3202,7 +3212,7 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
           path: 'https://minio.example.com/media/org-1/video.mp4',
           storageProviderId: null,
         },
-        // Generated on the custom endpoint, then moved back to platform storage.
+        // Already populated: must not be rewritten by the NULL-only pass.
         {
           id: 'b',
           organizationId: 'org-1',
@@ -3221,11 +3231,7 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
       where: { id: 'a', storageProviderId: null },
       data: { storageProviderId: 'byo-1' },
     });
-    expect(tx.file.updateMany).toHaveBeenCalledWith({
-      where: { id: 'b', storageProviderId: 'byo-1' },
-      data: { storageProviderId: null },
-    });
-    expect(tx.file.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
   });
 
   it('continues past a vanished row when writing provenance', async () => {
@@ -3272,7 +3278,7 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
     });
   });
 
-  it('runs the whole-table scan outside $transaction and includes trashed rows', async () => {
+  it('runs the NULL-only scan outside $transaction, includes trashed rows, and is not ledger-gated', async () => {
     process.env.FRONTEND_URL = 'https://app.example.com';
     const tx = makeTx();
     // The provenance step must read/write through `prisma`, not the per-step tx.
@@ -3313,7 +3319,12 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
       },
     };
     const ledger = {
-      wasApplied: vi.fn().mockResolvedValue(false),
+      // Simulate a deployment where the old one-time marker is already applied.
+      wasApplied: vi
+        .fn()
+        .mockImplementation(
+          async (key: string) => key === 'backfill:file storage provenance',
+        ),
       markApplied: vi.fn().mockResolvedValue(undefined),
     };
 
@@ -3323,13 +3334,114 @@ describe('BackfillService — file storage provenance (KAN-1171)', () => {
       where: { id: 'a', storageProviderId: null },
       data: { storageProviderId: 'r2-1' },
     });
-    expect(ledger.markApplied).toHaveBeenCalledWith(
+    expect(ledger.markApplied).not.toHaveBeenCalledWith(
       'backfill:file storage provenance',
     );
     const provenanceCall = prisma.file.findMany.mock.calls.find(
       (call) => call[0]?.select?.storageProviderId,
     );
+    expect(provenanceCall?.[0]?.where).toEqual({ storageProviderId: null });
     expect(provenanceCall?.[0]?.where).not.toHaveProperty('deletedAt');
+  });
+
+  it('repairs a NULL row inserted after the ledger marker on the next boot without rewriting a correct row', async () => {
+    process.env.FRONTEND_URL = 'https://app.example.com';
+    const tx = makeTx();
+    const rows: Array<{
+      id: string;
+      organizationId: string;
+      path: string;
+      storageProviderId: string | null;
+    }> = [];
+    const file = {
+      findMany: vi.fn(async (args: any) => {
+        if (!args?.select?.storageProviderId) return [];
+        return rows
+          .filter(
+            (row) =>
+              row.storageProviderId === args.where?.storageProviderId &&
+              (!args.where?.id?.gt || row.id > args.where.id.gt),
+          )
+          .sort((a, b) => a.id.localeCompare(b.id))
+          .slice(0, args.take);
+      }),
+      updateMany: vi.fn(async (args: any) => {
+        if (args.data?.storageProviderId === undefined) return { count: 1 };
+        let count = 0;
+        for (const row of rows) {
+          if (
+            row.id === args.where.id &&
+            row.storageProviderId === args.where.storageProviderId
+          ) {
+            row.storageProviderId = args.data.storageProviderId;
+            count += 1;
+          }
+        }
+        return { count };
+      }),
+    };
+    const prisma = {
+      $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      storageProviderConfig: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: 'r2-1',
+            organizationId: 'org-1',
+            type: 'CLOUDFLARE_R2',
+            publicUrl: 'https://cdn.r2.example.com',
+            bucket: 'byo-bucket',
+            region: 'auto',
+          },
+        ]),
+      },
+      file,
+    };
+    const ledger = {
+      wasApplied: vi
+        .fn()
+        .mockImplementation(
+          async (key: string) => key === 'backfill:file storage provenance',
+        ),
+      markApplied: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new BackfillService(prisma as never, ledger as never);
+
+    // First boot with no rows.
+    await service.backfill();
+    expect(file.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ storageProviderId: expect.anything() }) }),
+    );
+
+    // A v1.x replica writes a NULL row after the old marker was recorded, and
+    // an already-correct platform row exists alongside it.
+    rows.push(
+      {
+        id: 'late',
+        organizationId: 'org-1',
+        path: 'https://cdn.r2.example.com/late.png',
+        storageProviderId: null,
+      },
+      {
+        id: 'ok',
+        organizationId: 'org-1',
+        path: 'https://app.example.com/uploads/ok.png',
+        storageProviderId: null,
+      },
+    );
+    file.updateMany.mockClear();
+
+    // Next boot self-heals the NULL BYO row; the correct platform row keeps NULL.
+    await service.backfill();
+
+    expect(file.updateMany).toHaveBeenCalledWith({
+      where: { id: 'late', storageProviderId: null },
+      data: { storageProviderId: 'r2-1' },
+    });
+    expect(file.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'ok', storageProviderId: null } }),
+    );
+    expect(rows.find((row) => row.id === 'late')?.storageProviderId).toBe('r2-1');
+    expect(rows.find((row) => row.id === 'ok')?.storageProviderId).toBeNull();
   });
 });
 

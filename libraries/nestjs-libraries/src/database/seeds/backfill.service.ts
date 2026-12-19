@@ -333,19 +333,16 @@ export class BackfillService {
       (tx) => this.backfillAgentDesignPreviews(tx),
       true,
     );
-    // KAN-1171: repair the folder-derived provenance migration for generated
-    // media that was moved (or attached to a folder on another backend) after
-    // it was written. The stored path is authoritative; metadata is not.
-    // Runs outside a single interactive transaction: it pages the whole File
-    // table in idempotent batches, which would exceed Prisma's 5s transaction
-    // timeout on a real deployment. Partial progress is safe to keep.
-    await this._runStep(
+    // KAN-1171/KAN-2743: reconcile NULL provenance rows from the stored path.
+    // Old backends during a rolling deploy (and v1.x replicas after the old
+    // one-time ledger marker) write `storageProviderId = NULL` even when the
+    // bytes live in an org's BYO bucket, so this must run every boot instead of
+    // being ledger-gated. Runs outside a single interactive transaction: it
+    // pages the NULL rows in idempotent batches, which would exceed Prisma's 5s
+    // transaction timeout on a real deployment. Partial progress is safe to keep.
+    await this._runReconciliationStepOutsideTransaction(
       'file storage provenance',
-      (tx) => this.backfillFileStorageProvenance(tx),
-      true,
-      false,
-      undefined,
-      { transaction: false },
+      () => this.backfillFileStorageProvenance(),
     );
     // Reconciliation step (oneTime = false): legacy rows get an empty array
     // from the additive column migration, and rows written by older replicas
@@ -2538,18 +2535,25 @@ export class BackfillService {
   }
 
   /**
-   * KAN-1171: resolve legacy `File.storageProviderId` from the file's stored path
-   * (rewritten by every move) against each storage config's public URL / bucket
-   * plus the platform prefixes. This corrects rows the SQL migration got wrong
-   * because `metadata.storageProviderId` is not maintained on move:
-   * - generated on platform, then moved into a BYO folder → path is the BYO URL;
-   * - generated into BYO, then moved to the Files root → path is the platform URL.
-   * Unmatched paths keep the folder-derived value. Idempotent: only mismatches
-   * are written. Includes trashed rows: `restore` puts them back into use and
-   * permanent delete removes their object, both through the provenance column.
+   * KAN-1171/KAN-2743: repair legacy/rolling-deploy `File.storageProviderId`
+   * from the file's stored path (rewritten by every move) against each storage
+   * config's public URL / bucket plus the platform prefixes.
+   *
+   * Only rows whose provenance is still NULL are selected (using the
+   * `File_storageProviderId_idx` index), and the scan runs on every boot.
+   * Rows written by a v1.x replica during a rolling deploy get NULL and are
+   * healed on the next boot; rows that already carry a provenance value are
+   * never rewritten (even when two configs share a public base URL and the
+   * resolver's tie-break picks the other one). Unmatched paths and paths that
+   * resolve to the platform base (NULL, matching the row's current provider)
+   * are left untouched. Idempotent. Includes trashed rows: `restore` puts them
+   * back into use and permanent delete removes their object, both through the
+   * provenance column.
    */
-  private async backfillFileStorageProvenance(tx: Prisma.TransactionClient) {
-    const configs = await tx.storageProviderConfig.findMany({
+  private async backfillFileStorageProvenance(
+    db: Pick<PrismaService, 'file' | 'storageProviderConfig'> = this.prisma,
+  ) {
+    const configs = await db.storageProviderConfig.findMany({
       select: {
         id: true,
         organizationId: true,
@@ -2569,8 +2573,11 @@ export class BackfillService {
     const batchSize = 500;
     let cursor: string | undefined;
     for (;;) {
-      const rows = await tx.file.findMany({
-        where: cursor ? { id: { gt: cursor } } : {},
+      const rows = await db.file.findMany({
+        where: {
+          storageProviderId: null,
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
         select: {
           id: true,
           organizationId: true,
@@ -2583,13 +2590,17 @@ export class BackfillService {
       if (!rows.length) break;
 
       for (const row of rows) {
+        // The query is NULL-only; guard anyway so a stale page or mock can
+        // never overwrite provenance that is already populated (including a
+        // folder-derived value that also matches this path).
+        if (row.storageProviderId !== null) continue;
         const resolved = resolve(row.organizationId, row.path);
         if (resolved === undefined || resolved === row.storageProviderId) continue;
         // Compare-and-set on the provenance value we read: a row deleted or
-        // moved to another provider since the page was read is skipped, and
-        // updateMany never throws P2025 when the row is gone.
-        await tx.file.updateMany({
-          where: { id: row.id, storageProviderId: row.storageProviderId },
+        // given provenance since the page was read is skipped, and updateMany
+        // never throws P2025 when the row is gone.
+        await db.file.updateMany({
+          where: { id: row.id, storageProviderId: null },
           data: { storageProviderId: resolved },
         });
       }

@@ -9131,5 +9131,8 @@
   "email_verification_link_invalid": "Bu doğrulama bağlantısı geçersiz veya süresi dolmuş.",
   "request_new_verification_link": "Yeni bir bağlantı isteyin",
   "confirm_your_email_address": "Bu adresi Postmill hesabınız için onaylayın.",
-  "verify_email_address": "E-posta adresini doğrula"
+  "verify_email_address": "E-posta adresini doğrula",
+"re_enable_member": "Üyeyi yeniden etkinleştir",
+  "re_enable_team_member_failed": "Ekip üyesi yeniden etkinleştirilemedi",
+  "team_member_reenabled": "Ekip üyesi yeniden etkinleştirildi"
 }

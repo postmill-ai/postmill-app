@@ -9131,5 +9131,8 @@
   "email_verification_link_invalid": "이 인증 링크는 유효하지 않거나 만료되었습니다.",
   "request_new_verification_link": "새 링크 요청",
   "confirm_your_email_address": "Postmill 계정의 이 주소를 확인하세요.",
-  "verify_email_address": "이메일 주소 인증"
+  "verify_email_address": "이메일 주소 인증",
+"re_enable_member": "멤버 다시 활성화",
+  "re_enable_team_member_failed": "팀 멤버를 다시 활성화하지 못했습니다",
+  "team_member_reenabled": "팀 멤버가 다시 활성화되었습니다"
 }

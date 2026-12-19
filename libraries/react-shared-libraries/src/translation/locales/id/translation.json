@@ -9131,5 +9131,8 @@
   "email_verification_link_invalid": "Tautan verifikasi ini tidak valid atau telah kedaluwarsa.",
   "request_new_verification_link": "Minta tautan baru",
   "confirm_your_email_address": "Konfirmasi alamat ini untuk akun Postmill Anda.",
-  "verify_email_address": "Verifikasi alamat email"
+  "verify_email_address": "Verifikasi alamat email",
+"re_enable_member": "Aktifkan kembali anggota",
+  "re_enable_team_member_failed": "Gagal mengaktifkan kembali anggota tim",
+  "team_member_reenabled": "Anggota tim berhasil diaktifkan kembali"
 }

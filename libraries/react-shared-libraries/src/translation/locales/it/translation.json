@@ -9139,5 +9139,8 @@
   "email_verification_link_invalid": "Questo link di verifica non è valido o è scaduto.",
   "request_new_verification_link": "Richiedi un nuovo link",
   "confirm_your_email_address": "Conferma questo indirizzo per il tuo account Postmill.",
-  "verify_email_address": "Verifica indirizzo email"
+  "verify_email_address": "Verifica indirizzo email",
+"re_enable_member": "Riattiva membro",
+  "re_enable_team_member_failed": "Impossibile riattivare il membro del team",
+  "team_member_reenabled": "Membro del team riattivato"
 }
