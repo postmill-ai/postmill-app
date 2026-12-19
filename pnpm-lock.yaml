@@ -1419,26 +1419,26 @@ importers:
         specifier: ^3.0.0
         version: 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
       '@reaatech/agent-budget-engine':
-        specifier: ^0.1.0
-        version: 0.1.1
+        specifier: ^0.2.0
+        version: 0.2.0(ioredis@5.11.1)(pg@8.23.0)
       '@reaatech/agent-budget-llm-router-plugin':
-        specifier: ^0.1.0
-        version: 0.1.1
+        specifier: ^0.2.0
+        version: 0.2.0(ioredis@5.11.1)(pg@8.23.0)
       '@reaatech/agent-budget-middleware':
-        specifier: ^0.1.0
-        version: 0.1.1
+        specifier: ^0.2.0
+        version: 0.2.0(ioredis@5.11.1)(pg@8.23.0)
       '@reaatech/agent-budget-otel-bridge':
-        specifier: ^0.1.0
-        version: 0.1.1(@opentelemetry/api@1.10.0)
+        specifier: ^0.2.0
+        version: 0.2.0(@opentelemetry/api@1.10.0)(ioredis@5.11.1)(pg@8.23.0)
       '@reaatech/agent-budget-pricing':
-        specifier: ^0.1.0
-        version: 0.1.1
+        specifier: ^0.2.0
+        version: 0.2.0
       '@reaatech/agent-budget-spend-tracker':
-        specifier: ^0.1.0
-        version: 0.1.1
+        specifier: ^0.2.0
+        version: 0.2.0(ioredis@5.11.1)(pg@8.23.0)
       '@reaatech/agent-budget-types':
-        specifier: ^0.1.0
-        version: 0.1.1
+        specifier: ^0.2.0
+        version: 0.2.0
       '@reaatech/agent-mesh':
         specifier: ^1.2.0
         version: 1.2.0
@@ -9935,31 +9935,46 @@ packages:
     engines: {node: '>=22.18.0'}
     hasBin: true
 
-  '@reaatech/agent-budget-engine@0.1.1':
-    resolution: {integrity: sha512-kHzShH8ElVJrs+pk7HL87sfufJMJMXRhU6gGNfZkyd1A+epiA9Du6erIgEQuSwHyITZLPPraWtOzHgJ4UsG/NA==}
+  '@reaatech/agent-budget-engine@0.2.0':
+    resolution: {integrity: sha512-htdpUBhPmd6QiELWr4x2q8Qb85ZoSkpqhwrEU3LbGLJ+NB8BPRXKqLU7nFO5ovpNyvs5Rd9twQm+kCEznbbqaQ==}
+    engines: {node: '>=22.18.0'}
 
-  '@reaatech/agent-budget-llm-router-plugin@0.1.1':
-    resolution: {integrity: sha512-OyNOP8eaBsrB8fsp2VA3opPYE4kx7PT62mz7oKqIPdrY/FfpTD9M57BqEjnhZpnKwesn+EaHJitbenzm9cXjXA==}
+  '@reaatech/agent-budget-llm-router-plugin@0.2.0':
+    resolution: {integrity: sha512-VLUWmx9DuSJ5Cye9tiiAz4wTWd5ZWv7wqR/iM/BBohLx3FgSbTJXmN4u9fv/fFVQYf5RSIDfgDDFssmiC3zF9Q==}
+    engines: {node: '>=22.18.0'}
 
-  '@reaatech/agent-budget-middleware@0.1.1':
-    resolution: {integrity: sha512-czoSirqR75OE6LR2E0JcMEPjP2NlQtopMgGL+nRk7kAQVvU7JQMb7S9XUu4sP9RTD+xDUav8D+JjdF0Mt/cl+w==}
+  '@reaatech/agent-budget-middleware@0.2.0':
+    resolution: {integrity: sha512-MB+6Agioe0setW1Bpz2JKB6DQzuoVUIaibWEtg5MyGsM5MSIaC+WM+eACHWiyczQBB6TqpfL51O2z5JC/V3w+g==}
+    engines: {node: '>=22.18.0'}
 
-  '@reaatech/agent-budget-otel-bridge@0.1.1':
-    resolution: {integrity: sha512-Z1Hq+mYm14CIIdG41xNM+IktCcZ9X9DuUsGQlo25Gi01VFFiIcwPRO1025ayT5AxGQWAxexnbDb6UPJL+FFttA==}
+  '@reaatech/agent-budget-otel-bridge@0.2.0':
+    resolution: {integrity: sha512-6zZGwOnR1nrjUbWj33XH3kYGfdDUCHntjzfl3RVRM2xtpI+LBQWuo6G8SsdaW5Shgpk6vqqoHHLPVE0In3ZNQg==}
+    engines: {node: '>=22.18.0'}
     peerDependencies:
       '@opentelemetry/api': '>=1.9.0'
     peerDependenciesMeta:
       '@opentelemetry/api':
         optional: true
 
-  '@reaatech/agent-budget-pricing@0.1.1':
-    resolution: {integrity: sha512-ovPFUuOegS0LJpByIdgPiEXOPJradcU8+dqWf57+Yy2RWzkO0ShYPRVVGhRTedsxOFIoO79qYCdQAF+iFenohg==}
+  '@reaatech/agent-budget-pricing@0.2.0':
+    resolution: {integrity: sha512-xhIpi0H+SLbiNcdRvlgUBxn9vdFKrmqGto+kb3q6itZ8NnDwMAwEpEPHxZk1zfdPcyVWgPZ5+evhibGzstB8nA==}
+    engines: {node: '>=22.18.0'}
 
-  '@reaatech/agent-budget-spend-tracker@0.1.1':
-    resolution: {integrity: sha512-4MCIZiKphZg2UDEEFK9qBH2lp2q7aBeSAV/HAD7KeLGmHwAjuh9ok1tZDj8zQGjTDimr8smlAIP8q5E8G6+hgg==}
+  '@reaatech/agent-budget-spend-tracker@0.2.0':
+    resolution: {integrity: sha512-BRkPn59ShXc8/jfYcXGYd72SHdyWhAl5ZfdjrNrrNQkKjOBkFBrzgiifMWVVgQvlcvL10cZ52wEQtJrxkQOzhA==}
+    engines: {node: '>=22.18.0'}
+    peerDependencies:
+      ioredis: 6.2.0
+      pg: 8.23.1
+    peerDependenciesMeta:
+      ioredis:
+        optional: true
+      pg:
+        optional: true
 
-  '@reaatech/agent-budget-types@0.1.1':
-    resolution: {integrity: sha512-hYUmwchlv6fVBBtCRUKHgo/3ciIFwAA7lzFUYu11KchGLGaYyCwclZbSLWi0k7va+MwJk13dG7PMqUfiDdxFkQ==}
+  '@reaatech/agent-budget-types@0.2.0':
+    resolution: {integrity: sha512-KqkEnIhqaNUNcA0EmiSMfZiBzi17t7gbDdcoJ+d/mNzrE7x9iyO3EYmxSB+o7S7lcyITEBbBbQfAAZ3XweF1Gg==}
+    engines: {node: '>=22.18.0'}
 
   '@reaatech/agent-chaos-core@0.2.0':
     resolution: {integrity: sha512-kjOU56IbyEslTOFQ6wdrgf87tsb7P/MM1xYxSaR0acjlOrnlv4SiBhsrl/4o9n5zMusx84ZmemqS9y527aSvhA==}
@@ -30069,13 +30084,13 @@ snapshots:
       '@reaatech/a2a-reference-mcp-bridge': 0.2.0(@cfworker/json-schema@4.1.1)
       '@reaatech/a2a-reference-observability': 0.2.1
       '@reaatech/agent-auth-proxy-server': 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
-      '@reaatech/agent-budget-engine': 0.1.1
-      '@reaatech/agent-budget-llm-router-plugin': 0.1.1
-      '@reaatech/agent-budget-middleware': 0.1.1
-      '@reaatech/agent-budget-otel-bridge': 0.1.1(@opentelemetry/api@1.10.0)
-      '@reaatech/agent-budget-pricing': 0.1.1
-      '@reaatech/agent-budget-spend-tracker': 0.1.1
-      '@reaatech/agent-budget-types': 0.1.1
+      '@reaatech/agent-budget-engine': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-llm-router-plugin': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-middleware': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-otel-bridge': 0.2.0(@opentelemetry/api@1.10.0)(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-pricing': 0.2.0
+      '@reaatech/agent-budget-spend-tracker': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-types': 0.2.0
       '@reaatech/agent-mesh': 1.2.0
       '@reaatech/agent-mesh-postgres': 0.2.0(pg@8.23.0)
       '@reaatech/agent-mesh-redis': 0.2.0(ioredis@5.11.1)
@@ -30431,13 +30446,13 @@ snapshots:
       '@reaatech/a2a-reference-mcp-bridge': 0.2.0(@cfworker/json-schema@4.1.1)
       '@reaatech/a2a-reference-observability': 0.2.1
       '@reaatech/agent-auth-proxy-server': 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
-      '@reaatech/agent-budget-engine': 0.1.1
-      '@reaatech/agent-budget-llm-router-plugin': 0.1.1
-      '@reaatech/agent-budget-middleware': 0.1.1
-      '@reaatech/agent-budget-otel-bridge': 0.1.1(@opentelemetry/api@1.10.0)
-      '@reaatech/agent-budget-pricing': 0.1.1
-      '@reaatech/agent-budget-spend-tracker': 0.1.1
-      '@reaatech/agent-budget-types': 0.1.1
+      '@reaatech/agent-budget-engine': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-llm-router-plugin': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-middleware': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-otel-bridge': 0.2.0(@opentelemetry/api@1.10.0)(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-pricing': 0.2.0
+      '@reaatech/agent-budget-spend-tracker': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-types': 0.2.0
       '@reaatech/agent-mesh': 1.2.0
       '@reaatech/agent-mesh-postgres': 0.2.0(pg@8.23.0)
       '@reaatech/agent-mesh-redis': 0.2.0(ioredis@5.11.1)
@@ -30793,13 +30808,13 @@ snapshots:
       '@reaatech/a2a-reference-mcp-bridge': 0.2.0(@cfworker/json-schema@4.1.1)
       '@reaatech/a2a-reference-observability': 0.2.1
       '@reaatech/agent-auth-proxy-server': 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
-      '@reaatech/agent-budget-engine': 0.1.1
-      '@reaatech/agent-budget-llm-router-plugin': 0.1.1
-      '@reaatech/agent-budget-middleware': 0.1.1
-      '@reaatech/agent-budget-otel-bridge': 0.1.1(@opentelemetry/api@1.10.0)
-      '@reaatech/agent-budget-pricing': 0.1.1
-      '@reaatech/agent-budget-spend-tracker': 0.1.1
-      '@reaatech/agent-budget-types': 0.1.1
+      '@reaatech/agent-budget-engine': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-llm-router-plugin': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-middleware': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-otel-bridge': 0.2.0(@opentelemetry/api@1.10.0)(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-pricing': 0.2.0
+      '@reaatech/agent-budget-spend-tracker': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-types': 0.2.0
       '@reaatech/agent-mesh': 1.2.0
       '@reaatech/agent-mesh-postgres': 0.2.0(pg@8.23.0)
       '@reaatech/agent-mesh-redis': 0.2.0(ioredis@5.11.1)
@@ -35224,39 +35239,54 @@ snapshots:
       - sql.js
       - sqlite3
 
-  '@reaatech/agent-budget-engine@0.1.1':
+  '@reaatech/agent-budget-engine@0.2.0(ioredis@5.11.1)(pg@8.23.0)':
     dependencies:
-      '@reaatech/agent-budget-spend-tracker': 0.1.1
-      '@reaatech/agent-budget-types': 0.1.1
+      '@reaatech/agent-budget-spend-tracker': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-types': 0.2.0
+    transitivePeerDependencies:
+      - ioredis
+      - pg
 
-  '@reaatech/agent-budget-llm-router-plugin@0.1.1':
+  '@reaatech/agent-budget-llm-router-plugin@0.2.0(ioredis@5.11.1)(pg@8.23.0)':
     dependencies:
-      '@reaatech/agent-budget-engine': 0.1.1
-      '@reaatech/agent-budget-types': 0.1.1
+      '@reaatech/agent-budget-engine': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-types': 0.2.0
+    transitivePeerDependencies:
+      - ioredis
+      - pg
 
-  '@reaatech/agent-budget-middleware@0.1.1':
+  '@reaatech/agent-budget-middleware@0.2.0(ioredis@5.11.1)(pg@8.23.0)':
     dependencies:
-      '@reaatech/agent-budget-engine': 0.1.1
-      '@reaatech/agent-budget-spend-tracker': 0.1.1
-      '@reaatech/agent-budget-types': 0.1.1
+      '@reaatech/agent-budget-engine': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-spend-tracker': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-types': 0.2.0
+    transitivePeerDependencies:
+      - ioredis
+      - pg
 
-  '@reaatech/agent-budget-otel-bridge@0.1.1(@opentelemetry/api@1.10.0)':
+  '@reaatech/agent-budget-otel-bridge@0.2.0(@opentelemetry/api@1.10.0)(ioredis@5.11.1)(pg@8.23.0)':
     dependencies:
-      '@reaatech/agent-budget-engine': 0.1.1
-      '@reaatech/agent-budget-spend-tracker': 0.1.1
-      '@reaatech/agent-budget-types': 0.1.1
+      '@reaatech/agent-budget-engine': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-spend-tracker': 0.2.0(ioredis@5.11.1)(pg@8.23.0)
+      '@reaatech/agent-budget-types': 0.2.0
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
+    transitivePeerDependencies:
+      - ioredis
+      - pg
 
-  '@reaatech/agent-budget-pricing@0.1.1':
+  '@reaatech/agent-budget-pricing@0.2.0':
     dependencies:
-      '@reaatech/agent-budget-types': 0.1.1
+      '@reaatech/agent-budget-types': 0.2.0
 
-  '@reaatech/agent-budget-spend-tracker@0.1.1':
+  '@reaatech/agent-budget-spend-tracker@0.2.0(ioredis@5.11.1)(pg@8.23.0)':
     dependencies:
-      '@reaatech/agent-budget-types': 0.1.1
+      '@reaatech/agent-budget-types': 0.2.0
+    optionalDependencies:
+      ioredis: 5.11.1
+      pg: 8.23.0
 
-  '@reaatech/agent-budget-types@0.1.1':
+  '@reaatech/agent-budget-types@0.2.0':
     dependencies:
       zod: 4.6.7
 
