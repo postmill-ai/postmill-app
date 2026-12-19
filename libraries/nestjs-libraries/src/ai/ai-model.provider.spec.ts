@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ChatOpenAI } from '@langchain/openai';
 import { ChatPromptTemplate } from '@langchain/core/prompts';
+import { HumanMessage } from '@langchain/core/messages';
 import { OutputParserException } from '@langchain/core/output_parsers';
 import { RunnableLambda } from '@langchain/core/runnables';
 import { z } from 'zod';
@@ -1801,6 +1802,193 @@ describe('AIModelProvider', () => {
       });
       expect((budget.recordSpend as any).mock.calls[0][0].inputTokens).toBeGreaterThan(0);
       expect((budget.recordSpend as any).mock.calls[0][0].outputTokens).toBeGreaterThan(0);
+    });
+
+    it.each([
+      [
+        'ModelAbortError',
+        () =>
+          Object.assign(new Error('Model invocation was aborted.'), {
+            name: 'ModelAbortError',
+          }),
+      ],
+      ['a message-only AbortError', () => new Error('AbortError')],
+    ])(
+      'records estimated spend and no provider failure when a LangChain stream throws %s',
+      async (_label, makeAbort) => {
+        const breaker = (provider as any)._circuitBreaker;
+        (budget.recordSpend as any).mockClear();
+        (budget.releaseReservation as any).mockClear();
+        (health.recordError as any).mockClear();
+        (health.recordSuccess as any).mockClear();
+        const customAdapter = {
+          identifier: 'openai',
+          name: 'OpenAI',
+          credentialFields: [{ key: 'apiKey', required: true }],
+          createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+          createLangchainModel: vi.fn().mockReturnValue({
+            stream: vi.fn().mockImplementation(async () => ({
+              async *[Symbol.asyncIterator]() {
+                yield { content: 'partial' };
+                throw makeAbort();
+              },
+            })),
+          }),
+        };
+        (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+        const model: any = await provider.langchainModel('utility', 'org-123');
+        const stream: any = await model.stream([{ role: 'user', content: 'hello world' }]);
+        await expect(
+          (async () => {
+            for await (const _chunk of stream) {
+              // drain until the abort
+            }
+          })(),
+        ).rejects.toThrow();
+
+        expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+        expect(health.recordError).not.toHaveBeenCalled();
+        expect(health.recordSuccess).not.toHaveBeenCalled();
+        expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+        expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+          provider: 'openai',
+          model: 'gpt-4.1',
+          scope: 'utility',
+          inputTokens: 3,
+          outputTokens: 2,
+        });
+        expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+      },
+    );
+
+    it('records estimated spend and no provider success when a LangChain stream ends after the caller aborts', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.recordSpend as any).mockClear();
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      const controller = new AbortController();
+      const customAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+        createLangchainModel: vi.fn().mockReturnValue({
+          stream: vi.fn().mockImplementation(async () => ({
+            async *[Symbol.asyncIterator]() {
+              yield { content: 'partial' };
+              controller.abort();
+            },
+          })),
+        }),
+      };
+      (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+      const model: any = await provider.langchainModel('utility', 'org-123');
+      const stream: any = await model.stream([{ role: 'user', content: 'hello' }], {
+        signal: controller.signal,
+      });
+      for await (const _chunk of stream) {
+        // drain until the iterator ends after the abort
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 2,
+        outputTokens: 2,
+      });
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('threads the abort signal through a bound runnable LangChain stream', async () => {
+      const breaker = (provider as any)._circuitBreaker;
+      (budget.recordSpend as any).mockClear();
+      (budget.releaseReservation as any).mockClear();
+      (health.recordError as any).mockClear();
+      (health.recordSuccess as any).mockClear();
+      const controller = new AbortController();
+      const boundRunnable = {
+        stream: vi.fn().mockImplementation(async () => ({
+          async *[Symbol.asyncIterator]() {
+            yield { content: 'partial' };
+            controller.abort();
+          },
+        })),
+      };
+      const customAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+        createLangchainModel: vi.fn().mockReturnValue({
+          bindTools: vi.fn().mockReturnValue(boundRunnable),
+        }),
+      };
+      (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+      const model: any = await provider.langchainModel('utility', 'org-123');
+      const bound = model.bindTools([]);
+      const stream: any = await bound.stream([{ role: 'user', content: 'hello' }], {
+        signal: controller.signal,
+      });
+      for await (const _chunk of stream) {
+        // drain until the iterator ends after the abort
+      }
+
+      expect(breaker.getState(circuitBreakerKey('org-123', 'openai'))).toBe('closed');
+      expect(health.recordError).not.toHaveBeenCalled();
+      expect(health.recordSuccess).not.toHaveBeenCalled();
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 2,
+        outputTokens: 2,
+      });
+      expect(budget.releaseReservation).toHaveBeenCalledWith('lease-1');
+    });
+
+    it('counts LangChain BaseMessage content once when its text getter aliases it', async () => {
+      (budget.recordSpend as any).mockClear();
+      const customAdapter = {
+        identifier: 'openai',
+        name: 'OpenAI',
+        credentialFields: [{ key: 'apiKey', required: true }],
+        createLanguageModel: vi.fn().mockReturnValue(mockLanguageModel),
+        createLangchainModel: vi.fn().mockReturnValue({
+          stream: vi.fn().mockImplementation(async () => ({
+            async *[Symbol.asyncIterator]() {
+              yield { content: 'partial' };
+            },
+          })),
+        }),
+      };
+      (resolution.resolveAI as any).mockReturnValueOnce(customAdapter);
+
+      const model: any = await provider.langchainModel('utility', 'org-123');
+      const message = new HumanMessage('hello world');
+      expect(message.text).toBe('hello world');
+      const stream: any = await model.stream([message]);
+      for await (const _chunk of stream) {
+        break;
+      }
+
+      expect(budget.recordSpend).toHaveBeenCalledTimes(1);
+      expect((budget.recordSpend as any).mock.calls[0][0]).toMatchObject({
+        provider: 'openai',
+        model: 'gpt-4.1',
+        scope: 'utility',
+        inputTokens: 3,
+        outputTokens: 2,
+      });
     });
 
     it('falls back for Runnables returned by bindTools (AgentGraphService path)', async () => {

@@ -2135,6 +2135,7 @@ export class AIModelProvider {
         attempt,
         budgetCheck.reservationId,
         input,
+        options,
       );
     };
 
@@ -2319,6 +2320,7 @@ export class AIModelProvider {
             attempt,
             budgetCheck.reservationId,
             input,
+            options,
           );
         },
         scope,
@@ -2343,7 +2345,10 @@ export class AIModelProvider {
     config: ResolvedConfig,
     reservationId?: string,
     input?: any,
+    options?: any,
   ): AsyncIterable<any> {
+    const signal: AbortSignal | undefined =
+      options && typeof options === 'object' ? options.signal : undefined;
     return {
       [Symbol.asyncIterator]: async function* (this: AIModelProvider) {
         let lastChunk: any;
@@ -2351,6 +2356,18 @@ export class AIModelProvider {
         let streamErrored = false;
         let retainReservation = false;
         let forwardedText = '';
+        const recordCancelled = async () => {
+          const recorded = await this._recordLangchainCancelledUsage(
+            input,
+            forwardedText,
+            span,
+            scope,
+            orgId,
+            config,
+            reservationId,
+          );
+          retainReservation = !recorded;
+        };
         try {
           for await (const chunk of streamResult) {
             lastChunk = chunk;
@@ -2358,41 +2375,40 @@ export class AIModelProvider {
             yield chunk;
           }
           streamCompleted = true;
-          const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
-          // Record through even when usage is missing so the lease is released.
-          const recorded = await this._recordUsage({
-            usage: usage
-              ? {
-                  inputTokens: usage.input_tokens ?? usage.inputTokens,
-                  outputTokens: usage.output_tokens ?? usage.outputTokens,
-                }
-              : undefined,
-            span,
-            orgId,
-            providerId: config.providerId,
-            modelId: config.modelId,
-            scope,
-            reservationId,
-          });
-          retainReservation = !recorded;
-          this._recordDeferredSuccess(config, orgId);
+          if (signal?.aborted) {
+            // The iterator can end cleanly after the caller's signal fired;
+            // treat that as a cancellation, never a provider success.
+            await recordCancelled();
+          } else {
+            const usage = lastChunk?.usage_metadata ?? lastChunk?.usage;
+            // Record through even when usage is missing so the lease is released.
+            const recorded = await this._recordUsage({
+              usage: usage
+                ? {
+                    inputTokens: usage.input_tokens ?? usage.inputTokens,
+                    outputTokens: usage.output_tokens ?? usage.outputTokens,
+                  }
+                : undefined,
+              span,
+              orgId,
+              providerId: config.providerId,
+              modelId: config.modelId,
+              scope,
+              reservationId,
+            });
+            retainReservation = !recorded;
+            this._recordDeferredSuccess(config, orgId);
+          }
         } catch (err) {
           // A mid-stream provider failure is a real outage. Consumer
           // cancellation (`break`/`return`) completes the generator without an
-          // error, so it never reaches this branch.
+          // error, so it never reaches this branch. LangChain may surface a
+          // caller abort as ModelAbortError, a plain Error('AbortError'), or
+          // another error while the caller's signal is aborted.
           streamErrored = true;
           if (!streamCompleted) {
-            if (isCallerCancellation(err)) {
-              const recorded = await this._recordLangchainCancelledUsage(
-                input,
-                forwardedText,
-                span,
-                scope,
-                orgId,
-                config,
-                reservationId,
-              );
-              retainReservation = !recorded;
+            if (signal?.aborted || isCallerCancellation(err)) {
+              await recordCancelled();
             } else {
               this._recordDeferredFailure(err, config, orgId);
             }
@@ -2405,16 +2421,7 @@ export class AIModelProvider {
           // an estimate before settling the lease (KAN-2725). Keep the lease
           // when a spend row could not be persisted.
           if (!streamCompleted && !streamErrored) {
-            const recorded = await this._recordLangchainCancelledUsage(
-              input,
-              forwardedText,
-              span,
-              scope,
-              orgId,
-              config,
-              reservationId,
-            );
-            retainReservation = !recorded;
+            await recordCancelled();
           }
           if (!retainReservation) {
             await this._budget.releaseReservation(reservationId);
@@ -3201,9 +3208,15 @@ export class AIModelProvider {
         return;
       }
       const record = value as Record<string, unknown>;
-      if (typeof record.text === 'string') fragments.push(record.text);
-      if (typeof record.content === 'string') fragments.push(record.content);
-      else if (record.content !== undefined) visit(record.content, depth + 1);
+      // LangChain messages expose `.content` and a `.text` getter that renders
+      // the same content; prefer content so message text is counted once.
+      if (typeof record.content === 'string') {
+        if (record.content) fragments.push(record.content);
+      } else if (record.content !== undefined && record.content !== null) {
+        visit(record.content, depth + 1);
+      } else if (typeof record.text === 'string' && record.text) {
+        fragments.push(record.text);
+      }
       if (typeof record.value === 'string') fragments.push(record.value);
       else if (record.value !== undefined) visit(record.value, depth + 1);
       if (record.output !== undefined) visit(record.output, depth + 1);
