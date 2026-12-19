@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import useSWR, { SWRConfig } from 'swr';
 import type { ReactNode } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -154,6 +154,11 @@ const renderWithUser = (children: ReactNode) =>
     </SWRConfig>
   );
 
+const flushRevalidation = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
 let rawTier = 'TEAM';
 
 beforeEach(() => {
@@ -222,6 +227,56 @@ describe('MainBillingComponent /user/self cache after an in-place plan change', 
       'Subscription updated successfully'
     );
     // The mocked webhook has not landed, so the server payload stayed stale.
+    expect(rawTier).toBe('TEAM');
+  });
+
+  it('keeps the latest plan object after two immediate changes before the webhook updates /user/self', async () => {
+    renderWithUser(<MainBillingComponent sub={subscription} />);
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('user-tier').getAttribute('data-current')
+      ).toBe('TEAM')
+    );
+
+    fireEvent.click(
+      within(screen.getByText('AGENCY').parentElement!).getByRole('button', {
+        name: 'Purchase',
+      })
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('user-tier').getAttribute('data-current')
+      ).toBe('AGENCY')
+    );
+    await flushRevalidation();
+
+    const readsBeforeSecond = mocks.fetch.mock.calls.filter(
+      ([url]) => url === '/user/self'
+    ).length;
+    fireEvent.click(
+      within(screen.getByText('PRO').parentElement!).getByRole('button', {
+        name: 'Purchase',
+      })
+    );
+
+    await waitFor(() =>
+      expect(
+        mocks.fetch.mock.calls.filter(([url]) => url === '/user/self').length
+      ).toBeGreaterThan(readsBeforeSecond)
+    );
+    await flushRevalidation();
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('user-tier').getAttribute('data-current')
+      ).toBe('PRO')
+    );
+
+    const updated = screen.getByTestId('user-tier');
+    expect(updated.getAttribute('data-type')).toBe('object');
+    expect(updated.getAttribute('data-price')).toBe(
+      String(pricing.PRO.month_price)
+    );
     expect(rawTier).toBe('TEAM');
   });
 });

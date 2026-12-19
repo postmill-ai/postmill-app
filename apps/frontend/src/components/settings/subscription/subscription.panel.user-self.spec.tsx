@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import useSWR, { SWRConfig } from 'swr';
 import type { ReactNode } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
@@ -137,6 +137,11 @@ const renderSubscriptionPanel = () =>
 const userSelfReads = () =>
   mocks.fetch.mock.calls.filter(([url]) => url === '/user/self').length;
 
+const flushRevalidation = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
 beforeEach(() => {
   vi.clearAllMocks();
   rawTier = 'TEAM';
@@ -256,5 +261,70 @@ describe('SubscriptionPanel /user/self cache', () => {
       'success'
     );
     expect(rawTier).toBe('PRO');
+  });
+
+  it('keeps the latest plan object after two immediate changes before the webhook updates /user/self', async () => {
+    renderSubscriptionPanel();
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('user-tier').getAttribute('data-current')
+      ).toBe('TEAM')
+    );
+    await screen.findByRole('button', { name: /AGENCY/ });
+
+    fireEvent.click(screen.getByRole('button', { name: /AGENCY/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Upgrade now' }));
+    await waitFor(() =>
+      expect(
+        mocks.fetch.mock.calls.filter(
+          ([url]) => url === '/billing/change-plan'
+        ).length
+      ).toBe(1)
+    );
+    await flushRevalidation();
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('user-tier').getAttribute('data-current')
+      ).toBe('AGENCY')
+    );
+
+    const readsBeforeSecond = userSelfReads();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: /AGENCY/ }) as HTMLButtonElement)
+          .disabled
+      ).toBe(false)
+    );
+    fireEvent.click(screen.getByRole('button', { name: /AGENCY/ }));
+    const upgradeNow = await screen.findByRole('button', {
+      name: 'Upgrade now',
+    });
+    await waitFor(() =>
+      expect((upgradeNow as HTMLButtonElement).disabled).toBe(false)
+    );
+    fireEvent.click(upgradeNow);
+
+    await waitFor(() =>
+      expect(
+        mocks.fetch.mock.calls.filter(
+          ([url]) => url === '/billing/change-plan'
+        ).length
+      ).toBe(2)
+    );
+    await waitFor(() => expect(userSelfReads()).toBeGreaterThan(readsBeforeSecond));
+    await flushRevalidation();
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('user-tier').getAttribute('data-current')
+      ).toBe('AGENCY')
+    );
+
+    const updated = screen.getByTestId('user-tier');
+    expect(updated.getAttribute('data-type')).toBe('object');
+    expect(updated.getAttribute('data-price')).toBe(
+      String(pricing.AGENCY.month_price)
+    );
+    expect(rawTier).toBe('TEAM');
   });
 });
