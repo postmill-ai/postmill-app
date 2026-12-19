@@ -958,6 +958,105 @@ function readExecuteExpression(
   return { code, map, end: i, unresolved, extraBodies, hasSqlPlaceholder };
 }
 
+// True when the unquoted word `execute` at `index` is an identifier in a SQL
+// CASE result position rather than a plpgsql dynamic EXECUTE statement. The
+// result position does not have to start with `execute`: qualified (`t.execute`),
+// expression-wrapped (`coalesce(execute, ...)`) and repeated (`execute + execute`)
+// identifiers are still inside the branch begun by THEN/ELSE. Scan backwards
+// through the already masked code body to the nearest enclosing branch keyword,
+// stopping at statement and control boundaries so an earlier statement's THEN
+// cannot qualify it. A SQL CASE expression closes with plain END and cannot
+// contain a top-level semicolon, while a plpgsql CASE statement closes with
+// END CASE and its statement branches are semicolon-separated.
+function isSqlCaseResultIdentifier(chars, sql, index, wordLength) {
+  let branchFound = false;
+  let previous = index - 1;
+  while (previous >= 0) {
+    const char = chars[previous];
+    if (/\s/.test(char)) {
+      previous--;
+      continue;
+    }
+    if (char === '"') {
+      let start = previous - 1;
+      while (start >= 0) {
+        if (chars[start] === '"') {
+          if (start > 0 && chars[start - 1] === '"') start -= 2;
+          else break;
+        } else {
+          start--;
+        }
+      }
+      if (start < 0) return false;
+      previous = start - 1;
+      continue;
+    }
+    if (IDENTIFIER_CHAR.test(char)) {
+      let start = previous;
+      while (start >= 0 && IDENTIFIER_CHAR.test(chars[start])) start--;
+      const token = chars
+        .slice(start + 1, previous + 1)
+        .join('')
+        .toUpperCase();
+      if (token === 'THEN' || token === 'ELSE') {
+        branchFound = true;
+        break;
+      }
+      if (
+        ['WHEN', 'CASE', 'END', 'BEGIN', 'LOOP', 'IF'].includes(token)
+      ) {
+        return false;
+      }
+      previous = start;
+      continue;
+    }
+    if (char === ';') return false;
+    previous--;
+  }
+  if (!branchFound) return false;
+
+  let depth = 1;
+  let i = index + wordLength;
+  while (i < sql.length) {
+    const skip = skipQuotedOrComment(sql, i);
+    if (skip !== -1) {
+      i = skip;
+      continue;
+    }
+    const char = sql[i];
+    if (char === ';') return false;
+    if (/[\p{L}_]/u.test(char) && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')) {
+      const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
+      if (word) {
+        const upper = word[0].toUpperCase();
+        if (upper === 'CASE') {
+          depth++;
+        } else if (upper === 'END') {
+          const afterEnd = skipWhitespaceAndComments(sql, i + word[0].length);
+          const nextWord = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(afterEnd, afterEnd + 64));
+          const afterUpper = nextWord ? nextWord[0].toUpperCase() : '';
+          if (afterUpper === 'CASE') {
+            depth--;
+            if (depth === 0) return false;
+            i = afterEnd + nextWord[0].length;
+            continue;
+          }
+          if (['IF', 'LOOP', 'WHILE', 'REPEAT', 'FOR'].includes(afterUpper)) {
+            i = afterEnd + (nextWord ? nextWord[0].length : 0);
+            continue;
+          }
+          depth--;
+          if (depth === 0) return true;
+        }
+        i += word[0].length;
+        continue;
+      }
+    }
+    i++;
+  }
+  return false;
+}
+
 // Mask comments and quoted literals for executable-code scanning (renames and
 // required-column clauses). Unlike maskCommentsAndQuotes, quoted identifiers
 // stay visible because their punctuation (a hyphen, say) must not split a
@@ -996,7 +1095,8 @@ function maskForRenameScan(sql, inCodeBody = false) {
         const keyword = word[0].toUpperCase();
         const dynamicExecute =
           keyword === 'EXECUTE' &&
-          (atStatementStart || ['IN', 'FOR', 'QUERY'].includes(previousWord));
+          (atStatementStart || ['IN', 'FOR', 'QUERY'].includes(previousWord)) &&
+          !isSqlCaseResultIdentifier(chars, sql, i, word[0].length);
         if (dynamicExecute) {
           // A plpgsql EXECUTE runs its command string at migration time.
           // Handle the whole expression here so `format(...)`, concat() and
