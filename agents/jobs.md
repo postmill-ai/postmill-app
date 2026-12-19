@@ -214,11 +214,13 @@ nor the reset can leave a row nonterminal forever:
 - `flagAgedOutQueueAsError` — eligible QUEUE rows whose `publishDate` is more than 2 days
   overdue move to `ERROR` with `AGED_OUT_QUEUE_ERROR` ("missed its scheduled time"), including
   thread children (KAN-2776), which the root-only finder never dispatches. Child rows share the
-  root `publishDate` but are actually published after the root run waits each child's `delay`
-  sequentially, so a child is aged out only once its own due time (root `publishDate` +
-  cumulative comment delays, or a retried child's fresh `publishDate` + its delay) is more
-  than 2 days overdue, and never while its root is actively `PUBLISHING` under a fresh claim;
-  long active threads are therefore not flagged as missed-schedule errors. They are **not**
+  root `publishDate` but are actually published after the run waits each child's `delay`
+  sequentially, so a child is aged out only once its own due time (the freshest `publishDate`
+  along its ancestor chain — the shared root date, or a retried child/ancestor's fresh
+  `publishDate` — plus the cumulative comment delays from there through the child) is more
+  than 2 days overdue, and never while an ancestor is actively `PUBLISHING` under a fresh
+  claim; long active threads and later siblings of a resumed retry are therefore not flagged
+  as missed-schedule errors. They are **not**
   dispatched, so a months-old post is never published unexpectedly on the first sweep after an
   outage or upgrade. There is no `post/cancel`, no notification burst, and `Retry` (which
   accepts `ERROR`) reschedules them when the user chooses.

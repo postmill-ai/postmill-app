@@ -815,6 +815,79 @@ describe('PostsRepository', () => {
       expect(updateMany).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps later thread children QUEUE while an earlier retried ancestor waits its delay (KAN-2776)', async () => {
+      const now = dayjs.utc();
+      const rootDate = now.subtract(4, 'day').subtract(12, 'hour').toDate();
+      const root = makeRow({
+        id: 'root',
+        state: 'PUBLISHED',
+        publishDate: rootDate,
+        updatedAt: rootDate,
+      }); // published 4.5 days ago
+      const retried = makeRow({
+        id: 'c1',
+        parentPostId: 'root',
+        publishDate: now.toDate(),
+        delay: 1440,
+      }); // retried to a fresh publishDate and waiting its 24h delay
+      const later = makeRow({
+        id: 'c2',
+        parentPostId: 'c1',
+        publishDate: rootDate,
+        delay: 1440,
+      }); // still on the shared old root publishDate
+      const laterStill = makeRow({
+        id: 'c3',
+        parentPostId: 'c2',
+        publishDate: rootDate,
+        delay: 1440,
+      });
+      const rows = [root, retried, later, laterStill];
+      const { repository, updateMany } = makeRepository(rows);
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(0);
+      expect(rows.map((row) => row.state)).toEqual([
+        'PUBLISHED',
+        'QUEUE',
+        'QUEUE',
+        'QUEUE',
+      ]);
+      expect(updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('ages out later thread children once the retried ancestor schedule is also overdue (KAN-2776)', async () => {
+      const now = dayjs.utc();
+      const rootDate = now.subtract(10, 'day').toDate();
+      const root = makeRow({
+        id: 'root',
+        state: 'PUBLISHED',
+        publishDate: rootDate,
+        updatedAt: rootDate,
+      });
+      const retried = makeRow({
+        id: 'c1',
+        parentPostId: 'root',
+        publishDate: now.subtract(4, 'day').toDate(),
+        delay: 60,
+      });
+      const later = makeRow({
+        id: 'c2',
+        parentPostId: 'c1',
+        publishDate: rootDate,
+        delay: 60,
+      });
+      const rows = [root, retried, later];
+      const { repository } = makeRepository(rows);
+
+      const count = await repository.flagAgedOutQueueAsError();
+
+      expect(count).toBe(2);
+      expect(later.state).toBe('ERROR');
+      expect(later.error).toBe(AGED_OUT_QUEUE_ERROR);
+    });
+
     it('skips children while their root is actively publishing under a fresh claim (KAN-2776)', async () => {
       const now = dayjs.utc();
       const rootDate = now.subtract(5, 'day').toDate();

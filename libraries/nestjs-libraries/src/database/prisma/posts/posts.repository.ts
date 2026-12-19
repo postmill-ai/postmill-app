@@ -1510,9 +1510,11 @@ export class PostsRepository {
   // shared root schedule, not their actual due time. The root run waits each
   // child's `delay` sequentially, so a long thread's later children can still be
   // legitimately scheduled more than 2 days after the root date. Only age out a
-  // child once its own scheduled due time (root publish date + cumulative
-  // sibling delays, or a child retry's fresh publish date + its delay) is more
-  // than 2 days overdue, and never while its root is actively publishing.
+  // child once its own scheduled due time (the freshest publish date along its
+  // ancestor chain — the shared root date, or a retried child/ancestor's fresh
+  // publish date — plus the cumulative delays from there through the child) is
+  // more than 2 days overdue, and never while an ancestor is actively
+  // publishing under a fresh claim.
   async flagAgedOutQueueAsError(): Promise<number> {
     const cutoff = dayjs.utc().subtract(2, 'day').toDate();
     const queuedWhere = {
@@ -1627,33 +1629,44 @@ export class PostsRepository {
       }
 
       if (root?.publishDate) {
-        // A root currently publishing with a fresh claim is alive; its children
-        // are about to be scheduled/waited for by that run, even if the shared
-        // root publishDate is old (for example a recovered/post-now run).
-        if (
-          root.state === 'PUBLISHING' &&
-          root.updatedAt &&
-          dayjs.utc(root.updatedAt).isAfter(now.subtract(3, 'hour'))
-        ) {
+        // An ancestor (root or retried child) currently publishing with a fresh
+        // claim is alive; its later children are about to be scheduled/waited
+        // for by that run, even if the shared root publishDate is old (for
+        // example a recovered/post-now run or a resumed retry).
+        const hasActivePublishingAncestor = chain.some(
+          (ancestor: any) =>
+            ancestor.state === 'PUBLISHING' &&
+            ancestor.updatedAt &&
+            dayjs.utc(ancestor.updatedAt).isAfter(now.subtract(3, 'hour'))
+        );
+        if (hasActivePublishingAncestor) {
           continue;
         }
 
-        const rootPublishDate = dayjs.utc(root.publishDate);
-        let cumulativeDelay = 0;
+        // The live schedule starts from the freshest publishDate along the
+        // ancestor chain: normally the shared root publishDate, but a retried
+        // child/ancestor has its own fresh publishDate set by retryPost and its
+        // resumed run waits its delay (then every later child's delay) from
+        // there. Ignore the root's own delay (only follow-ups sleep), and count
+        // the delay of the fresh node itself when it is a follow-up.
+        let baseIndex = 0;
+        let baseDate = dayjs.utc(chain[0].publishDate);
         for (let index = 1; index < chain.length; index++) {
+          const candidateDate = chain[index]?.publishDate;
+          if (candidateDate && dayjs.utc(candidateDate).isAfter(baseDate)) {
+            baseIndex = index;
+            baseDate = dayjs.utc(candidateDate);
+          }
+        }
+        let cumulativeDelay = 0;
+        for (
+          let index = baseIndex === 0 ? 1 : baseIndex;
+          index < chain.length;
+          index++
+        ) {
           cumulativeDelay += clampDelayMinutes(chain[index]?.delay);
         }
-        const scheduledFromRoot = rootPublishDate.add(
-          cumulativeDelay,
-          'minute'
-        );
-        // A retried child has its own fresh publishDate set by retryPost; it
-        // waits that date (already passed for this run) plus its own delay, not
-        // the original root/sibling schedule.
-        const isRetriedChild = childPublishDate.isAfter(rootPublishDate);
-        dueDate = isRetriedChild
-          ? childPublishDate.add(clampDelayMinutes(child.delay), 'minute')
-          : scheduledFromRoot;
+        dueDate = baseDate.add(cumulativeDelay, 'minute');
       }
 
       if (dueDate.isBefore(dayjs.utc(cutoff))) {
