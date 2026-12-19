@@ -52,6 +52,7 @@ import {
   CANCEL_AT_SLACK_MS,
   isSubscriptionLive,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
+import { escapeHtml } from '@postmill-ai/nestjs-libraries/utils/escape.html';
 import { isWebhookVerificationError } from './payments.errors';
 import {
   acquireLockWithOwner,
@@ -923,10 +924,42 @@ export class PaymentsService {
     }));
   }
 
-  async refundCharges(organizationId: string, chargeIds: string[]) {
+  async refundCharges(
+    organizationId: string,
+    chargeIds: string[],
+    cancelSubscription = true
+  ) {
     const org = await this._org(organizationId);
     const binding = await this._bind(org);
-    return this._require(binding, 'refund')(this._requireCustomer(binding), chargeIds);
+    const customerRef = this._requireCustomer(binding);
+    const result = await this._require(binding, 'refund')(customerRef, chargeIds);
+    if (!cancelSubscription || result.refunded.length === 0) {
+      return { ...result, cancelled: false };
+    }
+    const cancelNow = binding.capability.cancelNow;
+    if (!cancelNow) {
+      throw new BadRequestException(
+        `Refunded ${result.refunded.join(', ')} but ${binding.providerId} cannot cancel the subscription. Cancel it manually.`
+      );
+    }
+    try {
+      await cancelNow.call(binding.capability, customerRef);
+    } catch (err) {
+      const message = (err as Error)?.message ?? String(err);
+      this._logger.warn(
+        `Refunded ${result.refunded.join(', ')} for org ${organizationId} but ${
+          binding.providerId
+        } cancellation failed: ${message}`
+      );
+      throw new BadRequestException(
+        `Refunded ${result.refunded.join(', ')} but failed to cancel the ${binding.providerId} subscription: ${message}. Cancel it with POST /billing/cancel-subscription.`
+      );
+    }
+    await this._subscriptionService.deleteSubscription(customerRef, binding.providerId);
+    if (org) {
+      await this._auditSubscriptionChanged(org.id, 'deleted');
+    }
+    return { ...result, cancelled: true };
   }
 
   async lifetimeDeal(organizationId: string, code: string) {
@@ -1668,6 +1701,69 @@ export class PaymentsService {
         }
         return { ok: true };
       }
+      case 'payment.refunded':
+      case 'payment.disputed': {
+        const refundEvent = event.type === 'payment.refunded' ? event : null;
+        const disputeEvent = event.type === 'payment.disputed' ? event : null;
+        const isDisputed = !!disputeEvent;
+        // Policy: a full refund or an opened dispute revokes the entitlement
+        // immediately; a partial refund only alerts an operator to decide.
+        const shouldRevoke = isDisputed || refundEvent?.fullRefund === true;
+        const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
+        const canRevokeLocally = !!org && dbSub?.provider === providerId && !dbSub.deletedAt;
+        const chargeId = refundEvent?.providerChargeRef ?? disputeEvent?.providerChargeRef;
+        const disputeId = disputeEvent?.providerDisputeRef;
+        const amountCents = refundEvent?.amountCents ?? disputeEvent?.amountCents;
+        const currency = refundEvent?.currency ?? disputeEvent?.currency;
+        const reason = disputeEvent?.reason;
+        let autoRevoked = false;
+        let cancellationError: string | undefined;
+        if (shouldRevoke && canRevokeLocally) {
+          const cancelNow = cap.cancelNow;
+          if (!cancelNow) {
+            cancellationError = `${providerId} does not support immediate cancellation`;
+          } else {
+            try {
+              await cancelNow.call(cap, event.customerRef);
+              await this._subscriptionService.deleteSubscription(event.customerRef, providerId);
+              await this._auditSubscriptionChanged(org!.id, 'deleted');
+              autoRevoked = true;
+            } catch (err) {
+              cancellationError = (err as Error)?.message ?? String(err);
+              await this._notifyBillingOperator({
+                action: isDisputed ? 'disputed' : 'refunded',
+                providerId,
+                org,
+                customerRef: event.customerRef,
+                chargeId,
+                disputeId,
+                amountCents,
+                currency,
+                fullRefund: refundEvent?.fullRefund,
+                reason,
+                autoRevoked: false,
+                cancellationError,
+              });
+              throw err;
+            }
+          }
+        }
+        await this._notifyBillingOperator({
+          action: isDisputed ? 'disputed' : 'refunded',
+          providerId,
+          org,
+          customerRef: event.customerRef,
+          chargeId,
+          disputeId,
+          amountCents,
+          currency,
+          fullRefund: refundEvent?.fullRefund,
+          reason,
+          autoRevoked,
+          ...(cancellationError ? { cancellationError } : {}),
+        });
+        return { ok: true, revoked: autoRevoked };
+      }
       case 'subscription.renewal_upcoming':
         return this._sendUpcomingReminder(providerId, event, org);
       case 'addons.changed':
@@ -2132,6 +2228,112 @@ export class PaymentsService {
         `Failed to send dunning notification for customer ${customerRef}: ${
           (err as Error)?.message ?? String(err)
         }`
+      );
+    }
+  }
+
+  /**
+   * Operator-facing billing alert for async money movements that bypass the
+   * refund HTTP path (Stripe-dashboard refunds, chargebacks). Always logs a
+   * warning and records an audit row when the org resolves, and emails
+   * ADMIN_NOTIFICATIONS_EMAIL when configured. Non-fatal by design: an alert
+   * failure must not block the entitlement teardown or webhook acknowledgement.
+   */
+  private async _notifyBillingOperator(params: {
+    action: 'refunded' | 'disputed';
+    providerId: string;
+    org: Organization | null;
+    customerRef: string;
+    chargeId?: string;
+    disputeId?: string;
+    amountCents?: number;
+    currency?: string;
+    fullRefund?: boolean;
+    reason?: string;
+    autoRevoked: boolean;
+    cancellationError?: string;
+  }) {
+    const outcome = params.autoRevoked
+      ? 'subscription revoked immediately'
+      : params.cancellationError
+        ? `subscription NOT revoked: ${params.cancellationError}`
+        : 'subscription left active; operator action required';
+    this._logger.warn(
+      `Billing operator alert (${params.action}) for ${params.providerId} customer ${
+        params.customerRef
+      }${params.org ? ` org ${params.org.id}` : ''}${
+        params.chargeId ? ` charge ${params.chargeId}` : ''
+      }${
+        params.amountCents !== undefined
+          ? ` amount ${params.amountCents} ${params.currency || ''}`.trimEnd()
+          : ''
+      }${params.reason ? ` reason ${params.reason}` : ''} — ${outcome}`
+    );
+    if (params.org) {
+      try {
+        await this._audit.record({
+          orgId: params.org.id,
+          action: `billing.charge.${params.action}`,
+          resource: 'subscription',
+          resourceId: params.org.id,
+          metadata: {
+            provider: params.providerId,
+            customerRef: params.customerRef,
+            chargeId: params.chargeId ?? null,
+            disputeId: params.disputeId ?? null,
+            amountCents: params.amountCents ?? null,
+            currency: params.currency ?? null,
+            fullRefund: params.fullRefund ?? null,
+            reason: params.reason ?? null,
+            autoRevoked: params.autoRevoked,
+            ...(params.cancellationError
+              ? { cancellationError: params.cancellationError }
+              : {}),
+          },
+        });
+      } catch {
+        /* non-fatal: an alert must never break webhook processing */
+      }
+    }
+    const to = process.env.ADMIN_NOTIFICATIONS_EMAIL?.trim();
+    if (!to) {
+      return;
+    }
+    const orgLabel = params.org
+      ? `${escapeHtml(params.org.name)} (${escapeHtml(params.org.id)})`
+      : 'unknown organization';
+    const amountLabel =
+      params.amountCents !== undefined
+        ? `${(params.amountCents / 100).toFixed(2)} ${(params.currency || '').toUpperCase()}`.trim()
+        : 'unknown';
+    const refundKind = params.fullRefund === false ? 'partial refund' : 'refund';
+    const subject =
+      params.action === 'disputed'
+        ? `Billing alert: chargeback dispute for ${params.org?.name || params.customerRef}`
+        : `Billing alert: ${refundKind} for ${params.org?.name || params.customerRef}`;
+    const html = `<ul>
+  <li><strong>Provider:</strong> ${escapeHtml(params.providerId)}</li>
+  <li><strong>Organization:</strong> ${orgLabel}</li>
+  <li><strong>Customer:</strong> ${escapeHtml(params.customerRef)}</li>
+  ${params.chargeId ? `<li><strong>Charge:</strong> ${escapeHtml(params.chargeId)}</li>` : ''}
+  ${params.disputeId ? `<li><strong>Dispute:</strong> ${escapeHtml(params.disputeId)}</li>` : ''}
+  <li><strong>Amount:</strong> ${escapeHtml(amountLabel)}</li>
+  ${params.action === 'refunded' ? `<li><strong>Type:</strong> ${params.fullRefund ? 'full refund' : 'partial refund'}</li>` : ''}
+  ${params.reason ? `<li><strong>Reason:</strong> ${escapeHtml(params.reason)}</li>` : ''}
+  <li><strong>Subscription:</strong> ${
+    params.autoRevoked
+      ? 'cancelled immediately'
+      : params.cancellationError
+        ? `cancellation failed: ${escapeHtml(params.cancellationError)}`
+        : 'left active — review and cancel if needed'
+  }</li>
+  <li><strong>Time:</strong> ${new Date().toISOString()}</li>
+</ul>`;
+    try {
+      await this._notificationService.sendEmail(to, subject, html);
+    } catch (err) {
+      this._logger.warn(
+        `Failed to send billing operator alert: ${(err as Error)?.message ?? String(err)}`
       );
     }
   }

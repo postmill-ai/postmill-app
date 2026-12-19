@@ -13896,6 +13896,13 @@ components:
           type: array
           items:
             type: string
+        cancelSubscription:
+          type: boolean
+          description: |-
+            Cancel the organization's vendor subscription immediately after a refund
+            succeeds. Defaults to true so a refunded customer cannot keep renewing;
+            pass false when the refund is a goodwill/partial refund that should leave
+            the subscription running.
       required:
         - chargeIds
     AddSubscriptionDto:

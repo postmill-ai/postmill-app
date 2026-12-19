@@ -305,11 +305,20 @@ Subscribe to these events:
 - `invoice.upcoming`
 - `invoice.payment_succeeded`
 - `invoice.payment_failed`
+- `charge.refunded`
+- `charge.dispute.created`
 
 Copy the webhook signing secret into `STRIPE_SIGNING_KEY`. The controller rejects events whose
-`metadata.service !== 'postmill'` (except for the invoice events, which are inspected per
-subscription). Events are recorded in the payment-event ledger (the `StripeEvent` table, shared by
-every provider) for idempotency; redeliveries of the same `event.id` are ignored.
+`metadata.service !== 'postmill'` (except for the invoice and charge-refund/dispute events, which
+are inspected through their subscription or payment intent). Events are recorded in the
+payment-event ledger (the `StripeEvent` table, shared by every provider) for idempotency;
+redeliveries of the same `event.id` are ignored.
+
+A full `charge.refunded` or an opened `charge.dispute.created` for a Postmill-owned charge
+immediately cancels the organization's subscription and falls back to the Starter limits; a partial
+`charge.refunded` leaves the subscription active for an operator to judge. Every refund/dispute
+webhook raises an operator alert (logged warning, audit row when the organization resolves, and an
+email to `ADMIN_NOTIFICATIONS_EMAIL` when configured).
 
 ## Subscription lifecycle
 
@@ -395,8 +404,14 @@ This path is intended for special deals, migration credits, or operator-granted 
 ## Charges, refunds, and cancellation
 
 - `GET /billing/charges` lists succeeded charges and links to Stripe receipts/PDFs.
-- `POST /billing/refund-charges` refunds specific charge IDs. **Operator-only:** the caller must
-  be a super-admin (`User.isSuperAdmin`); a tenant org owner gets 403.
+- `POST /billing/refund-charges` refunds specific charge IDs and, by default, immediately cancels
+  the vendor subscription so a refunded customer cannot keep renewing. Body
+  `{ "chargeIds": ["ch_…"], "cancelSubscription": true }`; pass `"cancelSubscription": false` to
+  keep the subscription active for a goodwill or partial refund. The response is
+  `{ refunded, failed, cancelled }`. **Operator-only:** the caller must be a super-admin
+  (`User.isSuperAdmin`); a tenant org owner gets 403. If the refund succeeds but vendor
+  cancellation fails, the request answers 400 with the refunded charge IDs and the operator can
+  retry cancellation with `POST /billing/cancel-subscription`.
 - `POST /billing/add-subscription` grants a manual plan and is likewise **operator-only**
   (super-admin). Tenants cannot grant themselves a paid plan.
 - `POST /billing/cancel` schedules cancellation at period end and emails the operator-defined

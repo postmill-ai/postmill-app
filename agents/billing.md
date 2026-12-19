@@ -233,7 +233,7 @@ super-admin branch to the billing path.
 | `…/subscriptions/subscription.service.ts` | `SubscriptionService`, `BillingTier` | `createOrUpdateSubscription`, `modifySubscription(ByOrg)`, `setPendingTier`/`clearPendingTier`, `updateAddonQuantities`, `_pruneToPlanLimits` (downgrade teardown), `getCreditsFrom`, `recordCredit(orgOrId, 'video_export', jobId?)` |
 | `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency claims: `claim` (reminders, terminal) and `claimForProcessing` (webhook lease → `claimed`/`in_progress`/`done`, with expired-lease takeover), `completeProcessing`, conditional `release`; plus grace reads (scoped by `paymentId` + `paymentProvider`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
 | `libraries/nestjs-libraries/src/services/codes.service.ts` | `CodesService` | Lifetime-code minting: `mintLifetimeCodes(count)` creates a random seed, encrypts each `<seed>:<index>` with `AuthService.fixedEncryption`, and returns the `v2:` codes; `generateCodes(encryptedSeed, count)` is the lower-level batch helper. Never returns or logs the seed. |
-| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + approved pending tier/period apply, add-on sync), `handleWebhook` (verify → lease claim → apply → complete; 409 while another delivery holds the lease, expired-lease takeover, release on failure), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `grantSubscription` (operator plan grant: cancels a live vendor subscription before rebinding to `manual`, then records a `billing.subscription.granted` audit row), `verifyNativePurchase`, `expireCanceledSubscriptions` |
+| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + approved pending tier/period apply, `payment.refunded`/`payment.disputed` → full-refund/dispute revocation + operator alert, add-on sync), `handleWebhook` (verify → lease claim → apply → complete; 409 while another delivery holds the lease, expired-lease takeover, release on failure), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds (default immediate cancel after a successful refund), `lifetimeDeal`, `grantSubscription` (operator plan grant: cancels a live vendor subscription before rebinding to `manual`, then records a `billing.subscription.granted` audit row), `verifyNativePurchase`, `expireCanceledSubscriptions` |
 | `libraries/nestjs-libraries/src/payments/billing-cancellation.service.ts` | `BillingCancellationService` | Cancel-first orchestration for the HTTP surface: persists optional feedback and sends the operator notice best-effort after cancellation; resume has no cancellation side effects. Also handles feedback-only email-link submissions |
 | `libraries/nestjs-libraries/src/payments/payments-config.service.ts` | `PaymentsConfigService` | Env-table wrapper + kernel resolution; boot log of the configured providers and the resolved `PAYMENTS_PROVIDER` |
 | `libraries/providers/stripe/src/v1/payments.adapter.ts` | `StripePaymentsAdapter` (`payments/stripe@v1`) | Every Stripe API call: webhook verification + event translation, catalog get-or-create, embedded/hosted checkout, plan change, cancel, discounts, portal, add-ons, charges, refunds, the `$1` card check |
@@ -250,6 +250,24 @@ super-admin branch to the billing path.
   `POST /stripe` (`stripe.controller.ts`) is a **deprecated alias** kept for
   dashboards configured before the payments domain; remove once every deployment has
   re-pointed its Stripe webhook.
+  **Required Stripe webhook events** (keep in sync with `StripePaymentsAdapter.receiveWebhook`
+  and `docs/operations-guide/subscriptions.md`): `customer.subscription.created`,
+  `customer.subscription.updated`, `customer.subscription.deleted`,
+  `customer.subscription.trial_will_end`, `invoice.upcoming`,
+  `invoice.payment_succeeded`, `invoice.payment_failed`, `charge.refunded`, and
+  `charge.dispute.created`.
+- **Refunds, chargebacks, and operator alerts:** `StripePaymentsAdapter` translates
+  `charge.refunded` → `payment.refunded` (`fullRefund` distinguishes full from partial) and
+  `charge.dispute.created` → `payment.disputed`; both resolve ownership through the charge's
+  invoice subscription or payment intent and return `skipRecord` for another app's charge on a
+  shared Stripe customer. In `PaymentsService.applyEvent`, a **full refund** or an **opened
+  dispute** immediately cancels the provider subscription (`cancelNow`) and tears down the local
+  row before alerting; a partial refund only alerts. Every refund/dispute event logs a warning,
+  writes a `billing.charge.refunded` / `billing.charge.disputed` audit row when the org resolves,
+  and emails `ADMIN_NOTIFICATIONS_EMAIL` when set. If vendor cancellation throws, the alert is
+  sent and the error is rethrown so the webhook stays retryable. The operator refund HTTP path
+  follows the same immediate-revocation policy by default (see the operator-only billing actions
+  above).
 - **Billing API:** `apps/backend/src/api/routes/billing.controller.ts` —
   `@Controller('/billing')`: `GET /config` (deployment + org payment config for the UI, incl. `org.lockedTo`),
   `GET /` (current billing), `GET /check/:id?ref=`, `GET /check-discount`,
@@ -272,6 +290,12 @@ super-admin branch to the billing path.
   `User.isSuperAdmin` (the separate admin app authenticates with the super-admin JWT in the
   custom `auth` header). Never re-open these by removing the guard or relying on RBAC alone.
   Regression: `billing.controller.operator-only.spec.ts`.
+  `POST /billing/refund-charges` takes `{ chargeIds, cancelSubscription? }`; `cancelSubscription`
+  defaults to `true` so a successful refund immediately calls the adapter's `cancelNow` and tears
+  down the local subscription (a vendor cancellation failure reports a 400 with the partial
+  outcome, since the refund itself already succeeded). Pass `cancelSubscription: false` only for a
+  goodwill/partial refund that should leave the subscription active. Response:
+  `{ refunded, failed, cancelled }`.
 - **Usage read:** `GET /dashboard/usage` (`dashboard.controller.ts`), consumed by
   `apps/frontend/src/components/settings/subscription/use-subscription.ts`
   (`USAGE_KEY = '/dashboard/usage'`; subscription from `GET /billing/`).

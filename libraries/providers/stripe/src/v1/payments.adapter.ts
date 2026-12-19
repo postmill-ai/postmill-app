@@ -141,11 +141,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       event.type === 'invoice.payment_succeeded' ||
       event.type === 'invoice.payment_failed' ||
       event.type === 'invoice.upcoming';
+    const isChargeOwnershipEvent =
+      event.type === 'charge.refunded' || event.type === 'charge.dispute.created';
 
     // Maybe it comes from another app on the same Stripe account — ignore and
-    // don't even ledger it. Invoice objects carry no metadata, so their cases
-    // below load the subscription and apply the same ownership check.
-    if (metadata.service !== SERVICE_TAG && !isInvoiceEvent) {
+    // don't even ledger it. Invoice and charge-lifecycle objects carry no
+    // guaranteed service metadata, so their cases below resolve ownership
+    // through the subscription/payment intent instead.
+    if (metadata.service !== SERVICE_TAG && !isInvoiceEvent && !isChargeOwnershipEvent) {
       return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
     }
 
@@ -249,6 +252,57 @@ export class StripePaymentsAdapter implements PaymentsCapability {
           customerRef: typeof invoice.customer === 'string' ? invoice.customer : invoice.customer.id,
           providerSubscriptionRef: sub.id,
           isAddon: !!sub.metadata?.addon,
+        });
+        break;
+      }
+      case 'charge.refunded': {
+        const charge = event.data.object as Stripe.Charge;
+        if (!(await this._chargeIsOwned(charge, true))) {
+          return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
+        }
+        const customerRef = this._chargeCustomerId(charge);
+        if (!customerRef) {
+          break;
+        }
+        events.push({
+          type: 'payment.refunded',
+          customerRef,
+          ...(charge.id ? { providerChargeRef: charge.id } : {}),
+          amountCents: charge.amount_refunded,
+          currency: charge.currency,
+          fullRefund: charge.refunded === true,
+        });
+        break;
+      }
+      case 'charge.dispute.created': {
+        const dispute = event.data.object as Stripe.Dispute;
+        let charge: Stripe.Charge | null = null;
+        try {
+          charge =
+            typeof dispute.charge === 'string'
+              ? await this.stripe.charges.retrieve(dispute.charge)
+              : (dispute.charge as Stripe.Charge | null);
+        } catch (err) {
+          if (this._isStripeNotFound(err)) {
+            return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
+          }
+          throw err;
+        }
+        if (!charge || !(await this._chargeIsOwned(charge, true))) {
+          return { eventId: event.id, eventType: event.type, events: [], skipRecord: true };
+        }
+        const customerRef = this._chargeCustomerId(charge);
+        if (!customerRef) {
+          break;
+        }
+        events.push({
+          type: 'payment.disputed',
+          customerRef,
+          ...(charge.id ? { providerChargeRef: charge.id } : {}),
+          ...(dispute.id ? { providerDisputeRef: dispute.id } : {}),
+          amountCents: dispute.amount,
+          currency: dispute.currency,
+          ...(dispute.reason ? { reason: dispute.reason } : {}),
         });
         break;
       }
@@ -1109,6 +1163,14 @@ export class StripePaymentsAdapter implements PaymentsCapability {
 
   // ---------------------------------------------------------------- charges
 
+  private _chargeCustomerId(charge: Stripe.Charge): string | undefined {
+    const customer = charge.customer;
+    if (!customer) {
+      return undefined;
+    }
+    return typeof customer === 'string' ? customer : customer.id;
+  }
+
   /**
    * `Charge.invoice` was removed in API 2025-03-31.basil, and a subscription's
    * `service` tag lives on the subscription (copied to the invoice's
@@ -1123,6 +1185,9 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     propagateTransient = false,
     cache: ChargeLookupCache = createChargeLookupCache(),
   ): Promise<boolean> {
+    if (charge.metadata?.service === SERVICE_TAG) {
+      return true;
+    }
     const invoice = await this._resolveInvoice(
       (charge as any).invoice,
       cache,
