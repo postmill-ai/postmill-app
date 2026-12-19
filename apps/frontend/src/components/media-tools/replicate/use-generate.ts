@@ -64,6 +64,11 @@ export function missingRequiredFields(
   return required.filter((field) => fieldMissing(input[field]));
 }
 
+// Monotonic id of the latest generate attempt. Shared across hook instances so
+// an earlier response stays ignored even after the selection returns to the
+// same model/category and a newer attempt starts (KAN-2688).
+let latestAttempt = 0;
+
 /**
  * Centralised generate flow shared by the controls-column Generate button and the
  * hero-output Retry button. Sync runs resolve inline; async runs return a jobId the
@@ -78,8 +83,10 @@ export function useGenerate() {
     const model = store.selectedModel;
     const category = store.selectedCategory;
     if (!model || !category) return;
+    const attempt = ++latestAttempt;
     const startedModelId = model.id;
     const isSuperseded = () => {
+      if (attempt !== latestAttempt) return true;
       const current = useReplicateStore.getState();
       return (
         current.selectedModel?.id !== startedModelId ||

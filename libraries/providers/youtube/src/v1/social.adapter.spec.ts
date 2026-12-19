@@ -911,7 +911,9 @@ describe('YoutubeProvider.createComment', () => {
       .createComment('id', 'access-token', 'video-1', 'hello', {} as any)
       .catch((err) => err);
     expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
-    expect(error.message).toContain('Check YouTube before retrying');
+    expect(error.message).toBe(
+      'YouTube may have posted the comment, but the response could not be confirmed. Check YouTube before retrying to avoid posting a duplicate.'
+    );
     expect(logSpy).toHaveBeenCalledWith(
       expect.stringContaining('missing comment id')
     );
@@ -1192,7 +1194,9 @@ describe('YoutubeProvider.replyToComment', () => {
       .catch((err) => err);
 
     expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
-    expect(error.message).toContain('Check YouTube before retrying');
+    expect(error.message).toBe(
+      'YouTube may have posted the comment, but the response could not be confirmed. Check YouTube before retrying to avoid posting a duplicate.'
+    );
     expect(logSpy).toHaveBeenCalledWith(
       expect.stringContaining('missing comment id')
     );
@@ -1263,9 +1267,9 @@ describe('YoutubeProvider.replyToComment', () => {
     expect(error.message).not.toContain('secret-token');
   });
 
-  it('maps a 401/403 reply rejection to RefreshTokenError', async () => {
-    const rejection = Object.assign(new Error('Forbidden'), {
-      response: { status: 403 },
+  it('maps a 401 reply rejection to RefreshTokenError', async () => {
+    const rejection = Object.assign(new Error('Unauthorized'), {
+      response: { status: 401 },
     });
     (google.youtube as any).mockReturnValue({
       commentThreads: { insert: vi.fn() },
@@ -1282,6 +1286,73 @@ describe('YoutubeProvider.replyToComment', () => {
     expect(error.message).toBe(
       'Token expired or invalid, please reconnect your YouTube account.'
     );
+  });
+
+  it('maps a 403 comments-disabled reply rejection to BadBody without asking to reconnect', async () => {
+    const rejection = Object.assign(
+      new Error(
+        'YouTube rejected the request: https://www.googleapis.com/youtube/v3/comments?access_token=secret-token'
+      ),
+      {
+        response: {
+          status: 403,
+          data: {
+            error: {
+              code: 403,
+              message: 'The video has comments disabled.',
+              errors: [{ reason: 'commentsDisabled' }],
+            },
+          },
+        },
+      }
+    );
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: vi.fn() },
+      comments: { insert: vi.fn().mockRejectedValue(rejection) },
+    });
+    const provider = new YoutubeProvider();
+    const logSpy = vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    const error = await provider
+      .replyToComment('id', 'access-token', 'video-1', 'parent-1', 'hello', {} as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBody);
+    expect(error).not.toBeInstanceOf(TestRefreshTokenError);
+    expect(error.message).not.toMatch(/reconnect/i);
+    expect(error.message).not.toContain('secret-token');
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('access_token=[REDACTED]')
+    );
+  });
+
+  it('maps a 403 insufficient-permission reply rejection to BadBody without asking to reconnect', async () => {
+    const rejection = Object.assign(new Error('Forbidden'), {
+      response: {
+        status: 403,
+        data: {
+          error: {
+            code: 403,
+            message: 'Request had insufficient authentication scopes.',
+            errors: [{ reason: 'insufficientPermissions' }],
+          },
+        },
+      },
+    });
+    (google.youtube as any).mockReturnValue({
+      commentThreads: { insert: vi.fn() },
+      comments: { insert: vi.fn().mockRejectedValue(rejection) },
+    });
+    const provider = new YoutubeProvider();
+    vi.spyOn((provider as any).logger, 'error').mockImplementation(() => undefined);
+
+    const error = await provider
+      .replyToComment('id', 'access-token', 'video-1', 'parent-1', 'hello', {} as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBody);
+    expect(error).not.toBeInstanceOf(TestRefreshTokenError);
+    expect(error.message).not.toMatch(/reconnect/i);
   });
 });
 
