@@ -2386,7 +2386,13 @@ export class PostsService {
       throw new BadRequestException('Draft not approved');
     }
 
-    if (status === 'schedule') {
+    // KAN-2754: draft creation suppresses provider failures, so promoting a
+    // DRAFT must revalidate it and reject a stale date (KAN-1085). ERROR and
+    // QUEUE rows are different: re-queuing a failed/overdue post through the
+    // public status route is the only retry path for API clients, and those
+    // rows intentionally have a past publishDate. Keep the v1.6 behaviour for
+    // them (queue and let the worker publish) instead of rejecting them.
+    if (status === 'schedule' && getPostById.state === State.DRAFT) {
       await this.assertPostReadyToSchedule(orgId, getPostById);
     }
 

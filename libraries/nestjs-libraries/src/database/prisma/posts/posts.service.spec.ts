@@ -2181,6 +2181,42 @@ describe('1.2b — scheduling revalidates stored drafts', () => {
     expect(postRepository.changePostStatus).not.toHaveBeenCalled();
   });
 
+  it.each(['ERROR', 'QUEUE'] as const)(
+    're-queues a past-dated %s post without running the draft scheduling gate',
+    async (state) => {
+      const { service, postRepository } = makePostsService();
+      postRepository.getPostById.mockResolvedValue(
+        futurePost({
+          state,
+          publishDate: dayjs.utc().subtract(1, 'day').toDate(),
+        })
+      );
+      const validateSpy = vi
+        .spyOn(service, 'validatePosts')
+        .mockRejectedValue(new Error('draft validation must not run'));
+      const startSpy = vi
+        .spyOn(service, 'startWorkflow')
+        .mockResolvedValue(undefined);
+
+      await expect(
+        service.changePostStatus('org-1', 'p1', 'schedule')
+      ).resolves.toEqual({ id: 'p1', state: 'QUEUE' });
+      expect(validateSpy).not.toHaveBeenCalled();
+      expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+        'p1',
+        'QUEUE',
+        'org-1'
+      );
+      expect(startSpy).toHaveBeenCalledWith(
+        'youtube',
+        'p1',
+        'org-1',
+        State.QUEUE,
+        undefined
+      );
+    }
+  );
+
   it('rejects a draft whose provider validation fails, with the provider error', async () => {
     const { service, postRepository } = makePostsService();
     postRepository.getPostById.mockResolvedValue(futurePost());
