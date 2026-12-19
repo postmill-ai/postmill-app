@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { rmSync } from 'fs';
 import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
@@ -6,6 +6,7 @@ import { AuditService } from '@postmill-ai/nestjs-libraries/database/prisma/audi
 import { lockOwnerMembershipChanges } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
 import { lockOrganizationForMembership } from '@postmill-ai/nestjs-libraries/database/prisma/organization-lock';
 import { StorageCleanupService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.service';
+import { PaymentsService } from '@postmill-ai/nestjs-libraries/payments/payments.service';
 
 type DeletionMembership = {
   organizationId: string;
@@ -56,8 +57,25 @@ export class DeletionService {
   constructor(
     private readonly _prisma: PrismaService,
     private readonly _audit: AuditService,
-    private readonly _storageCleanup: StorageCleanupService
+    private readonly _storageCleanup: StorageCleanupService,
+    // PaymentsModule is @Global in the backend, but some standalone contexts
+    // (tests, commands) construct DatabaseModule without it; erasure with no
+    // payment wiring has no vendor billing to cancel.
+    @Optional() private readonly _payments?: PaymentsService
   ) {}
+
+  /**
+   * Cancel a still-billed vendor subscription before its organization rows are
+   * torn down. The vendor call must stay outside the Prisma transaction: a slow
+   * or failed vendor request must not hold database locks, and a failure must
+   * leave every row untouched so the deletion can be retried.
+   */
+  private async _cancelVendorSubscription(orgId: string): Promise<void> {
+    if (!this._payments) {
+      return;
+    }
+    await this._payments.cancelForOrganizationDeletion(orgId);
+  }
 
   /**
    * Remove spooled organization portability archives after their job rows are
@@ -88,6 +106,7 @@ export class DeletionService {
     orgId: string,
     actor?: { userId?: string }
   ): Promise<{ id: string }> {
+    await this._cancelVendorSubscription(orgId);
     const spoolPaths: Array<string | null> = [];
     // Record cleanup targets inside the teardown transaction (while the File /
     // TemplateStoreSubmission / config rows still exist). A rollback discards
@@ -251,6 +270,13 @@ export class DeletionService {
         soleMemberOrgIdSet
       )
     );
+
+    // Cancel every sole-member org's vendor subscription before any teardown
+    // transaction starts: a vendor failure then leaves the account and all of
+    // its organizations intact instead of half-deleted.
+    for (const orgId of soleMemberOrgIds) {
+      await this._cancelVendorSubscription(orgId);
+    }
 
     for (const orgId of soleMemberOrgIds) {
       if (!(await this._deleteOrganizationIfSoleMember(orgId, userId))) {

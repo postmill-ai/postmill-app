@@ -143,7 +143,8 @@ function makeServices(prisma: PrismaClient) {
     {
       queueOrganizationObjects: async () => ({ queued: 0 }),
       processOrganizationTasks: async () => ({ removed: 0, pending: 0 }),
-    } as any
+    } as any,
+    payments
   );
   return { payments, deletion };
 }

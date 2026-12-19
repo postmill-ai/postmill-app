@@ -903,4 +903,113 @@ describe('DeletionService', () => {
       args: { where: { id: 'org-1' } },
     });
   });
+
+  it('cancels the vendor subscription before the organization teardown transaction', async () => {
+    const events: string[] = [];
+    const payments = {
+      cancelForOrganizationDeletion: vi.fn(async (orgId: string) => {
+        events.push(`cancel:${orgId}`);
+      }),
+    } as any;
+    const tx = makeTx();
+    const prisma = {
+      $transaction: vi.fn(async (cb: any) => {
+        events.push('transaction');
+        return cb(tx);
+      }),
+    } as any;
+    const audit = { createInTransaction: vi.fn().mockResolvedValue({}) } as any;
+    const service = new DeletionService(
+      prisma,
+      audit,
+      makeStorageCleanup(),
+      payments
+    );
+
+    await service.deleteOrganization('org-1', { userId: 'u-1' });
+
+    expect(payments.cancelForOrganizationDeletion).toHaveBeenCalledWith('org-1');
+    expect(events[0]).toBe('cancel:org-1');
+    expect(events).toContain('transaction');
+  });
+
+  it('leaves the organization intact when the vendor cancellation fails', async () => {
+    const payments = {
+      cancelForOrganizationDeletion: vi
+        .fn()
+        .mockRejectedValue(new HttpException('vendor down', 400)),
+    } as any;
+    const prisma = { $transaction: vi.fn() } as any;
+    const audit = { createInTransaction: vi.fn() } as any;
+    const service = new DeletionService(
+      prisma,
+      audit,
+      makeStorageCleanup(),
+      payments
+    );
+
+    await expect(service.deleteOrganization('org-1')).rejects.toThrow(
+      'vendor down'
+    );
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(audit.createInTransaction).not.toHaveBeenCalled();
+  });
+
+  it('cancels each sole-member organization at the vendor before tearing it down', async () => {
+    const memberships = [{ organizationId: 'org-solo' }];
+    const events: string[] = [];
+    const payments = {
+      cancelForOrganizationDeletion: vi.fn(async (orgId: string) => {
+        events.push(`cancel:${orgId}`);
+      }),
+    } as any;
+    const userDelete = vi.fn().mockResolvedValue({ id: 'u-1' });
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, prop) => {
+          if (prop === 'user') return { delete: userDelete };
+          if (prop === 'userOrganization') {
+            return {
+              count: vi.fn().mockResolvedValue(0),
+              findMany: vi.fn().mockResolvedValue([]),
+              deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+            };
+          }
+          if (prop === '$queryRaw') return vi.fn().mockResolvedValue([]);
+          if (prop === '$executeRaw') return vi.fn().mockResolvedValue(1);
+          return {
+            findMany: vi.fn().mockResolvedValue([]),
+            delete: vi.fn().mockResolvedValue({ id: 'org-solo' }),
+            deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+            updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+          };
+        },
+      }
+    ) as any;
+    const prisma = {
+      userOrganization: {
+        findMany: vi.fn().mockResolvedValue(memberships),
+        count: vi.fn().mockResolvedValue(0),
+      },
+      $transaction: vi.fn(async (cb: any) => {
+        events.push('transaction');
+        return cb(tx);
+      }),
+    } as any;
+    const service = new DeletionService(
+      prisma,
+      { create: vi.fn(), createInTransaction: vi.fn() } as any,
+      makeStorageCleanup(),
+      payments
+    );
+
+    await expect(service.deleteUser('u-1')).resolves.toEqual({ id: 'u-1' });
+    expect(payments.cancelForOrganizationDeletion).toHaveBeenCalledWith(
+      'org-solo'
+    );
+    expect(events.indexOf('cancel:org-solo')).toBeLessThan(
+      events.indexOf('transaction')
+    );
+  });
 });

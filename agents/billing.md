@@ -501,6 +501,14 @@ super-admin branch to the billing path.
   `Organization.paymentId` only holds the org-scoped `manual:<orgId>` ref. A grant to an org with a
   lifetime plan is refused with a 400 before any vendor read or write — a lifetime row cannot be
   modified, so the grant would rebind the org without changing its plan.
+- **Organization/account erasure cancels a vendor-billed subscription first.**
+  `DeletionService` calls `PaymentsService.cancelForOrganizationDeletion` for the deleted
+  organization and for every sole-member organization on account deletion, outside the Prisma
+  teardown transaction and before any rows are removed. A non-manual, non-lifetime row is
+  cancelled immediately through the adapter's `cancelNow` (base plan and add-ons); if the
+  provider is unconfigured, cannot cancel, or the vendor call fails, deletion is refused with a
+  clear error and the organization/account stays intact. Manual and lifetime rows have no vendor
+  subscription and still delete.
 - **A failed local grant after vendor cancellation is recoverable.** `grantSubscription` persists
   a `SubscriptionGrantIntent` with the previous binding/plan snapshot before calling `cancelNow`,
   marks the vendor cancellation outcome on it, and clears it only after `addSubscription` succeeds.

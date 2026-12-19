@@ -736,6 +736,76 @@ export class PaymentsService {
   }
 
   /**
+   * Cancel any vendor-billed subscription an organization still has before an
+   * account/organization erasure deletes its local rows.
+   *
+   * Erasure is irreversible and removes every local trace of the billing
+   * relationship, so a surviving vendor subscription would keep charging a
+   * customer with no account left to cancel it from. Manual grants and lifetime
+   * codes have no vendor subscription and need no call. For vendor-billed rows
+   * this cancels immediately through the adapter's `cancelNow` (which tears down
+   * the base plan and every add-on subscription) and leaves the local rows for
+   * the teardown transaction to remove. If the provider cannot be resolved,
+   * cannot cancel, or the vendor call fails, deletion is refused before any row
+   * is removed.
+   */
+  async cancelForOrganizationDeletion(organizationId: string): Promise<void> {
+    const subscription = await this._subscriptionService.getSubscription(organizationId);
+    if (
+      !subscription ||
+      subscription.deletedAt ||
+      subscription.isLifetime ||
+      subscription.provider === MANUAL_PROVIDER
+    ) {
+      return;
+    }
+
+    const providerId = subscription.provider;
+    const capability = this._config.tryResolve(providerId);
+    if (!capability) {
+      throw new BadRequestException(
+        `The organization has a ${providerId} subscription that cannot be cancelled because the provider is no longer configured. Cancel it at ${providerId} before deleting the organization.`
+      );
+    }
+
+    const org = await this._org(organizationId);
+    // A paymentId belongs to the provider in Organization.paymentProvider.
+    // Older rows may have no paymentProvider recorded, in which case the
+    // subscription's provider is the only billing vendor it can belong to.
+    const boundToProvider =
+      !org.paymentProvider ||
+      (org.paymentProvider !== MANUAL_PROVIDER && org.paymentProvider === providerId);
+    const customerRef = boundToProvider ? org.paymentId : null;
+    if (!customerRef) {
+      throw new BadRequestException(
+        `The organization has a ${providerId} subscription but no ${providerId} customer reference is stored. Cancel it at ${providerId} before deleting the organization.`
+      );
+    }
+
+    if (!capability.cancelNow) {
+      // Store subscriptions are billed by the store; only the customer can turn
+      // them off, and auto-renew off still reads as live until expiry.
+      throw new BadRequestException(
+        `The organization has a live ${providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${providerId} subscription settings before deleting the organization.`
+      );
+    }
+
+    try {
+      await capability.cancelNow.call(capability, customerRef);
+    } catch (err) {
+      throw new BadRequestException(
+        `Failed to cancel the organization's ${providerId} subscription: ${
+          (err as Error)?.message ?? String(err)
+        }. Cancel it at ${providerId} before deleting the organization.`
+      );
+    }
+
+    this._logger.log(
+      `Cancelled ${providerId} subscription ${customerRef} before deleting organization ${organizationId}`
+    );
+  }
+
+  /**
    * Operator plan grant (`POST /billing/add-subscription`). A manual plan must
    * not leave a live vendor subscription behind: the vendor would keep charging
    * the card while Postmill has rebound the org to a fake `manual` customer ref,
