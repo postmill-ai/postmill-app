@@ -33,7 +33,10 @@ import { IStorageAdapter } from '@postmill-ai/nestjs-libraries/upload/upload.int
 import {
   ConvertedPng,
   convertTiffToPng,
+  getTiffPageCount,
 } from '@postmill-ai/nestjs-libraries/upload/tiff-conversion';
+import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limits';
+import { readResponseCapped } from '@postmill-ai/nestjs-libraries/utils/capped-stream';
 import {
   pickPostCounters,
   POST_COUNTER_METRICS,
@@ -55,6 +58,10 @@ const CHANNEL_ATTRIBUTION_BACKFILL_PROVIDERS = [
 
 const TIFF_MEDIA_BATCH_SIZE = 500;
 const TIFF_CONVERSION_CONCURRENCY = 4;
+// Legacy TIFF rows were documents; cap reads at the image upload limit (50 MB
+// by default, overridable via UPLOAD_IMAGE_MAX_BYTES) so a huge scan cannot be
+// buffered into memory on every boot.
+const TIFF_BACKFILL_MAX_BYTES = UPLOAD_LIMITS.image.maxBytes;
 // A compare-and-set repoint can lose to a concurrent save or to another
 // worker converting a second inline asset in the same document. Re-read and
 // re-apply a bounded number of times before giving the row back for a later boot.
@@ -103,6 +110,54 @@ function metadataRecord(value: Prisma.JsonValue | null): Record<string, unknown>
 // (`scan.tif` -> `scan.png`), as the store-time conversion names new uploads.
 function pngName<T extends string | null>(name: T): T {
   return (name === null ? name : name.replace(/\.tiff?$/i, '.png')) as T;
+}
+
+// Best-effort known size from the File row and its metadata. Legacy rows can
+// still have fileSize 0 (the size backfill runs later in the boot sequence), so
+// a plausible value only skips the read early; the stream below enforces the
+// cap on the actual bytes too.
+function tiffDeclaredSize(row: TiffBackfillRow): number {
+  const metadataSize = metadataRecord(row.metadata).fileSize;
+  const fromMetadata =
+    typeof metadataSize === 'number' && Number.isFinite(metadataSize)
+      ? metadataSize
+      : 0;
+  const fromRow = Number.isFinite(row.fileSize) ? row.fileSize : 0;
+  return Math.max(fromRow, fromMetadata);
+}
+
+async function readStoredTiffCapped(
+  adapter: IStorageAdapter,
+  path: string,
+  maxBytes: number,
+): Promise<Buffer> {
+  const reason = `TIFF exceeds the ${maxBytes}-byte conversion cap`;
+  // Stream through the owning adapter so a stale or missing File.fileSize
+  // cannot force an unbounded buffer allocation. The readFile fallback keeps
+  // lightweight test doubles working and still bounds the returned buffer.
+  if (typeof adapter.readFileStream === 'function') {
+    const stream = await adapter.readFileStream(path);
+    try {
+      return await readResponseCapped(
+        {
+          body: stream,
+          arrayBuffer: async () => {
+            throw new Error('Expected a stream for stored TIFF read');
+          },
+        },
+        maxBytes,
+        reason,
+      );
+    } catch (err) {
+      stream.destroy?.();
+      throw err;
+    }
+  }
+  const buffer = await adapter.readFile(path);
+  if (buffer.length > maxBytes) {
+    throw new Error(reason);
+  }
+  return buffer;
 }
 
 // Rows are read in bounded pages so a large pre-v1.0 deployment does not load
@@ -1281,9 +1336,15 @@ export class BackfillService {
    * `type: 'document'`. That leaves old rows invisible to the image pickers.
    * Under the agreed approach (a) we cannot just relabel them: a raw TIFF in
    * the Designer/pickers reintroduces the bug #1434 fixes. Convert each legacy
-   * object to PNG with {@link convertTiffToPng}, store the PNG through the
-   * row's own adapter, then update the row and remove the TIFF once the update
-   * commits and no live post still references it.
+   * single-page TIFF object to PNG with {@link convertTiffToPng}, store the PNG
+   * through the row's own adapter, and update the row.
+   *
+   * KAN-2744: never destroy the original bytes. The old TIFF object is kept so
+   * multi-page scans, CMYK and layered masters stay recoverable even when only
+   * page 1 is shown, and multi-page inputs are left as documents untouched.
+   * Reads are capped at the image upload limit before buffering (and streamed
+   * through the adapter), so one huge TIFF cannot exhaust backend memory on
+   * every boot.
    *
    * Idempotent: converted rows are `image` rows with `.png` paths and no longer
    * match the scan. Reads in id-ordered pages, processes rows with bounded
@@ -1293,7 +1354,7 @@ export class BackfillService {
    * a concurrent edit or replacement leaves the row untouched for a later pass.
    */
   private async backfillTiffMediaTypes(
-    db: Pick<PrismaService, 'file' | 'post'> = this.prisma,
+    db: Pick<PrismaService, 'file'> = this.prisma,
   ) {
     if (!this._storage) {
       this._logger.warn(
@@ -1304,7 +1365,6 @@ export class BackfillService {
     const storage = this._storage;
     let cursor: string | undefined;
     let converted = 0;
-    let referenced = 0;
     let failed = 0;
 
     for (;;) {
@@ -1345,7 +1405,6 @@ export class BackfillService {
             if (!isTiffPath(row.path)) continue;
             const outcome = await this.convertTiffRow(db, storage, row);
             if (outcome === 'converted') converted += 1;
-            else if (outcome === 'referenced') referenced += 1;
             else failed += 1;
           }
         },
@@ -1356,19 +1415,28 @@ export class BackfillService {
       if (rows.length < TIFF_MEDIA_BATCH_SIZE) break;
     }
 
-    if (converted || referenced || failed) {
+    if (converted || failed) {
       this._logger.log(
-        `TIFF media rows: ${converted} converted to PNG, ${referenced} kept ` +
-          `(still referenced), ${failed} left as documents`,
+        `TIFF media rows: ${converted} converted to PNG, ${failed} left as documents`,
       );
     }
   }
 
   private async convertTiffRow(
-    db: Pick<PrismaService, 'file' | 'post'>,
+    db: Pick<PrismaService, 'file'>,
     storage: StorageService,
     row: TiffBackfillRow,
-  ): Promise<'converted' | 'referenced' | 'failed'> {
+  ): Promise<'converted' | 'failed'> {
+    const declaredSize = tiffDeclaredSize(row);
+    if (declaredSize > TIFF_BACKFILL_MAX_BYTES) {
+      this._logger.warn(
+        `TIFF media row ${row.id} left as a document: file size ` +
+          `${declaredSize} exceeds the ${TIFF_BACKFILL_MAX_BYTES}-byte ` +
+          `conversion cap`,
+      );
+      return 'failed';
+    }
+
     let adapter: IStorageAdapter;
     try {
       adapter = (
@@ -1384,7 +1452,19 @@ export class BackfillService {
 
     let png: ConvertedPng;
     try {
-      const tiff = await adapter.readFile(row.path);
+      const tiff = await readStoredTiffCapped(
+        adapter,
+        row.path,
+        TIFF_BACKFILL_MAX_BYTES,
+      );
+      const pages = await getTiffPageCount(tiff);
+      if (pages > 1) {
+        this._logger.warn(
+          `TIFF media row ${row.id} left as a document: multi-page TIFF ` +
+            `(${pages} pages) is not converted`,
+        );
+        return 'failed';
+      }
       png = await convertTiffToPng(tiff);
     } catch (e) {
       this._logger.warn(
@@ -1472,32 +1552,10 @@ export class BackfillService {
       return 'failed';
     }
 
-    // The row now points at the PNG. Post.image is the JSON text of the post's
-    // media array (see PostsRepository), so match the path inside that text —
-    // an exact column match would never find a real post.
-    let post: { id: string } | null;
-    try {
-      post = await db.post.findFirst({
-        where: { image: { contains: row.path }, deletedAt: null },
-        select: { id: true },
-      });
-    } catch (e) {
-      // Without the reference check we cannot safely delete the TIFF.
-      this._logger.warn(
-        `TIFF media row ${row.id} converted, but its references could not be ` +
-          `checked; keeping the TIFF object (${(e as Error).message.split('\n')[0]})`,
-      );
-      return 'referenced';
-    }
-    if (post) {
-      this._logger.warn(
-        `TIFF media row ${row.id} converted, but post ${post.id} still ` +
-          `references ${row.path}; keeping the TIFF object`,
-      );
-      return 'referenced';
-    }
-
-    await this._removeTiffObject(adapter, row.path, row.id, 'old TIFF');
+    // The old TIFF object is deliberately kept (KAN-2744): PNG conversion
+    // flattens layered/CMYK masters and keeps only page 1 of multi-page input,
+    // so deleting the object would make the original bytes unrecoverable. Live
+    // posts that still reference the old path keep working too.
     return 'converted';
   }
 
@@ -1658,6 +1716,16 @@ export class BackfillService {
     storage: StorageService,
     row: TiffBackfillRow,
   ): Promise<'converted' | 'failed'> {
+    const declaredSize = tiffDeclaredSize(row);
+    if (declaredSize > TIFF_BACKFILL_MAX_BYTES) {
+      this._logger.warn(
+        `Inline TIFF design asset ${row.id} left unchanged: file size ` +
+          `${declaredSize} exceeds the ${TIFF_BACKFILL_MAX_BYTES}-byte ` +
+          `conversion cap`,
+      );
+      return 'failed';
+    }
+
     let adapter: IStorageAdapter;
     try {
       adapter = (
@@ -1673,7 +1741,11 @@ export class BackfillService {
 
     let png: ConvertedPng;
     try {
-      const tiff = await adapter.readFile(row.path);
+      const tiff = await readStoredTiffCapped(
+        adapter,
+        row.path,
+        TIFF_BACKFILL_MAX_BYTES,
+      );
       png = await convertTiffToPng(tiff);
     } catch (e) {
       this._logger.warn(

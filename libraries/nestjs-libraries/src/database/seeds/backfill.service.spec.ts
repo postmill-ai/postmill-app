@@ -4,11 +4,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
+import { Readable } from 'node:stream';
 import sharp from 'sharp';
 import { Prisma } from '@prisma/client';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
+import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limits';
 
 const TEST_JWT_SECRET = 'test-jwt-secret-for-backfill-fingerprints';
 
@@ -1630,6 +1632,12 @@ describe('BackfillService — TIFF media rows', () => {
     ...overrides,
   });
 
+  // Two 3×2 grayscale pages, same fixture as tiff-conversion.spec.ts.
+  const MULTI_PAGE_TIFF = Buffer.from(
+    'SUkqAAgAAAAKAAABAwABAAAAAwAAAAEBAwABAAAAAgAAAAIBAwABAAAACAAAAAMBAwABAAAAAQAAAAYBAwABAAAAAQAAABEBBAABAAAABAEAABUBAwABAAAAAQAAABYBAwABAAAAAgAAABcBBAABAAAABgAAABwBAwABAAAAAQAAAIYAAAAKAAABAwABAAAAAwAAAAEBAwABAAAAAgAAAAIBAwABAAAACAAAAAMBAwABAAAAAQAAAAYBAwABAAAAAQAAABEBBAABAAAACgEAABUBAwABAAAAAQAAABYBAwABAAAAAgAAABcBBAABAAAABgAAABwBAwABAAAAAQAAAAAAAAAAQIDA4P8KFB4oMjw=',
+    'base64'
+  );
+
   const makeTiff = (width = 37, height = 21) =>
     sharp({
       create: { width, height, channels: 3, background: { r: 255, g: 0, b: 0 } },
@@ -1647,6 +1655,11 @@ describe('BackfillService — TIFF media rows', () => {
         const bytes = objects.get(path);
         if (!bytes) throw new Error(`missing object ${path}`);
         return bytes;
+      }),
+      readFileStream: vi.fn(async (path: string) => {
+        const bytes = objects.get(path);
+        if (!bytes) throw new Error(`missing object ${path}`);
+        return Readable.from([bytes]);
       }),
       writeBuffer: vi.fn(async (buffer: Buffer, contentType?: string) => {
         const path = `https://cdn.example.com/converted-${++writes}.png`;
@@ -1820,9 +1833,108 @@ describe('BackfillService — TIFF media rows', () => {
       fileSize: written[0].buffer.length,
       storageIdentityKeys: expect.any(Array),
     });
-    expect(removed).toEqual(['/uploads/scan.tif']);
-    expect(objects.has('/uploads/scan.tif')).toBe(false);
+    // The original TIFF object is kept so the customer's bytes stay recoverable.
+    expect(removed).toEqual([]);
+    expect(objects.has('/uploads/scan.tif')).toBe(true);
+    expect(objects.get('/uploads/scan.tif')).toBe(tiff);
     expect(objects.get(written[0].path)).toHaveLength(written[0].buffer.length);
+  });
+
+  it('leaves a multi-page TIFF untouched as a document', async () => {
+    const objects = new Map([['/uploads/scan.tif', MULTI_PAGE_TIFF]]);
+    const { storage, written, removed, adapter } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: '/uploads/scan.tif',
+        type: 'document',
+        fileSize: MULTI_PAGE_TIFF.length,
+      }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(adapter.readFileStream).toHaveBeenCalledWith('/uploads/scan.tif');
+    expect(written).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    expect(data[0].type).toBe('document');
+    expect(data[0].path).toBe('/uploads/scan.tif');
+    expect(objects.get('/uploads/scan.tif')).toBe(MULTI_PAGE_TIFF);
+  });
+
+  it('skips a file above the size cap before reading it', async () => {
+    const objects = new Map([['/uploads/huge.tif', await makeTiff()]]);
+    const { storage, written, removed, adapter, resolveAdapterForFile } =
+      makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: '/uploads/huge.tif',
+        type: 'document',
+        fileSize: UPLOAD_LIMITS.image.maxBytes + 1,
+      }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(adapter.readFile).not.toHaveBeenCalled();
+    expect(adapter.readFileStream).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).not.toHaveBeenCalled();
+    expect(written).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    expect(data[0].type).toBe('document');
+    expect(objects.has('/uploads/huge.tif')).toBe(true);
+  });
+
+  it('skips metadata-declared oversize TIFFs and caps unknown-size streams', async () => {
+    const tiff = await makeTiff();
+    const oversized = new Map([
+      ['/uploads/meta-huge.tif', tiff],
+      ['/uploads/stream-huge.tif', tiff],
+    ]);
+    const { storage, written, removed, adapter } = makeStorage(oversized);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: '/uploads/meta-huge.tif',
+        type: 'document',
+        metadata: { fileSize: UPLOAD_LIMITS.image.maxBytes + 1 },
+      }),
+      row({
+        id: 'file-2',
+        path: '/uploads/stream-huge.tif',
+        type: 'document',
+        fileSize: 0,
+      }),
+    ]);
+    const originalStream = adapter.readFileStream.getMockImplementation()!;
+    adapter.readFileStream.mockImplementation(async (path: string) => {
+      const bytes = oversized.get(path);
+      if (!bytes) throw new Error(`missing object ${path}`);
+      if (path === '/uploads/stream-huge.tif') {
+        return Readable.from([
+          Buffer.alloc(UPLOAD_LIMITS.image.maxBytes + 1, 1),
+        ]);
+      }
+      return originalStream(path);
+    });
+
+    await runStep(tx, storage);
+
+    expect(adapter.readFile).not.toHaveBeenCalled();
+    // Only the stream row was read; the metadata-declared row was skipped.
+    expect(adapter.readFileStream).toHaveBeenCalledTimes(1);
+    expect(adapter.readFileStream).toHaveBeenCalledWith(
+      '/uploads/stream-huge.tif',
+    );
+    expect(written).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    expect(data.map((row) => row.type)).toEqual(['document', 'document']);
+    expect(oversized.get('/uploads/meta-huge.tif')).toBe(tiff);
+    expect(oversized.get('/uploads/stream-huge.tif')).toBe(tiff);
   });
 
   it('resolves the adapter from File.storageProviderId when the row is unfiled', async () => {
@@ -1912,7 +2024,8 @@ describe('BackfillService — TIFF media rows', () => {
     expect(data.map((row) => row.type)).toEqual(['document', 'image']);
     expect(data[1].metadata?.mimeType).toBe('image/png');
     expect(written).toHaveLength(1);
-    expect(removed).toEqual(['/uploads/good.tif']);
+    expect(removed).toEqual([]);
+    expect(objects.has('/uploads/good.tif')).toBe(true);
   });
 
   it('keeps the TIFF object when a live post still references it', async () => {
@@ -1942,7 +2055,7 @@ describe('BackfillService — TIFF media rows', () => {
     expect(objects.has('/uploads/scan.tif')).toBe(true);
   });
 
-  it('removes the TIFF when only deleted posts or other media reference it', async () => {
+  it('keeps the original TIFF even when no live post references it', async () => {
     const tiff = await makeTiff();
     const objects = new Map([['/uploads/scan.tif', tiff]]);
     const { storage, removed } = makeStorage(objects);
@@ -1965,8 +2078,8 @@ describe('BackfillService — TIFF media rows', () => {
     await runStep(tx, storage);
 
     expect(data[0].type).toBe('image');
-    expect(removed).toEqual(['/uploads/scan.tif']);
-    expect(objects.has('/uploads/scan.tif')).toBe(false);
+    expect(removed).toEqual([]);
+    expect(objects.get('/uploads/scan.tif')).toBe(tiff);
   });
 
   it('is a no-op on a second run', async () => {
@@ -1982,7 +2095,7 @@ describe('BackfillService — TIFF media rows', () => {
 
     expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
     expect(written).toHaveLength(1);
-    expect(removed).toEqual(['/uploads/scan.tif']);
+    expect(removed).toEqual([]);
     expect(data[0].type).toBe('image');
   });
 
@@ -2370,6 +2483,37 @@ describe('BackfillService — inline TIFF design assets', () => {
       'org-1'
     );
     expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+  });
+
+  it('skips an inline TIFF above the size cap before reading it', async () => {
+    const oldPath = '/uploads/2026/01/01/design-asset.tif';
+    const objects = new Map([[oldPath, await makeTiff()]]);
+    const { storage, written, removed, adapter, resolveAdapterForFile } =
+      makeStorage(objects);
+    const { db, data, docData } = makeDb(
+      [
+        row({
+          id: 'file-1',
+          path: oldPath,
+          fileSize: UPLOAD_LIMITS.image.maxBytes + 1,
+        }),
+      ],
+      {
+        design: [{ id: 'design-1', doc: designDoc(oldPath) }],
+        designVersion: [],
+        designTemplate: [],
+      },
+    );
+
+    await runStep(db, storage);
+
+    expect(adapter.readFile).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).not.toHaveBeenCalled();
+    expect(written).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+    expect(data[0]).toMatchObject({ id: 'file-1', path: oldPath });
+    expect(docData.design[0].doc).toEqual(designDoc(oldPath));
+    expect(objects.has(oldPath)).toBe(true);
   });
 
   it('converts a stored inline TIFF to PNG and repoints design references', async () => {
