@@ -1412,6 +1412,97 @@ function findRenameFindings(sql) {
   return findings;
 }
 
+// DROP findings relative to `code`. `lineOf` maps an offset in `code` to the
+// line in the original migration. Scanning uses the same code-aware mask as
+// renames so comments, non-executed literals, and non-code dollar-quoted data
+// stay data, while executable bodies and flattened EXECUTE command strings are
+// scanned for DROP keywords.
+function collectDropFindings(code, lineOf, inCodeBody = false) {
+  const { masked, bodies } = maskForRenameScan(code, inCodeBody);
+  const scan = maskQuotedIdentifiers(masked);
+  // Uppercase only ASCII letters: `toUpperCase` can expand non-ASCII letters
+  // (`ß` -> `SS`), which would shift offsets away from the original SQL that
+  // `isColumnTarget` reads. Keywords are ASCII.
+  const upper = blankDollarQuoteDelimiters(scan).replace(/[a-z]/g, (char) =>
+    char.toUpperCase()
+  );
+  const findings = [];
+  const dropPatterns = [
+    [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
+    [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
+    // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`. A DROP
+    // that is an ALTER COLUMN subaction (`DROP NOT NULL`, `DROP DEFAULT`, …)
+    // is not a table-level action.
+    [
+      /\bDROP\b/g,
+      'DROP COLUMN',
+      (index) =>
+        startsAlterTableAction(upper, index) &&
+        !isAlterColumnSubaction(upper, index) &&
+        isColumnTarget(code, index + 4, 'DROP'),
+    ],
+    [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
+  ];
+  for (const [pattern, kind, accept] of dropPatterns) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(upper))) {
+      // `\b` only knows ASCII word characters, so inside `©drop` or `x$drop` it
+      // reports a DROP boundary. Require the keyword to stand alone, otherwise
+      // a symbol-led name would look like an action (`ADD ©drop int`).
+      if (!isStandaloneKeyword(upper, match.index, match[0].length)) continue;
+      if (accept && !accept(match.index)) continue;
+      findings.push({ line: lineOf(match.index), kind });
+    }
+  }
+
+  // Executable bodies are separate SQL scopes: scan each on its own, with
+  // flattened EXECUTE expressions mapped back to the literal they came from.
+  for (const body of bodies) {
+    if (body.synthetic) {
+      if (body.map.length === 0) continue;
+      const last = body.map.length - 1;
+      findings.push(
+        ...collectDropFindings(
+          body.code,
+          (index) => lineOf(body.map[Math.min(index, last)]),
+          true
+        )
+      );
+      continue;
+    }
+
+    const text = code.slice(body.start, body.end);
+    let bodyCode = text;
+    let offsetMap = null;
+    if (body.stringLiteral) {
+      const decoded = body.escapes ? unescapeEWithMap(text) : decodeDoubledQuotesWithMap(text);
+      bodyCode = decoded.code;
+      offsetMap = decoded.map;
+    }
+    if (bodyCode.length === 0) continue;
+    const bodyLineOf = offsetMap
+      ? (index) => lineOf(body.start + offsetMap[Math.min(index, offsetMap.length - 1)])
+      : (index) => lineOf(body.start + index);
+    findings.push(...collectDropFindings(bodyCode, bodyLineOf, true));
+  }
+
+  return findings;
+}
+
+function findDropFindings(sql) {
+  const lines = sql.split(/\r?\n/);
+  const seen = new Set();
+  const findings = [];
+  for (const found of collectDropFindings(sql, (index) => lineNumberAt(sql, index))) {
+    const key = `${found.line}:${found.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    findings.push({ line: found.line, kind: found.kind, text: lines[found.line - 1]?.trim() ?? '' });
+  }
+  return findings;
+}
+
 // The word that ends just before `index` in masked text, skipping whitespace
 // (masked comments and quoted identifiers are whitespace by then). Unlike
 // `wordBefore`, this works on the masked string instead of a char array.
@@ -1476,60 +1567,10 @@ function columnOperation(clause, pattern, keywordLength, base, sql, verb, inAlte
 
 function findDestructive(sql) {
   const findings = [];
-  const lines = sql.split(/\r?\n/);
-  // Mask comments and quoted content so a DROP keyword inside them is not a
-  // finding, while real DROP statements (including Prisma's generated
-  // formatting) still match.
-  const masked = maskCommentsAndQuotes(sql);
-  // Uppercase only ASCII letters, for case-insensitive keyword matching. The
-  // built-in `toUpperCase` can change the length of non-ASCII text (`ß` becomes
-  // `SS`), which shifts the masked offsets away from the original SQL that
-  // `isColumnTarget` reads: a table head such as `fußballstraße` then made a
-  // bare `DROP a` read the semicolon instead of the column. Keywords are ASCII,
-  // so an ASCII-only uppercase is enough and preserves offsets.
-  const maskedUpper = blankDollarQuoteDelimiters(masked).replace(
-    /[a-z]/g,
-    (char) => char.toUpperCase(),
-  );
-
-  // Scan the whole masked text rather than each line: a valid statement may put
-  // the DROP/RENAME keyword and the object keyword on separate lines (`DROP\nTABLE`,
-  // `RENAME\nCOLUMN`), which a per-line test never matches. Masking preserves
-  // newlines, so the reported line is still the line where the keyword starts.
-  // Deduplicate per line and kind to keep one finding per statement line.
-  const seen = new Set();
-  const dropPatterns = [
-    [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
-    [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
-    // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`. A DROP
-    // that is an ALTER COLUMN subaction (`DROP NOT NULL`, `DROP DEFAULT`, …)
-    // is not a table-level action.
-    [
-      /\bDROP\b/g,
-      'DROP COLUMN',
-      (index) =>
-        startsAlterTableAction(maskedUpper, index) &&
-        !isAlterColumnSubaction(maskedUpper, index) &&
-        isColumnTarget(sql, index + 4, 'DROP'),
-    ],
-    [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
-  ];
-  for (const [pattern, kind, accept] of dropPatterns) {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(maskedUpper))) {
-      // `\b` only knows ASCII word characters, so inside `©drop` or `x$drop` it
-      // reports a DROP boundary. Require the keyword to stand alone, otherwise
-      // a symbol-led name would look like an action (`ADD ©drop int`).
-      if (!isStandaloneKeyword(maskedUpper, match.index, match[0].length)) continue;
-      if (accept && !accept(match.index)) continue;
-      const line = lineNumberAt(maskedUpper, match.index);
-      const key = `${line}:${kind}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      findings.push({ line, kind, text: lines[line - 1].trim() });
-    }
-  }
+  // Scan executable code only, recursing into code bodies and flattened EXECUTE
+  // command strings, so real DROP statements are found while comments and
+  // non-executed literals stay data. Deduplicate per line and kind.
+  findings.push(...findDropFindings(sql));
 
   // Hand-written in-place renames (Prisma's diff spells a rename as DROP + ADD,
   // so this only applies to raw SQL): RENAME COLUMN, RENAME CONSTRAINT and

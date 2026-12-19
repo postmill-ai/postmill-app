@@ -608,6 +608,90 @@ test('a backslash-escaped quote in an E string does not hide a later DROP', () =
   assert.doesNotMatch(result.stderr, /\(line 1\)/);
 });
 
+test('blocks DROP statements built by a split EXECUTE expression', () => {
+  // Regression for KAN-2650: each EXECUTE literal used to be scanned on its
+  // own, so DROP and its object keyword split across `||` passed unnoticed.
+  const sql =
+    `DO $$ BEGIN EXECUTE 'DROP ' || 'TABLE "Y"'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE "Y" DROP ' || 'COLUMN "c"'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE format('DROP TABLE %I', 'Z'); END $$;\n` +
+    `DO $$ BEGIN EXECUTE $q$DROP TABLE "W"$q$; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  const columns = result.stderr.match(/\[DROP COLUMN\]/g) ?? [];
+  assert.equal(tables.length, 3, result.stderr);
+  assert.equal(columns.length, 1, result.stderr);
+});
+
+test('blocks EXECUTE DROP payloads with PostgreSQL-valid non-ASCII dollar-quote tags', () => {
+  // Regression for the KAN-2650 review: readExecuteExpression used a narrower
+  // tag pattern than dollarTagAt, so a non-ASCII symbol/emoji/digit/combining
+  // dollar tag was not flattened and the DROP keyword inside it was missed.
+  const sql =
+    `DO $$ BEGIN EXECUTE $©$DROP TABLE "A"$©$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $😀$DROP TABLE "B"$😀$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $٣$DROP TABLE "C"$٣$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $e\u0301$DROP TABLE "D"$e\u0301$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $q$DROP TABLE "E"$q$; END $$;\n` +
+    `DO $$ BEGIN EXECUTE $$DROP TABLE "F"$$; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  assert.equal(tables.length, 6, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/);
+});
+
+test('handles non-ASCII dollar-quote tags inside nested EXECUTE call arguments', () => {
+  // The nested call parser (skipQuotedOrComment) must accept the same
+  // PostgreSQL dollar-tag forms as dollarTagAt; otherwise a `)` inside the
+  // argument closes the call early and the trailing DROP literal is misread.
+  const sql =
+    `DO $$ BEGIN EXECUTE 'SELECT ' || quote_ident($©$x)$©$) || '; DROP TABLE "Z"'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'SELECT ' || lower($😀$x)$😀$) || '; DROP TABLE "W"'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  assert.equal(tables.length, 2, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('maps a split EXECUTE DROP to its original source line', () => {
+  const sql = `DO $$
+BEGIN
+  EXECUTE 'DROP ' || 'TABLE "Y"';
+END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
+test('ignores DROP keywords in non-executed literals and comments inside code bodies', () => {
+  const sql =
+    `COMMENT ON TABLE "X" IS $$DROP TABLE "Y"$$;\n` +
+    `SELECT $$DROP TABLE "Y"$$;\n` +
+    `DO $$ BEGIN RAISE NOTICE 'DROP TABLE "Y"'; END $$;\n` +
+    `DO $$ BEGIN /* DROP TABLE "Y"; */ END $$;\n` +
+    `DO $$ BEGIN -- DROP TABLE "Y";\nEND $$;\n` +
+    `DO $$ BEGIN ALTER TABLE "X" ALTER COLUMN "c" SET DEFAULT 'DROP TABLE'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('still blocks a DROP in a single-quoted DO or function body', () => {
   const sql =
     `DO 'BEGIN DROP TABLE "A"; END';\n` +
