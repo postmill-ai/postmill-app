@@ -607,12 +607,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `recordSpend` writes the real spend and drops that lease in the same locked transaction. This
   makes concurrent callers on any instance share headroom instead of each spending the same
   remaining budget. A caller is rejected only once spend plus in-flight leases reaches the cap
-  (minus the reservation buffer), not merely because the default estimate exceeds a small
-  remaining headroom. Pre-flight/whole-run gates pass `{ checkOnly: true }` and must never be used
-  immediately before a provider call. Abandoned leases expire after
-  `AI_BUDGET_RESERVATION_TTL_MS`; the default lease is `AI_BUDGET_RESERVATION_USD`. Every lease
-  site must release in a `finally` (streams also on error/cancel), because a leaked lease holds
-  cap headroom until it expires.
+  (minus the reservation buffer), not merely because its estimate exceeds a small remaining
+  headroom. Callers that know the cost pass `reservationUsd`: media paths lease
+  `OPERATION_COST_USD[operation]` (the flat per-operation estimate), AI text wrappers lease a
+  token-based estimate from the prompt and requested/max output tokens, and the AI image wrapper
+  leases `OPERATION_COST_USD.image`; `AI_BUDGET_RESERVATION_USD` is only the fallback when a
+  caller supplies no estimate. Pre-flight/whole-run gates pass `{ checkOnly: true }` and must never
+  be used immediately before a provider call. Abandoned leases expire after
+  `AI_BUDGET_RESERVATION_TTL_MS`. Every lease site must release in a `finally` (streams also on
+  error/cancel), because a leaked lease holds cap headroom until it expires.
 
 ## Disk-spooled uploads
 
