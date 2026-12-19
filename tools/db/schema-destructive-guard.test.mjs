@@ -1324,6 +1324,27 @@ test('flags renames whose EXECUTE literals carry Unicode-escaped COLLATE names',
   assert.equal(findings.length, 8, result.stderr);
 });
 
+test('recognizes N-prefixed UESCAPE clauses on Unicode-escaped COLLATE names', () => {
+  // PostgreSQL accepts N'...'/n'...' national character string literals as
+  // SCONSTs equivalent to plain single-quoted strings, so a split EXECUTE
+  // rename with an N-prefixed UESCAPE must still be flagged (KAN-2699).
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE N'!' || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE pg_catalog.U&\"C\" UESCAPE N'!' || ' TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE \"pg_catalog\".U&\"C\" UESCAPE n'!' || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE U&\"C\" UESCAPE N'!' || ' TO b'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 4, result.stderr);
+});
+
 test('does not treat clean Unicode-escaped EXECUTE COLLATE expressions as destructive', () => {
   const sql =
     "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\"; END $$;\n" +

@@ -857,8 +857,11 @@ function skipCollationName(sql, index, limit = sql.length) {
     let quote = skipTrivia(at + word[0].length);
     if (quote >= limit) return from;
     let escapes = false;
-    if (/[Ee]/.test(sql[quote]) && quote + 1 < limit && sql[quote + 1] === "'") {
-      escapes = true;
+    // PostgreSQL accepts national character string constants (`N'...'` /
+    // `n'...'`) as SCONSTs equivalent to plain single-quoted strings, and
+    // E-prefixed strings with backslash escapes.
+    if (/[EeNn]/.test(sql[quote]) && quote + 1 < limit && sql[quote + 1] === "'") {
+      escapes = /[Ee]/.test(sql[quote]);
       quote++;
     }
     if (sql[quote] !== "'") return from;
