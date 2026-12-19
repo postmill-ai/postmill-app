@@ -2605,6 +2605,63 @@ describe('dunning grace (F5)', () => {
     expect(notificationService.notify).not.toHaveBeenCalled();
   });
 
+  it('a failed payment after the window lapsed neither extends it nor notifies again', async () => {
+    const { service, capability, paymentEventRepository, notificationService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'past_due' }));
+    const expired = new Date(Date.now() - 24 * 3600 * 1000);
+    paymentEventRepository.getGracePeriod.mockResolvedValue(expired);
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'payment.failed',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_1',
+      })
+    ).toEqual({ ok: true, grace: true });
+    expect(paymentEventRepository.setGracePeriod).not.toHaveBeenCalled();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+  });
+
+  it('opens a new window when a failure follows a recovery', async () => {
+    const { service, capability, paymentEventRepository, notificationService } = build();
+    capability.fetchSubscriptionState.mockResolvedValue(state({ status: 'past_due' }));
+    let marker: Date | null = null;
+    paymentEventRepository.getGracePeriod.mockImplementation(async () => marker);
+    paymentEventRepository.setGracePeriod.mockImplementation(async (_ref, _provider, until: Date | null) => {
+      marker = until;
+    });
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'payment.failed',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_1',
+      })
+    ).toEqual({ ok: true, grace: true });
+    expect(marker).toBeInstanceOf(Date);
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+
+    await service.applyEvent('stripe', {
+      type: 'payment.succeeded',
+      customerRef: 'cus_1',
+      amountCents: 2900,
+      currency: 'usd',
+      isAddon: false,
+      providerSubscriptionRef: 'sub_1',
+      subscriptionStatus: 'active',
+    });
+    expect(marker).toBeNull();
+
+    expect(
+      await service.applyEvent('stripe', {
+        type: 'payment.failed',
+        customerRef: 'cus_1',
+        providerSubscriptionRef: 'sub_1',
+      })
+    ).toEqual({ ok: true, grace: true });
+    expect(marker).toBeInstanceOf(Date);
+    expect(notificationService.notify).toHaveBeenCalledTimes(2);
+  });
+
   it('a verification outage stays retryable and opens no window or notification', async () => {
     const { service, capability, paymentEventRepository, notificationService } = build();
     capability.fetchSubscriptionState.mockRejectedValue(new Error('api down'));
