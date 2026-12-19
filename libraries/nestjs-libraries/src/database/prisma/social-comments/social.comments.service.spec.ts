@@ -42,7 +42,10 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
   releaseLock: mockReleaseLock,
 }));
 
-import { SocialCommentsService } from './social.comments.service';
+import {
+  ChannelReconnectRequiredException,
+  SocialCommentsService,
+} from './social.comments.service';
 import { AI_MODEL_CATEGORIES } from '@postmill-ai/nestjs-libraries/ai/defaults/default-categories';
 import { GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import {
@@ -4534,6 +4537,10 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
 
   let replyService: SocialCommentsService;
   let replyRepository: any;
+  let replyRefresh: ReturnType<typeof vi.fn>;
+  let replyIntegrationService: {
+    disconnectChannel: ReturnType<typeof vi.fn>;
+  };
   let replyProvider: {
     replyToComment: ReturnType<typeof vi.fn>;
     createComment?: ReturnType<typeof vi.fn>;
@@ -4580,15 +4587,15 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
     const guardrails = {
       checkOutput: vi.fn().mockImplementation((m: string) => Promise.resolve(m)),
     };
+    replyRefresh = vi.fn().mockResolvedValue({ accessToken: 'refreshed-token' });
+    replyIntegrationService = { disconnectChannel: vi.fn() };
 
     replyService = new SocialCommentsService(
       replyRepository,
       postsService,
       integrationManager,
-      {
-        refresh: vi.fn().mockResolvedValue({ accessToken: 'refreshed-token' }),
-      } as any,
-      { disconnectChannel: vi.fn() } as any,
+      { refresh: replyRefresh } as any,
+      replyIntegrationService as any,
       { dispatchEvent: vi.fn().mockResolvedValue(undefined) } as any,
       {} as any,
       guardrails as any,
@@ -4819,6 +4826,135 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
       ),
     ).resolves.toEqual(reply);
     expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [
+      'returns no token',
+      (refresh: ReturnType<typeof vi.fn>) =>
+        refresh.mockResolvedValue(false),
+    ],
+    [
+      'throws',
+      (refresh: ReturnType<typeof vi.fn>) =>
+        refresh.mockRejectedValue(new Error('refresh failed')),
+    ],
+  ])(
+    'releases the claim when a forced refresh after a RefreshToken rejection %s',
+    async (_label, failRefresh) => {
+      replyProvider.replyToComment
+        .mockRejectedValueOnce(
+          new RefreshToken('integration-1', '{}', '{}', 'refresh required'),
+        )
+        .mockResolvedValueOnce(reply);
+      replyRepository.upsertComment = vi.fn().mockResolvedValue(undefined);
+      failRefresh(replyRefresh);
+
+      let claimed = false;
+      mockRedisSet.mockImplementation(async () => {
+        if (claimed) return null;
+        claimed = true;
+        return 'OK';
+      });
+      mockRedisDel.mockImplementation(async () => {
+        claimed = false;
+        return 1;
+      });
+
+      const failure = await replyService
+        .replyToCommentGuarded(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'hi',
+          org,
+          user,
+          'refresh-fail-key',
+        )
+        .catch((err) => err);
+
+      expect(failure).toBeInstanceOf(ChannelReconnectRequiredException);
+      expect(failure).toBeInstanceOf(BadRequestException);
+      expect(replyRefresh).toHaveBeenCalledTimes(1);
+      expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+      expect(mockRedisDel).toHaveBeenCalledWith(
+        'idem:org-1:refresh-fail-key',
+      );
+
+      await expect(
+        replyService.replyToCommentGuarded(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'hi',
+          org,
+          user,
+          'refresh-fail-key',
+        ),
+      ).resolves.toEqual(reply);
+      expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+      expect(replyRepository.upsertComment).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('releases the claim for a root comment when a forced refresh after a RefreshToken rejection fails', async () => {
+    replyProvider.replyToComment
+      .mockRejectedValueOnce(
+        new RefreshToken('integration-1', '{}', '{}', 'refresh required'),
+      )
+      .mockResolvedValueOnce(reply);
+    replyRepository.upsertComment = vi.fn().mockResolvedValue(undefined);
+    replyRefresh.mockResolvedValue(false);
+
+    let claimed = false;
+    mockRedisSet.mockImplementation(async () => {
+      if (claimed) return null;
+      claimed = true;
+      return 'OK';
+    });
+    mockRedisDel.mockImplementation(async () => {
+      claimed = false;
+      return 1;
+    });
+
+    const failure = await replyService
+      .addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'refresh-fail-root-key',
+      )
+      .catch((err) => err);
+
+    expect(failure).toBeInstanceOf(ChannelReconnectRequiredException);
+    expect(replyRefresh).toHaveBeenCalledTimes(1);
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+    expect(replyIntegrationService.disconnectChannel).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ id: 'integration-1' }),
+    );
+    expect(mockRedisDel).toHaveBeenCalledWith(
+      'idem:org-1:refresh-fail-root-key',
+    );
+
+    await expect(
+      replyService.addComment(
+        'org-1',
+        'user-1',
+        'post-1',
+        'hi',
+        org,
+        user,
+        'refresh-fail-root-key',
+      ),
+    ).resolves.toEqual(reply);
+    expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+    expect(replyRepository.upsertComment).toHaveBeenCalledTimes(1);
   });
 
   it('releases the claim when the provider rejects definitely before writing', async () => {
