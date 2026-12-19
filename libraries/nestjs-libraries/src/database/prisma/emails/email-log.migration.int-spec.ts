@@ -7,16 +7,36 @@ import {
   getTestPrisma,
 } from '@postmill-ai/nestjs-libraries/testing/test-db';
 
-const MIGRATION_SQL = readFileSync(
+const DATA_MIGRATION_SQL = readFileSync(
   path.join(
     __dirname,
     '../migrations/20261218140000_email_log_delivery_identity/migration.sql',
   ),
   'utf8',
 );
+const UNIQUE_INDEX_SQL = readFileSync(
+  path.join(
+    __dirname,
+    '../migrations/20261218150000_email_log_delivery_identity_unique_idx/migration.sql',
+  ),
+  'utf8',
+)
+  .replace(/--.*$/gm, '')
+  .trim()
+  .replace(/;$/, '');
+const DROP_OLD_INDEX_SQL = readFileSync(
+  path.join(
+    __dirname,
+    '../migrations/20261218160000_email_log_provider_message_idx_drop/migration.sql',
+  ),
+  'utf8',
+)
+  .replace(/--.*$/gm, '')
+  .trim()
+  .replace(/;$/, '');
 
 async function applyMigration(prisma: PrismaClient) {
-  const statements = MIGRATION_SQL.replace(/--.*$/gm, '')
+  const statements = DATA_MIGRATION_SQL.replace(/--.*$/gm, '')
     .split(';')
     .map((part) => part.trim())
     .filter(Boolean);
@@ -25,6 +45,10 @@ async function applyMigration(prisma: PrismaClient) {
       await tx.$executeRawUnsafe(statement);
     }
   });
+  // The index migrations are single-statement CONCURRENTLY operations; they
+  // cannot run inside a transaction block.
+  await prisma.$executeRawUnsafe(UNIQUE_INDEX_SQL);
+  await prisma.$executeRawUnsafe(DROP_OLD_INDEX_SQL);
 }
 
 async function restorePreMigrationIndexes(prisma: PrismaClient) {
@@ -94,6 +118,14 @@ describe('EmailLog delivery identity migration (integration)', () => {
         sentAt,
       });
       expect(sendRow.id).not.toBe(rows[0].id);
+      const indexes = await prisma.$queryRaw<Array<{ indexname: string }>>`
+        SELECT indexname FROM pg_indexes WHERE tablename = 'EmailLog'`;
+      expect(indexes.map((index) => index.indexname)).toContain(
+        'EmailLog_provider_providerMessageId_toAddress_key',
+      );
+      expect(indexes.map((index) => index.indexname)).not.toContain(
+        'EmailLog_provider_providerMessageId_idx',
+      );
       await expect(
         prisma.emailLog.create({
           data: {
