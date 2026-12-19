@@ -539,6 +539,100 @@ describe('runPostPublish handler', () => {
     expect(activity.changeState).not.toHaveBeenCalled();
   });
 
+  it('KAN-2774 — a retried recurring occurrence reposts already-PUBLISHED thread children after a zero-row claim and stamp', async () => {
+    const root: any = rootPost({
+      state: 'QUEUE',
+      intervalInDays: 1,
+      releaseId: 'OLDROOT',
+      releaseURL: 'http://x/old-root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'PUBLISHED',
+      integrationId: 'int-1',
+      publishDate: root.publishDate,
+      releaseId: 'OLDCHILD',
+      releaseURL: 'http://x/old-child',
+      delay: 0,
+      settings: JSON.stringify({}),
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => root),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async (id: string) => {
+        order.push(`claim:${id}`);
+        if (id === root.id && root.state === 'QUEUE') {
+          root.state = 'PUBLISHING';
+          return 1;
+        }
+        // The thread child is already PUBLISHED from the earlier occurrence,
+        // so the QUEUE->PUBLISHING claim updates zero rows.
+        return 0;
+      }),
+      markPublishAttempt: vi.fn(async (id: string) => {
+        order.push(`attempt:${id}`);
+        // markPublishAttempt only matches PUBLISHING rows; the already-
+        // PUBLISHED child therefore stamps zero rows.
+        return id === root.id ? 1 : 0;
+      }),
+      postSocial: vi.fn(async () => {
+        order.push('post:post-1');
+        return [{ postId: 'NEWROOT', releaseURL: 'http://x/new-root' }];
+      }),
+      postComment: vi.fn(async (_rootId: any, _lastId: any, _i: any, [post]: any) => {
+        order.push(`comment:${post.id}`);
+        return [
+          {
+            id: post.id,
+            postId: 'NEWCHILD',
+            releaseURL: 'http://x/new-child',
+          },
+        ];
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({ step, event: runEvent() });
+
+    expect(order).toEqual([
+      'claim:post-1',
+      'attempt:post-1',
+      'post:post-1',
+      'claim:post-2',
+      'attempt:post-2',
+      'comment:post-2',
+    ]);
+    expect(activity.postComment).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      'NEWROOT',
+      'http://x/new-root',
+      'org-1',
+      undefined,
+      undefined
+    );
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-2',
+      'NEWCHILD',
+      'http://x/new-child',
+      'org-1',
+      undefined,
+      undefined
+    );
+    expect(activity.postThreadFinisher).toHaveBeenCalledTimes(1);
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(1);
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
   it('KAN-2756 — stamps the publish attempt for a retried child inside post-comment before the provider call', async () => {
     const root = rootPost({
       state: 'PUBLISHED',

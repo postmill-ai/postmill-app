@@ -161,12 +161,14 @@ provider step — `post-social` for the root row and `post-comment` for every th
 the provider call, so an in-flight run replays its memo instead of re-stamping. Without the child
 claim and attempt stamp, a run that died after posting a follow-up comment would be seen as
 claimed but never attempted (or left in an unreachable `QUEUE`) and the root-only finder and
-retry paths could never recover it. If either non-repeat stamp matches zero rows (the claim was
-lost), the provider call is skipped rather than publishing against a stale claim; once stamped, a
-retried follow-up comment that dies after posting is therefore flagged `ERROR` for review rather
-than reset to a `QUEUE` the finder never re-dispatches. Repeat occurrences keep their row
-`PUBLISHED` (`claimForRepeat` only advances `lastRepeatOccurrence`), so the repeat attempt stamp
-is not required to match a row and never skips the repeat publish.
+retry paths could never recover it. When this run won a row's `QUEUE → PUBLISHING` claim and its
+attempt stamp then matches zero rows (the claim was lost), the provider call is skipped rather than
+publishing against a stale claim; once stamped, a retried follow-up comment that dies after posting
+is therefore flagged `ERROR` for review rather than reset to a `QUEUE` the finder never
+re-dispatches. Rows this run did not claim are never gated on the stamp: repeat occurrences keep
+their row `PUBLISHED` (`claimForRepeat` only advances `lastRepeatOccurrence`), and a retried
+recurring occurrence reposts already-`PUBLISHED` thread children from the earlier occurrence, so
+their zero-row attempt stamp is expected and never skips the publish.
 
 A stale `PUBLISHING` row is **never** put back on the automatic publish path just because its
 run died — the run may have called the provider and then lost `update-post` and `mark-error`
