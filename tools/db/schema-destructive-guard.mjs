@@ -482,19 +482,31 @@ function skipIfExistsClause(sql, index) {
   return next.end;
 }
 
+// One identifier segment of a possibly schema-qualified relation name at
+// `index`. PostgreSQL's Unicode-escaped quoted identifier syntax (`U&"..."`)
+// is deliberately not decoded: conservatively refusing it keeps a temporary
+// table from being registered under the wrong name and keeps a persistent drop
+// from being matched to a live temporary relation.
+function relationSegmentAt(sql, index) {
+  const token = tokenAt(sql, index);
+  if (!isIdentifierToken(token.token)) return null;
+  if (token.token === 'U' && tokenAt(sql, token.end).token === '&') return null;
+  return { parts: [normalizedIdentifier(sql, token)], end: token.end };
+}
+
 // Parse a possibly schema-qualified relation name at `index` in the original
 // SQL. Returns its normalized identifier segments and the offset after it.
 function relationNameAt(sql, index) {
-  const first = tokenAt(sql, index);
-  if (!isIdentifierToken(first.token)) return null;
-  const parts = [normalizedIdentifier(sql, first)];
+  const first = relationSegmentAt(sql, index);
+  if (!first) return null;
+  const parts = [...first.parts];
   let end = first.end;
   for (;;) {
     const dot = tokenAt(sql, end);
     if (dot.token !== '.') break;
-    const segment = tokenAt(sql, dot.end);
-    if (!isIdentifierToken(segment.token)) break;
-    parts.push(normalizedIdentifier(sql, segment));
+    const segment = relationSegmentAt(sql, dot.end);
+    if (!segment) return null;
+    parts.push(...segment.parts);
     end = segment.end;
   }
   return { parts, end };
@@ -599,31 +611,123 @@ function decodeCodeBody(sql, body) {
   return body.escapes ? unescapeE(text) : text.replaceAll("''", "'");
 }
 
+// Find the `END` that closes a SQL-standard `BEGIN ATOMIC` body starting at
+// `bodyStart`, balancing nested `CASE ... END` expressions and any nested
+// `BEGIN ATOMIC`. Returns the offset after the closing `END`, or null when no
+// balanced end is found.
+function findSqlStandardBodyEnd(scan, bodyStart, readWord) {
+  let depth = 1;
+  let i = bodyStart;
+  while (i < scan.length) {
+    const word = readWord(i);
+    if (!word) {
+      i++;
+      continue;
+    }
+    if (word.text === 'CASE') {
+      depth++;
+    } else if (word.text === 'BEGIN') {
+      let j = word.end;
+      while (j < scan.length && /\s/.test(scan[j])) j++;
+      const next = readWord(j);
+      if (next && next.text === 'ATOMIC') depth++;
+    } else if (word.text === 'END') {
+      depth--;
+      if (depth === 0) return word.end;
+    }
+    i = word.end;
+  }
+  return null;
+}
+
+// Mask the bodies of SQL-standard `BEGIN ATOMIC ... END` function and
+// procedure definitions in a masked scan copy. The body statements are stored
+// in pg_proc rather than executed by the migration, so they must not register
+// temporary tables or contribute drop exemptions. Offsets and newlines stay
+// aligned with the original SQL.
+function maskSqlStandardFunctionBodies(masked) {
+  const scan = maskQuotedIdentifiers(masked);
+  const chars = masked.split('');
+  const readWord = (index) => {
+    if (!/[\p{L}_]/u.test(scan[index] ?? '')) return null;
+    if (IDENTIFIER_CHAR.test(scan[index - 1] ?? '')) return null;
+    const match = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(scan.slice(index, index + 128));
+    return match
+      ? { text: match[0].toUpperCase(), end: index + match[0].length }
+      : null;
+  };
+  let i = 0;
+  let statementStart = 0;
+  while (i < scan.length) {
+    if (scan[i] === ';') {
+      statementStart = i + 1;
+      i++;
+      continue;
+    }
+    const word = readWord(i);
+    if (!word) {
+      i++;
+      continue;
+    }
+    if (word.text === 'BEGIN') {
+      let j = word.end;
+      while (j < scan.length && /\s/.test(scan[j])) j++;
+      const next = readWord(j);
+      const header = scan.slice(statementStart, i);
+      if (
+        next &&
+        next.text === 'ATOMIC' &&
+        /\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:PROCEDURAL\s+)?(?:FUNCTION|PROCEDURE)\b/i.test(
+          header
+        )
+      ) {
+        const bodyStart = next.end;
+        const end = findSqlStandardBodyEnd(scan, bodyStart, readWord);
+        const maskEnd = end ?? scan.length;
+        for (let k = bodyStart; k < maskEnd; k++) {
+          if (masked[k] !== '\n') chars[k] = ' ';
+        }
+        i = maskEnd;
+        continue;
+      }
+    }
+    i = word.end;
+  }
+  return chars.join('');
+}
+
 // Offsets of top-level DROP TABLE statements that only drop session-local
 // temporary tables created earlier in the same migration. Evaluate executable
-// statements in order: comments and dollar-quoted data are masked out, CREATE
-// FUNCTION bodies are not executed by the migration and are ignored, and a DO
-// block contributes the temporary tables it creates. Drops inside code bodies
-// stay flagged conservatively.
+// statements in order: comments, non-executed strings and function bodies are
+// masked out, CREATE FUNCTION bodies are not executed by the migration and are
+// ignored, and a DO block contributes the temporary tables it creates. Drops
+// inside code bodies stay flagged conservatively.
 function findTemporaryTableDropExemptions(sql) {
   const exemptTemporaryDrops = new Set();
   const liveTemporaryTables = new Set();
   const { masked, bodies } = maskForRenameScan(sql, false);
-  for (const span of splitTopLevelSpans(masked, ';')) {
-    const stmtMasked = masked.slice(span.start, span.end);
+  const tempScan = maskSqlStandardFunctionBodies(masked);
+  for (const span of splitTopLevelSpans(tempScan, ';')) {
+    const stmtMasked = tempScan.slice(span.start, span.end);
     const scannable = maskQuotedIdentifiers(stmtMasked);
+    if (/^\s*DISCARD\s+(?:TEMP(?:ORARY)?|ALL)\b/i.test(scannable)) {
+      // DISCARD TEMP/TEMPORARY/ALL drops every session-local temporary relation.
+      liveTemporaryTables.clear();
+      continue;
+    }
     if (/^\s*DO\b/i.test(scannable)) {
       for (const body of bodies) {
         if (body.start < span.start || body.end > span.end) continue;
         const code = decodeCodeBody(sql, body);
         if (code.length === 0) continue;
         const nested = maskForRenameScan(code, true);
+        const nestedTempScan = maskSqlStandardFunctionBodies(nested.masked);
         // A conditional or dynamic DO body may not create a temporary table on
         // every path; keep drops conservative by not registering its CREATEs.
         const flowControl =
           /\b(?:IF|ELSIF|ELSE|CASE|WHEN|LOOP|FOR|FOREACH|WHILE|EXCEPTION|RETURN|RAISE|EXECUTE|PERFORM)\b/i;
-        const ambiguous = flowControl.test(maskQuotedIdentifiers(nested.masked));
-        applyTempTableEvents(code, 0, nested.masked, {
+        const ambiguous = flowControl.test(maskQuotedIdentifiers(nestedTempScan));
+        applyTempTableEvents(code, 0, nestedTempScan, {
           liveTemporaryTables,
           exemptTemporaryDrops,
           allowExempt: false,

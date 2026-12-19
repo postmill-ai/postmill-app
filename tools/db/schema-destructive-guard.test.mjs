@@ -626,6 +626,74 @@ test('keeps a DROP TABLE inside a DO body flagged even for a live temporary tabl
   assert.match(result.stderr, /\[DROP TABLE\] \(line 2\)/);
 });
 
+test('does not register a U&-escaped temporary table under a misparsed name', () => {
+  const created = runGuard(
+    'CREATE TEMP TABLE U&"foo" (id int);\n' +
+    'DROP TABLE u;'
+  );
+  assert.equal(created.status, 1, created.stderr);
+  assert.match(created.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const dropped = runGuard(
+    'CREATE TEMP TABLE u (id int);\n' +
+    'DROP TABLE U&"foo";'
+  );
+  assert.equal(dropped.status, 1, dropped.stderr);
+  assert.match(dropped.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('clears tracked temporary tables on DISCARD TEMP, TEMPORARY and ALL', () => {
+  for (const mode of ['TEMP', 'TEMPORARY', 'ALL']) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `DISCARD ${mode};\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${mode}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  }
+
+  const recreated = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      'DISCARD ALL;\n' +
+      'CREATE TEMP TABLE gone (id int);\n' +
+      'DROP TABLE gone;'
+  );
+  assert.equal(recreated.status, 0, recreated.stderr);
+});
+
+test('does not treat SQL-standard BEGIN ATOMIC function bodies as executable', () => {
+  const createsInside = runGuard(
+    'CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC CREATE TEMP TABLE gone (id int); END;\n' +
+      'DROP TABLE gone;'
+  );
+  assert.equal(createsInside.status, 1, createsInside.stderr);
+  assert.match(createsInside.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const dropsInside = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      'CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC DROP TABLE gone; END;'
+  );
+  assert.equal(dropsInside.status, 1, dropsInside.stderr);
+  assert.match(dropsInside.stderr, /\[DROP TABLE\] \(line 2\)/);
+});
+
+test('masks a SQL-standard function body through nested CASE expressions', () => {
+  const sql =
+    'CREATE TEMP TABLE keep (id int);\n' +
+    'CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC\n' +
+    '  SELECT CASE WHEN true THEN 1 ELSE 0 END;\n' +
+    '  CREATE TEMP TABLE gone (id int);\n' +
+    'END;\n' +
+    'DROP TABLE keep;';
+  const kept = runGuard(sql);
+  assert.equal(kept.status, 0, kept.stderr);
+
+  const dropped = runGuard(`${sql}\nDROP TABLE gone;`);
+  assert.equal(dropped.status, 1, dropped.stderr);
+  assert.match(dropped.stderr, /\[DROP TABLE\] \(line 7\)/);
+});
+
 test('ignores DROP keywords in SQL comments', () => {
   const sql =
     '-- DROP TABLE is only a comment\n' +
