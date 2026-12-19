@@ -145,6 +145,18 @@ function parseExtraArtifactBatch(raw?: string | null): ExtraArtifactBatchPlan | 
   }
 }
 
+const EXTRA_ARTIFACT_PLAN_METADATA_KEY = 'extraArtifactBatchPlan';
+
+// Recover the batch plan persisted alongside the primary artifact. Writing the plan into the
+// stored File's metadata before the terminal completion update makes the paid extras durable
+// even when every database write after artifact storage fails (terminal update, confirmation
+// read, independent plan write, and retry deferral).
+function extraArtifactBatchPlanFromMetadata(metadata: unknown): ExtraArtifactBatchPlan | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  const raw = (metadata as Record<string, unknown>)[EXTRA_ARTIFACT_PLAN_METADATA_KEY];
+  return typeof raw === 'string' ? parseExtraArtifactBatch(raw) : null;
+}
+
 // KAN-2530: durable post-completion reconciliation plan. `notify: true` means the ready
 // notice is still owed (false for extra-artifact siblings whose batch notice is delivered
 // separately, and after the notice has been sent); `thumbnailDone` records that video
@@ -411,10 +423,7 @@ export class MediaJobLifecycleService {
       job: AIMediaJob;
       stored: StoredArtifact;
       notify?: boolean;
-      // The paid extra-artifact plan from this process's completion attempt. The
-      // landing row also gets it durably, but retaining it here lets recovery
-      // finalize the primary with `extraBatchPending` even when the row read fails.
-      extraArtifactsJson?: string;
+      extraPlanPatch?: { extraArtifactsJson: string; extraBatchPending: boolean };
     }
   >();
   // A ready notice is idempotent per job/title within this process. This keeps
@@ -568,7 +577,7 @@ export class MediaJobLifecycleService {
     }
 
     const providerJobId = this.providerJobRef(job);
-    if (!providerJobId) return 'skipped';
+    if (!providerJobId) return this._recoverStrandedUnreferencedJob(job);
 
     // includeDisabled: an in-flight render submitted while the provider was
     // enabled must COMPLETE even if the org disables the provider mid-render —
@@ -1565,6 +1574,9 @@ export class MediaJobLifecycleService {
   ): Promise<boolean> {
     let stored: StoredArtifact | undefined;
     try {
+      const extraArtifactBatchPlan = options?.extraArtifactUrls?.length
+        ? serializeExtraArtifactBatch(options.extraArtifactUrls, metadata)
+        : undefined;
       stored = await this.storeArtifact({
         organizationId: job.organizationId,
         provider: job.provider,
@@ -1574,6 +1586,7 @@ export class MediaJobLifecycleService {
         metadata,
         folderId,
         notify: options?.notify,
+        ...(extraArtifactBatchPlan ? { extraArtifactBatchPlan } : {}),
       });
       return await this._finishJobCompletion(job, stored, {
         ...options,
@@ -1596,11 +1609,16 @@ export class MediaJobLifecycleService {
           // The confirmation read failed. Never delete a possible paid artifact:
           // retry the read and conditionally finalize from the stored artifact so
           // its persistent ready notice is delivered rather than lost.
+          const extraPlanPatch = this._extraArtifactPlanPatch(job, {
+            extraArtifactUrls: options?.extraArtifactUrls,
+            extraArtifactMetadata: metadata,
+          });
           const recovered = await this._recoverUnknownCompletion(job, stored, {
             metadata,
             extraArtifactUrls: options?.extraArtifactUrls,
             notify: options?.notify !== false,
             recordPostCompletion: true,
+            extraPlanPatch,
           });
           if (recovered === 'landed') {
             return this._afterJobCompletion(job, stored, options);
@@ -1623,14 +1641,11 @@ export class MediaJobLifecycleService {
               metadata,
               options?.extraArtifactUrls,
             );
-            const unresolvedExtraArtifactsJson = options?.extraArtifactUrls?.length
-              ? serializeExtraArtifactBatch(options.extraArtifactUrls, metadata)
-              : undefined;
             this._rememberUnresolvedCompletion(
               job,
               stored,
               options,
-              unresolvedExtraArtifactsJson,
+              extraPlanPatch,
             );
             this._uncertainArtifacts.set(job, stored);
             if (options?.retryable) {
@@ -2284,6 +2299,25 @@ export class MediaJobLifecycleService {
     error: string,
     options?: { notify?: boolean; kind?: UpstreamErrorKind; reverseSpend?: boolean },
   ): Promise<void> {
+    // Never overwrite a possible success with a failure. A completion update can
+    // commit and still throw; callers' catch blocks then call failJob with a stale
+    // job object. Read the row fresh first: a completed row is refused, and a
+    // failed read leaves the row/artifact untouched for stale-landing recovery.
+    let current: AIMediaJob | null;
+    try {
+      current = await this.getJob(job.id, job.organizationId);
+    } catch (err) {
+      this._logger.warn(
+        `Could not confirm media job ${job.id} state before failing; preserving it for reconciliation: ${(err as Error).message}`,
+      );
+      return;
+    }
+    if (current?.status === 'completed') {
+      this._logger.warn(
+        `Refusing to fail media job ${job.id} because it is already completed`,
+      );
+      return;
+    }
     const attributedKind = options?.kind ?? upstreamKindFromText(error);
     const kind = attributedKind ?? 'unknown';
     const canonicalMessage = canonicalTerminalMessage(error);
@@ -2297,15 +2331,39 @@ export class MediaJobLifecycleService {
           settingsUrl: '/settings/content/ai-media',
         })
       : error;
-    await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
-      status: 'failed',
+    const failurePatch = {
       error: stored.slice(0, 1000),
       ...(this.providerJobRef(job) ? { artifactUrl: null } : {}),
       // A failed row must not retain outstanding post-completion side effects:
       // a committed `completed` write can throw before replying and still be
       // followed by this terminal failure, which discards the stored artifact.
       postCompletionState: null,
-    });
+    };
+    if (current) {
+      // Conditional transition from the freshly read status: if a concurrent
+      // completion moved the row to `completed` after the read, count is 0 and we
+      // leave that terminal success (and its charge/notification) untouched.
+      const claimed = await this._aiSettings.claimMediaJobStatus(
+        job.organizationId,
+        job.id,
+        [current.status],
+        'failed',
+        failurePatch,
+      );
+      if (claimed !== 1) {
+        this._logger.warn(
+          `Media job ${job.id} changed state while failing; preserving it for reconciliation`,
+        );
+        return;
+      }
+    } else {
+      // No row was returned (e.g. a missing/legacy row in unit fakes); keep the
+      // existing update contract so a real missing row still fails loudly.
+      await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
+        status: 'failed',
+        ...failurePatch,
+      });
+    }
     this._uncertainCompletions.delete(job.id);
     this._unresolvedMediaJobs.delete(`${job.organizationId}:${job.id}`);
     // An accepted job is charged when the provider takes the submission
@@ -2406,6 +2464,7 @@ export class MediaJobLifecycleService {
     metadata?: MediaArtifactMetadata;
     folderId?: string | null;
     notify?: boolean;
+    extraArtifactBatchPlan?: string;
   }): Promise<StoredArtifact> {
     const downloaded = await this._download(params.artifactUrl, params.metadata?.mime);
     let buffer = downloaded.buffer;
@@ -2436,6 +2495,7 @@ export class MediaJobLifecycleService {
     metadata?: MediaArtifactMetadata;
     folderId?: string | null;
     notify?: boolean;
+    extraArtifactBatchPlan?: string;
   }): Promise<StoredArtifact> {
     const detected = await fromBuffer(params.buffer).catch(() => undefined);
     const storedMime = detected?.mime || params.mime;
@@ -2457,6 +2517,11 @@ export class MediaJobLifecycleService {
             readyNoticePending: true,
             readyNoticePendingAt: Date.now(),
           }),
+      // Durable extra-artifact plan: survives a later database outage that loses
+      // the terminal completion update and every post-failure project write.
+      ...(params.extraArtifactBatchPlan
+        ? { [EXTRA_ARTIFACT_PLAN_METADATA_KEY]: params.extraArtifactBatchPlan }
+        : {}),
     };
     return this._writeToTenantStorage({
       organizationId: params.organizationId,
@@ -2571,15 +2636,24 @@ export class MediaJobLifecycleService {
   private async _reclaimUnresolvedCompletions(): Promise<number> {
     let reclaimed = 0;
     for (const [key, entry] of [...this._unresolvedMediaJobs.entries()]) {
-      const { job, stored, notify, extraArtifactsJson: rememberedExtraArtifactsJson } = entry;
+      const { job, stored, notify, extraPlanPatch: rememberedExtraPlanPatch } = entry;
       try {
-        const latestBefore = await this.getJob(job.id, job.organizationId).catch(() => null);
+        const [found, latestBefore] = await Promise.all([
+          this._fileService
+            .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
+            .catch(() => null),
+          this.getJob(job.id, job.organizationId).catch(() => null),
+        ]);
         const sourceJob = latestBefore ?? job;
-        // Prefer the plan persisted on the landing row; fall back to the plan
-        // retained in memory when the row read fails, so a paid extra batch is
-        // never completed without `extraBatchPending`.
+        // Prefer the plan persisted on the landing row or stamped on the primary
+        // File metadata; fall back to the plan retained in memory when the row
+        // read fails, so a paid extra batch is never completed without
+        // `extraBatchPending`.
+        const planPatch =
+          this._extraArtifactPlanPatch(sourceJob, undefined, found?.metadata) ??
+          rememberedExtraPlanPatch;
         const extraArtifactsJson =
-          sourceJob.extraArtifactsJson ?? rememberedExtraArtifactsJson ?? null;
+          planPatch?.extraArtifactsJson ?? sourceJob.extraArtifactsJson ?? null;
         const extraPlan = parseExtraArtifactBatch(extraArtifactsJson);
         const hasProviderRef = !!this.providerJobRef(sourceJob);
         const patch: {
@@ -2760,10 +2834,17 @@ export class MediaJobLifecycleService {
           if (!this._readyNoticeMarkerIsStale(metadata, file.createdAt, job.updatedAt)) {
             continue;
           }
-          const extraPlan = parseExtraArtifactBatch(job.extraArtifactsJson);
+          const planPatch = this._extraArtifactPlanPatch(job, undefined, file.metadata);
           const patch = this._buildRecoveredArtifactPatch(job, file, {
             forcePostCompletion: true,
           });
+          if (planPatch) {
+            patch.extraArtifactsJson = planPatch.extraArtifactsJson;
+            patch.extraBatchPending = planPatch.extraBatchPending;
+          }
+          const extraPlan = parseExtraArtifactBatch(
+            patch.extraArtifactsJson ?? job.extraArtifactsJson,
+          );
           const finalized = await this._aiSettings
             .completeMediaJobFromArtifact(job.organizationId, job.id, [job.status], file.path, patch)
             .catch((err) => {
@@ -2901,7 +2982,12 @@ export class MediaJobLifecycleService {
    *  - no artifact + no provider job reference (a synchronous buffer job whose in-memory
    *    output died with the worker) → fail now instead of waiting for the 24h timeout.
    */
-  private async _resumeStaleLandingJob(job: AIMediaJob): Promise<boolean> {
+  private async _resumeStaleLandingJob(
+    job: AIMediaJob,
+    preloadedArtifact?: NonNullable<
+      Awaited<ReturnType<FileService['findGeneratedMediaByJobId']>>
+    >,
+  ): Promise<boolean> {
     // §6.2: an extra-artifact sibling referenced by an outstanding durable batch plan still
     // has its URL in that plan. Reset it to `pending` without notifying or reversing spend so
     // `resumePendingExtraArtifactBatches` re-downloads it from the plan URL; only siblings no
@@ -2920,31 +3006,36 @@ export class MediaJobLifecycleService {
     }
 
     let lookupFailed = false;
-    const artifact = await this._fileService
-      .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
-      .catch((err) => {
-        this._logger.warn(
-          `Artifact lookup failed for stranded job ${job.id}: ${(err as Error).message}`,
-        );
-        lookupFailed = true;
-        return null;
-      });
+    const artifact =
+      preloadedArtifact ??
+      (await this._fileService
+        .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
+        .catch((err) => {
+          this._logger.warn(
+            `Artifact lookup failed for stranded job ${job.id}: ${(err as Error).message}`,
+          );
+          lookupFailed = true;
+          return null;
+        }));
 
     if (artifact) {
       const from = job.status === 'landing' ? ['landing'] : ['landing', 'pending', 'processing'];
-      const extraPlan = parseExtraArtifactBatch(job.extraArtifactsJson);
+      // §6.2: persist an extra-artifact plan recovered from the primary File's metadata (or
+      // the landing row) in the SAME compare-and-set that finalizes the row. A failed
+      // follow-up plan write would otherwise complete the primary with no outstanding plan
+      // and permanently drop the paid extras; here a failure leaves the row in `landing`
+      // for the next sweep.
+      const planPatch = this._extraArtifactPlanPatch(job, undefined, artifact.metadata);
+      const extraArtifactsJson = planPatch?.extraArtifactsJson ?? job.extraArtifactsJson;
+      const extraPlan = parseExtraArtifactBatch(extraArtifactsJson);
       const hasProviderRef = !!this.providerJobRef(job);
-      // Preserve a persisted extra-artifact plan from the landing row (written before the
-      // terminal completion attempt) so stale-landing recovery lands the paid siblings.
-      // Provider jobs also record the durable post-completion state so a crash between the
-      // CAS and the notice/thumbnail is resumed by the sweep.
       const patch: {
         extraArtifactsJson?: string;
         extraBatchPending?: boolean;
         postCompletionState?: string;
       } = {};
       if (extraPlan) {
-        patch.extraArtifactsJson = job.extraArtifactsJson!;
+        patch.extraArtifactsJson = extraArtifactsJson!;
         patch.extraBatchPending = true;
       }
       if (extraPlan || hasProviderRef) {
@@ -3597,20 +3688,32 @@ export class MediaJobLifecycleService {
       extraArtifactUrls?: string[];
       notify?: boolean;
       recordPostCompletion?: boolean;
+      extraPlanPatch?: { extraArtifactsJson: string; extraBatchPending: boolean };
     },
   ): Promise<'landed' | 'completed_other' | 'not_landed' | 'unresolved'> {
     const retried = await this._completionState(job, stored);
     if (retried !== 'unknown') return retried;
 
-    const extraArtifactsJson = options?.extraArtifactUrls?.length
-      ? serializeExtraArtifactBatch(options.extraArtifactUrls, options.metadata)
-      : undefined;
+    const extraPlanPatch =
+      options?.extraPlanPatch ??
+      this._extraArtifactPlanPatch(job, {
+        extraArtifactUrls: options?.extraArtifactUrls,
+        extraArtifactMetadata: options?.metadata,
+      });
+    const extraArtifactsJson =
+      extraPlanPatch?.extraArtifactsJson ??
+      (options?.extraArtifactUrls?.length
+        ? serializeExtraArtifactBatch(options.extraArtifactUrls, options.metadata)
+        : undefined);
     const patch: {
       extraArtifactsJson?: string;
       extraBatchPending?: boolean;
       postCompletionState?: string;
     } = {};
-    if (extraArtifactsJson) {
+    if (extraPlanPatch) {
+      patch.extraArtifactsJson = extraPlanPatch.extraArtifactsJson;
+      patch.extraBatchPending = extraPlanPatch.extraBatchPending;
+    } else if (extraArtifactsJson) {
       patch.extraArtifactsJson = extraArtifactsJson;
       patch.extraBatchPending = true;
     }
@@ -3730,20 +3833,106 @@ export class MediaJobLifecycleService {
   }
 
   // Remember an unresolved completion for the in-process sweep. The stored
-  // File also carries the durable `readyNoticePending` marker, so a restart
-  // cannot lose the notice.
+  // File also carries the durable `readyNoticePending` marker and, for a
+  // multi-artifact batch, the extra-artifact plan, so a restart cannot lose
+  // either the notice or the paid extras.
   private _rememberUnresolvedCompletion(
     job: AIMediaJob,
     stored: StoredArtifact,
     options?: { notify?: boolean },
-    extraArtifactsJson?: string,
+    extraPlanPatch?: { extraArtifactsJson: string; extraBatchPending: boolean },
   ): void {
     this._unresolvedMediaJobs.set(`${job.organizationId}:${job.id}`, {
       job,
       stored,
       notify: options?.notify,
-      ...(extraArtifactsJson ? { extraArtifactsJson } : {}),
+      ...(extraPlanPatch ? { extraPlanPatch } : {}),
     });
+  }
+
+  // Compute the durable extra-artifact plan patch for a completion/finalize
+  // compare-and-set: prefer the job row's existing plan, else recover the plan
+  // from the primary stored File's metadata, else build it from the live
+  // completion options. Returns undefined when the row already has an
+  // outstanding plan (no follow-up write needed) or the batch has no extras.
+  private _extraArtifactPlanPatch(
+    job: Pick<AIMediaJob, 'extraArtifactsJson' | 'extraBatchPending'>,
+    options?: {
+      extraArtifactUrls?: string[];
+      extraArtifactMetadata?: MediaArtifactMetadata;
+    },
+    artifactMetadata?: unknown,
+  ): { extraArtifactsJson: string; extraBatchPending: boolean } | undefined {
+    const existingPlan = parseExtraArtifactBatch(job.extraArtifactsJson);
+    let recoveredPlan =
+      existingPlan ?? extraArtifactBatchPlanFromMetadata(artifactMetadata);
+    if (!recoveredPlan && options?.extraArtifactUrls?.length) {
+      recoveredPlan = parseExtraArtifactBatch(
+        serializeExtraArtifactBatch(
+          options.extraArtifactUrls,
+          options.extraArtifactMetadata,
+        ),
+      );
+    }
+    if (!recoveredPlan) return undefined;
+    if (existingPlan && job.extraBatchPending) return undefined;
+    return {
+      extraArtifactsJson: JSON.stringify(recoveredPlan),
+      extraBatchPending: true,
+    };
+  }
+
+  // A direct URL completion row has no provider reference. If its terminal
+  // write, confirmation read, and landing park all failed under the same
+  // database outage, the pending sweep would otherwise skip it until the 24h
+  // timeout. Once the row is older than the landing-stale window (so a live
+  // completion cannot still be racing), move it into `landing` and resume it
+  // from its stored artifact.
+  private async _recoverStrandedUnreferencedJob(
+    job: AIMediaJob,
+  ): Promise<'pending' | 'completed' | 'failed' | 'skipped'> {
+    if (Date.now() - job.updatedAt.getTime() < LANDING_STALE_MS) return 'skipped';
+    let artifact: Awaited<ReturnType<FileService['findGeneratedMediaByJobId']>>;
+    try {
+      artifact = await this._fileService.findGeneratedMediaByJobId(
+        job.organizationId,
+        job.id,
+        'ai-media',
+      );
+    } catch (err) {
+      this._logger.warn(
+        `Stranded direct job ${job.id} artifact lookup failed; will retry: ${(err as Error).message}`,
+      );
+      return 'skipped';
+    }
+    if (!artifact) return 'skipped';
+    let parked = 0;
+    try {
+      parked = await this._aiSettings.claimMediaJobStatus(
+        job.organizationId,
+        job.id,
+        ['pending', 'processing'],
+        'landing',
+      );
+    } catch (err) {
+      this._logger.warn(
+        `Could not park stranded direct job ${job.id} in landing; will retry: ${(err as Error).message}`,
+      );
+      return 'skipped';
+    }
+    if (parked !== 1) return 'skipped';
+    try {
+      const recovered = await this._resumeStaleLandingJob(
+        { ...job, status: 'landing' } as AIMediaJob,
+        artifact,
+      );
+      return recovered ? 'completed' : 'skipped';
+    } catch (err) {
+      this._logger.warn(
+        `Stranded direct job ${job.id} recovery failed; will retry: ${(err as Error).message}`,
+      );
+      return 'skipped';
+    }
   }
 
   /**
