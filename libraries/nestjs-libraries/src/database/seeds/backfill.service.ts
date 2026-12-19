@@ -241,6 +241,13 @@ export class BackfillService {
     await this._runStep('user-organization roles', (tx) =>
       this.backfillUserOrganizationRoles(tx),
     );
+    // KAN-2740: pre-v2 replicas keep writing providerId = '' for LOCAL
+    // accounts during a rolling deploy. The partial provider-identity index
+    // ignores blanks, and this repeatable reconciliation normalises them to
+    // NULL on every boot so old rows heal without a manual SQL step.
+    await this._runStep('blank provider identities', (tx) =>
+      this.reconcileBlankProviderIds(tx),
+    );
     await this._runStep('AI brand profiles', (tx) =>
       this.backfillAIBrandProfiles(tx),
     );
@@ -820,6 +827,16 @@ export class BackfillService {
           data: { roleId },
         });
       }
+    }
+  }
+
+  private async reconcileBlankProviderIds(tx: Prisma.TransactionClient) {
+    const { count } = await tx.user.updateMany({
+      where: { providerId: '' },
+      data: { providerId: null },
+    });
+    if (count) {
+      this._logger.log(`blank provider identities: normalized ${count} user(s)`);
     }
   }
 

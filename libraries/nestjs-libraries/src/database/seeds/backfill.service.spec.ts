@@ -26,6 +26,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 
 type Tx = {
   appRole: { findMany: ReturnType<typeof vi.fn> };
+  user: { updateMany: ReturnType<typeof vi.fn> };
   userOrganization: {
     groupBy: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
@@ -107,6 +108,7 @@ type Tx = {
 
 const makeTx = (): Tx => ({
   appRole: { findMany: vi.fn().mockResolvedValue([]) },
+  user: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
   userOrganization: {
     groupBy: vi.fn().mockResolvedValue([]),
     findMany: vi.fn().mockResolvedValue([]),
@@ -204,6 +206,22 @@ const makeService = (tx: Tx) => {
   };
   return new BackfillService(prisma as never);
 };
+
+describe('BackfillService — blank provider identity reconciliation (KAN-2740)', () => {
+  it('normalizes blank providerId rows to NULL and re-scans every boot', async () => {
+    const tx = makeTx();
+    tx.user.updateMany.mockResolvedValue({ count: 2 });
+
+    await makeService(tx).backfill();
+    await makeService(tx).backfill();
+
+    expect(tx.user.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.user.updateMany).toHaveBeenCalledWith({
+      where: { providerId: '' },
+      data: { providerId: null },
+    });
+  });
+});
 
 describe('BackfillService — ragSettings.mediaProviders migration', () => {
   let tx: Tx;
