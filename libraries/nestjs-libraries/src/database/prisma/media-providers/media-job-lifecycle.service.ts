@@ -157,6 +157,70 @@ function extraArtifactBatchPlanFromMetadata(metadata: unknown): ExtraArtifactBat
   return typeof raw === 'string' ? parseExtraArtifactBatch(raw) : null;
 }
 
+// KAN-2530: durable post-completion reconciliation plan. `notify: true` means the ready
+// notice is still owed (false for extra-artifact siblings whose batch notice is delivered
+// separately, and after the notice has been sent); `thumbnailDone` records that video
+// thumbnail setup was enqueued or intentionally skipped. `mediaId`/`path`/`mediaType` let
+// a later sweep deliver outstanding side effects without depending on a successful
+// immediate read. `finalizing` is the CAS tombstone that elects one notifier; it is
+// replayed if the notifier died before clearing the state.
+interface PostCompletionPlan {
+  notify: boolean;
+  mediaId?: string;
+  path?: string;
+  mediaType?: string;
+  thumbnailDone?: boolean;
+  finalizing?: boolean;
+}
+
+function serializePostCompletionPlan(plan: PostCompletionPlan): string {
+  const ordered: PostCompletionPlan = {
+    notify: plan.notify !== false,
+    ...(plan.mediaId ? { mediaId: plan.mediaId } : {}),
+    ...(plan.path ? { path: plan.path } : {}),
+    ...(plan.mediaType ? { mediaType: plan.mediaType } : {}),
+    ...(plan.thumbnailDone === true ? { thumbnailDone: true } : {}),
+    ...(plan.finalizing === true ? { finalizing: true } : {}),
+  };
+  return JSON.stringify(ordered);
+}
+
+function parsePostCompletionPlan(raw?: string | null): PostCompletionPlan | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PostCompletionPlan> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      notify: parsed.notify !== false,
+      ...(typeof parsed.mediaId === 'string' && parsed.mediaId
+        ? { mediaId: parsed.mediaId }
+        : {}),
+      ...(typeof parsed.path === 'string' && parsed.path ? { path: parsed.path } : {}),
+      ...(typeof parsed.mediaType === 'string' && parsed.mediaType
+        ? { mediaType: parsed.mediaType }
+        : {}),
+      ...(parsed.thumbnailDone === true ? { thumbnailDone: true } : {}),
+      ...(parsed.finalizing === true ? { finalizing: true } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildPostCompletionPlan(
+  stored: { mediaId?: string; path?: string; mediaType?: string },
+  notify: boolean,
+  finalizing = false,
+): PostCompletionPlan {
+  return {
+    notify,
+    ...(stored.mediaId ? { mediaId: stored.mediaId } : {}),
+    ...(stored.path ? { path: stored.path } : {}),
+    ...(stored.mediaType ? { mediaType: stored.mediaType } : {}),
+    ...(finalizing ? { finalizing: true } : {}),
+  };
+}
+
 // Deterministic sibling id: a resume/replay of the same primary must address the SAME row for
 // each extra index, so a crash between creating and completing a sibling can neither duplicate
 // a File row nor orphan a pending job.
@@ -328,6 +392,11 @@ function extFromStoredPath(path: string): string | null {
 interface ReadyNoticeClaim {
   owned: boolean;
   managed: boolean;
+  // Why the claim was (or was not) granted. 'done' means the durable File marker
+  // is already finalized (the ready notice was delivered); 'busy' means another
+  // worker holds a live lease on the marker. Only 'owned' grants the notice and
+  // ancillary side effects to this caller.
+  outcome: 'owned' | 'done' | 'busy';
   token?: string;
 }
 
@@ -361,6 +430,13 @@ export class MediaJobLifecycleService {
   // a fallback notice delivered after an ambiguous completion from being sent
   // again when sweep recovery later reconciles the same artifact.
   private readonly _readyNotices = new Set<string>();
+  // Process-local fallback for mocks/older callers that do not expose the durable
+  // post-completion repository methods; production reconciliation uses
+  // AIMediaJob.postCompletionState so it survives a failed read or worker restart.
+  private readonly _uncertainCompletions = new Map<
+    string,
+    { job: AIMediaJob; plan: PostCompletionPlan }
+  >();
 
   constructor(
     private _aiSettings: AiSettingsService,
@@ -580,7 +656,20 @@ export class MediaJobLifecycleService {
       // §3.1: atomically claim the terminal transition before doing any work. Two
       // concurrent invocations both see `completed`; only the one that flips the row
       // out of pending/processing downloads/stores/notifies — the loser short-circuits.
-      if (!(await this._claimForCompletion(job.id, job.organizationId))) return 'skipped';
+      // Persist the extra-artifact plan on the landing row as well: if the terminal
+      // completion write fails before commit and its confirmation reads also fail, the
+      // paid plan is already durable for stale-landing recovery to replay.
+      const landingPatch = poll.extraArtifactUrls?.length
+        ? {
+            extraArtifactsJson: serializeExtraArtifactBatch(
+              poll.extraArtifactUrls,
+              poll.metadata,
+            ),
+          }
+        : undefined;
+      if (!(await this._claimForCompletion(job.id, job.organizationId, landingPatch))) {
+        return 'skipped';
+      }
       const ok = await this.completeJob(job, poll.artifactUrl, poll.metadata, job.folderId, {
         // A transient download/storage/database failure must leave the job (and its
         // pending:// provider reference) retryable instead of terminally failing it.
@@ -618,13 +707,22 @@ export class MediaJobLifecycleService {
   private async _claimForCompletion(
     jobId: string,
     organizationId: string,
+    patch?: { extraArtifactsJson?: string | null },
   ): Promise<boolean> {
-    const count = await this._aiSettings.claimMediaJobStatus(
-      organizationId,
-      jobId,
-      ['pending', 'processing'],
-      'landing',
-    );
+    const count = patch
+      ? await this._aiSettings.claimMediaJobStatus(
+          organizationId,
+          jobId,
+          ['pending', 'processing'],
+          'landing',
+          patch,
+        )
+      : await this._aiSettings.claimMediaJobStatus(
+          organizationId,
+          jobId,
+          ['pending', 'processing'],
+          'landing',
+        );
     return count === 1;
   }
 
@@ -1381,7 +1479,9 @@ export class MediaJobLifecycleService {
           // conditionally finalize from the stored artifact so the completed paid
           // artifact still gets its persistent ready notice instead of being
           // reported lost without one.
-          const recovered = await this._recoverUnknownCompletion(current, stored);
+          const recovered = await this._recoverUnknownCompletion(current, stored, {
+            recordPostCompletion: false,
+          });
           if (recovered === 'landed') {
             return this._afterBufferCompletion(current, options, stored.mediaId);
           }
@@ -1433,7 +1533,7 @@ export class MediaJobLifecycleService {
     fileId?: string,
   ): Promise<BufferCompletionResult> {
     const shouldNotify = options?.notify !== false;
-    let claim: ReadyNoticeClaim = { owned: true, managed: false };
+    let claim: ReadyNoticeClaim = { owned: true, managed: false, outcome: 'owned' };
     if (shouldNotify && fileId) {
       claim = await this._claimReadyNotice(job.organizationId, fileId);
       if (!claim.owned) {
@@ -1513,7 +1613,13 @@ export class MediaJobLifecycleService {
             extraArtifactUrls: options?.extraArtifactUrls,
             extraArtifactMetadata: metadata,
           });
-          const recovered = await this._recoverUnknownCompletion(job, stored, extraPlanPatch);
+          const recovered = await this._recoverUnknownCompletion(job, stored, {
+            metadata,
+            extraArtifactUrls: options?.extraArtifactUrls,
+            notify: options?.notify !== false,
+            recordPostCompletion: true,
+            extraPlanPatch,
+          });
           if (recovered === 'landed') {
             return this._afterJobCompletion(job, stored, options);
           }
@@ -1526,7 +1632,21 @@ export class MediaJobLifecycleService {
             if (disposition === 'notify') {
               return this._afterJobCompletion(job, stored, options);
             }
-            this._rememberUnresolvedCompletion(job, stored, options, extraPlanPatch);
+            this._uncertainCompletions.set(job.id, {
+              job,
+              plan: buildPostCompletionPlan(stored, options?.notify !== false),
+            });
+            await this._persistUnresolvedExtraArtifactPlan(
+              job,
+              metadata,
+              options?.extraArtifactUrls,
+            );
+            this._rememberUnresolvedCompletion(
+              job,
+              stored,
+              options,
+              extraPlanPatch,
+            );
             this._uncertainArtifacts.set(job, stored);
             if (options?.retryable) {
               this._logger.warn(
@@ -1630,30 +1750,99 @@ export class MediaJobLifecycleService {
 
   // Map the post-failure row state to processJob's result: a deferred job stays
   // pending, a terminal failure is failed, and another worker may already have
-  // completed it in the meantime. A completed row reached through an unknown
-  // completion still owes its ready notice, so deliver it here when readable.
+  // completed it in the meantime. A completed row with durable post-completion
+  // state still owes its ready notice/thumbnail, so reconcile it here.
   private async _resultAfterFailedCompletion(
     job: AIMediaJob,
   ): Promise<'pending' | 'completed' | 'failed'> {
+    const key = `${job.organizationId}:${job.id}`;
     const latest = await this._latestJobOrNull(job);
     if (!latest || (latest.status !== 'failed' && this.providerJobRef(latest))) {
       return 'pending';
     }
     if (latest.status === 'completed') {
-      this._unresolvedMediaJobs.delete(`${job.organizationId}:${job.id}`);
+      this._unresolvedMediaJobs.delete(key);
       const stored = this._uncertainArtifacts.get(job);
-      if (stored) {
-        this._uncertainArtifacts.delete(job);
-        if (!latest.artifactUrl || latest.artifactUrl === stored.path) {
-          await this._afterJobCompletion(latest, stored);
-        }
+      if (stored) this._uncertainArtifacts.delete(job);
+      const uncertain = this._uncertainCompletions.get(job.id);
+      this._uncertainCompletions.delete(job.id);
+      if (latest.postCompletionState) {
+        await this._reconcileCompletedJob(job, latest);
+      } else if (this._hasDurablePostCompletion()) {
+        // A completed row whose durable state is already null has had its side
+        // effects delivered and cleared (possibly by a concurrent sweep), so
+        // never replay a process-local plan.
+      } else if (stored && (!latest.artifactUrl || latest.artifactUrl === stored.path)) {
+        await this._afterJobCompletion(latest, stored);
+      } else if (uncertain) {
+        await this._reconcileCompletedJob(job, latest, uncertain.plan);
       }
       return 'completed';
     }
     if (latest.status === 'failed') {
-      this._unresolvedMediaJobs.delete(`${job.organizationId}:${job.id}`);
+      this._unresolvedMediaJobs.delete(key);
+      this._uncertainCompletions.delete(job.id);
     }
     return 'failed';
+  }
+
+  private _hasDurablePostCompletion(): boolean {
+    return (
+      typeof this._aiSettings.getPendingPostCompletionJobs === 'function' &&
+      typeof this._aiSettings.claimPostCompletionState === 'function'
+    );
+  }
+
+  // Run the post-completion side effects (ready notice + video thumbnail enqueue)
+  // for a completed row reached through an unknown completion. Prefer the durable
+  // plan; fall back to the stored artifact lookup for legacy/mock rows.
+  private async _reconcileCompletedJob(
+    job: AIMediaJob,
+    latest: AIMediaJob,
+    fallbackPlan?: PostCompletionPlan,
+  ): Promise<void> {
+    if (latest.postCompletionState) {
+      await this._reconcileOnePostCompletion(latest);
+      return;
+    }
+    if (fallbackPlan) {
+      const result = await this._runPostCompletionSideEffects(latest, fallbackPlan);
+      if (result.complete) {
+        await this._clearPostCompletionState(latest);
+      } else {
+        this._uncertainCompletions.set(job.id, { job, plan: result.plan });
+      }
+      return;
+    }
+    try {
+      const artifact = await this._fileService.findGeneratedMediaByJobId(
+        job.organizationId,
+        job.id,
+        'ai-media',
+      );
+      if (artifact && (!latest.artifactUrl || latest.artifactUrl === artifact.path)) {
+        const plan = buildPostCompletionPlan(
+          { mediaId: artifact.id, path: artifact.path, mediaType: artifact.type },
+          true,
+        );
+        const result = await this._runPostCompletionSideEffects(latest, plan);
+        if (!result.complete) {
+          this._uncertainCompletions.set(job.id, { job, plan: result.plan });
+        }
+        return;
+      }
+    } catch (err) {
+      this._logger.warn(
+        `Could not reconcile completed media job ${job.id} from its artifact: ${(err as Error).message}`,
+      );
+    }
+    // No artifact lookup was available; still deliver the ready notice the
+    // completed row is owed (the thumbnail path already ran if the file exists).
+    await this.notifyMediaJob(
+      latest,
+      `AI ${latest.operation} ready`,
+      `Your generated ${latest.operation} is ready in the media library.`,
+    );
   }
 
   private async _completeSlideshowJob(
@@ -1693,7 +1882,11 @@ export class MediaJobLifecycleService {
           return true;
         }
         if (state === 'unknown') {
-          const recovered = await this._recoverUnknownCompletion(job, stored);
+          const recovered = await this._recoverUnknownCompletion(job, stored, {
+            metadata,
+            notify: true,
+            recordPostCompletion: true,
+          });
           if (recovered === 'landed') {
             return this._afterJobCompletion(job, stored);
           }
@@ -1706,6 +1899,10 @@ export class MediaJobLifecycleService {
             if (disposition === 'notify') {
               return this._afterJobCompletion(job, stored);
             }
+            this._uncertainCompletions.set(job.id, {
+              job,
+              plan: buildPostCompletionPlan(stored, true),
+            });
             this._rememberUnresolvedCompletion(job, stored);
             this._uncertainArtifacts.set(job, stored);
             if (options?.retryable) {
@@ -1742,6 +1939,12 @@ export class MediaJobLifecycleService {
       status: 'completed',
       artifactUrl: stored.path,
       error: null,
+      // KAN-2530: the terminal write atomically records the outstanding post-completion
+      // side effects so a failed confirmation read or worker restart can still deliver
+      // the ready notice and video-thumbnail setup from the sweep.
+      postCompletionState: serializePostCompletionPlan(
+        buildPostCompletionPlan(stored, options?.notify !== false),
+      ),
       // §6.2 crash-recovery: the batch plan is part of the terminal transition, never a later
       // second write — otherwise a crash in between would still lose the paid extras.
       ...(extraArtifactsJson
@@ -1761,26 +1964,139 @@ export class MediaJobLifecycleService {
     stored: StoredArtifact,
     options?: { notify?: boolean },
   ): Promise<boolean> {
-    const shouldNotify = options?.notify !== false;
-    let claim: ReadyNoticeClaim = { owned: true, managed: false };
-    if (shouldNotify) {
-      claim = await this._claimReadyNotice(job.organizationId, stored.mediaId);
-      if (!claim.owned) {
-        // A sweep/recovery owner already delivered the notice and ancillary
-        // work for this stored artifact.
+    const plan = buildPostCompletionPlan(stored, options?.notify !== false);
+    await this._deliverPostCompletion(job, plan);
+    return true;
+  }
+
+  // Claim the durable post-completion state, deliver the notice/thumbnail, and clear
+  // it only after every owed side effect has been delivered (or intentionally skipped).
+  // When one side effect fails transiently, the delivered progress (e.g. notice sent,
+  // thumbnail still pending) is persisted so the next sweep retries only what remains.
+  // A claim failure (a concurrent sweep owns it) leaves the state for that owner; a
+  // crash between send and clear replays at-least-once instead of losing the notice.
+  private async _deliverPostCompletion(
+    job: AIMediaJob,
+    plan: PostCompletionPlan,
+    expectedState?: string,
+  ): Promise<boolean> {
+    const expected = expectedState ?? serializePostCompletionPlan(plan);
+    const finalizingPlan = plan.finalizing ? plan : { ...plan, finalizing: true };
+    let expectedAfterClaim = expected;
+    if (!plan.finalizing && typeof this._aiSettings.claimPostCompletionState === 'function') {
+      const next = serializePostCompletionPlan(finalizingPlan);
+      try {
+        const claimed = await this._aiSettings.claimPostCompletionState(
+          job.organizationId,
+          job.id,
+          expected,
+          next,
+        );
+        if (!claimed) {
+          this._uncertainCompletions.delete(job.id);
+          return true;
+        }
+        this._uncertainCompletions.delete(job.id);
+        expectedAfterClaim = next;
+      } catch (err) {
+        this._logger.warn(
+          `Could not claim post-completion delivery for media job ${job.id}: ${(err as Error).message}`,
+        );
         return true;
       }
     }
+    const result = await this._runPostCompletionSideEffects(job, finalizingPlan);
+    if (!result.complete) {
+      await this._persistPostCompletionProgress(job, expectedAfterClaim, result.plan);
+      return false;
+    }
+    await this._clearPostCompletionState(job);
+    return true;
+  }
 
-    if (stored.mediaType === 'video') {
+  private needsPostCompletionThumbnail(plan: PostCompletionPlan): boolean {
+    return plan.mediaType === 'video' && !!plan.mediaId && plan.thumbnailDone !== true;
+  }
+
+  private needsPostCompletionNotice(plan: PostCompletionPlan): boolean {
+    return plan.notify !== false;
+  }
+
+  private async _reconcileVideoThumbnail(
+    job: AIMediaJob,
+    mediaId: string,
+    metadata: Record<string, unknown>,
+  ): Promise<void> {
+    if (metadata.internal === 'design-submission') return;
+    const thumbnail = await this._fileService.findGeneratedMediaByJobId(
+      job.organizationId,
+      job.id,
+      'ai-media-thumbnail',
+    );
+    const hasPoster = typeof metadata.posterTimestamp === 'number';
+    const posterTimestamp = hasPoster ? (metadata.posterTimestamp as number) : 0;
+    const customPosterPath =
+      typeof metadata.posterCustomPath === 'string' && metadata.posterCustomPath.length > 0
+        ? metadata.posterCustomPath
+        : undefined;
+    if (thumbnail) {
+      if (hasPoster) {
+        await this._fileService.saveRenderedVideoPoster(job.organizationId, {
+          id: mediaId,
+          generatedPosterUrl: thumbnail.path,
+          thumbnail: customPosterPath || thumbnail.path,
+          thumbnailTimestamp: posterTimestamp,
+          alt: '',
+        });
+      } else {
+        await this._fileService.saveMediaInformation(job.organizationId, {
+          id: mediaId,
+          thumbnail: thumbnail.path,
+          alt: '',
+          thumbnailTimestamp: 0,
+        });
+      }
+    } else if (customPosterPath) {
+      await this._fileService.saveMediaInformation(job.organizationId, {
+        id: mediaId,
+        thumbnail: customPosterPath,
+        alt: '',
+        thumbnailTimestamp: posterTimestamp,
+      });
+    } else {
+      this._videoThumbnailService.enqueueGenerate(job.organizationId, mediaId);
+    }
+  }
+
+  private async _runPostCompletionSideEffects(
+    job: AIMediaJob,
+    plan: PostCompletionPlan,
+  ): Promise<{ plan: PostCompletionPlan; complete: boolean }> {
+    const next: PostCompletionPlan = { ...plan };
+    let claim: ReadyNoticeClaim = { owned: true, managed: false, outcome: 'owned' };
+    if (this.needsPostCompletionNotice(plan) && plan.mediaId) {
+      claim = await this._claimReadyNotice(job.organizationId, plan.mediaId);
+      if (!claim.owned) {
+        if (claim.outcome === 'busy') {
+          // Another instance/sweep holds a live claim on this artifact's marker and
+          // owns its remaining notice + ancillary setup. Leave the durable state
+          // (including thumbnailDone) intact so that owner or a later sweep after
+          // lease expiry finishes it instead of clearing it from under them.
+          return { plan: next, complete: false };
+        }
+        // The marker is already finalized: the ready notice was delivered, so
+        // suppress only the notice and still reconcile any owed video thumbnail.
+        next.notify = false;
+      }
+    }
+    if (this.needsPostCompletionThumbnail(plan)) {
       try {
-        const file = await this._fileService.getFileById(job.organizationId, stored.mediaId);
+        const file = await this._fileService.getFileById(job.organizationId, plan.mediaId!);
         const metadata = file?.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
           ? file.metadata as Record<string, unknown>
           : {};
-        if (metadata.internal !== 'design-submission') {
-          this._videoThumbnailService.enqueueGenerate(job.organizationId, stored.mediaId);
-        }
+        await this._reconcileVideoThumbnail(job, plan.mediaId!, metadata);
+        next.thumbnailDone = true;
       } catch (err) {
         this._logger.warn(
           `Post-completion thumbnail setup failed for job ${job.id}: ${(err as Error).message}`,
@@ -1792,21 +2108,190 @@ export class MediaJobLifecycleService {
     // the user "ready", and `_landExtraArtifacts` sends one aggregate notice for the saved
     // extras. A sibling that fails between create and complete must not fire a spurious
     // failure notification for a take the user never asked for.
-    let notified = true;
-    if (shouldNotify) {
-      notified = await this._notifyMediaJobWithResult(
+    if (this.needsPostCompletionNotice(next)) {
+      const notified = await this._notifyMediaJobWithResult(
         job,
         `AI ${job.operation} ready`,
         `Your generated ${job.operation} is ready in the media library.`,
-        { link: `/files?highlight=${encodeURIComponent(stored.mediaId)}` },
+        next.mediaId
+          ? { link: `/files?highlight=${encodeURIComponent(next.mediaId)}` }
+          : undefined,
+      );
+      if (notified) {
+        next.notify = false;
+        await this._completeReadyNoticeClaim(job.organizationId, next.mediaId, claim);
+      } else {
+        await this._abandonReadyNoticeClaim(job.organizationId, next.mediaId, claim);
+      }
+    }
+    const complete =
+      !this.needsPostCompletionThumbnail(next) && !this.needsPostCompletionNotice(next);
+    return { plan: next, complete };
+  }
+
+  private async _persistPostCompletionProgress(
+    job: AIMediaJob,
+    expectedState: string,
+    plan: PostCompletionPlan,
+  ): Promise<boolean> {
+    if (typeof this._aiSettings.claimPostCompletionState !== 'function') return false;
+    try {
+      const nextState = serializePostCompletionPlan(plan);
+      if (nextState === expectedState) return true;
+      const claimed = await this._aiSettings.claimPostCompletionState(
+        job.organizationId,
+        job.id,
+        expectedState,
+        nextState,
+      );
+      return claimed;
+    } catch (err) {
+      this._logger.warn(
+        `Could not persist post-completion progress for media job ${job.id}: ${(err as Error).message}`,
+      );
+      return false;
+    }
+  }
+
+  // Sweep entry: deliver every completed job whose durable post-completion side
+  // effects have not been confirmed delivered. Safe across restarts and failed reads.
+  async reconcilePendingPostCompletions(limit = 20): Promise<number> {
+    const hasDurableLookup =
+      typeof this._aiSettings.getPendingPostCompletionJobs === 'function';
+    let jobs: AIMediaJob[] = [];
+    if (hasDurableLookup) {
+      try {
+        jobs = (await this._aiSettings.getPendingPostCompletionJobs(limit)) ?? [];
+      } catch (err) {
+        this._logger.warn(
+          `Post-completion reconciliation lookup failed: ${(err as Error).message}`,
+        );
+        jobs = [];
+      }
+    }
+    let reconciled = 0;
+    if (!hasDurableLookup && this._uncertainCompletions.size > 0) {
+      // Defensive fallback for callers/mocks without the durable lookup: revisit the
+      // process-local uncertain jobs and reconcile if their row is now completed.
+      for (const [jobId, uncertain] of [...this._uncertainCompletions]) {
+        try {
+          const latest = await this.getJob(uncertain.job.id, uncertain.job.organizationId);
+          if (latest?.status !== 'completed') continue;
+          if (latest.postCompletionState) {
+            jobs.push(latest);
+            continue;
+          }
+          const result = await this._runPostCompletionSideEffects(
+            latest,
+            uncertain.plan,
+          );
+          if (result.complete) {
+            await this._clearPostCompletionState(latest);
+            this._uncertainCompletions.delete(jobId);
+            reconciled++;
+          } else {
+            this._uncertainCompletions.set(jobId, {
+              ...uncertain,
+              plan: result.plan,
+            });
+          }
+        } catch {
+          // DB still unavailable: leave it for the next pass.
+        }
+      }
+    }
+    for (const job of jobs) {
+      try {
+        if (await this._reconcileOnePostCompletion(job)) reconciled++;
+      } catch (err) {
+        this._logger.warn(
+          `Post-completion reconciliation failed for job ${job.id}: ${(err as Error).message}`,
+        );
+      }
+    }
+    return reconciled;
+  }
+
+  private async _reconcileOnePostCompletion(job: AIMediaJob): Promise<boolean> {
+    if (job.status !== 'completed') {
+      // A failed/landing row must never deliver success side effects; drop any stale
+      // durable state that outlived its status transition.
+      await this._clearPostCompletionState(job);
+      return false;
+    }
+    const raw = job.postCompletionState;
+    const plan = parsePostCompletionPlan(raw);
+    if (!plan) {
+      // Unreadable state would otherwise occupy the sweep forever; drop it.
+      await this._clearPostCompletionState(job);
+      return false;
+    }
+    let claimedPlan = plan;
+    let expectedState = raw!;
+    if (!plan.finalizing) {
+      const next = serializePostCompletionPlan({ ...plan, finalizing: true });
+      if (typeof this._aiSettings.claimPostCompletionState === 'function') {
+        let claimed = false;
+        try {
+          claimed = await this._aiSettings.claimPostCompletionState(
+            job.organizationId,
+            job.id,
+            raw!,
+            next,
+          );
+        } catch (err) {
+          this._logger.warn(
+            `Could not claim post-completion job ${job.id}: ${(err as Error).message}`,
+          );
+          return false;
+        }
+        if (!claimed) return false;
+        this._uncertainCompletions.delete(job.id);
+        this._unresolvedMediaJobs.delete(`${job.organizationId}:${job.id}`);
+        expectedState = next;
+      }
+      claimedPlan = { ...plan, finalizing: true };
+    }
+    const result = await this._runPostCompletionSideEffects(job, claimedPlan);
+    if (!result.complete) {
+      await this._persistPostCompletionProgress(job, expectedState, result.plan);
+      return false;
+    }
+    await this._clearPostCompletionState(job);
+    return true;
+  }
+
+  private async _clearPostCompletionState(job: AIMediaJob): Promise<void> {
+    try {
+      await this._aiSettings.clearPostCompletionState?.(job.organizationId, job.id);
+    } catch (err) {
+      this._logger.warn(
+        `Could not clear post-completion state for media job ${job.id}: ${(err as Error).message}`,
       );
     }
-    if (notified) {
-      await this._completeReadyNoticeClaim(job.organizationId, stored.mediaId, claim);
-    } else {
-      await this._abandonReadyNoticeClaim(job.organizationId, stored.mediaId, claim);
+    this._uncertainCompletions.delete(job.id);
+    this._unresolvedMediaJobs.delete(`${job.organizationId}:${job.id}`);
+  }
+
+  // Persist the paid extra-artifact plan even when the terminal completion could not be
+  // confirmed or conditionally finalized. `extraBatchPending` stays false until the
+  // primary is actually completed, so the batch sweep never races ahead of the primary.
+  private async _persistUnresolvedExtraArtifactPlan(
+    job: AIMediaJob,
+    metadata?: MediaArtifactMetadata,
+    extraArtifactUrls?: string[],
+  ): Promise<void> {
+    if (!extraArtifactUrls?.length) return;
+    const extraArtifactsJson = serializeExtraArtifactBatch(extraArtifactUrls, metadata);
+    try {
+      await this._aiSettings.updateMediaJob(job.organizationId, job.id, {
+        extraArtifactsJson,
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Could not persist the extra-artifact plan for unresolved media job ${job.id}: ${(err as Error).message}`,
+      );
     }
-    return true;
   }
 
   async failJob(
@@ -1849,6 +2334,10 @@ export class MediaJobLifecycleService {
     const failurePatch = {
       error: stored.slice(0, 1000),
       ...(this.providerJobRef(job) ? { artifactUrl: null } : {}),
+      // A failed row must not retain outstanding post-completion side effects:
+      // a committed `completed` write can throw before replying and still be
+      // followed by this terminal failure, which discards the stored artifact.
+      postCompletionState: null,
     };
     if (current) {
       // Conditional transition from the freshly read status: if a concurrent
@@ -1875,6 +2364,8 @@ export class MediaJobLifecycleService {
         ...failurePatch,
       });
     }
+    this._uncertainCompletions.delete(job.id);
+    this._unresolvedMediaJobs.delete(`${job.organizationId}:${job.id}`);
     // An accepted job is charged when the provider takes the submission
     // (KAN-1440). If it then fails or times out, no artifact was delivered, so
     // give the spend back. Storage failures after provider completion pass
@@ -2145,38 +2636,72 @@ export class MediaJobLifecycleService {
   private async _reclaimUnresolvedCompletions(): Promise<number> {
     let reclaimed = 0;
     for (const [key, entry] of [...this._unresolvedMediaJobs.entries()]) {
-      const { job, stored, notify, extraPlanPatch } = entry;
+      const { job, stored, notify, extraPlanPatch: rememberedExtraPlanPatch } = entry;
       try {
-        const found = await this._fileService
-          .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
-          .catch(() => null);
+        const [found, latestBefore] = await Promise.all([
+          this._fileService
+            .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
+            .catch(() => null),
+          this.getJob(job.id, job.organizationId).catch(() => null),
+        ]);
+        const sourceJob = latestBefore ?? job;
+        // Prefer the plan persisted on the landing row or stamped on the primary
+        // File metadata; fall back to the plan retained in memory when the row
+        // read fails, so a paid extra batch is never completed without
+        // `extraBatchPending`.
         const planPatch =
-          this._extraArtifactPlanPatch(job, undefined, found?.metadata) ??
-          extraPlanPatch;
-        const finalized = await this._aiSettings.completeMediaJobFromArtifact(
-          job.organizationId,
-          job.id,
-          ['landing', 'pending', 'processing'],
-          stored.path,
-          planPatch,
-        );
-        if (finalized === 1) {
-          await this._chargeRecoveredExport(job);
-          const artifact = found ?? {
-            id: stored.mediaId,
-            path: stored.path,
-            type: stored.mediaType,
-            metadata: {},
-          };
-          await this._reconcileRecoveredArtifact(job, artifact, { notify });
-          this._unresolvedMediaJobs.delete(key);
-          this._uncertainArtifacts.delete(job);
-          reclaimed++;
-          continue;
+          this._extraArtifactPlanPatch(sourceJob, undefined, found?.metadata) ??
+          rememberedExtraPlanPatch;
+        const extraArtifactsJson =
+          planPatch?.extraArtifactsJson ?? sourceJob.extraArtifactsJson ?? null;
+        const extraPlan = parseExtraArtifactBatch(extraArtifactsJson);
+        const hasProviderRef = !!this.providerJobRef(sourceJob);
+        const patch: {
+          extraArtifactsJson?: string;
+          extraBatchPending?: boolean;
+          postCompletionState?: string;
+        } = {};
+        if (extraPlan) {
+          patch.extraArtifactsJson = extraArtifactsJson!;
+          patch.extraBatchPending = true;
         }
-        const latest = await this.getJob(job.id, job.organizationId).catch(() => null);
-        if (latest?.status === 'completed') {
-          if (!latest.artifactUrl || latest.artifactUrl === stored.path) {
+        if (extraPlan || hasProviderRef) {
+          patch.postCompletionState = serializePostCompletionPlan(
+            buildPostCompletionPlan(stored, notify !== false),
+          );
+        }
+        const finalized = Object.keys(patch).length
+          ? await this._aiSettings.completeMediaJobFromArtifact(
+              job.organizationId,
+              job.id,
+              ['landing', 'pending', 'processing'],
+              stored.path,
+              patch,
+            )
+          : await this._aiSettings.completeMediaJobFromArtifact(
+              job.organizationId,
+              job.id,
+              ['landing', 'pending', 'processing'],
+              stored.path,
+            );
+        if (finalized === 1) {
+          await this._chargeRecoveredExport(sourceJob);
+          if (patch.postCompletionState) {
+            const updated =
+              (await this.getJob(job.id, job.organizationId).catch(() => null)) ?? {
+                ...sourceJob,
+                status: 'completed',
+                artifactUrl: stored.path,
+                postCompletionState: patch.postCompletionState,
+                ...(patch.extraArtifactsJson
+                  ? { extraArtifactsJson: patch.extraArtifactsJson }
+                  : {}),
+                ...(patch.extraBatchPending !== undefined
+                  ? { extraBatchPending: patch.extraBatchPending }
+                  : {}),
+              };
+            await this._reconcileOnePostCompletion(updated);
+          } else {
             const artifact =
               (await this._fileService
                 .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
@@ -2186,7 +2711,37 @@ export class MediaJobLifecycleService {
                 type: stored.mediaType,
                 metadata: {},
               };
-            await this._reconcileRecoveredArtifact(latest, artifact, { notify });
+            await this._reconcileRecoveredArtifact(sourceJob, artifact, { notify });
+          }
+          if (extraPlan) {
+            await this.resumePendingExtraArtifactBatches();
+          }
+          this._unresolvedMediaJobs.delete(key);
+          this._uncertainArtifacts.delete(job);
+          this._uncertainCompletions.delete(job.id);
+          reclaimed++;
+          continue;
+        }
+        const latest = await this.getJob(job.id, job.organizationId).catch(() => null);
+        if (latest?.status === 'completed') {
+          if (!latest.artifactUrl || latest.artifactUrl === stored.path) {
+            if (latest.postCompletionState) {
+              await this._reconcileOnePostCompletion(latest);
+            } else {
+              const artifact =
+                (await this._fileService
+                  .findGeneratedMediaByJobId(job.organizationId, job.id, 'ai-media')
+                  .catch(() => null)) ?? {
+                  id: stored.mediaId,
+                  path: stored.path,
+                  type: stored.mediaType,
+                  metadata: {},
+                };
+              await this._reconcileRecoveredArtifact(latest, artifact, { notify });
+            }
+            if (latest.extraBatchPending) {
+              await this.resumePendingExtraArtifactBatches();
+            }
             reclaimed++;
           }
           this._unresolvedMediaJobs.delete(key);
@@ -2194,6 +2749,7 @@ export class MediaJobLifecycleService {
         } else if (latest?.status === 'failed') {
           this._unresolvedMediaJobs.delete(key);
           this._uncertainArtifacts.delete(job);
+          this._uncertainCompletions.delete(job.id);
         }
       } catch (err) {
         this._logger.warn(
@@ -2261,7 +2817,11 @@ export class MediaJobLifecycleService {
         if (this._unresolvedMediaJobs.has(key)) continue;
         if (job.status === 'completed') {
           if (!job.artifactUrl || job.artifactUrl === file.path) {
-            await this._reconcileRecoveredArtifact(job, file);
+            if (job.postCompletionState) {
+              await this._reconcileOnePostCompletion(job);
+            } else {
+              await this._reconcileRecoveredArtifact(job, file);
+            }
             reclaimed++;
           } else {
             await this._clearReadyNoticePending(job.organizationId, file.id);
@@ -2275,14 +2835,18 @@ export class MediaJobLifecycleService {
             continue;
           }
           const planPatch = this._extraArtifactPlanPatch(job, undefined, file.metadata);
+          const patch = this._buildRecoveredArtifactPatch(job, file, {
+            forcePostCompletion: true,
+          });
+          if (planPatch) {
+            patch.extraArtifactsJson = planPatch.extraArtifactsJson;
+            patch.extraBatchPending = planPatch.extraBatchPending;
+          }
+          const extraPlan = parseExtraArtifactBatch(
+            patch.extraArtifactsJson ?? job.extraArtifactsJson,
+          );
           const finalized = await this._aiSettings
-            .completeMediaJobFromArtifact(
-              job.organizationId,
-              job.id,
-              [job.status],
-              file.path,
-              planPatch,
-            )
+            .completeMediaJobFromArtifact(job.organizationId, job.id, [job.status], file.path, patch)
             .catch((err) => {
               this._logger.warn(
                 `Could not finalize pending-notice job ${job.id}: ${(err as Error).message}`,
@@ -2291,7 +2855,26 @@ export class MediaJobLifecycleService {
             });
           if (finalized === 1) {
             await this._chargeRecoveredExport(job);
-            await this._reconcileRecoveredArtifact(job, file);
+            const updated =
+              (await this.getJob(job.id, job.organizationId).catch(() => null)) ?? {
+                ...job,
+                status: 'completed',
+                artifactUrl: file.path,
+                postCompletionState: patch.postCompletionState,
+                ...(patch.extraArtifactsJson
+                  ? { extraArtifactsJson: patch.extraArtifactsJson }
+                  : {}),
+                ...(patch.extraBatchPending !== undefined
+                  ? { extraBatchPending: patch.extraBatchPending }
+                  : {}),
+              };
+            // Durable post-completion state keeps video thumbnail retry alive
+            // when the File marker is finalized, and preserves the paid
+            // extra-artifact plan before resuming its batch below.
+            await this._reconcileOnePostCompletion(updated);
+            if (extraPlan) {
+              await this.resumePendingExtraArtifactBatches();
+            }
             reclaimed++;
           } else {
             const latest = await this.getJob(job.id, job.organizationId).catch(() => null);
@@ -2299,7 +2882,14 @@ export class MediaJobLifecycleService {
               latest?.status === 'completed' &&
               (!latest.artifactUrl || latest.artifactUrl === file.path)
             ) {
-              await this._reconcileRecoveredArtifact(latest, file);
+              if (latest.postCompletionState) {
+                await this._reconcileOnePostCompletion(latest);
+              } else {
+                await this._reconcileRecoveredArtifact(latest, file);
+              }
+              if (latest.extraBatchPending) {
+                await this.resumePendingExtraArtifactBatches();
+              }
               reclaimed++;
             } else if (latest?.status === 'failed') {
               await this._clearReadyNoticePending(job.organizationId, file.id);
@@ -2342,6 +2932,41 @@ export class MediaJobLifecycleService {
     // it as stale so legacy artifacts still recover.
     if (markerAt === null) return true;
     return Date.now() - markerAt >= LANDING_STALE_MS;
+  }
+
+  // Build the durable completion patch used when finalizing a stale stored
+  // artifact: preserve any persisted extra-artifact plan and record the
+  // post-completion side effects plan so a transient thumbnail failure or
+  // failed read can be retried by the reconciliation sweep.
+  private _buildRecoveredArtifactPatch(
+    job: AIMediaJob,
+    artifact: { id: string; path: string; type: string },
+    options?: { forcePostCompletion?: boolean },
+  ): {
+    extraArtifactsJson?: string;
+    extraBatchPending?: boolean;
+    postCompletionState?: string;
+  } {
+    const extraPlan = parseExtraArtifactBatch(job.extraArtifactsJson);
+    const hasProviderRef = !!this.providerJobRef(job);
+    const patch: {
+      extraArtifactsJson?: string;
+      extraBatchPending?: boolean;
+      postCompletionState?: string;
+    } = {};
+    if (extraPlan) {
+      patch.extraArtifactsJson = job.extraArtifactsJson!;
+      patch.extraBatchPending = true;
+    }
+    if (extraPlan || hasProviderRef || options?.forcePostCompletion) {
+      patch.postCompletionState = serializePostCompletionPlan(
+        buildPostCompletionPlan(
+          { mediaId: artifact.id, path: artifact.path, mediaType: artifact.type },
+          true,
+        ),
+      );
+    }
+    return patch;
   }
 
   /**
@@ -2395,18 +3020,39 @@ export class MediaJobLifecycleService {
 
     if (artifact) {
       const from = job.status === 'landing' ? ['landing'] : ['landing', 'pending', 'processing'];
-      // §6.2: persist an extra-artifact plan recovered from the primary File's metadata in
-      // the SAME compare-and-set that finalizes the row. A failed follow-up plan write would
-      // otherwise complete the primary with no outstanding plan and permanently drop the
-      // paid extras; here a failure leaves the row in `landing` for the next sweep.
+      // §6.2: persist an extra-artifact plan recovered from the primary File's metadata (or
+      // the landing row) in the SAME compare-and-set that finalizes the row. A failed
+      // follow-up plan write would otherwise complete the primary with no outstanding plan
+      // and permanently drop the paid extras; here a failure leaves the row in `landing`
+      // for the next sweep.
       const planPatch = this._extraArtifactPlanPatch(job, undefined, artifact.metadata);
-      const claimed = planPatch
+      const extraArtifactsJson = planPatch?.extraArtifactsJson ?? job.extraArtifactsJson;
+      const extraPlan = parseExtraArtifactBatch(extraArtifactsJson);
+      const hasProviderRef = !!this.providerJobRef(job);
+      const patch: {
+        extraArtifactsJson?: string;
+        extraBatchPending?: boolean;
+        postCompletionState?: string;
+      } = {};
+      if (extraPlan) {
+        patch.extraArtifactsJson = extraArtifactsJson!;
+        patch.extraBatchPending = true;
+      }
+      if (extraPlan || hasProviderRef) {
+        patch.postCompletionState = serializePostCompletionPlan(
+          buildPostCompletionPlan(
+            { mediaId: artifact.id, path: artifact.path, mediaType: artifact.type },
+            true,
+          ),
+        );
+      }
+      const claimed = Object.keys(patch).length
         ? await this._aiSettings.completeMediaJobFromArtifact(
             job.organizationId,
             job.id,
             from,
             artifact.path,
-            planPatch,
+            patch,
           )
         : await this._aiSettings.completeMediaJobFromArtifact(
             job.organizationId,
@@ -2416,7 +3062,26 @@ export class MediaJobLifecycleService {
           );
       if (claimed !== 1) return false;
       await this._chargeRecoveredExport(job);
-      await this._reconcileRecoveredArtifact(job, artifact);
+      if (patch.postCompletionState) {
+        const updated = (await this._latestJobOrNull(job)) ?? {
+          ...job,
+          status: 'completed',
+          artifactUrl: artifact.path,
+          postCompletionState: patch.postCompletionState,
+          ...(patch.extraArtifactsJson
+            ? { extraArtifactsJson: patch.extraArtifactsJson }
+            : {}),
+          ...(patch.extraBatchPending !== undefined
+            ? { extraBatchPending: patch.extraBatchPending }
+            : {}),
+        };
+        await this._reconcileOnePostCompletion(updated);
+      } else {
+        await this._reconcileRecoveredArtifact(job, artifact);
+      }
+      if (extraPlan) {
+        await this.resumePendingExtraArtifactBatches();
+      }
       return true;
     }
 
@@ -2632,7 +3297,7 @@ export class MediaJobLifecycleService {
     organizationId: string,
     fileId?: string,
   ): Promise<ReadyNoticeClaim> {
-    if (!fileId) return { owned: true, managed: false };
+    if (!fileId) return { owned: true, managed: false, outcome: 'owned' };
     const claimPending = (
       this._fileService as unknown as {
         claimGeneratedMediaReadyNoticePending?: (
@@ -2647,21 +3312,32 @@ export class MediaJobLifecycleService {
     if (typeof claimPending === 'function') {
       try {
         const result = await claimPending.call(this._fileService, organizationId, fileId);
-        if (typeof result === 'boolean') return { owned: result, managed: true };
-        if (!result) return { owned: true, managed: true };
+        if (typeof result === 'boolean') {
+          // Legacy boolean contract cannot distinguish delivered from busy; false
+          // historically meant "not pending" (already handled), so treat it as done
+          // while still allowing outstanding thumbnail reconciliation.
+          return result
+            ? { owned: true, managed: true, outcome: 'owned' }
+            : { owned: false, managed: true, outcome: 'done' };
+        }
+        if (!result) return { owned: true, managed: true, outcome: 'owned' };
         if (result.claimed) {
-          return { owned: true, token: result.token, managed: true };
+          return { owned: true, token: result.token, managed: true, outcome: 'owned' };
         }
         if (result.state === 'missing') {
           // Artifact stored before the durable marker existed: deliver once.
-          return { owned: true, managed: true };
+          return { owned: true, managed: true, outcome: 'owned' };
         }
-        return { owned: false, managed: true };
+        return {
+          owned: false,
+          managed: true,
+          outcome: result.state === 'busy' ? 'busy' : 'done',
+        };
       } catch (err) {
         this._logger.warn(
           `Failed to claim ready-notice ownership for media ${fileId}: ${(err as Error).message}`,
         );
-        return { owned: true, managed: false };
+        return { owned: true, managed: false, outcome: 'owned' };
       }
     }
     // Compatibility for lightweight FileService doubles that only implement the
@@ -2679,7 +3355,12 @@ export class MediaJobLifecycleService {
       try {
         const pending = await findPending.call(this._fileService, 1000);
         if (Array.isArray(pending)) {
-          return { owned: pending.some((file) => file.id === fileId), managed: false };
+          const stillPending = pending.some((file) => file.id === fileId);
+          return {
+            owned: stillPending,
+            managed: false,
+            outcome: stillPending ? 'owned' : 'done',
+          };
         }
       } catch (err) {
         this._logger.warn(
@@ -2687,7 +3368,7 @@ export class MediaJobLifecycleService {
         );
       }
     }
-    return { owned: true, managed: false };
+    return { owned: true, managed: false, outcome: 'owned' };
   }
 
   private async _completeReadyNoticeClaim(
@@ -2775,12 +3456,15 @@ export class MediaJobLifecycleService {
 
   async processPendingJobs(limit = 100): Promise<{ processed: number; completed: number; failed: number }> {
     await this.reclaimStaleLandingJobs();
+    // KAN-2530: deliver ready notices/thumbnails for completed jobs whose post-completion
+    // state was persisted but never confirmed delivered (failed read or worker restart).
+    const reconciled = await this.reconcilePendingPostCompletions();
     // §6.2 crash-recovery: finish extra-artifact batches whose fan-out died mid-loop. Their
     // primary is already `completed`, so the pending/processing sweep below can never see them.
     await this.resumePendingExtraArtifactBatches();
 
     const jobs = await this._aiSettings.getPendingMediaJobs(limit);
-    let completed = 0;
+    let completed = reconciled;
     let failed = 0;
     for (const job of jobs) {
       try {
@@ -2792,7 +3476,7 @@ export class MediaJobLifecycleService {
         this._logger.warn(`Media job sweep error for ${job.id}: ${(err as Error).message}`);
       }
     }
-    return { processed: jobs.length, completed, failed };
+    return { processed: jobs.length + reconciled, completed, failed };
   }
 
   // ── internals ──
@@ -2999,19 +3683,61 @@ export class MediaJobLifecycleService {
   private async _recoverUnknownCompletion(
     job: AIMediaJob,
     stored: StoredArtifact,
-    extraPlanPatch?: { extraArtifactsJson: string; extraBatchPending: boolean },
+    options?: {
+      metadata?: MediaArtifactMetadata;
+      extraArtifactUrls?: string[];
+      notify?: boolean;
+      recordPostCompletion?: boolean;
+      extraPlanPatch?: { extraArtifactsJson: string; extraBatchPending: boolean };
+    },
   ): Promise<'landed' | 'completed_other' | 'not_landed' | 'unresolved'> {
     const retried = await this._completionState(job, stored);
     if (retried !== 'unknown') return retried;
 
-    try {
-      const finalized = await this._aiSettings.completeMediaJobFromArtifact(
-        job.organizationId,
-        job.id,
-        ['landing', 'pending', 'processing'],
-        stored.path,
-        extraPlanPatch,
+    const extraPlanPatch =
+      options?.extraPlanPatch ??
+      this._extraArtifactPlanPatch(job, {
+        extraArtifactUrls: options?.extraArtifactUrls,
+        extraArtifactMetadata: options?.metadata,
+      });
+    const extraArtifactsJson =
+      extraPlanPatch?.extraArtifactsJson ??
+      (options?.extraArtifactUrls?.length
+        ? serializeExtraArtifactBatch(options.extraArtifactUrls, options.metadata)
+        : undefined);
+    const patch: {
+      extraArtifactsJson?: string;
+      extraBatchPending?: boolean;
+      postCompletionState?: string;
+    } = {};
+    if (extraPlanPatch) {
+      patch.extraArtifactsJson = extraPlanPatch.extraArtifactsJson;
+      patch.extraBatchPending = extraPlanPatch.extraBatchPending;
+    } else if (extraArtifactsJson) {
+      patch.extraArtifactsJson = extraArtifactsJson;
+      patch.extraBatchPending = true;
+    }
+    if (options?.recordPostCompletion !== false) {
+      patch.postCompletionState = serializePostCompletionPlan(
+        buildPostCompletionPlan(stored, options?.notify !== false),
       );
+    }
+
+    try {
+      const finalized = Object.keys(patch).length
+        ? await this._aiSettings.completeMediaJobFromArtifact(
+            job.organizationId,
+            job.id,
+            ['landing', 'pending', 'processing'],
+            stored.path,
+            patch,
+          )
+        : await this._aiSettings.completeMediaJobFromArtifact(
+            job.organizationId,
+            job.id,
+            ['landing', 'pending', 'processing'],
+            stored.path,
+          );
       if (finalized === 1) return 'landed';
       // The row was not in a non-completed state; it may already be the completed
       // row our terminal write committed before throwing. If it still cannot be
@@ -3041,6 +3767,11 @@ export class MediaJobLifecycleService {
         }
         if (latest.status === 'failed') return 'not_landed';
       }
+      await this._persistUnresolvedExtraArtifactPlan(
+        job,
+        options?.metadata,
+        options?.extraArtifactUrls,
+      );
       return 'unresolved';
     }
   }
@@ -3223,7 +3954,17 @@ export class MediaJobLifecycleService {
         );
       }
     }
-
+    // The artifact these side effects refer to is gone; never deliver a ready
+    // notice or thumbnail setup for discarded media.
+    try {
+      await this._aiSettings.clearPostCompletionState?.(organizationId, jobId);
+    } catch (err) {
+      this._logger.warn(
+        `Could not clear post-completion state for discarded job ${jobId}: ${(err as Error).message}`,
+      );
+    }
+    this._uncertainCompletions.delete(jobId);
+    this._unresolvedMediaJobs.delete(`${organizationId}:${jobId}`);
   }
 
   /**

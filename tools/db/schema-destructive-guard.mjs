@@ -572,12 +572,10 @@ function skipQuotedOrComment(sql, index) {
     }
     return sql.length;
   }
-  if (char === '$' && !/[\p{L}\p{N}_$]/u.test(sql[index - 1] ?? '')) {
-    const tag = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.exec(sql.slice(index));
-    if (tag) {
-      const close = sql.indexOf(tag[0], index + tag[0].length);
-      return close === -1 ? sql.length : close + tag[0].length;
-    }
+  const tag = dollarTagAt(sql, index);
+  if (tag) {
+    const close = sql.indexOf(tag[0], index + tag[0].length);
+    return close === -1 ? sql.length : close + tag[0].length;
   }
   return -1;
 }
@@ -640,17 +638,36 @@ function splitArgumentSpans(sql, start, end) {
 // wrapped in `format(...)` / parentheses, still be scanned as one statement.
 // A function call or subquery that supplies a run-time value (e.g.
 // `quote_ident('x')`, `lower('X')`, `(SELECT 'x')`) is flattened to a single
-// identifier placeholder; the arguments of a non-`format` call are data, while
-// a `format` format string stays visible so its `%I`/`%L`/`%s` placeholders
-// stand in for the identifiers and values it interpolates. A trailing
-// `INTO`/`USING` clause is not part of the command string.
-// Returns { code, map, end }, where map[i] is the source offset of code[i].
-function readExecuteExpression(sql, start, limit = sql.length, { argument = false } = {}) {
+// identifier placeholder; `concat()` joins all of its arguments as command text,
+// a `format` format string stays visible so its `%I`/`%L` placeholders stand in
+// for the identifiers and values it interpolates while each `%s` placeholder is
+// replaced in place with its corresponding argument's command text (so clauses
+// split across the format string and its arguments are still one statement), a
+// `%s` format placeholder still marks the expression unresolved, and every
+// argument not consumed as raw `%s` SQL (plus any other call argument or scalar
+// subquery) is scanned as its own execution scope so string literals inside it
+// are not silently dropped. A trailing `INTO`/`USING` clause or the `LOOP` that ends
+// `FOR ... IN EXECUTE` is not part of the command string.
+// Returns { code, map, end, unresolved, extraBodies, hasSqlPlaceholder }, where
+// map[i] is the source offset of code[i], `unresolved` is true when the
+// expression depends on a variable or other run-time value, extraBodies are
+// nested execution scopes discovered in skipped call arguments or scalar
+// subqueries, and hasSqlPlaceholder reports a `%s` substitution in a format
+// string.
+function readExecuteExpression(
+  sql,
+  start,
+  limit = sql.length,
+  { argument = false, formatString = false, formatArgs = null, formatState = null } = {}
+) {
   let i = start;
   let depth = 0;
   let code = '';
   const map = [];
   let pending = -1;
+  let unresolved = false;
+  let hasSqlPlaceholder = false;
+  const extraBodies = [];
 
   const flush = (at = i) => {
     if (pending === -1) return;
@@ -659,6 +676,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
       // A function call, variable or quoted identifier supplies a run-time
       // value (e.g. `format(...)`, `quote_ident(name)`); keep it as one token so
       // the surrounding literals stay separate words.
+      unresolved = true;
       for (const ch of [' ', 'x', ' ']) {
         code += ch;
         map.push(pending);
@@ -672,11 +690,36 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
   };
   const appendContent = (text, sourceOf) => {
     for (let k = 0; k < text.length; ) {
-      const placeholder = /^%(?:\d+\$)?[ILs]/.exec(text.slice(k));
+      const placeholder = /^%(?:(\d+)\$)?[ILs]/.exec(text.slice(k));
       if (placeholder) {
+        const spec = placeholder[0];
+        const type = spec[spec.length - 1];
+        let argIndex = -1;
+        if (formatString && formatState) {
+          if (placeholder[1] !== undefined) {
+            argIndex = Number(placeholder[1]) - 1;
+            formatState.nextIndex = Math.max(formatState.nextIndex, argIndex + 1);
+          } else {
+            argIndex = formatState.nextIndex++;
+          }
+        }
+        if (type === 's') {
+          if (formatString) hasSqlPlaceholder = true;
+          const argResult =
+            formatString && formatArgs && argIndex >= 0 ? formatArgs[argIndex] : null;
+          if (argResult) {
+            // `%s` splices the argument as raw SQL: compose its command text at
+            // the placeholder position so a clause split across the format
+            // string and the argument is scanned as one statement.
+            if (formatState) formatState.used.add(argIndex);
+            appendResult(argResult);
+            k += spec.length;
+            continue;
+          }
+        }
         code += 'x';
         map.push(sourceOf(k));
-        k += placeholder[0].length;
+        k += spec.length;
       } else {
         code += text[k];
         map.push(sourceOf(k));
@@ -743,17 +786,15 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
       i = Math.min(j + 1, limit);
       continue;
     }
-    if (char === '$' && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
-      const tag = /^\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/u.exec(sql.slice(i));
-      if (tag) {
-        flush();
-        const bodyStart = i + tag[0].length;
-        const close = sql.indexOf(tag[0], bodyStart);
-        const bodyEnd = close === -1 || close > limit ? limit : close;
-        appendContent(sql.slice(bodyStart, bodyEnd), (k) => bodyStart + k);
-        i = close === -1 || close > limit ? limit : close + tag[0].length;
-        continue;
-      }
+    const tag = dollarTagAt(sql, i);
+    if (tag) {
+      flush();
+      const bodyStart = i + tag[0].length;
+      const close = sql.indexOf(tag[0], bodyStart);
+      const bodyEnd = close === -1 || close > limit ? limit : close;
+      appendContent(sql.slice(bodyStart, bodyEnd), (k) => bodyStart + k);
+      i = close === -1 || close > limit ? limit : close + tag[0].length;
+      continue;
     }
     if (char === '"') {
       // A quoted identifier is expression syntax, not command-string text.
@@ -775,7 +816,7 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
     if (depth === 0 && char === ';') break;
     if (depth === 0 && /[\p{L}_]/u.test(char) && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
-      if (word && ['INTO', 'USING'].includes(word[0].toUpperCase())) break;
+      if (word && ['INTO', 'USING', 'LOOP'].includes(word[0].toUpperCase())) break;
     }
     if (
       /[\p{L}_]/u.test(char) &&
@@ -789,21 +830,83 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
         const callOpen = skipWhitespaceAndComments(sql, i + word[0].length);
         if (callOpen < limit && sql[callOpen] === '(') {
           const callEnd = Math.min(matchingParenEnd(sql, callOpen), limit);
-          if (word[0].toUpperCase() === 'FORMAT') {
-            // The format string is SQL text with placeholders; only that
-            // argument is scanned, the remaining arguments are values.
+          const functionName = word[0].toUpperCase();
+          if (functionName === 'FORMAT') {
+            // The format string is SQL text with placeholders. `%s` interpolates
+            // its corresponding argument as raw SQL, so compose the argument's
+            // command text at the placeholder position; `%I`/`%L` stay
+            // identifier/value placeholders. Any argument not consumed as raw
+            // `%s` SQL (or any unresolved argument) still scans as its own
+            // execution scope so SQL literals inside it are not dropped.
             pending = -1;
             const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
-            if (args.length > 0 && args[0].start < args[0].end) {
-              appendResult(
-                readExecuteExpression(sql, args[0].start, args[0].end, { argument: true })
-              );
+            const hasFormatArg = args.length > 0 && args[0].start < args[0].end;
+            const argResults = args.slice(1).map((arg) =>
+              arg.start < arg.end
+                ? readExecuteExpression(sql, arg.start, arg.end, { argument: true })
+                : null
+            );
+            if (hasFormatArg) {
+              const formatState = { used: new Set(), nextIndex: 0 };
+              const formatArg = readExecuteExpression(sql, args[0].start, args[0].end, {
+                argument: true,
+                formatString: true,
+                formatArgs: argResults,
+                formatState,
+              });
+              appendResult(formatArg);
+              if (formatArg.unresolved || formatArg.hasSqlPlaceholder) unresolved = true;
+              extraBodies.push(...formatArg.extraBodies);
+              for (let idx = 0; idx < argResults.length; idx++) {
+                const argResult = argResults[idx];
+                if (!argResult) continue;
+                if (argResult.unresolved || argResult.hasSqlPlaceholder) unresolved = true;
+                extraBodies.push(...argResult.extraBodies);
+                if (!formatState.used.has(idx) && argResult.code.trim()) {
+                  extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+                }
+              }
             } else {
               emitPlaceholder(i);
+              for (const argResult of argResults) {
+                if (!argResult) continue;
+                if (argResult.unresolved || argResult.hasSqlPlaceholder) unresolved = true;
+                extraBodies.push(...argResult.extraBodies);
+                if (argResult.code.trim()) {
+                  extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+                }
+              }
+            }
+          } else if (functionName === 'CONCAT') {
+            // concat() joins all of its arguments into the command string, so
+            // flatten each argument into the same statement scope (including
+            // pieces split across literals).
+            pending = -1;
+            const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
+            for (const arg of args) {
+              if (arg.start >= arg.end) continue;
+              const argResult = readExecuteExpression(sql, arg.start, arg.end, { argument: true });
+              appendResult(argResult);
+              if (argResult.unresolved) unresolved = true;
+              extraBodies.push(...argResult.extraBodies);
             }
           } else {
             emitPlaceholder(pending === -1 ? i : pending);
             pending = -1;
+            // Other function arguments supply run-time values, so they do not
+            // belong in the command-string head. A string literal argument can
+            // still contain the executed SQL (a custom builder), so keep each
+            // argument as its own execution scope instead of dropping it.
+            const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
+            for (const arg of args) {
+              if (arg.start >= arg.end) continue;
+              const argResult = readExecuteExpression(sql, arg.start, arg.end, { argument: true });
+              if (argResult.unresolved) unresolved = true;
+              extraBodies.push(...argResult.extraBodies);
+              if (argResult.code.trim()) {
+                extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+              }
+            }
           }
           i = callEnd;
           continue;
@@ -822,6 +925,18 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
         flush();
         const end = Math.min(matchingParenEnd(sql, i), limit);
         emitPlaceholder(i);
+        // A scalar subquery supplies a run-time value, so keep its SELECT list
+        // out of the command-string head. Its string literals are still an
+        // execution scope of their own and an unresolved subquery must not
+        // turn the literals into data.
+        const subquery = readExecuteExpression(sql, i + 1, Math.max(i + 1, end - 1), {
+          argument: true,
+        });
+        if (subquery.unresolved) unresolved = true;
+        extraBodies.push(...subquery.extraBodies);
+        if (subquery.code.trim()) {
+          extraBodies.push({ synthetic: true, code: subquery.code, map: subquery.map });
+        }
         i = end;
         continue;
       }
@@ -840,35 +955,174 @@ function readExecuteExpression(sql, start, limit = sql.length, { argument = fals
   }
 
   flush();
-  return { code, map, end: i };
+  return { code, map, end: i, unresolved, extraBodies, hasSqlPlaceholder };
 }
 
-// Mask comments and quoted literals for rename parsing. Unlike
-// maskCommentsAndQuotes, quoted identifiers stay visible because their
-// punctuation (a hyphen, say) must not split a statement or action, and only
-// executable bodies are collected. Comments and non-executed strings inside a
-// DO block are data; the body itself and its EXECUTE command strings are code.
+// True when the unquoted word `execute` at `index` is an identifier in a SQL
+// CASE result position rather than a plpgsql dynamic EXECUTE statement. The
+// result position does not have to start with `execute`: qualified (`t.execute`),
+// expression-wrapped (`coalesce(execute, ...)`) and repeated (`execute + execute`)
+// identifiers are still inside the branch begun by THEN/ELSE. Scan backwards
+// through the already masked code body to the nearest enclosing branch keyword,
+// stopping at statement and control boundaries so an earlier statement's THEN
+// cannot qualify it. A SQL CASE expression closes with plain END and cannot
+// contain a top-level semicolon, while a plpgsql CASE statement closes with
+// END CASE and its statement branches are semicolon-separated.
+function isSqlCaseResultIdentifier(chars, sql, index, wordLength) {
+  let branchFound = false;
+  let previous = index - 1;
+  while (previous >= 0) {
+    const char = chars[previous];
+    if (/\s/.test(char)) {
+      previous--;
+      continue;
+    }
+    if (char === '"') {
+      let start = previous - 1;
+      while (start >= 0) {
+        if (chars[start] === '"') {
+          if (start > 0 && chars[start - 1] === '"') start -= 2;
+          else break;
+        } else {
+          start--;
+        }
+      }
+      if (start < 0) return false;
+      previous = start - 1;
+      continue;
+    }
+    if (IDENTIFIER_CHAR.test(char)) {
+      let start = previous;
+      while (start >= 0 && IDENTIFIER_CHAR.test(chars[start])) start--;
+      const token = chars
+        .slice(start + 1, previous + 1)
+        .join('')
+        .toUpperCase();
+      if (token === 'THEN' || token === 'ELSE') {
+        branchFound = true;
+        break;
+      }
+      if (
+        ['WHEN', 'CASE', 'END', 'BEGIN', 'LOOP', 'IF'].includes(token)
+      ) {
+        return false;
+      }
+      previous = start;
+      continue;
+    }
+    if (char === ';') return false;
+    previous--;
+  }
+  if (!branchFound) return false;
+
+  let depth = 1;
+  let i = index + wordLength;
+  while (i < sql.length) {
+    const skip = skipQuotedOrComment(sql, i);
+    if (skip !== -1) {
+      i = skip;
+      continue;
+    }
+    const char = sql[i];
+    if (char === ';') return false;
+    if (/[\p{L}_]/u.test(char) && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')) {
+      const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
+      if (word) {
+        const upper = word[0].toUpperCase();
+        if (upper === 'CASE') {
+          depth++;
+        } else if (upper === 'END') {
+          const afterEnd = skipWhitespaceAndComments(sql, i + word[0].length);
+          const nextWord = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(afterEnd, afterEnd + 64));
+          const afterUpper = nextWord ? nextWord[0].toUpperCase() : '';
+          if (afterUpper === 'CASE') {
+            depth--;
+            if (depth === 0) return false;
+            i = afterEnd + nextWord[0].length;
+            continue;
+          }
+          if (['IF', 'LOOP', 'WHILE', 'REPEAT', 'FOR'].includes(afterUpper)) {
+            i = afterEnd + (nextWord ? nextWord[0].length : 0);
+            continue;
+          }
+          depth--;
+          if (depth === 0) return true;
+        }
+        i += word[0].length;
+        continue;
+      }
+    }
+    i++;
+  }
+  return false;
+}
+
+// Mask comments and quoted literals for executable-code scanning (renames and
+// required-column clauses). Unlike maskCommentsAndQuotes, quoted identifiers
+// stay visible because their punctuation (a hyphen, say) must not split a
+// statement or action, and only executable bodies are collected. Comments and
+// non-executed strings inside a DO block are data; the body itself and its
+// EXECUTE command strings are code.
 function maskForRenameScan(sql, inCodeBody = false) {
   const chars = sql.split('');
   const bodies = [];
+  const dataBodies = [];
+  let hasUnresolvedExecute = false;
+  let atStatementStart = inCodeBody;
+  let previousWord = '';
   let i = 0;
 
   while (i < sql.length) {
     const char = sql[i];
     const next = sql[i + 1];
 
-    // A plpgsql EXECUTE runs its command string at migration time. Handle the
-    // whole expression here so `format(...)`, parentheses and `||`
-    // concatenation are flattened before the literals are masked.
-    if (inCodeBody && /[\p{L}_]/u.test(char) && !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '')) {
+    if (inCodeBody && char === ';') {
+      atStatementStart = true;
+      previousWord = '';
+      i++;
+      continue;
+    }
+
+    // Inside a code body, words also track whether the next word can start a
+    // plpgsql statement or an expression-position dynamic query. EXECUTE is
+    // dynamic SQL at statement position or after `FOR ... IN`, `OPEN ... FOR`
+    // or `RETURN QUERY`; as an unquoted identifier in ADD/ALTER/TABLE/RENAME
+    // position it is ordinary SQL, and only a run-time/unknown EXECUTE
+    // expression needs the data-literal fallback below.
+    if (inCodeBody && /[\p{L}_]/u.test(char) && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
-      if (word && word[0].toUpperCase() === 'EXECUTE') {
-        const expression = readExecuteExpression(sql, i + word[0].length);
-        if (expression.code.trim()) bodies.push({ synthetic: true, ...expression });
-        for (let j = i + word[0].length; j < expression.end; j++) {
-          if (sql[j] !== '\n') chars[j] = ' ';
+      if (word) {
+        const keyword = word[0].toUpperCase();
+        const dynamicExecute =
+          keyword === 'EXECUTE' &&
+          (atStatementStart || ['IN', 'FOR', 'QUERY'].includes(previousWord)) &&
+          !isSqlCaseResultIdentifier(chars, sql, i, word[0].length);
+        if (dynamicExecute) {
+          // A plpgsql EXECUTE runs its command string at migration time.
+          // Handle the whole expression here so `format(...)`, concat() and
+          // `||` concatenation are flattened before the literals are masked.
+          const expression = readExecuteExpression(sql, i + word[0].length);
+          if (expression.code.trim()) {
+            bodies.push({
+              synthetic: true,
+              code: expression.code,
+              map: expression.map,
+              end: expression.end,
+            });
+          }
+          bodies.push(...expression.extraBodies);
+          if (expression.unresolved) hasUnresolvedExecute = true;
+          for (let j = i + word[0].length; j < expression.end; j++) {
+            if (sql[j] !== '\n') chars[j] = ' ';
+          }
+          i = expression.end;
+          atStatementStart = false;
+          previousWord = keyword;
+          continue;
         }
-        i = expression.end;
+        atStatementStart = ['BEGIN', 'THEN', 'ELSE', 'LOOP'].includes(keyword);
+        previousWord = keyword;
+        i += word[0].length;
         continue;
       }
     }
@@ -917,6 +1171,10 @@ function maskForRenameScan(sql, inCodeBody = false) {
           i++;
         }
       }
+      if (inCodeBody) {
+        atStatementStart = false;
+        previousWord = '';
+      }
       continue;
     }
     const tag = dollarTagAt(sql, i);
@@ -927,11 +1185,17 @@ function maskForRenameScan(sql, inCodeBody = false) {
       const endExclusive = close === -1 ? sql.length : close + tag[0].length;
       if (opensCodeBody(chars, i)) {
         bodies.push({ start: bodyStart, end: bodyEnd, stringLiteral: false });
+      } else if (inCodeBody) {
+        dataBodies.push({ start: bodyStart, end: bodyEnd, stringLiteral: false });
       }
       for (let j = i; j < endExclusive; j++) {
         if (sql[j] !== '\n') chars[j] = ' ';
       }
       i = endExclusive;
+      if (inCodeBody) {
+        atStatementStart = false;
+        previousWord = '';
+      }
       continue;
     }
     if (char === "'") {
@@ -963,16 +1227,27 @@ function maskForRenameScan(sql, inCodeBody = false) {
       const bodyEnd = Math.min(j, sql.length);
       if (opensCodeBody(chars, prefixStart)) {
         bodies.push({ start: i + 1, end: bodyEnd, stringLiteral: true, escapes });
+      } else if (inCodeBody) {
+        dataBodies.push({ start: i + 1, end: bodyEnd, stringLiteral: true, escapes });
       }
       for (let k = prefixStart; k <= bodyEnd && k < sql.length; k++) {
         if (sql[k] !== '\n') chars[k] = ' ';
       }
       i = bodyEnd + 1;
+      if (inCodeBody) {
+        atStatementStart = false;
+        previousWord = '';
+      }
       continue;
+    }
+    if (inCodeBody && !/\s/.test(char)) {
+      atStatementStart = false;
+      previousWord = '';
     }
     i++;
   }
 
+  if (hasUnresolvedExecute) bodies.push(...dataBodies);
   return { masked: chars.join(''), bodies };
 }
 
@@ -1137,15 +1412,108 @@ function findRenameFindings(sql) {
   return findings;
 }
 
+// DROP findings relative to `code`. `lineOf` maps an offset in `code` to the
+// line in the original migration. Scanning uses the same code-aware mask as
+// renames so comments, non-executed literals, and non-code dollar-quoted data
+// stay data, while executable bodies and flattened EXECUTE command strings are
+// scanned for DROP keywords.
+function collectDropFindings(code, lineOf, inCodeBody = false) {
+  const { masked, bodies } = maskForRenameScan(code, inCodeBody);
+  const scan = maskQuotedIdentifiers(masked);
+  // Uppercase only ASCII letters: `toUpperCase` can expand non-ASCII letters
+  // (`ß` -> `SS`), which would shift offsets away from the original SQL that
+  // `isColumnTarget` reads. Keywords are ASCII.
+  const upper = blankDollarQuoteDelimiters(scan).replace(/[a-z]/g, (char) =>
+    char.toUpperCase()
+  );
+  const findings = [];
+  const dropPatterns = [
+    [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
+    [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
+    // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`. A DROP
+    // that is an ALTER COLUMN subaction (`DROP NOT NULL`, `DROP DEFAULT`, …)
+    // is not a table-level action.
+    [
+      /\bDROP\b/g,
+      'DROP COLUMN',
+      (index) =>
+        startsAlterTableAction(upper, index) &&
+        !isAlterColumnSubaction(upper, index) &&
+        isColumnTarget(code, index + 4, 'DROP'),
+    ],
+    [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
+  ];
+  for (const [pattern, kind, accept] of dropPatterns) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(upper))) {
+      // `\b` only knows ASCII word characters, so inside `©drop` or `x$drop` it
+      // reports a DROP boundary. Require the keyword to stand alone, otherwise
+      // a symbol-led name would look like an action (`ADD ©drop int`).
+      if (!isStandaloneKeyword(upper, match.index, match[0].length)) continue;
+      if (accept && !accept(match.index)) continue;
+      findings.push({ line: lineOf(match.index), kind });
+    }
+  }
+
+  // Executable bodies are separate SQL scopes: scan each on its own, with
+  // flattened EXECUTE expressions mapped back to the literal they came from.
+  for (const body of bodies) {
+    if (body.synthetic) {
+      if (body.map.length === 0) continue;
+      const last = body.map.length - 1;
+      findings.push(
+        ...collectDropFindings(
+          body.code,
+          (index) => lineOf(body.map[Math.min(index, last)]),
+          true
+        )
+      );
+      continue;
+    }
+
+    const text = code.slice(body.start, body.end);
+    let bodyCode = text;
+    let offsetMap = null;
+    if (body.stringLiteral) {
+      const decoded = body.escapes ? unescapeEWithMap(text) : decodeDoubledQuotesWithMap(text);
+      bodyCode = decoded.code;
+      offsetMap = decoded.map;
+    }
+    if (bodyCode.length === 0) continue;
+    const bodyLineOf = offsetMap
+      ? (index) => lineOf(body.start + offsetMap[Math.min(index, offsetMap.length - 1)])
+      : (index) => lineOf(body.start + index);
+    findings.push(...collectDropFindings(bodyCode, bodyLineOf, true));
+  }
+
+  return findings;
+}
+
+function findDropFindings(sql) {
+  const lines = sql.split(/\r?\n/);
+  const seen = new Set();
+  const findings = [];
+  for (const found of collectDropFindings(sql, (index) => lineNumberAt(sql, index))) {
+    const key = `${found.line}:${found.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    findings.push({ line: found.line, kind: found.kind, text: lines[found.line - 1]?.trim() ?? '' });
+  }
+  return findings;
+}
+
 // The word that ends just before `index` in masked text, skipping whitespace
 // (masked comments and quoted identifiers are whitespace by then). Unlike
 // `wordBefore`, this works on the masked string instead of a char array.
 function wordBeforeText(text, index) {
   let end = index;
   while (end > 0 && /\s/.test(text[end - 1])) end--;
-  // PostgreSQL identifiers may contain non-ASCII letters, so use the same
-  // Unicode-aware continuation class as `tokenAt` rather than ASCII only.
-  const word = /[\p{L}\p{N}_$]+$/u.exec(text.slice(0, end));
+  // PostgreSQL identifiers may contain any non-ASCII code point (symbols,
+  // emoji, combining marks and non-ASCII digits as well as letters), so use the
+  // same continuation class as `IDENTIFIER_WORD` rather than ASCII or letters
+  // only.
+  const word = /[A-Za-z0-9_$\u0080-\u{10FFFF}]+$/u.exec(text.slice(0, end));
   const start = word ? end - word[0].length : end;
   return { word: text.slice(start, end).toUpperCase(), start };
 }
@@ -1199,60 +1567,10 @@ function columnOperation(clause, pattern, keywordLength, base, sql, verb, inAlte
 
 function findDestructive(sql) {
   const findings = [];
-  const lines = sql.split(/\r?\n/);
-  // Mask comments and quoted content so a DROP keyword inside them is not a
-  // finding, while real DROP statements (including Prisma's generated
-  // formatting) still match.
-  const masked = maskCommentsAndQuotes(sql);
-  // Uppercase only ASCII letters, for case-insensitive keyword matching. The
-  // built-in `toUpperCase` can change the length of non-ASCII text (`ß` becomes
-  // `SS`), which shifts the masked offsets away from the original SQL that
-  // `isColumnTarget` reads: a table head such as `fußballstraße` then made a
-  // bare `DROP a` read the semicolon instead of the column. Keywords are ASCII,
-  // so an ASCII-only uppercase is enough and preserves offsets.
-  const maskedUpper = blankDollarQuoteDelimiters(masked).replace(
-    /[a-z]/g,
-    (char) => char.toUpperCase(),
-  );
-
-  // Scan the whole masked text rather than each line: a valid statement may put
-  // the DROP/RENAME keyword and the object keyword on separate lines (`DROP\nTABLE`,
-  // `RENAME\nCOLUMN`), which a per-line test never matches. Masking preserves
-  // newlines, so the reported line is still the line where the keyword starts.
-  // Deduplicate per line and kind to keep one finding per statement line.
-  const seen = new Set();
-  const dropPatterns = [
-    [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
-    [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
-    // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`. A DROP
-    // that is an ALTER COLUMN subaction (`DROP NOT NULL`, `DROP DEFAULT`, …)
-    // is not a table-level action.
-    [
-      /\bDROP\b/g,
-      'DROP COLUMN',
-      (index) =>
-        startsAlterTableAction(maskedUpper, index) &&
-        !isAlterColumnSubaction(maskedUpper, index) &&
-        isColumnTarget(sql, index + 4, 'DROP'),
-    ],
-    [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
-  ];
-  for (const [pattern, kind, accept] of dropPatterns) {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(maskedUpper))) {
-      // `\b` only knows ASCII word characters, so inside `©drop` or `x$drop` it
-      // reports a DROP boundary. Require the keyword to stand alone, otherwise
-      // a symbol-led name would look like an action (`ADD ©drop int`).
-      if (!isStandaloneKeyword(maskedUpper, match.index, match[0].length)) continue;
-      if (accept && !accept(match.index)) continue;
-      const line = lineNumberAt(maskedUpper, match.index);
-      const key = `${line}:${kind}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      findings.push({ line, kind, text: lines[line - 1].trim() });
-    }
-  }
+  // Scan executable code only, recursing into code bodies and flattened EXECUTE
+  // command strings, so real DROP statements are found while comments and
+  // non-executed literals stay data. Deduplicate per line and kind.
+  findings.push(...findDropFindings(sql));
 
   // Hand-written in-place renames (Prisma's diff spells a rename as DROP + ADD,
   // so this only applies to raw SQL): RENAME COLUMN, RENAME CONSTRAINT and
@@ -1276,11 +1594,16 @@ function findDestructive(sql) {
 // splitting also prevents an E-string's backslash-escaped quote or a quote
 // inside a dollar-quoted body from swallowing the clauses after it. The mask
 // preserves offsets, so findings still quote the original SQL.
-function findClauseFindings(sql, findings) {
-  const bodies = [];
-  const maskedSql = maskCommentsAndQuotes(sql, { maskDollarQuoted: true, bodies });
-  for (const stmtSpan of splitTopLevelSpans(maskedSql, ';')) {
-    const stmt = maskedSql.slice(stmtSpan.start, stmtSpan.end);
+function findClauseFindings(sql, findings, inCodeBody = false) {
+  // Only executable code is scanned: top-level statements, code bodies (DO /
+  // function bodies), and EXECUTE command expressions flattened as one string.
+  // Comments and non-executed string literals stay data, while quoted
+  // identifiers are blanked in the keyword copy so their punctuation or names
+  // cannot start a statement or look like NOT NULL.
+  const { masked, bodies } = maskForRenameScan(sql, inCodeBody);
+  const scan = maskQuotedIdentifiers(masked);
+  for (const stmtSpan of splitTopLevelSpans(scan, ';')) {
+    const stmt = scan.slice(stmtSpan.start, stmtSpan.end);
     const inAlterTable = isAlterTableStatement(stmt);
 
     for (const clauseSpan of splitTopLevelSpans(stmt, ',')) {
@@ -1318,18 +1641,25 @@ function findClauseFindings(sql, findings) {
     }
   }
 
-  // A DO block, function body or EXECUTE string runs its statements at
-  // migration time, so scan each dollar-quoted body and string literal on its
-  // own. A dollar-quoted body is already the literal code; a single-quoted
-  // literal needs its quote escapes undone first.
+  // Executable bodies are separate SQL scopes: scan each on its own so comments
+  // and non-executed strings inside it stay data. A flattened EXECUTE expression
+  // is already SQL text; a dollar-quoted body is literal code and a
+  // single-quoted body needs its quote escapes undone first.
   for (const body of bodies) {
+    if (body.synthetic) {
+      if (body.code.trim().length === 0) continue;
+      findClauseFindings(body.code, findings, true);
+      continue;
+    }
+
     const text = sql.slice(body.start, body.end);
     const code = body.stringLiteral
       ? body.escapes
         ? unescapeE(text)
         : text.replaceAll("''", "'")
       : text;
-    findClauseFindings(code, findings);
+    if (code.length === 0) continue;
+    findClauseFindings(code, findings, true);
   }
 }
 
