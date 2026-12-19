@@ -214,3 +214,85 @@ describe('PaymentEventRepository webhook lease claims (integration)', () => {
     }
   });
 });
+
+
+describe('PaymentEventRepository refund decisions (integration)', () => {
+  it('preserves existing pending/finalized rows across retries and deletes only rows inserted by the attempt', async () => {
+    const { prisma, repo } = makeRepo();
+    const provider = 'stripe';
+    const chargeId = 'ch_test_refund_decision';
+    const decisionBase = {
+      provider,
+      chargeId,
+      organizationId: null,
+      subscriptionId: 'sub_legacy',
+      providerSubscriptionRef: null,
+      subscriptionIdentifier: 'purchase_old',
+    };
+    try {
+      await prisma.paymentRefundDecision.deleteMany({ where: { provider, chargeId } });
+
+      expect(
+        await repo.beginRefundDecision({
+          ...decisionBase,
+          cancelSubscription: false,
+          attemptId: 'attempt-1',
+        }),
+      ).toBe(true);
+
+      // A retry for the same charge must not take over or overwrite the
+      // pending keep-active row left by the first attempt.
+      expect(
+        await repo.beginRefundDecision({
+          ...decisionBase,
+          cancelSubscription: true,
+          attemptId: 'attempt-2',
+          subscriptionIdentifier: 'purchase_new',
+        }),
+      ).toBe(false);
+      expect(await repo.getRefundDecision(provider, chargeId)).toMatchObject({
+        pending: true,
+        cancelSubscription: false,
+        attemptId: 'attempt-1',
+        subscriptionIdentifier: 'purchase_old',
+      });
+
+      // Cleanup owned by the failed retry leaves the earlier pending row intact.
+      await repo.deletePendingRefundDecisions(provider, [chargeId], 'attempt-2');
+      expect(await repo.getRefundDecision(provider, chargeId)).toMatchObject({
+        pending: true,
+        cancelSubscription: false,
+        attemptId: 'attempt-1',
+      });
+
+      // Only the inserting attempt's own pending row can be removed.
+      await repo.deletePendingRefundDecisions(provider, [chargeId], 'attempt-1');
+      expect(await repo.getRefundDecision(provider, chargeId)).toBeNull();
+
+      // A finalized decision is equally durable against a failed retry.
+      await repo.recordRefundDecision({
+        ...decisionBase,
+        cancelSubscription: false,
+        cancelled: false,
+        pending: false,
+        attemptId: 'attempt-1',
+      });
+      expect(
+        await repo.beginRefundDecision({
+          ...decisionBase,
+          cancelSubscription: true,
+          attemptId: 'attempt-3',
+        }),
+      ).toBe(false);
+      await repo.deletePendingRefundDecisions(provider, [chargeId], 'attempt-3');
+      expect(await repo.getRefundDecision(provider, chargeId)).toMatchObject({
+        pending: false,
+        cancelSubscription: false,
+        subscriptionIdentifier: 'purchase_old',
+      });
+    } finally {
+      await prisma.paymentRefundDecision.deleteMany({ where: { provider, chargeId } });
+      await prisma.$disconnect();
+    }
+  });
+});

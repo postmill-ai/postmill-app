@@ -13,6 +13,7 @@ import { deleteDialog } from '@postmill-ai/react/helpers/delete.dialog';
 import { ProfileComponent } from '@postmill-ai/frontend/components/settings/profile.component';
 import MetricComponent from '@postmill-ai/frontend/components/settings/metric.component';
 import ChangePasswordComponent from '@postmill-ai/frontend/components/settings/change-password.component';
+import EmailVerificationComponent from '@postmill-ai/frontend/components/settings/email-verification.component';
 import { NotificationPreferencesPanel } from '@postmill-ai/frontend/components/settings/notifications/notification-preferences.panel';
 import { OverflowTabs } from '@postmill-ai/frontend/components/ui/overflow-tabs';
 import { useParams, useRouter } from 'next/navigation';
@@ -96,6 +97,7 @@ export default function ProfilePage() {
 
       {tab === 'security' && (
         <>
+          <EmailVerificationComponent />
           <ChangePasswordComponent />
           <div className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[24px] mt-[16px] flex flex-col gap-[24px]">
             <h4 className="text-[16px] font-[600]">{t('active_sessions', 'Active sessions')}</h4>

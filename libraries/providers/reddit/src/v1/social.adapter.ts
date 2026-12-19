@@ -17,9 +17,11 @@ import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
 import { groupBy } from 'lodash';
 import {
   BadBody,
+  isRefreshTokenError,
   RefreshToken,
   SOCIAL_POST_STATUS_OUTCOME_UNKNOWN,
   SocialAbstract,
+  SocialCommentAmbiguousError,
   SocialCommentPartialError,
   SocialPostPartialError,
   SocialRateLimitError,
@@ -240,12 +242,16 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
         `Reddit is rate-limiting requests: ${message}`
       );
     }
+    // A provider-reported rejection is a definite pre-write refusal even
+    // though it arrived in an HTTP 200 body. Use a 4xx status so the reply
+    // idempotency layer releases its claim and a same-key retry can reach
+    // Reddit again.
     return new BadBody(
       this.identifier,
       JSON.stringify(payload ?? {}),
       '{}',
       `Reddit rejected the post: ${message}`,
-      200
+      400
     );
   }
 
@@ -1445,12 +1451,15 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
     message: string,
     _integration: Integration
   ) {
-    try {
-      const thingId = parentCommentId.startsWith('t1_')
-        ? parentCommentId
-        : `t1_${parentCommentId}`;
+    const thingId = parentCommentId.startsWith('t1_')
+      ? parentCommentId
+      : `t1_${parentCommentId}`;
+    const ambiguousMessage =
+      'Reddit did not confirm whether the reply was posted. Check the comment on Reddit before trying again.';
 
-      const response = await (
+    let response: any;
+    try {
+      response = await (
         await this.fetch('https://oauth.reddit.com/api/comment', {
           method: 'POST',
           headers: {
@@ -1463,45 +1472,70 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
             api_type: 'json',
           }),
         })
-      ).json() as any;
-
-      const commentData = response?.json?.data?.things?.[0]?.data;
-
-      return {
-        platformCommentId: commentData?.id || '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: commentData?.author_fullname || commentData?.author || '',
-          name: commentData?.author || '',
-          username: commentData?.author,
-          profileUrl: commentData?.author
-            ? `https://www.reddit.com/user/${commentData.author}/`
-            : undefined,
-        },
-        content: message,
-        createdAt: commentData?.created_utc
-          ? new Date(commentData.created_utc * 1000).toISOString()
-          : new Date().toISOString(),
-        likeCount: 0,
-        replyCount: 0,
-        likedByMe: false,
-      };
+      ).json();
     } catch (err) {
       this.logger.error(
         `Reddit replyToComment error: ${(err as Error)?.message || 'unknown'}`
       );
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: '',
-          name: '',
-          username: '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          // A 5xx can arrive after Reddit accepted the reply.
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousMessage,
+            status
+          );
+        }
+        // A definite 4xx rejection or a pre-dispatch failure did not create
+        // the reply, so keep the provider's own failure intact.
+        throw err;
+      }
+      // A lost response or malformed body may have happened after Reddit
+      // accepted the reply.
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
     }
+
+    // Reddit reports comment failures inside a 200 response body. Nothing has
+    // been written yet, so a rate-limit rejection stays retriable while every
+    // other rejection fails with the platform's message.
+    const commentError = this.submitError(response);
+    if (commentError) {
+      throw commentError;
+    }
+
+    const commentData = response?.json?.data?.things?.[0]?.data;
+    if (!commentData?.id) {
+      // The POST may have created the reply but did not return its id.
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
+    }
+
+    return {
+      platformCommentId: commentData.id,
+      parentPlatformCommentId: parentCommentId,
+      author: {
+        id: commentData.author_fullname || commentData.author || '',
+        name: commentData.author || '',
+        username: commentData.author,
+        profileUrl: commentData.author
+          ? `https://www.reddit.com/user/${commentData.author}/`
+          : undefined,
+      },
+      content: message,
+      createdAt: commentData.created_utc
+        ? new Date(commentData.created_utc * 1000).toISOString()
+        : new Date().toISOString(),
+      likeCount: 0,
+      replyCount: 0,
+      likedByMe: false,
+    };
   }
 
   // Reddit exposes no per-account channel analytics, so there is no analytics();

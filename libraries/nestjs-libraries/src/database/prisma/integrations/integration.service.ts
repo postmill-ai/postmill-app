@@ -220,7 +220,8 @@ export class IntegrationService {
     customInstanceDetails?: string,
     providerConfigId?: string,
     providerVersion?: string,
-    rootInternalId?: string
+    rootInternalId?: string,
+    refreshIntegrationId?: string
   ) {
     // Detect a brand-new social channel connect (vs a re-auth / token refresh of
     // an existing row) so we only kick off the 90-day analytics backfill once.
@@ -253,7 +254,8 @@ export class IntegrationService {
       customInstanceDetails,
       providerConfigId,
       providerVersion,
-      rootInternalId
+      rootInternalId,
+      refreshIntegrationId
     );
 
     // Pictures already stored for this org are the normal refresh path — never
@@ -523,7 +525,16 @@ export class IntegrationService {
         integration.providerIdentifier,
         accessToken,
         refreshToken,
-        expiresIn
+        expiresIn,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        integration.id
       );
     }
   }

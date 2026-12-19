@@ -45,7 +45,7 @@ All ids below are copied verbatim from `inngest.createFunction({ id: ... })` cal
 | `analytics-collection` | `TZ=UTC 0 2 * * *` | 1 | Daily sweep: fans out `analytics/sync-org` per org, then prunes email logs. |
 | `analytics-sync-org`* | event | 5 | *(event-triggered, listed below)* |
 | `comments-collection` | `TZ=UTC * * * * *` (minutely) | 1 | Fans out `comments/sync-org` per org; function-wide `rateLimit: { limit: 1, period: '${intervalMinutes}m' }` discards redundant cron runs. Sleeping does not hold a concurrency slot and must not be used as a sweep throttle. |
-| `missing-post-finder` | `TZ=UTC 0 * * * *` (hourly) | 1 | Finds posts stuck in QUEUE and re-emits publish events. Only QUEUE posts under 2 days overdue are dispatched; older ones are flagged retryable `ERROR` (KAN-1084). Also recovers stale `PUBLISHING` rows: never-attempted rows within the 2-day floor reset to QUEUE, attempted/unstamped rows and rows older than 2 days that have not been updated for 3 h are flagged `ERROR`. Each sweep claims at most `STALE_PUBLISHING_BATCH_SIZE` (50) stale rows oldest-first so a large outage backlog drains across hourly runs (KAN-2598). Recovery state writes are memoized in a durable step; each flagged row's `post/cancel` and review notice run in later retriable steps from that memoized list (KAN-2371), with at most `STALE_PUBLISHING_NOTIFY_CONCURRENCY` (5) side-effect steps in flight at once (KAN-2598) — see §3.5. |
+| `missing-post-finder` | `TZ=UTC 0 * * * *` (hourly) | 1 | Finds posts stuck in QUEUE and re-emits publish events. Only QUEUE posts under 2 days overdue are dispatched; older ones (including thread children that the root-only finder cannot dispatch) are flagged retryable `ERROR` (KAN-1084, KAN-2776). Also recovers stale `PUBLISHING` rows: never-attempted root rows within the 2-day floor reset to QUEUE; never-attempted thread children, attempted/unstamped rows and rows older than 2 days that have not been updated for 3 h are flagged `ERROR`. Each sweep claims at most `STALE_PUBLISHING_BATCH_SIZE` (50) stale rows oldest-first so a large outage backlog drains across hourly runs (KAN-2598). Recovery state writes are memoized in a durable step; each flagged row's `post/cancel` and review notice run in later retriable steps from that memoized list (KAN-2371), with at most `STALE_PUBLISHING_NOTIFY_CONCURRENCY` (5) side-effect steps in flight at once (KAN-2598) — see §3.5. |
 | `media-jobs-poll` | `TZ=UTC * * * * *` (minutely) | 1 | Polls pending media-generation jobs; fans out `media/poll-job` per job. Also reclaims jobs stranded in the transient `landing` state and resumes unfinished extra-artifact batches (`resumePendingExtraArtifactBatches`) whose fan-out died mid-loop — their primary is already `completed`, so the pending-only pass below could never finish them. Also reconciles completed chargeable local renders that still carry `creditDueAt` after a `video_export` credit insert never committed (idempotent per `Credits.jobId`) and drives template-store submission recovery by re-dispatching `template-store/submit`. Selling requires working Inngest (`USE_INNGEST=true` and an engine that can reach `/api/inngest`); there is no Nest inline cron fallback. |
 | `digest-email-daily` | `TZ=America/New_York 0 9 * * *` | — | Fans out `digest/send-one` per opted-in user (id `digest:daily:{userId}:{orgId}:{today}`). Also sweeps instant users with leftover queued rows as one-off digests (id `digest:instant:{userId}:{orgId}:{today}`) for KAN-1598. |
 | `digest-email-weekly` | `TZ=America/New_York 0 9 * * 1` | — | Same, weekly (id `digest:weekly:...`); does not sweep instant leftovers. |
@@ -152,17 +152,21 @@ Consumed by `HealthService` (`apps/backend/src/services/health.service.ts:131`,
 ### 3.5 Stale `QUEUE` and `PUBLISHING` recovery (KAN-948, KAN-1084)
 
 `claimForPublish` writes `state: PUBLISHING`, `publishClaimedAt` and `publishRunId` in one
-atomic update. When the run reaches the provider, `markPublishAttempt` stamps
-`publishAttemptedAt` inside the existing provider step — `post-social` for the root row and
-`post-comment` for a claimed (retried) thread child — before the provider call, so an in-flight
-run replays its memo instead of re-stamping. A retried thread child performs its comment delay
-and organization-pause resume wait **before** `claimForPublish`, so stale recovery cannot reset
-a live claimed-but-not-attempted child to `QUEUE` during the wait. If either stamp matches zero
-rows (the claim was lost), the provider call is skipped rather than publishing against a stale
-claim; once stamped, an interrupted post-call run is flagged for review instead of reset to a
-`QUEUE` the root-only finder and retry paths can never recover. Repeat occurrences keep their row
-`PUBLISHED` (`claimForRepeat` only advances `lastRepeatOccurrence`), so the repeat attempt stamp is
-not required to match a row and never skips the repeat publish.
+atomic update. The top-level claim covers only the event row; each follow-up thread child
+(including trailing children after a resumed child retry) claims itself in its own memoized step
+right before posting, after any comment delay/resume and organization-pause wait, so stale
+recovery cannot reset a live claimed-but-not-attempted child to `QUEUE` during the wait. When the
+run reaches the provider, `markPublishAttempt` stamps `publishAttemptedAt` inside the existing
+provider step — `post-social` for the root row and `post-comment` for every thread child — before
+the provider call, so an in-flight run replays its memo instead of re-stamping. Without the child
+claim and attempt stamp, a run that died after posting a follow-up comment would be seen as
+claimed but never attempted (or left in an unreachable `QUEUE`) and the root-only finder and
+retry paths could never recover it. If either non-repeat stamp matches zero rows (the claim was
+lost), the provider call is skipped rather than publishing against a stale claim; once stamped, a
+retried follow-up comment that dies after posting is therefore flagged `ERROR` for review rather
+than reset to a `QUEUE` the finder never re-dispatches. Repeat occurrences keep their row
+`PUBLISHED` (`claimForRepeat` only advances `lastRepeatOccurrence`), so the repeat attempt stamp
+is not required to match a row and never skips the repeat publish.
 
 A stale `PUBLISHING` row is **never** put back on the automatic publish path just because its
 run died — the run may have called the provider and then lost `update-post` and `mark-error`
@@ -190,7 +194,14 @@ It partitions stale rows:
 
 - **claimed but never attempted** (`publishClaimedAt` set, `publishAttemptedAt` null) — the
   run died before reaching the provider (for example in `get-posts-list`, a pause check or a
-  token refresh). Reset to `QUEUE` so the finder retries it.
+  token refresh). A **root** row (`parentPostId` null) resets to `QUEUE` so the finder retries
+  it. A **thread child** (`parentPostId` set) is flagged `ERROR` instead (KAN-2776): the
+  finder only dispatches root rows and `Retry` accepts only `ERROR`, so a reset child would be
+  stranded in an unreachable `QUEUE` state. It follows the same cancel/review-notice flagged
+  path so a lingering run stops and the user can retry the follow-up. A retried child claims
+  only after its comment-delay and resume wait, immediately before the provider attempt
+  (KAN-2776), so a live delayed retry is never left claimed-but-unattempted during the wait;
+  the claim → attempt gap remains the only window that can be flagged as dead.
 - **attempted** (`publishAttemptedAt` set) — the outcome is unknown; the provider may have
   accepted the post. Move the row to `ERROR` with `STALE_PUBLISHING_REVIEW_MESSAGE`, send
   `post/cancel` so any lingering run stops, and send the neutral
@@ -210,10 +221,18 @@ id together, so a `PUBLISHING` row with a release id holds one from an earlier c
 nor the reset can leave a row nonterminal forever:
 
 - `flagAgedOutQueueAsError` — eligible QUEUE rows whose `publishDate` is more than 2 days
-  overdue move to `ERROR` with `AGED_OUT_QUEUE_ERROR` ("missed its scheduled time"). They are
-  **not** dispatched, so a months-old post is never published unexpectedly on the first sweep
-  after an outage or upgrade. There is no `post/cancel`, no notification burst, and `Retry`
-  (which accepts `ERROR`) reschedules them when the user chooses.
+  overdue move to `ERROR` with `AGED_OUT_QUEUE_ERROR` ("missed its scheduled time"), including
+  thread children (KAN-2776), which the root-only finder never dispatches. Child rows share the
+  root `publishDate` but are actually published after the run waits each child's `delay`
+  sequentially, so a child is aged out only once its own due time (the freshest `publishDate`
+  along its ancestor chain — the shared root date, or a retried child/ancestor's fresh
+  `publishDate` — plus the cumulative comment delays from there through the child) is more
+  than 2 days overdue, and never while an ancestor is actively `PUBLISHING` under a fresh
+  claim; long active threads and later siblings of a resumed retry are therefore not flagged
+  as missed-schedule errors. They are **not**
+  dispatched, so a months-old post is never published unexpectedly on the first sweep after an
+  outage or upgrade. There is no `post/cancel`, no notification burst, and `Retry` (which
+  accepts `ERROR`) reschedules them when the user chooses.
 - `flagAgedOutPublishingAsError` — PUBLISHING rows past `recoverStalePublishing`'s 2-day
   `publishDate` floor move to `ERROR` with `AGED_OUT_PUBLISHING_ERROR`, but only when
   `updatedAt` is also older than 3 h. The claim bumps `updatedAt` without changing an old

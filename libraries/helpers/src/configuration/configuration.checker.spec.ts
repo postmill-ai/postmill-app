@@ -49,6 +49,46 @@ describe('ConfigurationChecker missing JWT_SECRET', () => {
   });
 });
 
+describe('ConfigurationChecker FRONTEND_URL protocol validation', () => {
+  it('warns at boot when FRONTEND_URL is not https in production', () => {
+    const checker = new ConfigurationChecker();
+    checker.cfg = {
+      NODE_ENV: 'production',
+      FRONTEND_URL: 'http://example.com',
+    };
+
+    checker.checkFrontendUrlHttps();
+
+    expect(checker.getIssues().join('\n')).toContain(
+      'FRONTEND_URL is not https in production',
+    );
+  });
+
+  it('does not warn for an https FRONTEND_URL in production', () => {
+    const checker = new ConfigurationChecker();
+    checker.cfg = {
+      NODE_ENV: 'production',
+      FRONTEND_URL: 'https://example.com',
+    };
+
+    checker.checkFrontendUrlHttps();
+
+    expect(checker.getIssues()).toEqual([]);
+  });
+
+  it('does not warn outside production', () => {
+    const checker = new ConfigurationChecker();
+    checker.cfg = {
+      NODE_ENV: 'development',
+      FRONTEND_URL: 'http://localhost:4200',
+    };
+
+    checker.checkFrontendUrlHttps();
+
+    expect(checker.getIssues()).toEqual([]);
+  });
+});
+
 describe('ConfigurationChecker storage validation', () => {
   it('accepts the default local configuration', () => {
     const checker = checkerWithStorage();
