@@ -898,6 +898,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
     changePostStatus: vi.fn().mockResolvedValue(1),
+    updateApprovalStatus: vi.fn().mockResolvedValue({ count: 1 }),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
     markPostPaused: vi.fn().mockResolvedValue(1),
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
@@ -2075,6 +2076,56 @@ describe('1.2 — changePostStatus approval gate', () => {
         'Failed to re-emit post/publish after status change for post p1'
       ),
       PostsService.name
+    );
+  });
+});
+
+describe('approveDraft campaign membership gate', () => {
+  it('rejects approving a detached draft without updating approval status', async () => {
+    const { service, postRepository, auditService } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'DRAFT',
+      campaignId: null,
+      content: 'Detached draft',
+    });
+
+    await expect(
+      service.approveDraft('org-1', 'p1', 'user-1')
+    ).rejects.toThrow('Draft is not attached to a campaign');
+    expect(postRepository.updateApprovalStatus).not.toHaveBeenCalled();
+    expect(auditService.create).not.toHaveBeenCalled();
+  });
+
+  it('approves a campaign draft and records the audit event', async () => {
+    const { service, postRepository, campaignsRepository, auditService } =
+      makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'DRAFT',
+      campaignId: 'camp-1',
+      content: 'Campaign draft',
+    });
+    campaignsRepository.findById.mockResolvedValue({
+      id: 'camp-1',
+      name: 'Launch',
+    });
+
+    await expect(
+      service.approveDraft('org-1', 'p1', 'user-1')
+    ).resolves.toEqual({ id: 'p1', approvalStatus: 'approved' });
+    expect(postRepository.updateApprovalStatus).toHaveBeenCalledWith(
+      'p1',
+      'org-1',
+      'approved',
+      'user-1'
+    );
+    expect(auditService.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'campaign.draft.approve',
+        entityId: 'camp-1',
+        entityName: 'Launch',
+      })
     );
   });
 });
