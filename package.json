@@ -134,6 +134,7 @@
       "protobufjs": "^8.4.1",
       "ws": "^8.23.0",
       "websocket-driver@<0.8.1": ">=0.8.1 <0.9",
+      "css-what@>=3.0.0 <8.1.0": ">=8.1.0 <9",
       "proxy-addr": "^2.0.8",
       "handlebars": "^4.7.10",
       "fast-jwt": "^6.3.1",
