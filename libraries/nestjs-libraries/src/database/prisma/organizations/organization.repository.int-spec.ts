@@ -161,6 +161,14 @@ describe('OrganizationRepository invite acceptance (integration)', () => {
     const orgNames = [`Provider A ${suffix}`, `Provider B ${suffix}`];
 
     try {
+      // The integration DB is created with `db push`, so the partial unique
+      // index from migration 20261219120000_user_provider_identity_partial_unique
+      // is absent; create it here to exercise the real provider-identity guard.
+      await prisma.$executeRawUnsafe(`
+        CREATE UNIQUE INDEX IF NOT EXISTS "User_providerName_providerId_key"
+        ON "User"("providerName", "providerId")
+        WHERE "providerId" IS NOT NULL AND "providerId" <> ''
+      `);
       const attempts = await Promise.allSettled(
         emails.map((email, index) =>
           repository.createOrgAndUser(
