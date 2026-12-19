@@ -48,9 +48,10 @@ type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
 // cursors must not hold the request open forever.
 const MAX_SELECTOR_PAGES = 100;
 
-// A commentThreads.insert call that may have reached YouTube but whose result
-// was lost cannot safely be retried automatically (or by an immediate manual
-// retry): a second insert would publish a duplicate public comment thread.
+// A commentThreads.insert or comments.insert call that may have reached
+// YouTube but whose result was lost cannot safely be retried automatically (or
+// by an immediate manual retry): a second insert would publish a duplicate
+// public comment.
 const YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE =
   'YouTube may have posted the comment, but the response could not be confirmed. Check YouTube before retrying to avoid posting a duplicate.';
 
@@ -1196,6 +1197,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           240
         )}`
       );
+      // Preserve typed channel outcomes. A 4xx response is a definite
+      // pre-write rejection, so translate it into a typed provider error:
+      // 401 and bodies positively classified as auth/token failures become
+      // RefreshTokenError, while other rejections (including 403
+      // comments-disabled or insufficient-permission refusals) become a
+      // sanitized BadBodyError. Without a response (timeout/connection
+      // failure) or with a 5xx, the reply may already exist on YouTube, so the
+      // outcome is ambiguous and non-retriable.
       if (
         isRefreshTokenError(err) ||
         err instanceof SocialRateLimitError ||
@@ -1207,11 +1216,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       }
       if (status !== undefined && status >= 400 && status < 500) {
         const handled = this.handleErrors(youtubeErrorBody(err));
-        if (
-          status === 401 ||
-          status === 403 ||
-          handled?.type === 'refresh-token'
-        ) {
+        if (status === 401 || handled?.type === 'refresh-token') {
           throw new RefreshToken(
             this.identifier,
             '{}',

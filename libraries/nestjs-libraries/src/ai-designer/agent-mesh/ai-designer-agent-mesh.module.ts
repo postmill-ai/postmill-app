@@ -19,6 +19,7 @@ import {
   RedisSessionStore,
   RedisBreakerStore,
 } from '@reaatech/agent-mesh-redis';
+import { migrateLegacyRedisSessionKeys } from './agent-mesh-store.migration';
 
 /**
  * Loads the AI Designer agent registry and wires the v-next pluggable backends:
@@ -126,6 +127,11 @@ export class AiDesignerAgentMeshModule
         connectionString: databaseUrl,
         max: this._pgPoolMax(),
       });
+      // Additive, idempotent migration: adds principal_id/tenant_id, backfills
+      // legacy agent_mesh_sessions rows to default/default and adds the
+      // ownership index before the v2 readers go live. See upstream
+      // `packages/postgres/src/schema.ts` and AGENTS.md "Storage Migration and
+      // Rollout"; stage this before deploying on large existing mesh tables.
       await ensureSchema(pool);
       this._pgPool = pool;
       setSessionStore(new PostgresSessionStore(pool));
@@ -133,12 +139,33 @@ export class AiDesignerAgentMeshModule
       return;
     }
 
-    setSessionStore(
-      new RedisSessionStore(ioRedis, { keyPrefix: 'ai-designer:mesh:' })
-    );
-    setBreakerStore(
-      new RedisBreakerStore(ioRedis, { keyPrefix: 'ai-designer:mesh:' })
-    );
+    const keyPrefix = 'ai-designer:mesh:';
+    setSessionStore(new RedisSessionStore(ioRedis, { keyPrefix }));
+    setBreakerStore(new RedisBreakerStore(ioRedis, { keyPrefix }));
+    // v0.3.0 namespaces session/active-user keys by principal + tenant.
+    // Copy any legacy unscoped keys (preserving TTLs) so a rolling deploy
+    // doesn't strand sessions created by the previous version. Best-effort:
+    // the stores are already wired and must stay usable if migration fails.
+    try {
+      const migrated = await migrateLegacyRedisSessionKeys(ioRedis, {
+        keyPrefix,
+        warn: (message) => this._logger.warn(message),
+      });
+      if (
+        migrated.migratedSessions > 0 ||
+        migrated.migratedActivePointers > 0
+      ) {
+        this._logger.log(
+          `Migrated legacy agent-mesh Redis keys: ${migrated.migratedSessions} session(s), ${migrated.migratedActivePointers} active pointer(s)`
+        );
+      }
+    } catch (err) {
+      this._logger.warn(
+        `Legacy agent-mesh Redis key migration failed (stores remain wired): ${
+          aiDesignerFailureLog(err)
+        }`
+      );
+    }
   }
 
   private _pgPoolMax(): number {

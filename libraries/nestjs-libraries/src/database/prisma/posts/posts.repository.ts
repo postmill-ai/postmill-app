@@ -20,7 +20,11 @@ import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/data
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { redactSecrets } from '@postmill-ai/provider-kernel';
 import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
-import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
+import {
+  ATTACHED_CAMPAIGN_APPROVAL_RESET,
+  campaignAssignmentApprovalReset,
+  DETACHED_CAMPAIGN_APPROVAL_RESET,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 import {
   comparePublicPostIds,
   comparePublicPostsKeys,
@@ -2973,15 +2977,62 @@ export class PostsRepository {
     const operations: Prisma.PrismaPromise<any>[] = [];
 
     if (campaignId !== undefined) {
-      operations.push(
-        this._post.model.post.updateMany({
-          where: { organizationId: orgId, group: root.group, deletedAt: null },
-          data: {
-            campaignId,
-            ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
-          },
-        })
-      );
+      const groupWhere = {
+        organizationId: orgId,
+        group: root.group,
+        deletedAt: null,
+      };
+      if (campaignId === null) {
+        operations.push(
+          this._post.model.post.updateMany({
+            where: groupWhere,
+            data: {
+              campaignId: null,
+              ...DETACHED_CAMPAIGN_APPROVAL_RESET,
+            },
+          })
+        );
+      } else {
+        // A group can mix campaigns and DRAFT/non-draft rows, so approval is
+        // compared per row. Any DRAFT coming from a different campaign (or
+        // detached) starts a fresh destination-campaign review; non-draft rows
+        // moving between campaigns clear approval state to null instead of
+        // becoming pending approval. Rows already in the destination and
+        // detached non-draft rows attaching keep their approval state.
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              state: State.DRAFT,
+              OR: [{ campaignId: null }, { campaignId: { not: campaignId } }],
+            },
+            data: { campaignId, ...ATTACHED_CAMPAIGN_APPROVAL_RESET },
+          })
+        );
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              state: { not: State.DRAFT },
+              campaignId: { not: null },
+              NOT: { campaignId },
+            },
+            data: { campaignId, ...DETACHED_CAMPAIGN_APPROVAL_RESET },
+          })
+        );
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              OR: [
+                { campaignId },
+                { campaignId: null, state: { not: State.DRAFT } },
+              ],
+            },
+            data: { campaignId },
+          })
+        );
+      }
     }
 
     if (tagIds !== undefined) {
@@ -3007,11 +3058,22 @@ export class PostsRepository {
   }
 
   async setPostCampaign(id: string, orgId: string, campaignId: string | null) {
+    const current =
+      campaignId === null
+        ? null
+        : await this._post.model.post.findFirst({
+            where: { id, organizationId: orgId },
+            select: { campaignId: true, state: true },
+          });
     return this._post.model.post.updateMany({
       where: { id, organizationId: orgId },
       data: {
         campaignId,
-        ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+        ...campaignAssignmentApprovalReset(
+          current?.campaignId,
+          campaignId,
+          current?.state
+        ),
       },
     });
   }
