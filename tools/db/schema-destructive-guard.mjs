@@ -1039,6 +1039,52 @@ function readExecuteExpression(
       }
       continue;
     }
+    const atTokenStart = !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '');
+    const unicodeStringPrefix =
+      atTokenStart && (char === 'U' || char === 'u') && next === '&' && sql[i + 2] === "'";
+    if (unicodeStringPrefix) {
+      // A `U&'...'` string literal, including its optional `UESCAPE '...'`
+      // clause, is one literal syntax token, not run-time operands. Consume the
+      // whole literal so neither the prefix nor the clause injects a
+      // placeholder between adjacent command-string fragments.
+      flush();
+      const quote = i + 2;
+      let j = quote + 1;
+      while (j < limit) {
+        if (sql[j] === "'" && sql[j + 1] === "'") j += 2;
+        else if (sql[j] === "'") break;
+        else j++;
+      }
+      appendDecoded(sql.slice(quote + 1, Math.min(j, limit)), quote + 1, false);
+      i = Math.min(j + 1, limit);
+      // The optional `UESCAPE '...'` (or `UESCAPE E'...'`) clause belongs to
+      // the literal, so skip it without contributing its escape string.
+      const uescapeAt = skipWhitespaceAndComments(sql, i);
+      if (uescapeAt < limit) {
+        const word = IDENTIFIER_WORD.exec(
+          sql.slice(uescapeAt, Math.min(limit, uescapeAt + 128))
+        );
+        if (word && word[0].toUpperCase() === 'UESCAPE') {
+          let escapeQuote = skipWhitespaceAndComments(sql, uescapeAt + word[0].length);
+          let escapes = false;
+          if (/[Ee]/.test(sql[escapeQuote] ?? '') && sql[escapeQuote + 1] === "'") {
+            escapes = true;
+            escapeQuote++;
+          }
+          if (escapeQuote < limit && sql[escapeQuote] === "'") {
+            let k = escapeQuote + 1;
+            while (k < limit) {
+              if (escapes && sql[k] === '\\') k += 2;
+              else if (sql[k] === "'" && sql[k + 1] === "'") k += 2;
+              else if (sql[k] === "'") break;
+              else k++;
+            }
+            if (k < limit) i = k + 1;
+          }
+        }
+      }
+      continue;
+    }
     if (char === "'") {
       flush();
       const escapes =

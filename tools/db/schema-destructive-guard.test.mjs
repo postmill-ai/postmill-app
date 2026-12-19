@@ -626,6 +626,41 @@ test('blocks DROP statements built by a split EXECUTE expression', () => {
   assert.equal(columns.length, 1, result.stderr);
 });
 
+test('blocks DROP and RENAME statements split across U& literals with UESCAPE clauses', () => {
+  // Regression for KAN-2690: a U&'...' literal and its optional UESCAPE '...'
+  // clause are literal syntax, not run-time operands. Flattening must not leave
+  // a placeholder between literal fragments that hides DROP TABLE or turns
+  // RENAME TABLE into RENAME COLUMN.
+  const sql =
+    `DO $$ BEGIN EXECUTE 'DROP' || U&' TAB' UESCAPE '!' || 'LE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'DROP' || u&' TAB' uescape '!' || 'LE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'DROP' || U&' TAB' UESCAPE E'!' || 'LE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'DROP' || U&' TAB' /* comment */ UESCAPE '!' || 'LE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&' TO y' UESCAPE '!'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  const renames = result.stderr.match(/\[RENAME TABLE\]/g) ?? [];
+  assert.equal(tables.length, 4, result.stderr);
+  assert.equal(renames.length, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
+test('does not treat clean U& EXECUTE literals and UESCAPE clauses as destructive', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE 'SELECT 1' || U&' AS t' UESCAPE '!'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'SELECT ' || u&'1' uescape '!'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE 'SELECT ' || u || ' FROM t'; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('blocks EXECUTE DROP payloads with PostgreSQL-valid non-ASCII dollar-quote tags', () => {
   // Regression for the KAN-2650 review: readExecuteExpression used a narrower
   // tag pattern than dollarTagAt, so a non-ASCII symbol/emoji/digit/combining
