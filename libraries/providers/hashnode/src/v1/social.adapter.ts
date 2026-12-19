@@ -335,6 +335,9 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
       if (err instanceof Error && err.name === 'BadBodyError') {
         const status = (err as { status?: unknown }).status;
         if (typeof status === 'number' && status >= 500) {
+          // A 5xx response can arrive after Hashnode accepted the reply.
+          // Replace the generic failure text with check-before-retrying
+          // guidance, but keep the HTTP status for diagnostics.
           throw new SocialCommentAmbiguousError(
             this.identifier,
             ambiguousMessage,
