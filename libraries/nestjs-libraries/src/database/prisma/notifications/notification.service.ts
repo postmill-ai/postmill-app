@@ -23,8 +23,8 @@ import {
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
 import {
   redactError,
+  redactErrorFields,
   redactSecrets,
-  redactSecretsDeep,
 } from '@postmill-ai/provider-kernel';
 import {
   formatReleaseUrlsWithDestinations,
@@ -415,14 +415,16 @@ export class NotificationService {
       html: rawHtml,
     } = options;
 
-    // Defense in depth: notification contents can embed provider error details
-    // and metadata is persisted/pushed/emailed. Never let credential literals
-    // escape through any delivery channel.
-    const title = redactSecrets(rawTitle);
-    const message = redactSecrets(rawMessage);
-    const link = rawLink ? redactSecrets(rawLink) : rawLink;
-    const metadata = rawMetadata ? redactSecretsDeep(rawMetadata) : rawMetadata;
-    const html = rawHtml ? redactSecrets(rawHtml) : rawHtml;
+    // Defense in depth for provider error fields only: explicit error metadata
+    // fields are still redacted. Title/message carry user-authored content
+    // (channel names, announcements, comment/digest text, post titles) that
+    // must pass through verbatim; failure senders redact provider error detail
+    // before composing their message.
+    const title = rawTitle;
+    const message = rawMessage;
+    const link = rawLink;
+    const metadata = rawMetadata ? redactErrorFields(rawMetadata) : rawMetadata;
+    const html = rawHtml;
 
     const allowedUserIds = targetUserIds ? new Set(targetUserIds) : null;
 
@@ -1244,7 +1246,9 @@ export class NotificationService {
       return;
     }
 
-    const detail = (params.detail || 'the save request was refused').slice(0, 300);
+    const detail = redactSecrets(
+      params.detail || 'the save request was refused'
+    ).slice(0, 300);
     const otherRemaining = remainingPaths.filter((value) => value !== path);
     // If cleanup of the reported path itself is also listed as remaining, the
     // notice must not claim it was removed.
@@ -1362,7 +1366,7 @@ export class NotificationService {
         ? `${visible}; +${refused.length - 3} more`
         : visible;
     };
-    const detail = (params.detail || '').trim().slice(0, 300);
+    const detail = redactSecrets((params.detail || '').trim()).slice(0, 300);
     const reason = detail ? ` (${escape(detail)})` : '';
     const savedClause =
       saved.length > 0 ? `Saved to Files: ${formatNames(saved)}.` : '';
