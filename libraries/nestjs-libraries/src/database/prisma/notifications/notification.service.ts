@@ -412,14 +412,13 @@ export class NotificationService {
       html: rawHtml,
     } = options;
 
-    // Defense in depth for provider error fields only: failure notifications
-    // can embed provider errors (title/message for post_failed, plus explicit
-    // error metadata fields). User-authored notification content (announcements,
-    // comment/digest text, top-post titles, file/folder names) must pass
-    // through verbatim so the redactor never corrupts ordinary prose.
-    const redactFailureText = category === 'post_failed';
-    const title = redactFailureText ? redactSecrets(rawTitle) : rawTitle;
-    const message = redactFailureText ? redactSecrets(rawMessage) : rawMessage;
+    // Defense in depth for provider error fields only: explicit error metadata
+    // fields are still redacted. Title/message carry user-authored content
+    // (channel names, announcements, comment/digest text, post titles) that
+    // must pass through verbatim; failure senders redact provider error detail
+    // before composing their message.
+    const title = rawTitle;
+    const message = rawMessage;
     const link = rawLink;
     const metadata = rawMetadata ? redactErrorFields(rawMetadata) : rawMetadata;
     const html = rawHtml;

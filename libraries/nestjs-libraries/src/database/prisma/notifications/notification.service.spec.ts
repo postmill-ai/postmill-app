@@ -2077,28 +2077,70 @@ describe('NotificationService', () => {
         },
       });
 
+      await service.notifyPostPublishFailure(
+        'org-1',
+        'Signature: Bob',
+        'post-1',
+        undefined,
+        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123'
+      );
+
+      const expectedMessage =
+        'Your post on Signature: Bob could not be published. timeout at https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED]';
+      expect(emailService.sendEmail).toHaveBeenCalledWith(
+        'a@b.com',
+        'Post publish failure',
+        expectedMessage,
+        'top',
+        undefined
+      );
+      const created = mockCreateNotification.mock.calls[0][0];
+      expect(created.title).toBe('Post publish failure');
+      expect(created.content).toBe(expectedMessage);
+      expect(created.metadata.integrationName).toBe('Signature: Bob');
+      expect(JSON.stringify(created)).not.toContain('SECRET');
+      expect(JSON.stringify(created)).toContain('[REDACTED]');
+    });
+
+    it('preserves user-authored post_failed text while redacting error metadata', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+      });
+
       await service.notify({
         orgId: 'org-1',
         category: 'post_failed',
-        title: 'Post failed',
-        message: 'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123',
+        title: 'Post failed on Signature: Bob',
+        message:
+          'Your post on Signature: Bob could not be published. password: y ?code=X',
         metadata: {
           postId: 'post-1',
-          errMessage: '{"access_token":"SECRET456"}',
+          integrationName: 'Signature: Bob',
+          errorMessage: 'request https://api.example/?access_token=SECRET456 failed',
+          error_message: 'client_secret=SECRET789',
+          content: 'password: y ?code=X',
         },
         channels: { email: true, push: true, inApp: true, comms: false },
       });
 
       expect(emailService.sendEmail).toHaveBeenCalledWith(
         'a@b.com',
-        'Post failed',
-        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED]',
+        'Post failed on Signature: Bob',
+        'Your post on Signature: Bob could not be published. password: y ?code=X',
         'top',
         undefined
       );
       const created = mockCreateNotification.mock.calls[0][0];
-      expect(JSON.stringify(created)).not.toContain('SECRET');
-      expect(JSON.stringify(created)).toContain('[REDACTED]');
+      expect(created.content).toBe(
+        'Your post on Signature: Bob could not be published. password: y ?code=X'
+      );
+      expect(created.metadata).toEqual({
+        postId: 'post-1',
+        integrationName: 'Signature: Bob',
+        errorMessage: 'request https://api.example/?access_token=[REDACTED] failed',
+        error_message: 'client_secret=[REDACTED]',
+        content: 'password: y ?code=X',
+      });
     });
 
     it('keeps layered post-publish redaction idempotent through actual notify delivery', async () => {

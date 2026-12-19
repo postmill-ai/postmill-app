@@ -166,6 +166,7 @@ export function redactSecretsDeep<T>(value: T): T {
 const ERROR_FIELD_KEYS = new Set([
   'error',
   'errmessage',
+  'errormessage',
   'errmsg',
   'failuremessage',
   'failureerror',

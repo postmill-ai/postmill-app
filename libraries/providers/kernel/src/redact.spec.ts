@@ -214,6 +214,30 @@ describe('redactErrorFields', () => {
       },
     });
   });
+
+  it('redacts errorMessage, error_message, and other punctuation variants', () => {
+    const out = redactErrorFields({
+      errorMessage: 'Outbound request https://api.example/?access_token=SECRET123 timed out',
+      error_message: 'client_secret=SECRET456',
+      'Error-Message': 'api_key=SECRET789',
+      errMessage: 'access_token=SECRET000',
+      failureMessage: 'refresh_token=SECRET111',
+      failure_error: 'password=SECRET222',
+      content: 'errorMessage: keep user text password: y',
+      errorDetails: 'keep unrelated field access_token=SECRET333',
+    });
+
+    expect(out).toEqual({
+      errorMessage: 'Outbound request https://api.example/?access_token=[REDACTED] timed out',
+      error_message: 'client_secret=[REDACTED]',
+      'Error-Message': 'api_key=[REDACTED]',
+      errMessage: 'access_token=[REDACTED]',
+      failureMessage: 'refresh_token=[REDACTED]',
+      failure_error: 'password=[REDACTED]',
+      content: 'errorMessage: keep user text password: y',
+      errorDetails: 'keep unrelated field access_token=SECRET333',
+    });
+  });
 });
 
 describe('redactUrl', () => {
