@@ -301,18 +301,33 @@ const runPostPublish = (postActivity: PostActivity) =>
     let currentOccurrenceIso = toIsoString(currentOccurrenceDate);
     const currentRepeatGeneration =
       repeatGeneration ?? (firstPost as any).repeatGeneration ?? 0;
-    const claimed = await step.run('claim-publish', () =>
-      repeat
-        ? postActivity.claimForRepeat(
-            postId,
-            organizationId,
-            currentRepeatGeneration,
-            new Date(currentOccurrenceDate)
-          )
-        : postActivity.claimForPublish(postId, organizationId, runId)
-    );
-    if (!claimed) {
-      return;
+    // KAN-2774: a retried thread child is claimed only after its delay and
+    // pause waits. Keeping it QUEUE during those waits prevents stale recovery
+    // from resetting a live claimed-but-not-attempted row to QUEUE, where a
+    // later provider call could outlive the claim and leave the child
+    // unreachable. Root and repeat runs keep the original claim order.
+    // get-post payloads keep parentPostId; legacy memoized payloads (and
+    // partial fixtures) may omit it, so fall back to the comment-only delay
+    // field to conservatively route them through the deferred-claim path.
+    const isRetriedThreadChildEvent =
+      !repeat &&
+      ((firstPost as any).parentPostId !== undefined
+        ? !!(firstPost as any).parentPostId
+        : typeof (firstPost as any).delay === 'number');
+    if (!isRetriedThreadChildEvent) {
+      const claimed = await step.run('claim-publish', () =>
+        repeat
+          ? postActivity.claimForRepeat(
+              postId,
+              organizationId,
+              currentRepeatGeneration,
+              new Date(currentOccurrenceDate)
+            )
+          : postActivity.claimForPublish(postId, organizationId, runId)
+      );
+      if (!claimed) {
+        return;
+      }
     }
 
     const postsListBefore = await step.run('get-posts-list', () =>
@@ -432,6 +447,36 @@ const runPostPublish = (postActivity: PostActivity) =>
     }
     const startIndex = resumeIndex > 0 ? resumeIndex : 0;
 
+    // KAN-2774: wait for this child's delay and any organization pause before
+    // claiming it. Only the retried child row is claimed by this run, so the
+    // waits must not leave it PUBLISHING where the hourly stale sweep can reset
+    // it to QUEUE while the run is still alive.
+    let preClaimCommentWaitCompleted = false;
+    if (isRetriedThreadChildEvent) {
+      if (isResumedChildRetry) {
+        if (postsList[resumeIndex].delay) {
+          await step.sleep(
+            'wait-comment-delay',
+            60000 *
+              Math.min(
+                1440,
+                Math.max(0, Number(postsList[resumeIndex].delay ?? 0))
+              )
+          );
+        }
+        if (await waitForResume(`comment-${resumeIndex}`)) {
+          return;
+        }
+        preClaimCommentWaitCompleted = true;
+      }
+      const claimed = await step.run('claim-publish', () =>
+        postActivity.claimForPublish(postId, organizationId, runId)
+      );
+      if (!claimed) {
+        return;
+      }
+    }
+
     postItems: for (let i = startIndex; i < postsList.length; i++) {
       const before = postsResults.length;
       const existingRetryState = readPartialCommentRetry(postsList[i]);
@@ -454,18 +499,24 @@ const runPostPublish = (postActivity: PostActivity) =>
             // A run that dies before this point never reached the provider and
             // is safe for stale recovery to re-queue.
             const result = await step.run('post-social', async () => {
-              await postActivity.markPublishAttempt(
+              const stamped = await postActivity.markPublishAttempt(
                 postsList[i].id,
                 organizationId
               );
+              if (!stamped) {
+                // Stale recovery requeued the row before this live run reached
+                // the provider. Do not publish against a lost claim.
+                return [];
+              }
               return postActivity.postSocial(
                 post.integration as Integration,
                 [postsList[i]],
                 currentOccurrenceIso
               );
             });
-            // Empty result = the post was deleted after the claim; end the run
-            // quietly (no update-post, no ERROR state, no failure notification).
+            // Empty result = the post was deleted after the claim (or the claim
+            // was lost before the provider call); end the run quietly (no
+            // update-post, no ERROR state, no failure notification).
             if (!result?.length) {
               return;
             }
@@ -475,20 +526,39 @@ const runPostPublish = (postActivity: PostActivity) =>
             );
             postsResults.push(...result);
           } else {
-            if (postsList[i].delay) {
+            const commentWaitDoneBeforeClaim =
+              preClaimCommentWaitCompleted && i === resumeIndex;
+            if (!commentWaitDoneBeforeClaim && postsList[i].delay) {
               await step.sleep(
                 'wait-comment-delay',
                 60000 * Math.min(1440, Math.max(0, Number(postsList[i].delay ?? 0)))
               );
             }
 
-            if (await waitForResume(`comment-${i}`)) {
+            if (
+              !commentWaitDoneBeforeClaim &&
+              (await waitForResume(`comment-${i}`))
+            ) {
               return;
             }
 
             const commentStep = await step.run(
               'post-comment',
               async (): Promise<any> => {
+                if (isResumedChildRetry && i === resumeIndex) {
+                  // KAN-2774: stamp the claimed child immediately before the
+                  // provider call. If stale recovery already moved the row out
+                  // of PUBLISHING, do not call the provider against a lost
+                  // claim; once stamped, an interrupted post-call run is
+                  // flagged for review instead of reset to unreachable QUEUE.
+                  const stamped = await postActivity.markPublishAttempt(
+                    postsList[i].id,
+                    organizationId
+                  );
+                  if (!stamped) {
+                    return { ok: true as const, responses: [] as any[] };
+                  }
+                }
                 try {
                   return {
                     ok: true as const,

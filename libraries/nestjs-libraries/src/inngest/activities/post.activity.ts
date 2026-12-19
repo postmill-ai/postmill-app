@@ -44,6 +44,8 @@ import dayjs from 'dayjs';
 import { appendUtmToUrl } from '@postmill-ai/nestjs-libraries/utils/utm';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
+// `parentPostId` is retained so the publish handler can recognise a retried
+// thread child before claiming it (KAN-2774).
 // 2.5: also strips the decrypted OAuth secrets (`token`/`refreshToken`/
 // `customInstanceDetails`) from the side-loaded `integration` so plaintext
 // secrets never land in Inngest run state. The publish/refresh steps re-read the
@@ -56,7 +58,6 @@ function slimPost(post: any) {
     tags,
     description,
     title,
-    parentPostId,
     deletedAt,
     updatedAt,
     comments,
