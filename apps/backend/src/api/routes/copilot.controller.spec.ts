@@ -115,7 +115,9 @@ vi.mock('@mastra/core/di', () => ({
 }));
 
 import {
+  CONFIRMATION_EXECUTING_CODE,
   CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE,
+  CONFIRMATION_OUTCOME_FAILED_CODE,
   CopilotController,
 } from './copilot.controller';
 import {
@@ -485,15 +487,65 @@ describe('CopilotController', () => {
       ).rejects.toMatchObject({
         status: HttpStatus.BAD_REQUEST,
         message: 'Monthly post limit reached',
+        response: {
+          statusCode: HttpStatus.BAD_REQUEST,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'Monthly post limit reached',
+        },
       });
       expect(mockExecuteConfirmed).not.toHaveBeenCalled();
     });
 
-    it('409s while another approval of the same confirmation is executing', async () => {
+    it('replays a persisted 502 tool failure with confirmation_outcome_failed', async () => {
+      mockClaimUiPending.mockResolvedValue({
+        state: 'failed',
+        error: { statusCode: 502, message: 'Could not download the file' },
+      });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: 502,
+        message: 'Could not download the file',
+        response: {
+          statusCode: 502,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'Could not download the file',
+        },
+      });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('replays a persisted 409 tool failure with confirmation_outcome_failed', async () => {
+      mockClaimUiPending.mockResolvedValue({
+        state: 'failed',
+        error: { statusCode: 409, message: 'Content pack is busy' },
+      });
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        message: 'Content pack is busy',
+        response: {
+          statusCode: HttpStatus.CONFLICT,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'Content pack is busy',
+        },
+      });
+      expect(mockExecuteConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('409s with confirmation_executing while another approval of the same confirmation is executing', async () => {
       mockClaimUiPending.mockResolvedValue({ state: 'executing' });
       await expect(
         controller.confirmAgentAction(org, user, pending.confirmationId),
-      ).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        response: {
+          statusCode: HttpStatus.CONFLICT,
+          code: CONFIRMATION_EXECUTING_CODE,
+          message: 'This action is already being processed. Please try again.',
+        },
+      });
       expect(mockExecuteConfirmed).not.toHaveBeenCalled();
     });
 
@@ -563,7 +615,15 @@ describe('CopilotController', () => {
       });
       await expect(
         controller.confirmAgentAction(org, user, pending.confirmationId),
-      ).rejects.toThrow('Monthly post limit reached for this plan');
+      ).rejects.toMatchObject({
+        status: HttpStatus.BAD_REQUEST,
+        message: 'Monthly post limit reached for this plan',
+        response: {
+          statusCode: HttpStatus.BAD_REQUEST,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'Monthly post limit reached for this plan',
+        },
+      });
       expect(mockFailUiPending).toHaveBeenCalledWith(
         pending,
         {
@@ -580,12 +640,61 @@ describe('CopilotController', () => {
       mockExecuteConfirmed.mockRejectedValue(new Error('channel disconnected'));
       await expect(
         controller.confirmAgentAction(org, user, pending.confirmationId),
-      ).rejects.toThrow('channel disconnected');
+      ).rejects.toMatchObject({
+        status: HttpStatus.BAD_REQUEST,
+        message: 'channel disconnected',
+        response: {
+          statusCode: HttpStatus.BAD_REQUEST,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'channel disconnected',
+        },
+      });
       expect(mockFailUiPending).toHaveBeenCalledWith(
         pending,
         { statusCode: HttpStatus.BAD_REQUEST, message: 'channel disconnected' },
         undefined,
       );
+    });
+
+    it('persists and returns confirmation_outcome_failed for a tool HttpException 502', async () => {
+      mockClaimUiPending.mockResolvedValue(claimedNew());
+      mockExecuteConfirmed.mockRejectedValue(
+        new HttpException('Could not download the file', 502),
+      );
+      await expect(
+        controller.confirmAgentAction(org, user, pending.confirmationId),
+      ).rejects.toMatchObject({
+        status: 502,
+        message: 'Could not download the file',
+        response: {
+          statusCode: 502,
+          code: CONFIRMATION_OUTCOME_FAILED_CODE,
+          message: 'Could not download the file',
+        },
+      });
+      expect(mockFailUiPending).toHaveBeenCalledWith(
+        pending,
+        { statusCode: 502, message: 'Could not download the file' },
+        undefined,
+      );
+      expect(mockCompleteUiPending).not.toHaveBeenCalled();
+    });
+
+    it('keeps the 502 status and message when replaying a failed 502 outcome', async () => {
+      mockClaimUiPending.mockResolvedValue({
+        state: 'failed',
+        error: { statusCode: 502, message: 'Could not download the file' },
+      });
+      const err: any = await controller
+        .confirmAgentAction(org, user, pending.confirmationId)
+        .catch((e) => e);
+      expect(err.getStatus()).toBe(502);
+      expect(err.message).toBe('Could not download the file');
+      expect(err.getResponse()).toEqual({
+        statusCode: 502,
+        code: CONFIRMATION_OUTCOME_FAILED_CODE,
+        message: 'Could not download the file',
+      });
     });
   });
 

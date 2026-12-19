@@ -549,6 +549,7 @@ describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
         text: async () =>
           JSON.stringify({
             statusCode: 409,
+            code: 'confirmation_executing',
             message: 'This action is already being processed. Please try again.',
           }),
       })
@@ -577,6 +578,116 @@ describe('PendingApprovalCard server-held approval (KAN-1161)', () => {
     expect(fetchMock.mock.calls[1][1].headers['X-Idempotency-Key']).toBe(
       fetchMock.mock.calls[0][1].headers['X-Idempotency-Key']
     );
+  });
+
+  it('keeps a code-less ambiguous 502 retryable with the same key', async () => {
+    fetchMock.mockReset();
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 502,
+        text: async () =>
+          JSON.stringify({
+            statusCode: 502,
+            message: 'Bad Gateway',
+          }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => '{"id":"post-1"}',
+        json: async () => ({ id: 'post-1' }),
+      });
+
+    const view = render(<PendingApprovalCard pending={pending} />);
+    const approveBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /approve|sending/i.test(b.textContent || '')
+      )!;
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(approveBtn()).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][1].headers['X-Idempotency-Key']).toBe(
+      fetchMock.mock.calls[0][1].headers['X-Idempotency-Key']
+    );
+  });
+
+  it('makes a replayed 502 confirmation_outcome_failed terminal regardless of status', async () => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      text: async () =>
+        JSON.stringify({
+          statusCode: 502,
+          code: 'confirmation_outcome_failed',
+          message: 'Could not download the file',
+        }),
+    });
+
+    const view = render(<PendingApprovalCard pending={pending} />);
+    const approveBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /approve|sending/i.test(b.textContent || '')
+      )!;
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() =>
+      expect(view.getByText('Could not download the file')).toBeTruthy()
+    );
+    expect(
+      view.getByText(/Ask the assistant to create a new draft/i)
+    ).toBeTruthy();
+    expect(
+      Array.from(view.container.querySelectorAll('button')).some((b) =>
+        /approve/i.test(b.textContent || '')
+      )
+    ).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(toastShow).toHaveBeenCalledWith('Could not download the file', 'warning');
+  });
+
+  it('makes a replayed 409 confirmation_outcome_failed terminal', async () => {
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      text: async () =>
+        JSON.stringify({
+          statusCode: 409,
+          code: 'confirmation_outcome_failed',
+          message: 'Content pack is busy',
+        }),
+    });
+
+    const view = render(<PendingApprovalCard pending={pending} />);
+    const approveBtn = () =>
+      Array.from(view.container.querySelectorAll('button')).find((b) =>
+        /approve|sending/i.test(b.textContent || '')
+      )!;
+    await act(async () => {
+      fireEvent.click(approveBtn());
+    });
+    await waitFor(() =>
+      expect(view.getByText('Content pack is busy')).toBeTruthy()
+    );
+    expect(
+      view.getByText(/Ask the assistant to create a new draft/i)
+    ).toBeTruthy();
+    expect(
+      Array.from(view.container.querySelectorAll('button')).some((b) =>
+        /approve/i.test(b.textContent || '')
+      )
+    ).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('makes a 409 idempotency-key conflict terminal and asks for a fresh draft', async () => {

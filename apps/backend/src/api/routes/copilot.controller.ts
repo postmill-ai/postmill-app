@@ -10,7 +10,6 @@ import {
   Headers,
   HttpException,
   HttpStatus,
-  BadRequestException,
   ConflictException,
   NotFoundException,
   ForbiddenException,
@@ -44,6 +43,10 @@ import {
 /** Stable machine code for a confirmation already used with a different idempotency key. */
 export const CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE =
   'confirmation_idempotency_conflict';
+/** Stable machine code for a confirmation that is currently executing. */
+export const CONFIRMATION_EXECUTING_CODE = 'confirmation_executing';
+/** Stable machine code for a persisted failed outcome (original response and replays). */
+export const CONFIRMATION_OUTCOME_FAILED_CODE = 'confirmation_outcome_failed';
 
 export type AgentRequestContext = {
   // Set by @ag-ui/mastra from the CopilotKit readables, never by this controller.
@@ -244,11 +247,16 @@ export class CopilotController {
     }
   }
 
-  private _throwReplayedFailure(error: UiExecutionError): never {
-    if (error.statusCode === HttpStatus.BAD_REQUEST) {
-      throw new BadRequestException(error.message);
-    }
-    throw new HttpException(error.message, error.statusCode || HttpStatus.BAD_REQUEST);
+  private _throwFailedOutcome(error: UiExecutionError): never {
+    const statusCode = error.statusCode || HttpStatus.BAD_REQUEST;
+    throw new HttpException(
+      {
+        statusCode,
+        code: CONFIRMATION_OUTCOME_FAILED_CODE,
+        message: error.message,
+      },
+      statusCode,
+    );
   }
 
   private _describeExecutionFailure(err: unknown): UiExecutionError {
@@ -346,15 +354,17 @@ export class CopilotController {
       });
     }
     if (claim.state === 'executing') {
-      throw new ConflictException(
-        'This action is already being processed. Please try again.',
-      );
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        code: CONFIRMATION_EXECUTING_CODE,
+        message: 'This action is already being processed. Please try again.',
+      });
     }
     if (claim.state === 'completed') {
       return claim.result;
     }
     if (claim.state === 'failed') {
-      this._throwReplayedFailure(claim.error);
+      this._throwFailedOutcome(claim.error);
     }
     const pending = claim.pending;
 
@@ -388,8 +398,7 @@ export class CopilotController {
         failure,
         idempotencyKey,
       );
-      if (err instanceof HttpException) throw err;
-      throw new BadRequestException(failure.message);
+      this._throwFailedOutcome(failure);
     }
 
     // Tools return model-facing error objects for recoverable failures
@@ -413,7 +422,7 @@ export class CopilotController {
           failure,
           idempotencyKey,
         );
-        throw new BadRequestException(modelError);
+        this._throwFailedOutcome(failure);
       }
     }
     await this._confirmationGate.completeUiPending(

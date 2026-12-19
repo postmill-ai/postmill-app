@@ -1133,13 +1133,23 @@ const isRetryableApprovalStatus = (status: number): boolean =>
   status === 429 ||
   status >= 500;
 
-// Keep in sync with CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE in copilot.controller.ts.
-// A 409 with this code means the confirmation was already used with a different
-// key (e.g. another tab, or a remounted card), so retrying with this card's key
-// can only keep conflicting — treat it as terminal, unlike the retryable
-// in-flight 409 ("already being processed").
+// Keep in sync with the codes exported by copilot.controller.ts. A response
+// carrying one of these definitive-outcome codes is terminal regardless of its
+// HTTP status:
+// - confirmation_idempotency_conflict: already used with a different key
+//   (e.g. another tab, or a remounted card), so retrying can only conflict.
+// - confirmation_outcome_failed: the server persisted a definitive tool
+//   failure and replays it on retry; retrying would repeat the same failure.
+// The in-flight 409 (confirmation_executing) and code-less ambiguous
+// network/proxy 5xx responses remain retryable with the same key.
 const CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE =
   'confirmation_idempotency_conflict';
+const CONFIRMATION_OUTCOME_FAILED_CODE = 'confirmation_outcome_failed';
+
+const isTerminalApprovalError = (status: number, code?: string): boolean =>
+  !isRetryableApprovalStatus(status) ||
+  code === CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE ||
+  code === CONFIRMATION_OUTCOME_FAILED_CODE;
 
 class DefinitiveApprovalError extends Error {
   constructor(message: string, readonly status: number) {
@@ -1227,10 +1237,7 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
             res,
             t('action_failed', 'Action failed')
           );
-          if (
-            !isRetryableApprovalStatus(res.status) ||
-            approvalError.code === CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE
-          ) {
+          if (isTerminalApprovalError(res.status, approvalError.code)) {
             throw new DefinitiveApprovalError(
               approvalError.message,
               res.status
