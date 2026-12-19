@@ -454,7 +454,9 @@ describe('postSocial streak/start best-effort after publish (KAN-912)', () => {
     };
     const publishResult = [{ postId: 'x1', id: 'p1' }];
     const postSpy = vi.fn().mockResolvedValue(publishResult);
-    sendMock.mockRejectedValueOnce(new Error('Inngest event API unavailable'));
+    sendMock
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Inngest event API unavailable'));
     const { activity } = build({
       _postService: {
         updateTags: vi.fn().mockResolvedValue([post]),
@@ -488,6 +490,99 @@ describe('postSocial streak/start best-effort after publish (KAN-912)', () => {
     expect(Logger.prototype.warn).toHaveBeenCalledWith(
       expect.stringContaining('streak/start')
     );
+  });
+});
+
+describe('postSocial streak cancel-and-restart event ids (KAN-2759)', () => {
+  const buildActivity = (over: any = {}) => {
+    const postSpy = vi.fn().mockResolvedValue([{ postId: 'x1', id: 'p1' }]);
+    const { activity } = build({
+      _postService: {
+        updateTags: vi.fn(async (_orgId: string, posts: any[]) => posts),
+        updateMedia: vi.fn().mockResolvedValue([]),
+      },
+      _integrationManager: {
+        getSocialIntegration: vi
+          .fn()
+          .mockResolvedValue({ editor: 'normal', post: postSpy }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+      ...over,
+    });
+    return { activity, postSpy };
+  };
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'x',
+    internalId: 'x-1',
+    token: 'TOKEN',
+  } as any;
+  const post = (id: string) => ({
+    id,
+    content: 'Hello',
+    campaignId: null,
+    image: '[]',
+    settings: '{}',
+  });
+
+  it('emits streak/cancel then streak/start with unique ids after publish', async () => {
+    const { activity } = buildActivity();
+
+    await activity.postSocial(integration, [post('p1') as any]);
+
+    const events = sendMock.mock.calls.map(([event]) => event as any);
+    expect(events.map((event) => event.name)).toEqual([
+      'streak/cancel',
+      'streak/start',
+    ]);
+    for (const event of events) {
+      expect(event.data).toEqual({ organizationId: 'org-1' });
+      expect(event.id).toBeTruthy();
+      expect(event.id).not.toBe('streak_org-1');
+    }
+    expect(events[0].id).toMatch(/^streak_cancel_org-1_p1_[0-9a-f-]{36}$/);
+    expect(events[1].id).toMatch(/^streak_org-1_p1_[0-9a-f-]{36}$/);
+    expect(events[0].id).not.toBe(events[1].id);
+  });
+
+  it('uses distinct cancel/start ids for every publish, including consecutive-day repeats of one post', async () => {
+    const { activity } = buildActivity();
+
+    await activity.postSocial(
+      integration,
+      [post('p1') as any],
+      '2026-12-01T09:00:00.000Z'
+    );
+    await activity.postSocial(
+      integration,
+      [post('p1') as any],
+      '2026-12-02T09:00:00.000Z'
+    );
+
+    const events = sendMock.mock.calls.map(([event]) => event as any);
+    expect(events.map((event) => event.name)).toEqual([
+      'streak/cancel',
+      'streak/start',
+      'streak/cancel',
+      'streak/start',
+    ]);
+    const ids = events.map((event) => event.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('emits a fresh cancel id each publish so a second cancel is not deduped', async () => {
+    const { activity } = buildActivity();
+
+    await activity.postSocial(integration, [post('p1') as any]);
+    await activity.postSocial(integration, [post('p2') as any]);
+
+    const cancelIds = sendMock.mock.calls
+      .map(([event]) => event as any)
+      .filter((event) => event.name === 'streak/cancel')
+      .map((event) => event.id);
+    expect(cancelIds).toHaveLength(2);
+    expect(new Set(cancelIds).size).toBe(2);
   });
 });
 

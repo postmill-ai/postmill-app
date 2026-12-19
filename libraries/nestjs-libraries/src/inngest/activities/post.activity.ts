@@ -830,18 +830,29 @@ export class PostActivity {
     );
 
     // KAN-912: the provider has already accepted the post, so nothing here may
-    // fail the step — a retry would publish it again. The streak event is
+    // fail the step — a retry would publish it again. The streak events are
     // best-effort; a failed send must not surface as a publish failure.
+    // KAN-2759: cancel the previous tracker and start a new one on every
+    // publish. Both ids are unique per publish (the old constant
+    // `streak_<org>` id was deduped inside Inngest's 24h window, dropping the
+    // second day's event while the first run still reminded/ended the streak).
     if (isInngestEnabled()) {
+      const streakPostId = newPosts?.[0]?.id ?? posts?.[0]?.id ?? 'unknown';
+      const streakEventKey = `${integration.organizationId}_${streakPostId}_${uuidv4()}`;
       try {
+        await inngest.send({
+          name: 'streak/cancel',
+          data: { organizationId: integration.organizationId },
+          id: `streak_cancel_${streakEventKey}`,
+        });
         await inngest.send({
           name: 'streak/start',
           data: { organizationId: integration.organizationId },
-          id: `streak_${integration.organizationId}`,
+          id: `streak_${streakEventKey}`,
         });
       } catch (err) {
         this.logger.warn(
-          `Post published for org ${integration.organizationId}, but streak/start could not be sent: ${redactError(
+          `Post published for org ${integration.organizationId}, but streak/cancel or streak/start could not be sent: ${redactError(
             err instanceof Error ? err.message : String(err),
             500
           )}`
@@ -849,7 +860,7 @@ export class PostActivity {
       }
     } else {
       this.logger.debug(
-        `Inngest disabled; skipping streak/start for org ${integration.organizationId}`
+        `Inngest disabled; skipping streak/cancel and streak/start for org ${integration.organizationId}`
       );
     }
 
