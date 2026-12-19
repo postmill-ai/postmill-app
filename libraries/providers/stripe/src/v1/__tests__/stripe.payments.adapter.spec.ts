@@ -10,7 +10,7 @@ const stripeMockState = vi.hoisted(() => {
       list: vi.fn().mockResolvedValue({ data: [] }),
       update: vi.fn().mockResolvedValue({}),
       cancel: vi.fn().mockResolvedValue({}),
-      create: vi.fn().mockResolvedValue({}),
+      create: vi.fn().mockResolvedValue({ id: 'sub_addon_new', status: 'active' }),
     },
     customers: { create: vi.fn(), update: vi.fn().mockResolvedValue({}) },
     products: { list: vi.fn().mockResolvedValue({ data: [] }), create: vi.fn() },
@@ -1376,6 +1376,96 @@ describe('discounts, add-ons, charges', () => {
     );
   });
 
+  it('passes the base subscription default payment method when creating an add-on', async () => {
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: 'sub_base',
+          status: 'active',
+          default_payment_method: 'pm_base_default',
+          metadata: { service: 'postmill' },
+          items: { data: [{ id: 'si_base', quantity: 1 }] },
+        },
+      ],
+    });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      ],
+    });
+
+    await adapter.upsertAddon('cus_1', addon, 2);
+
+    expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
+      {
+        customer: 'cus_1',
+        items: [{ price: 'price_addon', quantity: 2 }],
+        metadata: { service: 'postmill', addon: 'storage' },
+        default_payment_method: 'pm_base_default',
+      },
+      { idempotencyKey: 'postmill-addon:cus_1:storage:initial' },
+    );
+  });
+
+  it('rejects when the created add-on subscription is not active', async () => {
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: 'sub_base',
+          status: 'active',
+          default_payment_method: 'pm_base_default',
+          metadata: { service: 'postmill' },
+          items: { data: [{ id: 'si_base', quantity: 1 }] },
+        },
+      ],
+    });
+    mockStripe.products.list.mockResolvedValue({
+      data: [
+        {
+          id: 'prod_addon',
+          name: 'Postmill Extra Storage',
+          metadata: { service: 'postmill', addon: 'storage' },
+        },
+      ],
+    });
+    mockStripe.prices.list.mockResolvedValue({
+      data: [
+        {
+          id: 'price_addon',
+          currency: 'usd',
+          unit_amount: 1900,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+        },
+      ],
+    });
+    mockStripe.subscriptions.create.mockResolvedValue({ id: 'sub_addon_incomplete', status: 'incomplete' });
+
+    await expect(adapter.upsertAddon('cus_1', addon, 1)).rejects.toThrow(/incomplete.*expected active/);
+    expect(mockStripe.subscriptions.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customer: 'cus_1',
+        default_payment_method: 'pm_base_default',
+      }),
+      { idempotencyKey: 'postmill-addon:cus_1:storage:initial' },
+    );
+  });
+
   it('keeps the add-on create idempotency key stable across retries and rotates it after cancellation', async () => {
     const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
     let terminalSubscriptions: any[] = [];
@@ -1575,7 +1665,7 @@ describe('discounts, add-ons, charges', () => {
       if (!createdByKey.has(key)) {
         createdByKey.set(key, `sub_replacement_${createdByKey.size + 1}`);
       }
-      return { id: createdByKey.get(key) };
+      return { id: createdByKey.get(key), status: 'active' };
     });
     mockStripe.products.list.mockResolvedValue({
       data: [

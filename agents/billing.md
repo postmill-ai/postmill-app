@@ -559,7 +559,11 @@ super-admin branch to the billing path.
   in-process FIFO + Redis, bounded wait → 409). Never call `upsertAddon`/`cancelAddon` outside
   that lock: two concurrent first purchases would each create a recurring vendor subscription.
   Stripe creates also carry an idempotency key. Duplicate add-on subscriptions left by the old
-  race are never cancelled automatically — an operator reconciles them and any refund.
+  race are never cancelled automatically — an operator reconciles them and any refund. A first
+  Stripe add-on create inherits the base subscription's `default_payment_method` (Checkout can
+  leave the card on the base subscription rather than the customer default), and an add-on
+  subscription that does not land `active` raises an error instead of returning `{ ok: true }`
+  and granting nothing.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron

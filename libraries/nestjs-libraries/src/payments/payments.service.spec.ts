@@ -3390,6 +3390,21 @@ describe('add-on purchases', () => {
       expect.objectContaining({ [ADDONS.storage.column]: addonPackSize('storage') * 2 }),
     );
   });
+
+  it('propagates an inactive add-on creation failure and writes no capacity through', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ isLifetime: false, provider: 'stripe' });
+    capability.upsertAddon.mockRejectedValue(
+      new Error('Add-on subscription sub_addon was created with status incomplete; expected active')
+    );
+    capability.listAddonQuantities.mockResolvedValue({ storage: 2 });
+
+    await expect(service.createOrUpdateAddon('org-1', 'storage', 1)).rejects.toThrow(
+      /status incomplete; expected active/
+    );
+    expect(capability.listAddonQuantities).not.toHaveBeenCalled();
+    expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+  });
 });
 
 describe('cancel + expiry', () => {

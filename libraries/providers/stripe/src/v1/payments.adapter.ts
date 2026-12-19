@@ -1092,16 +1092,35 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       return;
     }
     const price = await this._getOrCreateAddonPrice(addon);
-    await this.stripe.subscriptions.create(
+    // A checkout-created base subscription carries the saved card on the
+    // subscription, not necessarily as the customer's default. Inherit it so
+    // the add-on's first invoice can be charged immediately.
+    const basePaymentMethodRef = base?.default_payment_method;
+    const defaultPaymentMethod =
+      typeof basePaymentMethodRef === 'string'
+        ? basePaymentMethodRef
+        : basePaymentMethodRef?.id;
+    const created = await this.stripe.subscriptions.create(
       {
         customer: customerRef,
         items: [{ price: price.id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
+        ...(defaultPaymentMethod ? { default_payment_method: defaultPaymentMethod } : {}),
       },
       {
         idempotencyKey: await this._addonCreateIdempotencyKey(customerRef, addon.type),
       },
     );
+    // `allow_incomplete` can return a created incomplete subscription instead
+    // of throwing when the first invoice cannot be paid. Without this check the
+    // endpoint would answer ok while listAddonQuantities grants no capacity.
+    if (created?.status !== 'active') {
+      throw new Error(
+        `Add-on subscription ${created?.id ?? addon.type} was created with status ${
+          created?.status ?? 'unknown'
+        }; expected active`
+      );
+    }
   }
 
   async cancelAddon(customerRef: string, type: string): Promise<void> {
