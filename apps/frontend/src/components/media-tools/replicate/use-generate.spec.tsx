@@ -80,6 +80,165 @@ describe('useGenerate routing', () => {
   });
 });
 
+describe('useGenerate selection changes', () => {
+  it('KAN-2687: ignores a run response when the model selection changed in flight', async () => {
+    let resolveFetch!: (value: Response) => void;
+    fetchMock.mockReturnValue(
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      })
+    );
+    const { result } = renderHook(() => useGenerate());
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      useReplicateStore.getState().setSelectedModel({
+        id: 'other/model',
+        name: 'Other Model',
+        coverImageUrl: null,
+        warm: false,
+        versionId: 'v1',
+        inputSchema: {
+          required: ['prompt'],
+          properties: { prompt: { type: 'string', title: 'Prompt' } },
+        },
+      });
+    });
+
+    await act(async () => {
+      resolveFetch(ok({ status: 'pending', jobId: 'job-old' }));
+      await pending;
+    });
+
+    const state = useReplicateStore.getState();
+    expect(state.selectedModel?.id).toBe('other/model');
+    expect(state.runState).toBe('idle');
+    expect(state.result).toBeNull();
+  });
+});
+
+describe('useGenerate overlapping attempts', () => {
+  const deferredFetch = () => {
+    const resolvers: Array<(value: Response) => void> = [];
+    const rejecters: Array<(reason?: unknown) => void> = [];
+    fetchMock.mockImplementation(
+      () =>
+        new Promise<Response>((resolve, reject) => {
+          resolvers.push(resolve);
+          rejecters.push(reject);
+        })
+    );
+    return { resolvers, rejecters };
+  };
+
+  it('ignores an older same-model success after a newer attempt already resolved', async () => {
+    const { resolvers } = deferredFetch();
+    const { result } = renderHook(() => useGenerate());
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+
+    act(() => {
+      first = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    act(() => {
+      second = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      resolvers[1](
+        ok({ status: 'succeeded', jobId: 'job-new', kind: 'image', urls: ['/new.png'] })
+      );
+      await second;
+    });
+    expect(useReplicateStore.getState().result).toMatchObject({ jobId: 'job-new' });
+    expect(useReplicateStore.getState().runState).toBe('success');
+
+    await act(async () => {
+      resolvers[0](
+        ok({ status: 'succeeded', jobId: 'job-old', kind: 'image', urls: ['/old.png'] })
+      );
+      await first;
+    });
+
+    expect(useReplicateStore.getState().result).toMatchObject({ jobId: 'job-new' });
+    expect(useReplicateStore.getState().runState).toBe('success');
+  });
+
+  it('ignores an older same-model success while a newer attempt is still pending', async () => {
+    const { resolvers } = deferredFetch();
+    const { result } = renderHook(() => useGenerate());
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+
+    act(() => {
+      first = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    act(() => {
+      second = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      resolvers[0](
+        ok({ status: 'succeeded', jobId: 'job-old', kind: 'image', urls: ['/old.png'] })
+      );
+      await first;
+    });
+
+    expect(useReplicateStore.getState().result).toBeNull();
+    expect(useReplicateStore.getState().runState).toBe('running');
+
+    await act(async () => {
+      resolvers[1](
+        ok({ status: 'succeeded', jobId: 'job-new', kind: 'image', urls: ['/new.png'] })
+      );
+      await second;
+    });
+    expect(useReplicateStore.getState().result).toMatchObject({ jobId: 'job-new' });
+    expect(useReplicateStore.getState().runState).toBe('success');
+  });
+
+  it('ignores an older same-model failure after a newer attempt starts', async () => {
+    const { resolvers, rejecters } = deferredFetch();
+    const { result } = renderHook(() => useGenerate());
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+
+    act(() => {
+      first = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    act(() => {
+      second = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      rejecters[0](new Error('old failure'));
+      await first;
+    });
+    expect(useReplicateStore.getState().error).toBeNull();
+    expect(useReplicateStore.getState().runState).toBe('running');
+
+    await act(async () => {
+      resolvers[1](
+        ok({ status: 'succeeded', jobId: 'job-new', kind: 'image', urls: ['/new.png'] })
+      );
+      await second;
+    });
+    expect(useReplicateStore.getState().result).toMatchObject({ jobId: 'job-new' });
+    expect(useReplicateStore.getState().runState).toBe('success');
+    expect(useReplicateStore.getState().error).toBeNull();
+  });
+});
+
 describe('useGenerate budget refusal', () => {
   it('maps a 429 BudgetExceeded body to translated budget copy, not the raw code', async () => {
     fetchMock.mockResolvedValue({
