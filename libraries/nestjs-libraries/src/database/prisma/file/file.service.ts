@@ -1988,7 +1988,8 @@ export class FileService {
       destination.adapter,
       org,
       bytes.length,
-      destination.configId
+      destination.configId,
+      { excludeFileId: file.id }
     );
 
     // Text documents have no magic bytes for writeBuffer to sniff. Carry the
