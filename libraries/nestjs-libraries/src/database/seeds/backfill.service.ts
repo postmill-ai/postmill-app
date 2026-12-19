@@ -109,6 +109,11 @@ function pngName<T extends string | null>(name: T): T {
 // every candidate into memory at once. Each row's write is its own short
 // statement, so work completed before a crash/boot timeout is never redone.
 const BACKFILL_BATCH_SIZE = 100;
+const PIN_CLICK_RATE_LEDGER_KEY = 'backfill:Pinterest pin click rate percent';
+const PIN_CLICK_RATE_CUTOFF_KEY = `${PIN_CLICK_RATE_LEDGER_KEY}:cutoff`;
+// The four set-based updates scan the analytics tables (no index leads with
+// `metric`), so give the one-time conversion a generous interactive timeout.
+const PIN_CLICK_RATE_BACKFILL_TIMEOUT_MS = 30 * 60_000;
 function isDesignerInlineTiff(row: TiffBackfillRow): boolean {
   const metadata = metadataRecord(row.metadata);
   if (metadata.source !== DESIGN_INLINE_SOURCE) return false;
@@ -328,10 +333,11 @@ export class BackfillService {
     await this._runOneTimeStepOutsideTransaction('file size zero rows', () =>
       this.backfillFileSize(),
     );
-    await this._runStep(
+    // A legacy install can have many matching previews; each update commits on
+    // its own outside the boot transaction so a scan cannot hit P2028.
+    await this._runOneTimeStepOutsideTransaction(
       'agent design preview visibility',
-      (tx) => this.backfillAgentDesignPreviews(tx),
-      true,
+      () => this.backfillAgentDesignPreviews(),
     );
     // KAN-1171: repair the folder-derived provenance migration for generated
     // media that was moved (or attached to a folder on another backend) after
@@ -387,12 +393,7 @@ export class BackfillService {
     // (see `_runStep`'s `ledgerInTransaction`) and selects rows by write time,
     // not value — weekly flow sums can exceed 1 and a corrected 0.45% read is
     // indistinguishable from a legacy 45% fraction.
-    await this._runStep(
-      'Pinterest pin click rate percent',
-      (tx) => this.backfillPinClickRatePercent(tx),
-      true,
-      true,
-    );
+    await this._runPinClickRatePercentBackfill();
     // KAN-1136 upgrades: rebuild the daily channel flow points written by the
     // old lifetime/range-total adapters. Do not delete stored rows — enqueue the
     // existing 90-day per-integration backfill (idempotent upserts) once. X and
@@ -404,12 +405,12 @@ export class BackfillService {
         () => this.enqueueChannelAnalyticsAttributionBackfill(),
       );
     }
-    await this._runStep(
+    // Each post is written with its own short compare-and-set statement
+    // outside an interactive transaction, so a large backlog does not hold row
+    // locks on every matched post for the whole pass.
+    await this._runOneTimeStepOutsideTransaction(
       'Mastodon favourites into post lastLikes',
-      (tx) => this.backfillMastodonFavouriteLikes(tx),
-      true,
-      false,
-      15 * 60_000,
+      () => this.backfillMastodonFavouriteLikes(),
     );
     // Heals rules left behind by channels deleted before the delete route
     // removed them. The sweep already ignores them, but the rule list must not
@@ -1190,10 +1191,51 @@ export class BackfillService {
   }
 
   /**
+   * Persist the cutoff from the first attempt outside the conversion
+   * transaction. If the conversion transaction times out or rolls back, the
+   * marker is gone but this cutoff remains, so a later successful boot still
+   * ignores rows the v2 adapter wrote after the upgrade. The unique key + skip
+   * duplicates makes concurrent first boots converge on one recorded cutoff.
+   */
+  private async persistPinClickRateCutoff(): Promise<Date> {
+    const db = this.prisma;
+    await db.migrationLedger.createMany({
+      data: [{ key: PIN_CLICK_RATE_CUTOFF_KEY }],
+      skipDuplicates: true,
+    });
+    const row = await db.migrationLedger.findUnique({
+      where: { key: PIN_CLICK_RATE_CUTOFF_KEY },
+      select: { appliedAt: true },
+    });
+    if (!row) {
+      throw new Error(
+        `Missing backfill cutoff row ${PIN_CLICK_RATE_CUTOFF_KEY}`,
+      );
+    }
+    return row.appliedAt;
+  }
+
+  private async _runPinClickRatePercentBackfill() {
+    if (await this._wasApplied(PIN_CLICK_RATE_LEDGER_KEY)) return;
+    try {
+      const cutoff = await this.persistPinClickRateCutoff();
+      await this._runStep(
+        'Pinterest pin click rate percent',
+        (tx) => this.backfillPinClickRatePercent(tx, cutoff),
+        true,
+        true,
+        PIN_CLICK_RATE_BACKFILL_TIMEOUT_MS,
+      );
+    } catch (e) {
+      this._logSkipped('Pinterest pin click rate percent', e);
+    }
+  }
+
+  /**
    * KAN-1601: Pinterest's PIN_CLICK_RATE arrives as a 0–1 fraction, but percent
    * metrics are stored and rendered as 0–100. The adapter now normalizes on
-   * write; convert rows written before this step once so historical KPIs,
-   * charts, drills and alert rules match.
+   * write; convert rows written before the recorded cutoff once so historical
+   * KPIs, charts, drills and alert rules match.
    *
    * Rows are selected by write time, never by value: a weekly flow sum may be
    * above 1 (e.g. 1.05), and a corrected low rate (0.45%) is otherwise
@@ -1205,73 +1247,44 @@ export class BackfillService {
    * and also become an anomaly `baseline` when they fire, so they convert too.
    * `change_pct` thresholds are week-over-week percentages and stay as they are.
    */
-  private async backfillPinClickRatePercent(tx: Prisma.TransactionClient) {
-    const [{ now: cutoff }] = await tx.$queryRaw<Array<{ now: Date }>>(
-      Prisma.sql`SELECT now() AS now`,
-    );
-
-    const snapshots = await tx.analyticsSnapshot.findMany({
-      where: { metric: 'pin_click_rate', createdAt: { lt: cutoff } },
-      select: { id: true, value: true, createdAt: true },
-    });
-    for (const row of snapshots) {
-      if (!(row.createdAt < cutoff)) continue;
-      await tx.analyticsSnapshot.updateMany({
-        where: { id: row.id, metric: 'pin_click_rate', createdAt: { lt: cutoff } },
-        data: { value: row.value * 100 },
-      });
-    }
+  private async backfillPinClickRatePercent(
+    tx: Prisma.TransactionClient,
+    cutoff: Date,
+  ) {
+    const snapshots = await tx.$executeRaw(Prisma.sql`
+      UPDATE "AnalyticsSnapshot"
+      SET "value" = "value" * 100
+      WHERE "metric" = 'pin_click_rate' AND "createdAt" < ${cutoff}
+    `);
 
     // The Pinterest adapter does not emit post-level click rate today, but the
     // metric key is shared; normalize any historical rows the same way.
-    const postSnapshots = await tx.postAnalyticsSnapshot.findMany({
-      where: { metric: 'pin_click_rate', createdAt: { lt: cutoff } },
-      select: { id: true, value: true, createdAt: true },
-    });
-    for (const row of postSnapshots) {
-      if (!(row.createdAt < cutoff)) continue;
-      await tx.postAnalyticsSnapshot.updateMany({
-        where: { id: row.id, metric: 'pin_click_rate', createdAt: { lt: cutoff } },
-        data: { value: row.value * 100 },
-      });
-    }
+    const postSnapshots = await tx.$executeRaw(Prisma.sql`
+      UPDATE "PostAnalyticsSnapshot"
+      SET "value" = "value" * 100
+      WHERE "metric" = 'pin_click_rate' AND "createdAt" < ${cutoff}
+    `);
 
-    const anomalies = await tx.analyticsAnomaly.findMany({
-      where: { metric: 'pin_click_rate', createdAt: { lt: cutoff } },
-      select: { id: true, value: true, baseline: true, createdAt: true },
-    });
-    for (const row of anomalies) {
-      if (!(row.createdAt < cutoff)) continue;
-      await tx.analyticsAnomaly.updateMany({
-        where: { id: row.id, metric: 'pin_click_rate', createdAt: { lt: cutoff } },
-        data: { value: row.value * 100, baseline: row.baseline * 100 },
-      });
-    }
+    const anomalies = await tx.$executeRaw(Prisma.sql`
+      UPDATE "AnalyticsAnomaly"
+      SET "value" = "value" * 100, "baseline" = "baseline" * 100
+      WHERE "metric" = 'pin_click_rate' AND "createdAt" < ${cutoff}
+    `);
 
-    const rules = await tx.analyticsAlertRule.findMany({
-      where: {
-        metric: 'pin_click_rate',
-        comparator: { in: ['gte', 'lte'] },
-        updatedAt: { lt: cutoff },
-      },
-      select: { id: true, comparator: true, threshold: true, updatedAt: true },
-    });
-    for (const rule of rules) {
-      if (
-        !['gte', 'lte'].includes(rule.comparator) ||
-        !(rule.updatedAt < cutoff)
-      ) {
-        continue;
-      }
-      await tx.analyticsAlertRule.updateMany({
-        where: {
-          id: rule.id,
-          metric: 'pin_click_rate',
-          comparator: { in: ['gte', 'lte'] },
-          updatedAt: { lt: cutoff },
-        },
-        data: { threshold: rule.threshold * 100 },
-      });
+    const rules = await tx.$executeRaw(Prisma.sql`
+      UPDATE "AnalyticsAlertRule"
+      SET "threshold" = "threshold" * 100
+      WHERE "metric" = 'pin_click_rate'
+        AND "comparator" IN ('gte', 'lte')
+        AND "updatedAt" < ${cutoff}
+    `);
+
+    if (snapshots || postSnapshots || anomalies || rules) {
+      this._logger.log(
+        `Pinterest pin click rate percent: ${snapshots} snapshot(s), ` +
+          `${postSnapshots} post snapshot(s), ${anomalies} anomaly(ies), ` +
+          `${rules} alert rule(s) converted`,
+      );
     }
   }
 
@@ -1955,13 +1968,15 @@ export class BackfillService {
    * recomputes the counter from already-stored snapshots — no provider calls —
    * and only fills posts whose `lastLikes` is still unset.
    */
-  private async backfillMastodonFavouriteLikes(tx: Prisma.TransactionClient) {
+  private async backfillMastodonFavouriteLikes(
+    db: Pick<PrismaService, 'post' | 'postAnalyticsSnapshot'> = this.prisma,
+  ) {
     const batchSize = 500;
     let cursor: string | undefined;
     let repaired = 0;
 
     for (;;) {
-      const posts = await tx.post.findMany({
+      const posts = await db.post.findMany({
         where: {
           lastLikes: null,
           ...(cursor ? { id: { gt: cursor } } : {}),
@@ -1981,7 +1996,7 @@ export class BackfillService {
         return;
       }
 
-      const snapshots = await tx.postAnalyticsSnapshot.findMany({
+      const snapshots = await db.postAnalyticsSnapshot.findMany({
         where: {
           postId: { in: posts.map((post) => post.id) },
           metric: { in: POST_COUNTER_METRICS },
@@ -2005,7 +2020,7 @@ export class BackfillService {
         if (!metrics) continue;
         const { likes } = pickPostCounters(metrics);
         if (likes === undefined) continue;
-        const { count } = await tx.post.updateMany({
+        const { count } = await db.post.updateMany({
           where: { id: post.id, lastLikes: null },
           data: { lastLikes: likes },
         });
@@ -2499,41 +2514,60 @@ export class BackfillService {
    * Files library. Stamp those legacy rows as internal; new previews are
    * written through DesignPreviewService, which sets the marker itself.
    */
-  private async backfillAgentDesignPreviews(tx: Prisma.TransactionClient) {
-    // Only the agent tool's own output: it wrote `name` and `originalName` as
-    // the same generated `design-preview-<timestamp>.png`. Storage adapters
-    // rewrite `name` on upload but preserve the user's `originalName`, so a
-    // user re-uploading such a file (or naming a file that way) must not match.
-    const rows = await tx.file.findMany({
-      where: {
-        deletedAt: null,
-        type: 'image',
-        metadata: { path: ['internal'], equals: Prisma.AnyNull },
-        name: { startsWith: 'design-preview-' },
-      },
-      select: { id: true, name: true, originalName: true, metadata: true },
-    });
-
-    for (const row of rows) {
-      if (
-        !/^design-preview-\d+\.png$/.test(row.name) ||
-        row.originalName !== row.name
-      ) {
-        continue;
-      }
-      const metadata =
-        typeof row.metadata === 'object' &&
-        row.metadata !== null &&
-        !Array.isArray(row.metadata)
-          ? { ...(row.metadata as Record<string, unknown>) }
-          : {};
-      metadata.internal = 'design-preview';
-      // updateMany: a row deleted between the read and the write must not throw
-      // P2025 and roll the whole one-time step back on every boot.
-      await tx.file.updateMany({
-        where: { id: row.id, deletedAt: null },
-        data: { metadata: metadata as Prisma.InputJsonValue },
+  private async backfillAgentDesignPreviews(
+    db: Pick<PrismaService, 'file'> = this.prisma,
+  ) {
+    let cursor: string | undefined;
+    let stamped = 0;
+    for (;;) {
+      // Only the agent tool's own output: it wrote `name` and `originalName` as
+      // the same generated `design-preview-<timestamp>.png`. Storage adapters
+      // rewrite `name` on upload but preserve the user's `originalName`, so a
+      // user re-uploading such a file (or naming a file that way) must not match.
+      const rows = await db.file.findMany({
+        where: {
+          deletedAt: null,
+          type: 'image',
+          metadata: { path: ['internal'], equals: Prisma.AnyNull },
+          name: { startsWith: 'design-preview-' },
+          ...(cursor ? { id: { gt: cursor } } : {}),
+        },
+        select: { id: true, name: true, originalName: true, metadata: true },
+        orderBy: { id: 'asc' },
+        take: BACKFILL_BATCH_SIZE,
       });
+      if (!rows.length) break;
+
+      for (const row of rows) {
+        if (
+          !/^design-preview-\d+\.png$/.test(row.name) ||
+          row.originalName !== row.name
+        ) {
+          continue;
+        }
+        const metadata =
+          typeof row.metadata === 'object' &&
+          row.metadata !== null &&
+          !Array.isArray(row.metadata)
+            ? { ...(row.metadata as Record<string, unknown>) }
+            : {};
+        metadata.internal = 'design-preview';
+        // updateMany: a row deleted between the read and the write must not
+        // throw P2025 and abort the scan; each short write commits on its own.
+        const { count } = await db.file.updateMany({
+          where: { id: row.id, deletedAt: null },
+          data: { metadata: metadata as Prisma.InputJsonValue },
+        });
+        stamped += count;
+      }
+
+      if (rows.length < BACKFILL_BATCH_SIZE) break;
+      cursor = rows[rows.length - 1].id;
+    }
+    if (stamped) {
+      this._logger.log(
+        `agent design preview visibility: ${stamped} file(s) marked internal`,
+      );
     }
   }
 
