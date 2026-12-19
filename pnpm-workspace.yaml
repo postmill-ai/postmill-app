@@ -177,6 +177,10 @@ overrides:
   # distinct query results, leading to eventual OOM. Pulled by @babel/helper-
   # compilation-targets and friends. Bump to patched 4.28.7 (same major).
   'browserslist@<=4.28.6': '>=4.28.7 <5'
+  # ibm-cloud-sdk-core 5.4.8 pins file-type 16.5.4, which has a moderate infinite-loop
+  # DoS in the ASF parser (GHSA-5v7r-6r5c-r473, patched >=21.3.1). 5.9.8 pins the
+  # CJS-compatible file-type 21.3.4; a direct file-type override would break CJS.
+  'ibm-cloud-sdk-core@<5.9.8': '>=5.9.8 <6'
 
 onlyBuiltDependencies:
   - bcrypt
