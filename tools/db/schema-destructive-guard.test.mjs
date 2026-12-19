@@ -1060,6 +1060,31 @@ test('flags bare column drops after Unicode-escaped quoted table names', () => {
   assert.equal(findings.length, 2, result.stderr);
 });
 
+test('flags UESCAPE-qualified Unicode-escaped renames inside code bodies', () => {
+  // Inside a DO block, function body or EXECUTE string, the code-body word
+  // scanner must not consume the leading `U` of `U&"..."` before the full
+  // UESCAPE clause can be recognized (KAN-2667).
+  const sql =
+    "DO $$ BEGIN ALTER TABLE U&\"x\" UESCAPE '!' RENAME TO y; END $$;\n" +
+    "DO $$ BEGIN ALTER TABLE U&\"x\" UESCAPE '!' RENAME COLUMN a TO b; END $$;\n" +
+    "CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE U&\"x\" UESCAPE '!' RENAME a TO b; END $fn$ LANGUAGE plpgsql;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE U&\"x\" UESCAPE ''!'' RENAME TO y'; END $$;\n" +
+    'DO $$ BEGIN ALTER TABLE U&"x" RENAME TO y; END $$;\n' +
+    "DO $$ BEGIN ALTER TABLE U&\"x\" UESCAPE '!' OWNER TO app; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.doesNotMatch(result.stderr, /\(line 6\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 5, result.stderr);
+});
+
 test('does not treat a table named rename as a rename action', () => {
   const sql =
     'ALTER TABLE rename OWNER TO app;\n' +

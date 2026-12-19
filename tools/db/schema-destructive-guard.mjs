@@ -1131,6 +1131,20 @@ function maskForRenameScan(sql, inCodeBody = false) {
       continue;
     }
 
+    const unicodeEnd = unicodeEscapedIdentifierEnd(sql, i);
+    if (unicodeEnd !== -1) {
+      // Keep the whole `U&"..."` (and any `UESCAPE '...'` clause) visible for
+      // tokenization, including its optional escape string literal. Handle it
+      // before the code-body word scanner, which would otherwise consume the
+      // leading `U` and let the quote branch mask the UESCAPE literal.
+      i = unicodeEnd;
+      if (inCodeBody) {
+        atStatementStart = false;
+        previousWord = '';
+      }
+      continue;
+    }
+
     // Inside a code body, words also track whether the next word can start a
     // plpgsql statement or an expression-position dynamic query. EXECUTE is
     // dynamic SQL at statement position or after `FOR ... IN`, `OPEN ... FOR`
@@ -1203,13 +1217,6 @@ function maskForRenameScan(sql, inCodeBody = false) {
           i++;
         }
       }
-      continue;
-    }
-    const unicodeEnd = unicodeEscapedIdentifierEnd(sql, i);
-    if (unicodeEnd !== -1) {
-      // Keep the whole `U&"..."` (and any `UESCAPE '...'` clause) visible for
-      // tokenization, including its optional escape string literal.
-      i = unicodeEnd;
       continue;
     }
     if (char === '"') {
