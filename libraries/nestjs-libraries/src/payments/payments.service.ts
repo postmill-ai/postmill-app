@@ -1922,10 +1922,16 @@ export class PaymentsService {
         const pendingPeriod = previous?.pendingPeriod as PaymentsPeriod | null | undefined;
         const pendingTargetTier = pendingTier ?? previousTier;
         const pendingTargetPeriod = pendingPeriod ?? previousPeriod;
+        // Only PayPal's snapshot exposes the revised plan before it is paid.
+        // Stripe commits `billing`/`pendingTier` metadata at payment time, so a
+        // Stripe snapshot at the pending tier is the commit itself — deferring
+        // it would let the commit-triggered webhook undo a local apply that
+        // raced with it and leave the org on the old tier for another period.
         const pendingRevision =
           paid &&
           !!previous &&
           event.type === 'subscription.updated' &&
+          providerId === 'paypal' &&
           (!!pendingTier || !!pendingPeriod) &&
           !!pendingTargetTier &&
           state.tier === pendingTargetTier &&

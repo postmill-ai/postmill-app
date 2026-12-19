@@ -2669,6 +2669,85 @@ describe('payment.succeeded — pendingTier apply-on-renewal (B9.2) + tracking',
     expect(trackService.track).toHaveBeenCalledWith('track-1', '1.1.1.1', 'ua', expect.anything(), { value: 29 });
   });
 
+  it('does not let the subscription.updated emitted by commitPendingTier undo the committed Stripe tier', async () => {
+    const { service, capability, subscriptionService } = build();
+    let row: Record<string, any> = {
+      subscriptionTier: 'TEAM',
+      period: 'MONTHLY',
+      pendingTier: 'PRO',
+      pendingPeriod: null,
+      pendingApprovalTier: null,
+      pendingApprovalPeriod: null,
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_1',
+      identifier: 'u1',
+      cancelAt: null,
+      isLifetime: false,
+    };
+    subscriptionService.getSubscription.mockImplementation(async () => ({ ...row }));
+    subscriptionService.setPendingTier.mockImplementation(
+      async (_org: string, tier: any, period?: any) => {
+        row = { ...row, pendingTier: tier, pendingPeriod: period ?? null };
+      }
+    );
+    subscriptionService.clearPendingTier.mockImplementation(async () => {
+      row = { ...row, pendingTier: null, pendingPeriod: null };
+    });
+
+    let releaseUpdatedWrite!: () => void;
+    const updatedWriteGate = new Promise<void>((resolve) => {
+      releaseUpdatedWrite = resolve;
+    });
+    let signalUpdatedWrite!: () => void;
+    const updatedAtWrite = new Promise<void>((resolve) => {
+      signalUpdatedWrite = resolve;
+    });
+    subscriptionService.createOrUpdateSubscription.mockImplementation(
+      async (...args: any[]) => {
+        signalUpdatedWrite();
+        await updatedWriteGate;
+        row = { ...row, subscriptionTier: args[4], period: args[5] };
+        return { ok: true };
+      }
+    );
+    subscriptionService.modifySubscriptionByOrg.mockImplementation(
+      async (_org: string, _channels: any, tier: any) => {
+        // The payment handler's local write lands after the racing webhook
+        // has already read the stale TEAM/pendingTier=PRO row.
+        await updatedAtWrite;
+        row = { ...row, subscriptionTier: tier };
+      }
+    );
+
+    let updatedRun: Promise<unknown> | undefined;
+    capability.commitPendingTier.mockImplementation(async () => {
+      // Stripe emits customer.subscription.updated for the metadata change; it
+      // can be processed by another worker before payment.succeeded writes the
+      // local row.
+      updatedRun = service.applyEvent('stripe', {
+        type: 'subscription.updated',
+        customerRef: 'cus_1',
+        state: state({
+          tier: 'PRO',
+          period: 'MONTHLY',
+          pendingTier: null,
+          providerSubscriptionRef: 'sub_1',
+          identifier: 'u1',
+        }),
+      });
+    });
+
+    const payment = service.applyEvent('stripe', paid);
+    await updatedAtWrite;
+    await payment;
+    expect(row).toMatchObject({ subscriptionTier: 'PRO', pendingTier: null });
+    releaseUpdatedWrite();
+    await updatedRun;
+
+    expect(capability.commitPendingTier).toHaveBeenCalledWith('cus_1', 'PRO', 'sub_1');
+    expect(row).toMatchObject({ subscriptionTier: 'PRO', pendingTier: null });
+  });
+
   it('keeps the pending tier durable when the vendor commit fails so a redelivery completes it', async () => {
     const { service, capability, subscriptionService, paymentEventRepository } = build();
     let pendingTier: 'PRO' | null = 'PRO';
