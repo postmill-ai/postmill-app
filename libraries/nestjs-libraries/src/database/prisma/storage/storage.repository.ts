@@ -127,20 +127,29 @@ export class StorageRepository {
     // A LOCAL source is the platform base when the deployment stores the
     // platform on local disk; new rows normalize to null, and `source.id` covers
     // rows written before that normalization. With an S3 platform base, LOCAL is
-    // a distinct backend, so only its own id belongs to it.
-    const storageProviderId =
-      source.type === StorageProviderType.LOCAL
-        ? getPlatformStorageConfig().provider === 's3'
-          ? source.id
-          : { in: [null, source.id] }
-        : source.id;
+    // a distinct backend, so only its own id belongs to it. NULL needs its own
+    // branch (OR), because Prisma rejects a null element in `in` and SQL `IN`
+    // never matches NULL.
+    const localPlatformBase =
+      source.type === StorageProviderType.LOCAL &&
+      getPlatformStorageConfig().provider !== 's3';
 
     // Trashed rows still hold bytes on the source backend and count toward
     // deleteConfig's countFilesByProvider, so migration must move them too
     // (KAN-2276). They keep their deletedAt state and remain restorable.
+    if (localPlatformBase) {
+      return {
+        organizationId: orgId,
+        OR: [
+          { storageProviderId: null },
+          { storageProviderId: source.id },
+        ],
+      };
+    }
+
     return {
       organizationId: orgId,
-      storageProviderId,
+      storageProviderId: source.id,
     };
   }
 

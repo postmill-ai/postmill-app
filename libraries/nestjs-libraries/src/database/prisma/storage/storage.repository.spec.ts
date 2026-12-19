@@ -170,7 +170,10 @@ describe('StorageRepository', () => {
       expect(mockModel.file.count).toHaveBeenCalledWith({
         where: {
           organizationId: 'org-1',
-          storageProviderId: { in: [null, 'local-1'] },
+          OR: [
+            { storageProviderId: null },
+            { storageProviderId: 'local-1' },
+          ],
         },
       });
     });
