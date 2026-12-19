@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { SocialCommentAmbiguousError } from '@postmill-ai/provider-kernel';
 import EventEmitter from 'events';
 
 vi.mock('sharp', () => ({ default: vi.fn() }));
@@ -170,11 +171,11 @@ describe('Reddit - comment capabilities', () => {
       expect(callBody.get('thing_id')).toBe('t1_parent-1');
     });
 
-    it('handles API error gracefully', async () => {
+    it('reports a lost response as an ambiguous reply outcome', async () => {
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('API error'));
-      const result = await provider.replyToComment('user-123', 'tok', 'post-1', 'parent-1', 'Thanks!', mockIntegration);
-      expect(result.platformCommentId).toBe('');
-      expect(result.content).toBe('Thanks!');
+      await expect(
+        provider.replyToComment('user-123', 'tok', 'post-1', 'parent-1', 'Thanks!', mockIntegration)
+      ).rejects.toBeInstanceOf(SocialCommentAmbiguousError);
     });
 
     it('uses correct endpoint and auth headers', async () => {
