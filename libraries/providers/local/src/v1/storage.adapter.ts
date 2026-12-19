@@ -26,6 +26,7 @@ import {
   detectTextDocument,
   storedArtifactFile,
   resolveStoredArtifactType,
+  STORED_ARTIFACT_ALLOWED_MIME,
   UploadValidationError,
   readRemoteUploadBody,
 } from '@postmill-ai/provider-kernel';
@@ -362,7 +363,12 @@ export class LocalStorage implements StorageCapability {
   }
 
   async writeBuffer(buffer: Buffer, contentType?: string): Promise<string> {
-    const { ext } = await resolveStoredArtifactType(buffer, contentType);
+    const { mime, ext } = await resolveStoredArtifactType(buffer, contentType);
+    // Same stored-artifact invariant as the other storage adapters: never
+    // persist an active/unrecognized type (e.g. XML/XHTML) under /uploads.
+    if (!STORED_ARTIFACT_ALLOWED_MIME.has(mime)) {
+      throw new UploadValidationError(`Unsupported stored artifact type: ${mime}`);
+    }
 
     const now = new Date();
     const year = now.getFullYear();

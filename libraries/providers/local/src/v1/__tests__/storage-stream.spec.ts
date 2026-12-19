@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { LocalStorage } from '../storage.adapter';
@@ -54,6 +54,48 @@ describe('LocalStorage.uploadSimple', () => {
 
     expect(stored).toContain('/uploads/org-1/');
     expect(readFileSync(stored.replace(/^.*\/uploads\//, root + '/'))).toEqual(PNG);
+  });
+});
+
+describe('LocalStorage.writeBuffer', () => {
+  function setup() {
+    process.env.FRONTEND_URL = 'http://localhost:4200';
+    const root = mkdtempSync(path.join(tmpdir(), 'local-storage-buffer-'));
+    dirs.push(root);
+    return { root, adapter: new LocalStorage(logger, root, 'org-1') };
+  }
+
+  it('rejects an XML buffer before writing it', async () => {
+    const { root, adapter } = setup();
+    const xml = Buffer.from('<?xml version="1.0"?><root><x>1</x></root>');
+
+    await expect(adapter.writeBuffer(xml, 'application/xml')).rejects.toThrow(
+      'Unsupported stored artifact type: application/xml',
+    );
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it('accepts PNG and MP4 buffers', async () => {
+    const { root, adapter } = setup();
+    const png = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from([0x00, 0x00, 0x00, 0x0d]),
+      Buffer.from('IHDR'),
+      Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]),
+      Buffer.from([0x1f, 0x15, 0xc4, 0x89]),
+      Buffer.alloc(32),
+    ]);
+    const mp4 = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32,
+    ]);
+
+    const pngUrl = await adapter.writeBuffer(png, 'image/png');
+    const mp4Url = await adapter.writeBuffer(mp4, 'video/mp4');
+
+    expect(pngUrl).toMatch(/\.png$/);
+    expect(mp4Url).toMatch(/\.mp4$/);
+    expect(readFileSync(pngUrl.replace(/^.*\/uploads\//, root + '/'))).toEqual(png);
+    expect(readFileSync(mp4Url.replace(/^.*\/uploads\//, root + '/'))).toEqual(mp4);
   });
 });
 
