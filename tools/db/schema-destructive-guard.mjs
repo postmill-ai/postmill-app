@@ -898,6 +898,28 @@ function readExecuteExpression(
       }
       continue;
     }
+    const atTokenStart = !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '');
+    const escapePrefix =
+      atTokenStart && /[Ee]/.test(char) && next === "'";
+    const unicodePrefix =
+      atTokenStart && (char === 'U' || char === 'u') && next === '&' && sql[i + 2] === "'";
+    if (escapePrefix || unicodePrefix) {
+      // `E'...'` and `U&'...'` prefixes are literal syntax, not runtime
+      // operands. Consume the literal here so the prefix never becomes a
+      // placeholder between adjacent command-string fragments.
+      flush();
+      const quote = i + (escapePrefix ? 1 : 2);
+      let j = quote + 1;
+      while (j < limit) {
+        if (escapePrefix && sql[j] === '\\') j += 2;
+        else if (sql[j] === "'" && sql[j + 1] === "'") j += 2;
+        else if (sql[j] === "'") break;
+        else j++;
+      }
+      appendDecoded(sql.slice(quote + 1, Math.min(j, limit)), quote + 1, escapePrefix);
+      i = Math.min(j + 1, limit);
+      continue;
+    }
     if (char === "'") {
       flush();
       const escapes =

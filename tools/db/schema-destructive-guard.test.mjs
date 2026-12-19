@@ -1163,6 +1163,41 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('treats E and U& string literal prefixes as literal syntax in EXECUTE', () => {
+  // The E prefix and U& prefix are part of the string literal token, not a
+  // runtime operand. They must not inject a placeholder between adjacent
+  // command-string fragments and split or misclassify the statement (KAN-2689).
+  const renames =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x ' || E'RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x ' || U&'RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || E' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || u&' TO y'; END $$;";
+
+  const renameResult = runGuard(renames);
+
+  assert.equal(renameResult.status, 1, renameResult.stderr);
+  for (let line = 1; line <= 4; line++) {
+    assert.match(renameResult.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  assert.doesNotMatch(renameResult.stderr, /\[RENAME COLUMN\]/);
+
+  const drops =
+    "DO $$ BEGIN EXECUTE 'DROP' || E' TABLE z'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'DROP' || U&' TABLE w'; END $$;";
+  const dropResult = runGuard(drops);
+  assert.equal(dropResult.status, 1, dropResult.stderr);
+  assert.match(dropResult.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(dropResult.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const controls =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || e || ' TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || u || ' TO y'; END $$;";
+  const controlResult = runGuard(controls);
+  assert.equal(controlResult.status, 1, controlResult.stderr);
+  assert.match(controlResult.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(controlResult.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+});
+
 test('flags renames whose EXECUTE literals carry COLLATE clauses', () => {
   // A COLLATE clause and its collation name are expression syntax, not a
   // runtime value; they must not leave a placeholder that splits the command
