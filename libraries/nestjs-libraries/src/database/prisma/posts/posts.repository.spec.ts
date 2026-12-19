@@ -841,7 +841,23 @@ describe('PostsRepository', () => {
           organizationId: 'org-1',
           group: 'group-1',
           deletedAt: null,
+          OR: [
+            { state: 'DRAFT', campaignId: 'campaign-1' },
+            { state: { not: 'DRAFT' } },
+          ],
+        },
+        data: { campaignId: 'campaign-1' },
+      });
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
           state: 'DRAFT',
+          OR: [
+            { campaignId: null },
+            { campaignId: { not: 'campaign-1' } },
+          ],
         },
         data: {
           campaignId: 'campaign-1',
@@ -854,15 +870,6 @@ describe('PostsRepository', () => {
           clientChangesRequestedAt: null,
           clientChangeNote: null,
         },
-      });
-      expect(updateMany).toHaveBeenCalledWith({
-        where: {
-          organizationId: 'org-1',
-          group: 'group-1',
-          deletedAt: null,
-          state: { not: 'DRAFT' },
-        },
-        data: { campaignId: 'campaign-1' },
       });
       for (const [args] of updateMany.mock.calls) {
         expect(args.data).not.toHaveProperty('publishDate');
@@ -929,7 +936,23 @@ describe('PostsRepository', () => {
           organizationId: 'org-1',
           group: 'group-1',
           deletedAt: null,
+          OR: [
+            { state: 'DRAFT', campaignId: 'campaign-2' },
+            { state: { not: 'DRAFT' } },
+          ],
+        },
+        data: { campaignId: 'campaign-2' },
+      });
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
           state: 'DRAFT',
+          OR: [
+            { campaignId: null },
+            { campaignId: { not: 'campaign-2' } },
+          ],
         },
         data: {
           campaignId: 'campaign-2',
@@ -942,15 +965,6 @@ describe('PostsRepository', () => {
           clientChangesRequestedAt: null,
           clientChangeNote: null,
         },
-      });
-      expect(updateMany).toHaveBeenCalledWith({
-        where: {
-          organizationId: 'org-1',
-          group: 'group-1',
-          deletedAt: null,
-          state: { not: 'DRAFT' },
-        },
-        data: { campaignId: 'campaign-2' },
       });
       expect(updateMany).toHaveBeenCalledTimes(2);
     });
@@ -975,7 +989,23 @@ describe('PostsRepository', () => {
           organizationId: 'org-1',
           group: 'group-1',
           deletedAt: null,
+          OR: [
+            { state: 'DRAFT', campaignId: 'campaign-2' },
+            { state: { not: 'DRAFT' } },
+          ],
+        },
+        data: { campaignId: 'campaign-2' },
+      });
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
           state: 'DRAFT',
+          OR: [
+            { campaignId: null },
+            { campaignId: { not: 'campaign-2' } },
+          ],
         },
         data: {
           campaignId: 'campaign-2',
@@ -988,15 +1018,6 @@ describe('PostsRepository', () => {
           clientChangesRequestedAt: null,
           clientChangeNote: null,
         },
-      });
-      expect(updateMany).toHaveBeenCalledWith({
-        where: {
-          organizationId: 'org-1',
-          group: 'group-1',
-          deletedAt: null,
-          state: { not: 'DRAFT' },
-        },
-        data: { campaignId: 'campaign-2' },
       });
       expect(updateMany).toHaveBeenCalledTimes(2);
     });
@@ -1017,8 +1038,39 @@ describe('PostsRepository', () => {
       await repository.updatePostMetadata('org-1', 'post-1', 'campaign-1', undefined);
 
       expect(updateMany).toHaveBeenCalledWith({
-        where: { organizationId: 'org-1', group: 'group-1', deletedAt: null },
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          OR: [
+            { state: 'DRAFT', campaignId: 'campaign-1' },
+            { state: { not: 'DRAFT' } },
+          ],
+        },
         data: { campaignId: 'campaign-1' },
+      });
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: 'group-1',
+          deletedAt: null,
+          state: 'DRAFT',
+          OR: [
+            { campaignId: null },
+            { campaignId: { not: 'campaign-1' } },
+          ],
+        },
+        data: {
+          campaignId: 'campaign-1',
+          approvalStatus: 'pending',
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
       });
     });
 

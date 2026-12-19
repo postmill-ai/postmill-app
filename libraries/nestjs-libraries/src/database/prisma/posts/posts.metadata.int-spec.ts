@@ -408,6 +408,164 @@ describe('PostsRepository metadata (integration)', () => {
     }
   });
 
+  it('resets cross-campaign draft members even when the root is already in the destination campaign', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const prismaService = prisma as unknown as PrismaService;
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prismaService),
+      {} as any,
+      {} as any,
+      new PrismaRepository<'tags'>(prismaService),
+      new PrismaRepository<'tagsPosts'>(prismaService),
+      {} as any,
+      {} as any,
+      {} as any,
+      new PrismaTransaction(prismaService)
+    );
+    const campaignItemRepository = new CampaignItemRepository(
+      new PrismaRepository<'campaignItem'>(prismaService),
+      new PrismaRepository<'post'>(prismaService)
+    );
+    const approvedAt = new Date('2026-02-01T10:00:00.000Z');
+    const clientApprovedAt = new Date('2026-02-02T10:00:00.000Z');
+    const approvedDraft = (id: string, campaignId: string, group: string) => ({
+      id,
+      organizationId: 'metadata-mixed-cross-org',
+      campaignId,
+      group,
+      content: 'Approved content',
+      state: 'DRAFT' as const,
+      approvalStatus: 'approved',
+      approvedById: 'user-1',
+      approvedAt,
+      clientApprovedBy: 'Client One',
+      clientApprovedAt,
+      clientChangesRequestedBy: 'Client Two',
+      clientChangesRequestedAt: clientApprovedAt,
+      clientChangeNote: 'Requested changes',
+    });
+    const clearedApproval = {
+      approvalStatus: 'pending',
+      approvedById: null,
+      approvedAt: null,
+      clientApprovedBy: null,
+      clientApprovedAt: null,
+      clientChangesRequestedBy: null,
+      clientChangesRequestedAt: null,
+      clientChangeNote: null,
+    };
+    const preservedApproval = {
+      approvalStatus: 'approved',
+      approvedById: 'user-1',
+      approvedAt,
+      clientApprovedBy: 'Client One',
+      clientApprovedAt,
+      clientChangesRequestedBy: 'Client Two',
+      clientChangesRequestedAt: clientApprovedAt,
+      clientChangeNote: 'Requested changes',
+    };
+
+    try {
+      await prisma.organization.create({
+        data: {
+          id: 'metadata-mixed-cross-org',
+          name: 'Metadata mixed campaign test org',
+        },
+      });
+      await prisma.campaign.createMany({
+        data: [
+          {
+            id: 'metadata-mixed-cross-a',
+            organizationId: 'metadata-mixed-cross-org',
+            name: 'Source campaign',
+          },
+          {
+            id: 'metadata-mixed-cross-b',
+            organizationId: 'metadata-mixed-cross-org',
+            name: 'Destination campaign',
+          },
+        ],
+      });
+      await prisma.post.createMany({
+        data: [
+          approvedDraft(
+            'metadata-mixed-cross-root',
+            'metadata-mixed-cross-b',
+            'metadata-mixed-cross-group-1'
+          ),
+          approvedDraft(
+            'metadata-mixed-cross-member',
+            'metadata-mixed-cross-a',
+            'metadata-mixed-cross-group-1'
+          ),
+          approvedDraft(
+            'metadata-mixed-cross-sequence-root',
+            'metadata-mixed-cross-a',
+            'metadata-mixed-cross-group-2'
+          ),
+          approvedDraft(
+            'metadata-mixed-cross-sequence-member',
+            'metadata-mixed-cross-a',
+            'metadata-mixed-cross-group-2'
+          ),
+        ],
+      });
+
+      await repository.updatePostMetadata(
+        'metadata-mixed-cross-org',
+        'metadata-mixed-cross-root',
+        'metadata-mixed-cross-b'
+      );
+      await campaignItemRepository.setPostCampaign(
+        'metadata-mixed-cross-org',
+        'metadata-mixed-cross-sequence-root',
+        'metadata-mixed-cross-b'
+      );
+      await repository.updatePostMetadata(
+        'metadata-mixed-cross-org',
+        'metadata-mixed-cross-sequence-root',
+        'metadata-mixed-cross-b'
+      );
+
+      const rows = await prisma.post.findMany({
+        where: { organizationId: 'metadata-mixed-cross-org' },
+      });
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      expect(rows).toHaveLength(4);
+      expect(byId.get('metadata-mixed-cross-root')).toMatchObject({
+        campaignId: 'metadata-mixed-cross-b',
+        state: 'DRAFT',
+        ...preservedApproval,
+      });
+      expect(byId.get('metadata-mixed-cross-member')).toMatchObject({
+        campaignId: 'metadata-mixed-cross-b',
+        state: 'DRAFT',
+        ...clearedApproval,
+      });
+      expect(byId.get('metadata-mixed-cross-sequence-root')).toMatchObject({
+        campaignId: 'metadata-mixed-cross-b',
+        state: 'DRAFT',
+        ...clearedApproval,
+      });
+      expect(byId.get('metadata-mixed-cross-sequence-member')).toMatchObject({
+        campaignId: 'metadata-mixed-cross-b',
+        state: 'DRAFT',
+        ...clearedApproval,
+      });
+    } finally {
+      await prisma.post.deleteMany({
+        where: { organizationId: 'metadata-mixed-cross-org' },
+      });
+      await prisma.campaign.deleteMany({
+        where: { organizationId: 'metadata-mixed-cross-org' },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: 'metadata-mixed-cross-org' },
+      });
+      await prisma.$disconnect();
+    }
+  });
+
   it('returns drafts moved between campaigns to pending approval through every campaign assignment path', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const prismaService = prisma as unknown as PrismaService;

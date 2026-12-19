@@ -23,6 +23,7 @@ import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-ker
 import {
   ATTACHED_CAMPAIGN_APPROVAL_RESET,
   campaignAssignmentApprovalReset,
+  DETACHED_CAMPAIGN_APPROVAL_RESET,
 } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
 import {
   comparePublicPostIds,
@@ -2957,7 +2958,7 @@ export class PostsRepository {
         parentPostId: null,
         deletedAt: null,
       },
-      select: { group: true, campaignId: true, state: true },
+      select: { group: true },
     });
     if (!root) {
       return null;
@@ -2981,34 +2982,46 @@ export class PostsRepository {
         group: root.group,
         deletedAt: null,
       };
-      if (campaignId !== null && root.campaignId !== campaignId) {
-        // A group can mix DRAFT and non-draft rows. Only DRAFT rows start a
-        // fresh destination-campaign review when the group moves to another
-        // campaign; non-draft siblings just move.
-        operations.push(
-          this._post.model.post.updateMany({
-            where: { ...groupWhere, state: 'DRAFT' },
-            data: { campaignId, ...ATTACHED_CAMPAIGN_APPROVAL_RESET },
-          })
-        );
-        operations.push(
-          this._post.model.post.updateMany({
-            where: { ...groupWhere, state: { not: 'DRAFT' } },
-            data: { campaignId },
-          })
-        );
-      } else {
+      if (campaignId === null) {
         operations.push(
           this._post.model.post.updateMany({
             where: groupWhere,
             data: {
-              campaignId,
-              ...campaignAssignmentApprovalReset(
-                root.campaignId,
-                campaignId,
-                root.state
-              ),
+              campaignId: null,
+              ...DETACHED_CAMPAIGN_APPROVAL_RESET,
             },
+          })
+        );
+      } else {
+        // A group can mix campaigns and DRAFT/non-draft rows, so approval is
+        // compared per row: rows already in the destination and non-draft
+        // siblings move without touching approval.
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              OR: [
+                { state: 'DRAFT', campaignId },
+                { state: { not: 'DRAFT' } },
+              ],
+            },
+            data: { campaignId },
+          })
+        );
+        // Any DRAFT coming from a different campaign (or detached) starts a
+        // fresh destination-campaign review. This runs after the move above,
+        // which excludes those rows, so the two writes stay disjoint.
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              state: 'DRAFT',
+              OR: [
+                { campaignId: null },
+                { campaignId: { not: campaignId } },
+              ],
+            },
+            data: { campaignId, ...ATTACHED_CAMPAIGN_APPROVAL_RESET },
           })
         );
       }
