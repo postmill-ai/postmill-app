@@ -1852,7 +1852,7 @@ function unescapeEWithMap(text) {
           digits += text[j];
           j++;
         }
-        appendChar(String.fromCharCode(parseInt(digits, 8)), i);
+        appendChar(String.fromCharCode(parseInt(digits, 8) & 0xff), i);
         i = j;
         continue;
       }
@@ -1881,7 +1881,7 @@ function unescapeEWithMap(text) {
           }
         }
       }
-      const decoded = ({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' })[c] ?? c;
+      const decoded = ({ b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' })[c] ?? c;
       appendChar(decoded, i);
       i += 2;
     } else if (text[i] === "'" && text[i + 1] === "'") {

@@ -723,6 +723,29 @@ test('decodes octal, hex, form-feed, and Unicode escapes in E-string literals', 
   }
 });
 
+test('truncates overflow octal E-string escapes to a byte like PostgreSQL', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE E'\\504ROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\777'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'\\104ROP TABLE z'; END $$;`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
+test('decodes \\v E-string escapes as vertical-tab whitespace', () => {
+  const sql =
+    `DO $$ BEGIN EXECUTE E'\\vDROP TABLE z'; END $$;\n` +
+    `DO $$ BEGIN EXECUTE E'DROP\\vTABLE z'; END $$;\n` +
+    `DO E'BEGIN \\vALTER TABLE x RENAME TO y; END';`;
+  const result = runGuard(sql);
+  assert.equal(result.status, 1, result.stderr);
+  for (let line = 1; line <= 3; line++) {
+    assert.match(result.stderr, new RegExp(`\\[(DROP TABLE|RENAME TABLE)\\] \\(line ${line}\\)`));
+  }
+});
+
 test('decodes E-string escapes before the NOT NULL clause check', () => {
   const sql = `DO E'BEGIN ALTER TABLE x \\101DD COLUMN c TEXT NOT NULL; END';`;
   const result = runGuard(sql);
