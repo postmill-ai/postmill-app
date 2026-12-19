@@ -94,6 +94,7 @@ describe('ReplicateRunnerService', () => {
         path: 'uploads/file.png',
         folderId: 'folder-1',
         organizationId: 'org1',
+        fileSize: 1234,
       }),
     };
 
@@ -1652,6 +1653,7 @@ describe('ReplicateRunnerService', () => {
         path: 'uploads/file.png',
         folderId: 'folder-1',
         storageProviderId: null,
+        fileSize: 1234,
       });
     });
 

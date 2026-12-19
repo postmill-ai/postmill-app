@@ -309,8 +309,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
   Read-only members still receive the initial document and peers' updates, but their outbound
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
-- Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
-  member who loses read access, or whose design is deleted, is closed with `4003`.
+- Access is re-checked every 60 seconds: the collaboration handshake's authentication inputs are
+  re-resolved through `AuthContextResolver`, so a revoked/expired session, deactivated account, or
+  disabled membership closes the socket with `4002`. A member who loses `media:update` stops
+  writing, and a member who loses read access, or whose design is deleted, is closed with `4003`.
 - WebSocket messages and the complete merged Yjs document are both capped at 8 MiB. The frame cap
   equals the document cap because a joining client pushes its full state; `ws` `maxPayload` closes
   oversized frames with `1009`. A document above the ceiling is checked without mutating the live
@@ -347,10 +349,12 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - Only members with `media:update` or `media:manage` may apply and broadcast Yjs updates.
   Read-only members still receive the initial document and peers' updates, but their outbound
   updates are discarded. Platform super-admins retain the same RBAC bypass as HTTP requests.
-- Access is re-checked every 60 seconds: a member who loses `media:update` stops writing, and a
-  member who loses read access, or whose design is deleted, is closed with `4003`.
-  Enforcement: `CollaborationGateway._authorizeRoom` and its message handler in
-  `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
+- Access is re-checked every 60 seconds: the handshake authentication inputs are re-resolved,
+  closing with `4002` when the session/account is no longer valid. A member who loses
+  `media:update` stops writing, and a member who loses read access, or whose design is deleted, is
+  closed with `4003`.
+  Enforcement: `CollaborationGateway._handleConnection`, `CollaborationGateway._authorizeRoom`,
+  and its message handler in `apps/backend/src/services/collaboration/collaboration.gateway.ts`.
 - A failed identity, membership, or design lookup during the initial handshake closes with `1011`
   (temporary error), not `4002`/`4003`, so the Designer retries with exponential backoff (2 s → 30 s).
   `1009` and `4001`–`4005` are permanent refusals: the Designer stops reconnecting. An oversized
@@ -501,9 +505,13 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   array.
 - `CsrfMiddleware` (`apps/backend/src/services/auth/csrf.middleware.ts`): unsafe
   methods only (POST/PUT/PATCH/DELETE, :14); only when auth came from the `auth`
-  cookie (:20-30) — header/API-key clients are exempt; double-submit compare of
-  `csrf_token` cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch
-  → 403.
+  cookie (:20-30) — header/API-key/OAuth clients are exempt (on the public API,
+  `PublicAuthMiddleware` selects `Authorization` and stamps `authSource`
+  `api-key`/`oauth` before this middleware runs, so an ambient dashboard cookie
+  does not impose CSRF on that request); double-submit compare of `csrf_token`
+  cookie vs `x-csrf-token` header with `crypto.timingSafeEqual`; mismatch → 403.
+  Cookie-selected sessions still require the token even if an unused
+  `Authorization` header is present.
 - `/auth/login`, `/auth/register`, `/auth/activate`, and
   `/auth/oauth/:provider/exists` are origin-checked before credentials, invites,
   activation codes, OAuth exchanges, or cookies are processed: they call
@@ -512,7 +520,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   value must be `same-origin`/`none` when no URL source is present, and form content
   types with no browser source metadata fail closed. JSON without fetch metadata stays
   valid for non-browser clients; the frontend native-auth proxy forwards the browser's
-  original `Origin`, so its JSON submission passes the same check.
+  original `Origin`, so its JSON submission passes the same check. The native-auth proxy
+  itself requires same-origin browser evidence (`Sec-Fetch-Site: same-origin`, or a validated
+  same-origin `Origin`/`Referer` fallback) and rejects header-less form submissions before
+  calling the auth API or relaying `Set-Cookie`.
 - `/collaboration` WebSocket handshakes must include an `Origin` exactly matching
   `FRONTEND_URL` or `MAIN_URL`; missing and foreign origins are closed with `4003`
   before authentication (`CollaborationGateway.initialize`).
@@ -749,6 +760,16 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
+- `TelemetryService.logGenAi` (`ai/governance/telemetry.service.ts`) logs structured
+  provider-call fields through `createLogger` from
+  `@reaatech/a2a-reference-observability`. As of 0.2.1 that logger recursively redacts
+  structured fields whose normalized key is a credential name (`password`,
+  `authorization`, `token`, `accessToken`, `refreshToken`, `idToken`, `apiKey`,
+  `apiKeys`, `apiKeyIdentitiesJson`, `credential`, `credentials`, `clientSecret`,
+  `secret`). Redaction applies to structured fields only, not message strings, so keep
+  credentials out of messages/URLs and do not rely on `logGenAi` to scrub free text.
+  The provider-call fields we log (`domain`, `providerId`, `version`, `ok`,
+  `latencyMs`, `costUsd`, `error`) are unaffected.
 - Short-link failure diagnostics reduce destination URLs — and any URLs echoed in provider
   error bodies — to scheme + host before logging (`short-linking/url-log-sanitizer.ts`).
   Never log the original path, query, fragment or userinfo; they can carry reset tokens,

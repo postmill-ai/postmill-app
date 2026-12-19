@@ -229,6 +229,7 @@ export class ReplicateRunnerService {
     publicUrl: string;
     folderId: string | null;
     storageProviderId: string | null;
+    fileSize: number;
   } | null> {
     const file = await this._fileService.getFileById(orgId, fileId);
     if (!file || file.organizationId !== orgId) {
@@ -241,6 +242,7 @@ export class ReplicateRunnerService {
       publicUrl,
       folderId: file.folderId,
       storageProviderId: file.storageProviderId ?? null,
+      fileSize: file.fileSize ?? 0,
     };
   }
 
@@ -264,7 +266,12 @@ export class ReplicateRunnerService {
   private async _resolveFileId(
     fileId: string,
     orgId: string,
-  ): Promise<{ path: string; folderId: string | null; storageProviderId: string | null }> {
+  ): Promise<{
+    path: string;
+    folderId: string | null;
+    storageProviderId: string | null;
+    fileSize: number;
+  }> {
     if (!fileId) {
       throw new Error('fileId is required');
     }
@@ -279,6 +286,7 @@ export class ReplicateRunnerService {
       path: record.path,
       folderId: record.folderId,
       storageProviderId: record.storageProviderId,
+      fileSize: record.fileSize,
     };
   }
 
