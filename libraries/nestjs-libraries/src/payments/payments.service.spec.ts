@@ -115,8 +115,48 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
   const userService = { getUserById: vi.fn().mockResolvedValue({ id: 'user-1', email: 'u@x.y', ip: '1.1.1.1', agent: 'ua' }) };
   const trackService = { track: vi.fn() };
   const ledger = new Map<string, Date | null>();
+  const appliedLedger = new Set<string>();
+  const effects = new Map<string, { result: string | null; completedAt: Date | null }>();
+  const effectKey = (id: string, key: string) => `${id}\u0000${key}`;
   const paymentEventRepository = {
     ledger,
+    appliedLedger,
+    effects,
+    hasEffect: vi.fn().mockImplementation(async (id: string, key: string) => effects.has(effectKey(id, key))),
+    getEffectResult: vi.fn().mockImplementation(async (id: string, key: string) => {
+      const effect = effects.get(effectKey(id, key));
+      return effect?.completedAt ? effect.result : null;
+    }),
+    beginEffect: vi.fn().mockImplementation(async (id: string, key: string) => {
+      const composite = effectKey(id, key);
+      const existing = effects.get(composite);
+      if (existing) {
+        return {
+          started: false,
+          status: existing.completedAt ? 'done' : 'pending',
+          result: existing.completedAt ? existing.result : null,
+        };
+      }
+      effects.set(composite, { result: null, completedAt: null });
+      return { started: true, status: 'pending', result: null };
+    }),
+    discardEffect: vi.fn().mockImplementation(async (id: string, key: string) => {
+      const composite = effectKey(id, key);
+      const existing = effects.get(composite);
+      if (existing && !existing.completedAt) effects.delete(composite);
+    }),
+    recordEffect: vi.fn().mockImplementation(async (id: string, key: string, result?: string | null) => {
+      const composite = effectKey(id, key);
+      const existing = effects.get(composite);
+      if (existing) {
+        if (!existing.completedAt) {
+          existing.result = result ?? null;
+          existing.completedAt = new Date();
+        }
+      } else {
+        effects.set(composite, { result: result ?? null, completedAt: new Date() });
+      }
+    }),
     exists: vi.fn().mockImplementation(async (id: string) => ledger.has(id)),
     record: vi.fn().mockImplementation(async (id: string) => {
       ledger.set(id, null);
@@ -134,22 +174,42 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
         }
         const current = ledger.get(id)!;
         if (current === null) return 'done';
+        if (appliedLedger.has(id)) {
+          ledger.set(id, leaseUntil);
+          return 'applied';
+        }
         if (current.getTime() > Date.now()) return 'in_progress';
         ledger.set(id, leaseUntil);
         return 'claimed';
       }
     ),
+    markApplied: vi.fn().mockImplementation(async (id: string, leaseUntil: Date) => {
+      const current = ledger.get(id);
+      if (!current || current.getTime() !== leaseUntil.getTime()) {
+        throw new Error(`Payment event ${id} claim was lost before apply completion`);
+      }
+      appliedLedger.add(id);
+    }),
     completeProcessing: vi.fn().mockImplementation(async (id: string, leaseUntil: Date) => {
       const current = ledger.get(id);
-      if (current && current.getTime() === leaseUntil.getTime()) ledger.set(id, null);
+      if (current && current.getTime() === leaseUntil.getTime()) {
+        ledger.set(id, null);
+        for (const key of [...effects.keys()]) {
+          if (key.startsWith(`${id}\u0000`)) effects.delete(key);
+        }
+      }
     }),
     release: vi.fn().mockImplementation(async (id: string, leaseUntil?: Date) => {
       if (!leaseUntil) {
         ledger.delete(id);
+        appliedLedger.delete(id);
         return;
       }
       const current = ledger.get(id);
-      if (current && current.getTime() === leaseUntil.getTime()) ledger.delete(id);
+      if (current && current.getTime() === leaseUntil.getTime()) {
+        ledger.delete(id);
+        appliedLedger.delete(id);
+      }
     }),
     getGracePeriod: vi.fn().mockResolvedValue(null),
     setGracePeriod: vi.fn().mockResolvedValue(undefined),
@@ -188,7 +248,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     audit as any,
     config as any,
   );
-  return { service, org, capability, subscriptionService, organizationService, userService, trackService, paymentEventRepository, grantIntent, notificationService, audit, config, ledger };
+  return { service, org, capability, subscriptionService, organizationService, userService, trackService, paymentEventRepository, grantIntent, notificationService, audit, config, ledger, appliedLedger, effects };
 }
 
 const state = (overrides: Record<string, any> = {}) => ({
@@ -266,6 +326,413 @@ describe('handleWebhook pipeline', () => {
     expect(paymentEventRepository.completeProcessing).toHaveBeenCalledWith('evt_1', expect.any(Date));
     expect(paymentEventRepository.release).not.toHaveBeenCalled();
     expect(second).toEqual({ ok: true });
+  });
+
+  it('a completeProcessing failure redelivers without replaying tracking or cancellation notification (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, trackService, notificationService, paymentEventRepository, ledger, appliedLedger } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', cancelAt: null });
+    const cancelAt = new Date('2031-01-01T00:00:00Z');
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_complete_fail',
+      eventType: 'customer.subscription.updated',
+      events: [
+        activated({ type: 'subscription.updated', requiresCardCheck: false }, { cancelAt }),
+        {
+          type: 'payment.succeeded',
+          customerRef: 'cus_1',
+          amountCents: 2900,
+          currency: 'usd',
+          isAddon: false,
+          providerSubscriptionRef: 'sub_1',
+          subscriptionStatus: 'active',
+          userIdHint: 'user-1',
+          trackingRef: 'track-1',
+        },
+      ],
+    });
+    paymentEventRepository.completeProcessing.mockRejectedValueOnce(new Error('ledger write failed'));
+
+    // Apply commits, the durable applied marker is written, then completion
+    // fails. The claim must NOT be released for a full re-apply.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.markApplied).toHaveBeenCalledWith('evt_complete_fail', expect.any(Date));
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+    expect(appliedLedger.has('evt_complete_fail')).toBe(true);
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+
+    // Redelivery sees the applied marker and retries only completion: no
+    // repeated tracking, notification or subscription transition.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(2);
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+    expect(ledger.get('evt_complete_fail')).toBeNull();
+
+    // A third delivery is acknowledged without completing or applying again.
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not release the claim when the applied marker cannot be recorded', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe' });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_mark_fail',
+      eventType: 'customer.subscription.updated',
+      events: [{ ...activated({ type: 'subscription.updated' }) }],
+    });
+    paymentEventRepository.markApplied.mockRejectedValueOnce(new Error('ledger write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    // A post-expiry redelivery skips the already-applied event via its durable
+    // effect marker, retries only completion, and never repeats side effects.
+    const { ledger, appliedLedger } = paymentEventRepository;
+    ledger.set('evt_mark_fail', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+    expect(appliedLedger.has('evt_mark_fail')).toBe(true);
+    expect(ledger.get('evt_mark_fail')).toBeNull();
+  });
+
+  it('a post-expiry redelivery after markApplied rejection does not replay tracking or cancellation notifications (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, trackService, notificationService, paymentEventRepository, ledger } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', cancelAt: null });
+    const cancelAt = new Date('2031-01-01T00:00:00Z');
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_mark_fail_effects',
+      eventType: 'customer.subscription.updated',
+      events: [
+        activated({ type: 'subscription.updated', requiresCardCheck: false }, { cancelAt }),
+        {
+          type: 'payment.succeeded',
+          customerRef: 'cus_1',
+          amountCents: 2900,
+          currency: 'usd',
+          isAddon: false,
+          providerSubscriptionRef: 'sub_1',
+          subscriptionStatus: 'active',
+          userIdHint: 'user-1',
+          trackingRef: 'track-1',
+        },
+      ],
+    });
+    paymentEventRepository.markApplied.mockRejectedValueOnce(new Error('ledger write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+
+    // Simulate the 10-minute lease expiring before Stripe's redelivery.
+    ledger.set('evt_mark_fail_effects', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+    expect(ledger.get('evt_mark_fail_effects')).toBeNull();
+  });
+
+  it('keeps completed external effects idempotent when a crash precedes the per-event applied marker', async () => {
+    const { service, capability, subscriptionService, trackService, notificationService, paymentEventRepository, ledger } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', cancelAt: null });
+    const cancelAt = new Date('2031-01-01T00:00:00Z');
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_crash_before_marker',
+      eventType: 'customer.subscription.updated',
+      events: [
+        activated({ type: 'subscription.updated', requiresCardCheck: false }, { cancelAt }),
+        {
+          type: 'payment.succeeded',
+          customerRef: 'cus_1',
+          amountCents: 2900,
+          currency: 'usd',
+          isAddon: false,
+          providerSubscriptionRef: 'sub_1',
+          subscriptionStatus: 'active',
+          userIdHint: 'user-1',
+          trackingRef: 'track-1',
+        },
+      ],
+    });
+    // Event 0's marker records; event 1's marker write fails after its side
+    // effects committed, imitating a crash before the marker is persisted.
+    paymentEventRepository.recordEffect.mockImplementation(async (id: string, key: string, result?: string | null) => {
+      if (key === '1:apply') {
+        throw new Error('ledger write failed');
+      }
+      const { effects } = paymentEventRepository as any;
+      const composite = `${id}\u0000${key}`;
+      const existing = effects.get(composite);
+      if (existing) {
+        if (!existing.completedAt) {
+          existing.result = result ?? null;
+          existing.completedAt = new Date();
+        }
+      } else {
+        effects.set(composite, { result: result ?? null, completedAt: new Date() });
+      }
+    });
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+
+    // Restore the normal effect writer and expire the lease: event 0 is skipped
+    // by its applied marker, event 1 re-runs but its tracking effect is guarded.
+    paymentEventRepository.recordEffect.mockImplementation(async (id: string, key: string, result?: string | null) => {
+      const { effects } = paymentEventRepository as any;
+      const composite = `${id}\u0000${key}`;
+      const existing = effects.get(composite);
+      if (existing) {
+        if (!existing.completedAt) {
+          existing.result = result ?? null;
+          existing.completedAt = new Date();
+        }
+      } else {
+        effects.set(composite, { result: result ?? null, completedAt: new Date() });
+      }
+    });
+    ledger.set('evt_crash_before_marker', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toEqual({ ok: true });
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not release or repeat purchase tracking when its marker write fails (KAN-2571)', async () => {
+    const { service, capability, trackService, paymentEventRepository, ledger } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_track_marker_fail',
+      eventType: 'invoice.payment_succeeded',
+      events: [
+        {
+          type: 'payment.succeeded',
+          customerRef: 'cus_1',
+          amountCents: 2900,
+          currency: 'usd',
+          isAddon: false,
+          providerSubscriptionRef: 'sub_1',
+          subscriptionStatus: 'active',
+          userIdHint: 'user-1',
+          trackingRef: 'track-1',
+        },
+      ],
+    });
+    paymentEventRepository.recordEffect.mockRejectedValueOnce(new Error('marker write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    ledger.set('evt_track_marker_fail', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toBeTruthy();
+    expect(trackService.track).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+    expect(ledger.get('evt_track_marker_fail')).toBeNull();
+  });
+
+  it('does not release or repeat the vendor card check when its marker write fails, and cancels the vendor subscription on redelivery (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build(
+      fakeCapability(),
+      { allowTrial: true }
+    );
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_card_marker_fail',
+      eventType: 'customer.subscription.created',
+      events: [activated()],
+    });
+    capability.verifyPaymentMethod.mockResolvedValue(true);
+    paymentEventRepository.recordEffect.mockRejectedValueOnce(new Error('marker write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(capability.verifyPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    ledger.set('evt_card_marker_fail', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toBeTruthy();
+    expect(capability.verifyPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(capability.cancelNow).toHaveBeenCalledTimes(1);
+    expect(capability.cancelNow).toHaveBeenCalledWith('cus_1');
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an indeterminate card check retryable when the vendor cancellation fails (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build(
+      fakeCapability(),
+      { allowTrial: true }
+    );
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_card_cancel_fail',
+      eventType: 'customer.subscription.created',
+      events: [activated()],
+    });
+    capability.verifyPaymentMethod.mockResolvedValue(true);
+    paymentEventRepository.recordEffect.mockRejectedValueOnce(new Error('marker write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    ledger.set('evt_card_cancel_fail', new Date(Date.now() - 60_000));
+    capability.cancelNow.mockRejectedValueOnce(new Error('vendor down'));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(capability.verifyPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(capability.cancelNow).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+
+    ledger.set('evt_card_cancel_fail', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toBeTruthy();
+    expect(capability.verifyPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(capability.cancelNow).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an indeterminate card check retryable when the adapter has no cancellation hook (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build(
+      fakeCapability({ cancelNow: undefined }),
+      { allowTrial: true }
+    );
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_card_no_cancel',
+      eventType: 'customer.subscription.created',
+      events: [activated()],
+    });
+    capability.verifyPaymentMethod.mockResolvedValue(true);
+    paymentEventRepository.recordEffect.mockRejectedValueOnce(new Error('marker write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    ledger.set('evt_card_no_cancel', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(capability.verifyPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(paymentEventRepository.completeProcessing).not.toHaveBeenCalled();
+  });
+
+  it('does not release or repeat the pending-tier vendor commit when its marker write fails (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      pendingTier: 'PRO',
+      subscriptionTier: 'TEAM',
+      period: 'MONTHLY',
+    });
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_commit_marker_fail',
+      eventType: 'invoice.payment_succeeded',
+      events: [
+        {
+          type: 'payment.succeeded',
+          customerRef: 'cus_1',
+          amountCents: 2900,
+          currency: 'usd',
+          isAddon: false,
+          providerSubscriptionRef: 'sub_1',
+          subscriptionStatus: 'active',
+        },
+      ],
+    });
+    paymentEventRepository.recordEffect.mockRejectedValueOnce(new Error('marker write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(capability.commitPendingTier).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.modifySubscriptionByOrg).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    ledger.set('evt_commit_marker_fail', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toBeTruthy();
+    expect(capability.commitPendingTier).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.modifySubscriptionByOrg).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.clearPendingTier).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not release or repeat add-on cancellation when its marker write fails (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, paymentEventRepository, ledger } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_cancel_addons_marker_fail',
+      eventType: 'customer.subscription.deleted',
+      events: [{ type: 'subscription.canceled', customerRef: 'cus_1' }],
+    });
+    paymentEventRepository.recordEffect.mockRejectedValueOnce(new Error('marker write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(capability.cancelAddons).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    ledger.set('evt_cancel_addons_marker_fail', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toBeTruthy();
+    expect(capability.cancelAddons).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.deleteSubscription).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not release or repeat an add-on payment-failed notification when its marker write fails (KAN-2571)', async () => {
+    const { service, capability, notificationService, paymentEventRepository, ledger } = build();
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_addon_failed_marker_fail',
+      eventType: 'invoice.payment_failed',
+      events: [
+        {
+          type: 'payment.failed',
+          customerRef: 'cus_1',
+          providerSubscriptionRef: 'sub_addon',
+          isAddon: true,
+        },
+      ],
+    });
+    paymentEventRepository.recordEffect.mockRejectedValueOnce(new Error('marker write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    ledger.set('evt_addon_failed_marker_fail', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toBeTruthy();
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not release or repeat a cancellation notification when its marker write fails (KAN-2571)', async () => {
+    const { service, capability, subscriptionService, notificationService, paymentEventRepository, ledger } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', cancelAt: null });
+    const cancelAt = new Date('2031-01-01T00:00:00Z');
+    capability.receiveWebhook.mockResolvedValue({
+      eventId: 'evt_cancel_notify_marker_fail',
+      eventType: 'customer.subscription.updated',
+      events: [
+        activated({ type: 'subscription.updated', requiresCardCheck: false }, { cancelAt }),
+      ],
+    });
+    paymentEventRepository.recordEffect.mockRejectedValueOnce(new Error('marker write failed'));
+
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).rejects.toMatchObject({ status: 500 });
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.release).not.toHaveBeenCalled();
+
+    ledger.set('evt_cancel_notify_marker_fail', new Date(Date.now() - 60_000));
+    await expect(service.handleWebhook('stripe', Buffer.from(''), {}, {})).resolves.toBeTruthy();
+    expect(notificationService.notifySubscriptionCancellation).toHaveBeenCalledTimes(1);
+    expect(paymentEventRepository.completeProcessing).toHaveBeenCalledTimes(1);
   });
 
   it('acknowledges an already-completed event without applying it', async () => {
@@ -537,6 +1004,9 @@ describe('applyEvent — subscription transitions', () => {
     capability.verifyPaymentMethod.mockResolvedValue(false);
     expect(await service.applyEvent('stripe', activated())).toEqual({ ok: false });
     expect(capability.verifyPaymentMethod).toHaveBeenCalledWith({ customerRef: 'cus_1', providerSubscriptionRef: 'sub_1' });
+    // A definitive rejection already cancelled the vendor subscription in the
+    // adapter, so the orchestrator must not issue a second cancellation.
+    expect(capability.cancelNow).not.toHaveBeenCalled();
     expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
 
     const noTrial = build();

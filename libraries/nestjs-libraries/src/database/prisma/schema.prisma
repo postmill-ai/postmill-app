@@ -440,8 +440,30 @@ model PaymentEvent {
   // claim, or an expiry-sweep row). A future timestamp marks an in-flight apply
   // that a duplicate must not replay; an expired lease may be taken over.
   leaseUntil  DateTime?
+  // Set once the event's apply has committed. A redelivery that finds this
+  // marker skips the apply and only retries completion, so a completion failure
+  // can never replay tracking, notifications, pruning or vendor transitions.
+  appliedAt   DateTime?
 
   @@map("StripeEvent")
+}
+
+// Durable per-event side-effect ledger for payment webhooks. An intent row is
+// claimed before a repeatable external effect (purchase tracking, notifications,
+// vendor transitions) runs, then marked completed with `completedAt` and its
+// encoded result. A pending row left by a crash or a post-effect marker-write
+// failure is skipped on redelivery, so a committed effect is never repeated; a
+// transient effect failure discards its pending row so redelivery can retry it.
+// Rows are removed when the event completes; there is deliberately no FK because
+// a failed apply releases the PaymentEvent row while retaining effect markers.
+model PaymentEventEffect {
+  paymentEventId String
+  effectKey      String
+  result         String?
+  completedAt    DateTime?
+  createdAt      DateTime @default(now())
+
+  @@id([paymentEventId, effectKey])
 }
 
 model Integration {
