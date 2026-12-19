@@ -23,7 +23,7 @@ import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiCreatedResponse, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CustomFileValidationPipe } from '@postmill-ai/nestjs-libraries/upload/custom.upload.validation';
 import { TempUploadCleanupInterceptor } from '@postmill-ai/nestjs-libraries/upload/temp-upload-cleanup.interceptor';
@@ -42,7 +42,7 @@ import { RenameMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/rename.m
 import { UpdateMediaTagsDto } from '@postmill-ai/nestjs-libraries/dtos/file/update.media.tags.dto';
 import { UpdateMediaDescriptionDto } from '@postmill-ai/nestjs-libraries/dtos/file/update.media.description.dto';
 import { BulkDeleteMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.delete.media.dto';
-import { BulkMoveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.move.media.dto';
+import { BulkMoveMediaDto, BulkMoveMediaResponseDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.move.media.dto';
 import { BulkSaveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.save.media.dto';
 import { GetFilesByIdsQueryDto, GetFilesQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/get.files.query.dto';
 import { RecordFileUsageDto } from '@postmill-ai/nestjs-libraries/dtos/file/record.file-usage.dto';
@@ -329,7 +329,8 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     // See uploadServer: the pipe belongs on the FILE param, not on the method.
     @UploadedFile(new CustomFileValidationPipe()) file: Express.Multer.File,
-    @Body() body: UploadSimpleBodyDto
+    @Body() body: UploadSimpleBodyDto,
+    @GetUserFromRequest() user?: User
   ) {
     const folderId = body.folderId;
     const preventSave = body.preventSave ?? false;
@@ -372,6 +373,9 @@ export class FilesController {
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);
+      if (body.voiceoverRecording) {
+        await this._notifyRecordedVoiceoverSaved(org.id, user?.id, saved);
+      }
       return saved;
     } catch (err) {
       // M4: same delete-on-failure as uploadServer — the stored object must not
@@ -551,6 +555,29 @@ export class FilesController {
       saveAttemptKey
     );
     return { file: file ?? null };
+  }
+
+  /**
+   * The recording is already persisted, so a notification failure must not turn
+   * the upload into an error; the client still receives the saved File row.
+   */
+  private async _notifyRecordedVoiceoverSaved(
+    orgId: string,
+    userId: string | undefined,
+    file: { id: string; name?: string; path?: string }
+  ) {
+    if (!userId) return;
+    try {
+      await this._notificationService.notifyRecordedVoiceoverSaved(
+        orgId,
+        userId,
+        file
+      );
+    } catch (err) {
+      this._logger.warn(
+        `recorded voiceover notification failed for org=${orgId}: ${(err as Error).message}`
+      );
+    }
   }
 
   /**
@@ -800,12 +827,13 @@ export class FilesController {
   }
 
   @Post('/bulk/move')
+  @ApiCreatedResponse({ type: BulkMoveMediaResponseDto })
   @CheckPolicies([AuthorizationActions.Update, Sections.MEDIA])
   @RequirePermission('media', 'update')
   async bulkMove(
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkMoveMediaDto
-  ) {
+  ): Promise<BulkMoveMediaResponseDto> {
     // 1.2: the repository's bulkMove updateMany is NOT org-scoped, so restrict
     // the id set to files the caller's org actually owns before moving. Foreign
     // ids drop out here → they affect 0 rows.
@@ -1163,6 +1191,10 @@ export class FilesController {
       if (!capability) {
         throw new HttpException(`Unsupported content pack type: ${body.type}`, 400);
       }
+      // Validate the destination folder and its mount state before minting the
+      // licensed provider download, so a rejected import cannot consume the
+      // org's provider download quota.
+      await this._fileService.assertImportFolderWritable(org.id, body.folderId);
       try {
         const { url: licensedUrl, attribution } =
           await this._stockMediaService.importContentPackAsset(
@@ -1187,8 +1219,12 @@ export class FilesController {
           throw new HttpException(err.message, 402);
         }
         // The org's own storage limits (402 hosted quota, 413 size or BYO
-        // quota) carry fixed messages with nothing from the provider in them.
-        if (err instanceof HttpException && [402, 413].includes(err.getStatus())) {
+        // quota) and a write into an unmounted folder (400) carry fixed
+        // actionable messages with nothing from the provider in them.
+        if (
+          err instanceof HttpException &&
+          [400, 402, 413].includes(err.getStatus())
+        ) {
           throw err;
         }
         if (

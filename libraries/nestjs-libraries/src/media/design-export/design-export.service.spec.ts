@@ -19,7 +19,11 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
   ioRedis: redisMock,
 }));
 
-import { DesignExportService, DESIGN_EXPORT_MAX_ASSET_BYTES } from './design-export.service';
+import {
+  createDesignExportBundleCache,
+  DesignExportService,
+  DESIGN_EXPORT_MAX_ASSET_BYTES,
+} from './design-export.service';
 import { DesignRenderService } from '@postmill-ai/nestjs-libraries/media/design-render/design-render.service';
 import { DesignerDocService } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.service';
 import { DESIGNER_DOC_VERSION } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.limits';
@@ -79,6 +83,28 @@ const docWithMedia = () =>
     ],
   }) as any;
 
+const docWithAssetIds = (...fileIds: string[]) => {
+  const doc = docWithMedia();
+  doc.outputs[0].children = [
+    ...fileIds.map((fileId, index) => ({
+      id: `asset-${index}`,
+      type: 'image',
+      x: 0,
+      y: 0,
+      width: 400,
+      height: 300,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      hidden: false,
+      fileId,
+      src: `/uploads/org-1/${fileId}.png`,
+    })),
+    ...doc.outputs[0].children.filter((child: any) => child.type === 'text'),
+  ];
+  return doc;
+};
+
 const makeService = (over: {
   design?: any;
   template?: any;
@@ -125,6 +151,9 @@ const makeService = (over: {
   };
   const fileService = {
     getFileById: vi.fn(async (_org: string, id: string) => over.files?.[id] ?? null),
+    getFileRecordsByIds: vi.fn(async (_org: string, ids: string[]) =>
+      ids.map((id) => over.files?.[id]).filter(Boolean)
+    ),
     saveGeneratedMedia: vi.fn(async (_org: string, data: any) => ({ id: 'artifact-file-1', ...data })),
     saveMediaInformation: vi.fn(async () => ({})),
     deleteFile: vi.fn(async () => undefined),
@@ -1163,32 +1192,79 @@ describe('DesignExportService.processExport', () => {
 });
 
 describe('DesignExportService.buildBundleForDoc', () => {
-  it('deduplicates shared asset and font reads across per-design archives', async () => {
-    const { service, assetAdapter, localAdapter } = makeService({
+  it('batches referenced asset lookups once per document and preserves doc order', async () => {
+    const files = {
+      'file-a': {
+        id: 'file-a', folderId: null, path: '/uploads/org-1/a.png',
+        originalName: 'a.png', name: 'a.png', fileSize: PNG_BYTES.length,
+      },
+      'file-b': {
+        id: 'file-b', folderId: null, path: '/uploads/org-1/b.png',
+        originalName: 'b.png', name: 'b.png', fileSize: PNG_BYTES.length,
+      },
+      'file-c': {
+        id: 'file-c', folderId: null, path: '/uploads/org-1/c.png',
+        originalName: 'c.png', name: 'c.png', fileSize: PNG_BYTES.length,
+      },
+    };
+    const { service, fileService, assetAdapter } = makeService({ files });
+    // Prisma does not guarantee `id IN (...)` order; the bundle must restore it.
+    fileService.getFileRecordsByIds.mockImplementationOnce(async (_org: string, ids: string[]) =>
+      [...ids].reverse().map((id) => files[id]).filter(Boolean)
+    );
+
+    const bundle = await service.buildBundleForDoc(
+      'org-1', 'job-1', 'Multi', docWithAssetIds('file-a', 'file-b', 'file-c'),
+    );
+
+    expect(fileService.getFileRecordsByIds).toHaveBeenCalledTimes(1);
+    expect(fileService.getFileRecordsByIds).toHaveBeenCalledWith(
+      'org-1', ['file-a', 'file-b', 'file-c'],
+    );
+    expect(fileService.getFileById).not.toHaveBeenCalled();
+    expect(assetAdapter.readFile).toHaveBeenCalledTimes(3);
+    const parsed = parsePostmillFile(bundle.bytes);
+    expect(Object.keys(parsed.manifest.assets!)).toEqual(['file-a', 'file-b', 'file-c']);
+    for (const id of ['file-a', 'file-b', 'file-c']) {
+      expect(parsed.assets.get(`assets/${id}.png`)).toBeDefined();
+    }
+  });
+
+  it('deduplicates shared asset lookups, reads, and fonts across per-design archives', async () => {
+    const { service, fileService, assetAdapter, localAdapter } = makeService({
       files: {
         'file-1': {
           id: 'file-1', folderId: null, path: '/uploads/org-1/aaaa.png',
           originalName: 'hero.png', name: 'hero.png', fileSize: PNG_BYTES.length,
+        },
+        'file-2': {
+          id: 'file-2', folderId: null, path: '/uploads/org-1/bbbb.png',
+          originalName: 'logo.png', name: 'logo.png', fileSize: PNG_BYTES.length,
         },
       },
       customFonts: [{
         family: 'Acme', fileId: 'font-file', path: '/uploads/org-1/acme.ttf', weights: [700], italic: true,
       }],
     });
-    const cache = { assets: new Map(), fonts: new Map(), assetBytes: 0 };
+    const cache = createDesignExportBundleCache();
+    const doc = docWithAssetIds('file-1', 'file-2');
 
     const first = await service.buildBundleForDoc(
-      'org-1', 'job-1', 'First', docWithMedia(), '/uploads/org-1/preview.png', cache,
+      'org-1', 'job-1', 'First', doc, '/uploads/org-1/preview.png', cache,
     );
     const second = await service.buildBundleForDoc(
-      'org-1', 'job-1', 'Second', docWithMedia(), '/uploads/org-1/preview.png', cache,
+      'org-1', 'job-1', 'Second', doc, '/uploads/org-1/preview.png', cache,
     );
 
-    expect(assetAdapter.readFile).toHaveBeenCalledOnce();
+    expect(fileService.getFileRecordsByIds).toHaveBeenCalledTimes(1);
+    expect(fileService.getFileRecordsByIds).toHaveBeenCalledWith('org-1', ['file-1', 'file-2']);
+    expect(fileService.getFileById).not.toHaveBeenCalled();
+    expect(assetAdapter.readFile).toHaveBeenCalledTimes(2);
     expect(localAdapter.readFile).toHaveBeenCalledOnce();
     for (const bundle of [first, second]) {
       const parsed = parsePostmillFile(bundle.bytes);
       expect(parsed.assets.get('assets/file-1.png')).toBeDefined();
+      expect(parsed.assets.get('assets/file-2.png')).toBeDefined();
       expect(parsed.assets.get('assets/fonts/Acme-700i.ttf')).toBeDefined();
     }
   });

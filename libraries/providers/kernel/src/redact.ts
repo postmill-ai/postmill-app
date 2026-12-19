@@ -80,6 +80,7 @@ const QUERY_AMBIGUOUS_SECRET_RE = new RegExp(
 const SENSITIVE_PROPERTY_KEYS = new Set([
   'accesstoken',
   'refreshtoken',
+  'fbexchangetoken',
   'idtoken',
   'token',
   'clientsecret',

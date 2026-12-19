@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clipSourceFingerprint,
   parseTimelineDesignTarget,
   planTimelineReattach,
+  timelineTargetSourceFields,
+  timelineTargetSourceMatches,
   type TimelineJobRow,
 } from './timeline-job-reattach';
 
@@ -147,11 +150,82 @@ describe('parseTimelineDesignTarget', () => {
     });
   });
 
+  it('preserves the recorded source identity fields', () => {
+    const target = {
+      kind: 'clip' as const,
+      outputIndex: 2,
+      trackId: 'track-1',
+      clipId: 'clip-1',
+      ...timelineTargetSourceFields({ src: '/old.mp4', fileId: 'file-1' }),
+    };
+    expect(parseTimelineDesignTarget(target)).toEqual(target);
+    expect(target.sourceFingerprint).toBe(
+      clipSourceFingerprint({ src: '/old.mp4', fileId: 'file-1' })
+    );
+  });
+
   it('rejects malformed values without throwing', () => {
     expect(parseTimelineDesignTarget(null)).toBeNull();
     expect(parseTimelineDesignTarget('clip')).toBeNull();
     expect(parseTimelineDesignTarget({ kind: 'insert', outputIndex: 0, trackId: 't', clipId: 'c' })).toBeNull();
     expect(parseTimelineDesignTarget({ kind: 'clip', outputIndex: -1, trackId: 't', clipId: 'c' })).toBeNull();
     expect(parseTimelineDesignTarget({ kind: 'clip', outputIndex: 0, trackId: '', clipId: 'c' })).toBeNull();
+    expect(
+      parseTimelineDesignTarget({
+        kind: 'clip',
+        outputIndex: 0,
+        trackId: 't',
+        clipId: 'c',
+        sourceFingerprint: '',
+      })
+    ).toBeNull();
+    expect(
+      parseTimelineDesignTarget({
+        kind: 'clip',
+        outputIndex: 0,
+        trackId: 't',
+        clipId: 'c',
+        sourceSrc: 42,
+      })
+    ).toBeNull();
+  });
+});
+
+describe('timelineTargetSourceMatches', () => {
+  const fields = timelineTargetSourceFields({ src: '/a.mp4', fileId: 'file-a' });
+
+  it('matches the clip the transform started from', () => {
+    expect(
+      timelineTargetSourceMatches(fields, { src: '/a.mp4', fileId: 'file-a' })
+    ).toBe(true);
+  });
+
+  it('rejects replaced media, including same-src file changes', () => {
+    expect(
+      timelineTargetSourceMatches(fields, { src: '/b.mp4', fileId: 'file-b' })
+    ).toBe(false);
+    expect(
+      timelineTargetSourceMatches(fields, { src: '/a.mp4', fileId: 'file-b' })
+    ).toBe(false);
+    expect(timelineTargetSourceMatches(fields, undefined)).toBe(false);
+  });
+
+  it('rejects targets that recorded no source identity', () => {
+    expect(timelineTargetSourceMatches({}, { src: '/a.mp4' })).toBe(false);
+  });
+
+  it('fails closed when a fingerprint or readable source disagrees', () => {
+    expect(
+      timelineTargetSourceMatches(
+        { ...fields, sourceSrc: '/other.mp4' },
+        { src: '/a.mp4', fileId: 'file-a' }
+      )
+    ).toBe(false);
+    expect(
+      timelineTargetSourceMatches(
+        { sourceFingerprint: 'not-the-right-hash' },
+        { src: '/a.mp4', fileId: 'file-a' }
+      )
+    ).toBe(false);
   });
 });

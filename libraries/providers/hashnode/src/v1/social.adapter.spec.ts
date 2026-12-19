@@ -1,9 +1,32 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import {
+  setSocialFetchPorts,
+  SocialCommentAmbiguousError,
+} from '@postmill-ai/provider-kernel';
 import { HashnodeProvider } from './social.adapter';
 
 const encodeCallback = (payload: Record<string, unknown>) =>
   Buffer.from(JSON.stringify(payload)).toString('base64');
+
+class TestRefreshTokenError extends Error {
+  constructor() {
+    super('refresh token expired');
+    this.name = 'RefreshTokenError';
+  }
+}
+
+class TestBadBodyError extends Error {
+  constructor(
+    public identifier: string,
+    public json: string,
+    public body: unknown,
+    message = '',
+    public status?: number,
+  ) {
+    super(message);
+    this.name = 'BadBodyError';
+  }
+}
 
 beforeEach(() => {
   setSocialFetchPorts({
@@ -15,8 +38,8 @@ beforeEach(() => {
     getVpnDispatcher: () => undefined,
     ssrfSafeDispatcher: {},
     undiciFetch: vi.fn(),
-    RefreshTokenError: Error,
-    BadBodyError: Error,
+    RefreshTokenError: TestRefreshTokenError,
+    BadBodyError: TestBadBodyError,
     timer: (ms: number) => new Promise((r) => setTimeout(r, ms)),
     sharp: vi.fn(),
     readOrFetch: vi.fn(),
@@ -103,6 +126,207 @@ describe('HashnodeProvider.createComment', () => {
       contentMarkdown: 'hello',
     });
     expect(result.platformCommentId).toBe('comment-1');
+  });
+
+  it('rejects GraphQL errors instead of returning an empty-id DTO', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        errors: [{ message: 'Comment content is required' }],
+      }),
+    }));
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Comment content is required');
+    expect(error.message).toContain('Check the post on Hashnode before trying again');
+  });
+
+  it('rejects a missing comment id with check-before-retrying guidance', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: { addComment: { comment: { id: '' } } } }),
+    }));
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('did not return the new comment id');
+    expect(error.message).toContain('Check the post on Hashnode before trying again');
+  });
+
+  it('treats a malformed mutation response as ambiguous', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+    }));
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('did not confirm whether the comment was posted');
+    expect(error.message).toContain('Check the post on Hashnode before trying again');
+  });
+
+  it('treats a transport failure as ambiguous after the mutation may have been sent', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => {
+      throw new Error('socket hang up');
+    });
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check the post on Hashnode before trying again');
+  });
+
+  it('preserves a typed credential error so the service can refresh the channel', async () => {
+    const provider = new HashnodeProvider();
+    const refreshError = new TestRefreshTokenError();
+    (provider as any).fetch = vi.fn(async () => {
+      throw refreshError;
+    });
+
+    await expect(
+      provider.createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any),
+    ).rejects.toBe(refreshError);
+  });
+
+  it.each([500, 502, 503, 504])(
+    'converts an ambiguous HTTP %i BadBodyError into check-before-retrying guidance and preserves status',
+    async (status) => {
+      const provider = new HashnodeProvider();
+      const upstreamError = new TestBadBodyError(
+        'hashnode',
+        '{"error":"upstream"}',
+        '{}',
+        'Unknown Error',
+        status,
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw upstreamError;
+      });
+
+      const error = await provider
+        .createComment('id', 'token', 'post-id', 'hello', {
+          internalId: 'i',
+          name: 'N',
+        } as any)
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+      expect(error).not.toBe(upstreamError);
+      expect(error.message).toContain('did not confirm whether the comment was posted');
+      expect(error.message).toContain('Check the post on Hashnode before trying again');
+      expect(error.status).toBe(status);
+    },
+  );
+
+  it('converts an HTTP 502 from the real fetch transport into ambiguous guidance', async () => {
+    const provider = new HashnodeProvider();
+    setSocialFetchPorts({
+      safeFetch: vi.fn() as any,
+      isSafePublicHttpsUrl: async () => true,
+      getVpnDispatcher: () => undefined,
+      ssrfSafeDispatcher: {},
+      undiciFetch: vi.fn(async () => ({
+        status: 502,
+        text: async () => 'Bad Gateway',
+      })) as any,
+      RefreshTokenError: TestRefreshTokenError,
+      BadBodyError: TestBadBodyError,
+      timer: vi.fn(async () => undefined),
+      sharp: vi.fn(),
+      readOrFetch: vi.fn(),
+    } as any);
+
+    const error = await provider
+      .createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('did not confirm whether the comment was posted');
+    expect(error.message).toContain('Check the post on Hashnode before trying again');
+    expect(error.status).toBe(502);
+  });
+
+  it.each([400, 403, 422])(
+    'preserves a definitive HTTP %i BadBodyError rejection',
+    async (status) => {
+      const provider = new HashnodeProvider();
+      const rejection = new TestBadBodyError(
+        'hashnode',
+        '{"error":"rejected"}',
+        '{}',
+        'Hashnode rejected the comment: not allowed',
+        status,
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw rejection;
+      });
+
+      await expect(
+        provider.createComment('id', 'token', 'post-id', 'hello', {
+          internalId: 'i',
+          name: 'N',
+        } as any),
+      ).rejects.toBe(rejection);
+    },
+  );
+
+  it('preserves a statusless BadBodyError pre-dispatch rejection', async () => {
+    const provider = new HashnodeProvider();
+    const rejection = new TestBadBodyError(
+      'hashnode',
+      '{}',
+      '{}',
+      'Blocked non-public destination over VPN',
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw rejection;
+    });
+
+    await expect(
+      provider.createComment('id', 'token', 'post-id', 'hello', {
+        internalId: 'i',
+        name: 'N',
+      } as any),
+    ).rejects.toBe(rejection);
   });
 });
 
@@ -339,6 +563,135 @@ describe('HashnodeProvider reply and root comments', () => {
     expect(result.platformCommentId).toBe('comment-1');
     expect(result.createdAt).toBe('2026-12-12T09:00:00.000Z');
   });
+
+  it('rejects GraphQL errors on addReply instead of returning an empty-id DTO', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        errors: [{ message: 'Comment not found' }],
+      }),
+    }));
+
+    const error = await provider
+      .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Comment not found');
+    expect(error.message).toContain('Check the comment on Hashnode before trying again');
+  });
+
+  it('rejects a missing reply id with check-before-retrying guidance', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: { addReply: { reply: { id: '' } } } }),
+    }));
+
+    const error = await provider
+      .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('did not return the new reply id');
+    expect(error.message).toContain('Check the comment on Hashnode before trying again');
+  });
+
+  it('treats a malformed reply response as ambiguous', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+    }));
+
+    const error = await provider
+      .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('did not confirm whether the reply was posted');
+    expect(error.message).toContain('Check the comment on Hashnode before trying again');
+  });
+
+  it('treats a reply transport failure as ambiguous after the mutation may have been sent', async () => {
+    const provider = new HashnodeProvider();
+    (provider as any).fetch = vi.fn(async () => {
+      throw new Error('socket hang up');
+    });
+
+    const error = await provider
+      .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check the comment on Hashnode before trying again');
+  });
+
+  it('preserves a typed credential error on addReply so the service can refresh the channel', async () => {
+    const provider = new HashnodeProvider();
+    const refreshError = new TestRefreshTokenError();
+    (provider as any).fetch = vi.fn(async () => {
+      throw refreshError;
+    });
+
+    await expect(
+      provider.replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration),
+    ).rejects.toBe(refreshError);
+  });
+
+  it.each([500, 502, 503, 504])(
+    'converts an ambiguous HTTP %i reply BadBodyError into typed check-before-retrying guidance and preserves status',
+    async (status) => {
+      const provider = new HashnodeProvider();
+      const upstreamError = new TestBadBodyError(
+        'hashnode',
+        '{"error":"upstream"}',
+        '{}',
+        'Unknown Error',
+        status,
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw upstreamError;
+      });
+
+      const error = await provider
+        .replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration)
+        .catch((err) => err);
+
+      expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+      expect(error).not.toBe(upstreamError);
+      expect(error.message).toContain('did not confirm whether the reply was posted');
+      expect(error.message).toContain('Check the comment on Hashnode before trying again');
+      expect(error.status).toBe(status);
+    },
+  );
+
+  it.each([400, 403, 422])(
+    'preserves a definitive HTTP %i reply BadBodyError rejection',
+    async (status) => {
+      const provider = new HashnodeProvider();
+      const rejection = new TestBadBodyError(
+        'hashnode',
+        '{"error":"rejected"}',
+        '{}',
+        'Hashnode rejected the reply: not allowed',
+        status,
+      );
+      (provider as any).fetch = vi.fn(async () => {
+        throw rejection;
+      });
+
+      await expect(
+        provider.replyToComment('integration-id', 'token', 'post-1', 'comment-1', 'Hi', integration),
+      ).rejects.toBe(rejection);
+    },
+  );
 });
 
 describe('HashnodeProvider comment likes capability', () => {

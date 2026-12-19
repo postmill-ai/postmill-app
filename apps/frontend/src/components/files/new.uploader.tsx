@@ -1505,10 +1505,13 @@ export function useUppyUploader(props: {
       };
       } finally {
         endNoWorkspaceBatch(reportBatchNotice, batch);
-      }
-      if (reportedPending > 0) {
-        clearNoWorkspacePendingMedia(reportedPending);
-        reportedPending = 0;
+        // An expired batch may have stashed its unresolved saves before the
+        // redirect happened. Once every save has settled that share is no
+        // longer pending, even on an exceptional exit after settlement.
+        if (reportedPending > 0 && settledCount === toSave.length) {
+          clearNoWorkspacePendingMedia(reportedPending);
+          reportedPending = 0;
+        }
       }
     };
 

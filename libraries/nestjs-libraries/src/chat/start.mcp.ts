@@ -35,7 +35,7 @@ import { stripBearerScheme } from '@postmill-ai/helpers/utils/bearer.scheme';
 // 1. Custom middleware resolves pos_/api-key tokens (backward compatible)
 // 2. @reaatech/a2a-reference-auth AuthStrategy enforces scopes on the resolved identity
 //
-// @reaatech/agent-auth-proxy-server (Fastify plugin, ESM-only @ v2.0.0):
+// @reaatech/agent-auth-proxy-server (Fastify plugin, ESM-only @ v3.0.0):
 // Future enhancement — run as a separate Fastify proxy in front of MCP for
 // API-key/JWT/OAuth2 auth with built-in rate limiting and scope enforcement.
 // Currently deferred because it's ESM+Fastify and this app is Express/NestJS.
@@ -999,7 +999,7 @@ export const startMcp = async (app: INestApplication) => {
         createAuditLogger,
       } = await import('@reaatech/media-pipeline-mcp-security' as any).catch(() => null as any);
 
-      // The pinned @reaatech/media-pipeline-mcp-server (0.3.x) has no
+      // The pinned @reaatech/media-pipeline-mcp-server (0.4.x) has no
       // startHTTP(req, res); it owns an HTTP listener via start()/stop().
       // Detect the supported API on the prototype before validateConfig()/the
       // constructor run (the constructor allocates storage and starts a
@@ -1034,7 +1034,7 @@ export const startMcp = async (app: INestApplication) => {
         // Postmill authenticates the opaque API key / OAuth token above; the
         // pinned RBAC middleware is used for authorization only (it cannot
         // verify an opaque token as a JWT). Options match the pinned
-        // @reaatech/media-pipeline-mcp-security@0.3.x contract — see
+        // @reaatech/media-pipeline-mcp-security@0.4.x contract — see
         // media-mcp-security.ts (KAN-1165).
         const rbac = createRBACMiddleware(MEDIA_MCP_RBAC_CONFIG);
         const rateLimiter = createRateLimiter(MEDIA_MCP_RATE_LIMIT);
@@ -1176,10 +1176,10 @@ export const startMcp = async (app: INestApplication) => {
   // ── A2A bridge (§8) — DEFERRED, intentionally not mounted ──
   // The previous `/a2a` mount was dead code: it was written against an
   // `@reaatech/a2a-reference-mcp-bridge` API that does not exist in the installed
-  // 0.1.2. Verified against dist/index.d.ts: `McpToolAdapter` takes
+  // 0.2.0. Verified against dist/index.d.ts: `McpToolAdapter` takes
   // `{ mcpTransport, agentCardBase }` (it builds its surface from the transport,
   // so the passed agent facade + `{serverName, auth}` arg were inert),
-  // `A2aAsMcpServer` takes `{ a2aAgentUrl, ... }` and exposes `run()`/`close()`
+  // `A2aAsMcpServer` takes `{ a2aAgentUrl, ... }` and exposes `initialize()`/`run()`/`close()`
   // but NO `handleRequest` — so every `/a2a` request threw
   // `a2aServer.handleRequest is not a function` → a generic 500. No external A2A
   // client could ever have worked against it. Rather than ship a broken route,

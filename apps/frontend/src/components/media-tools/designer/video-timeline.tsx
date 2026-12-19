@@ -26,6 +26,8 @@ import { Stepper } from './controls';
 import { addMediaToTimeline, addImageClipToTimeline, addVoiceoverToTimeline, probeAudioDuration, probeVideoMetadata, pollMediaJobArtifact, findClipByJobId, JOB_MAX_POLLS, JOB_POLL_INTERVAL_MS, type JobPollOutcome } from './add-media-to-timeline';
 import {
   planTimelineReattach,
+  timelineTargetSourceFields,
+  timelineTargetSourceMatches,
   type TimelineDesignTarget,
   type TimelineJobRow,
 } from './timeline-job-reattach';
@@ -3322,10 +3324,25 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
   const recordVoiceover = useCallback(
     async (blob: Blob, mimeType: string) => {
       if (!vo) return;
+      // Capture the design that started this upload. The upload and audio
+      // probe can outlive the dialog, and the recording must never land in
+      // (or autosave) a design opened in the meantime. `designSession`
+      // distinguishes reloads/switches even when the id is still null.
+      const originDesignId = store.getState().designId;
+      const originDesignSession = store.getState().designSession;
+      const stillSameDesign = () => {
+        const current = store.getState();
+        if (current.designSession !== originDesignSession) return false;
+        return originDesignId === null || current.designId === originDesignId;
+      };
       const failure = translate('voiceover_generation_failed', 'Voiceover generation failed');
       const ext = mimeType.includes('mp4') ? 'mp4' : mimeType.includes('ogg') ? 'ogg' : 'webm';
       const form = new FormData();
       form.append('file', blob, `voiceover-${Date.now()}.${ext}`);
+      // The upload can finish after this timeline unmounts or switches designs,
+      // suppressing its toast; the server records a persistent Files notice for
+      // the uploader, matching the synchronous TTS voiceover path.
+      form.append('voiceoverRecording', 'true');
       const uploadRes = await fetch('/files/upload-simple', { method: 'POST', body: form });
       if (!uploadRes.ok) {
         throw new Error(await readErrorMessage(uploadRes, failure));
@@ -3334,7 +3351,20 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       const landed = await addVoiceoverToTimeline(store, {
         url: uploaded.path,
         fileId: uploaded.id,
+        designGuard: stillSameDesign,
       });
+      if (landed === 'design-switched') {
+        if (mountedRef.current) {
+          toaster.show(
+            translate(
+              'voiceover_saved_to_files_design_switched',
+              'Voiceover saved to Files — it was not added because you switched designs'
+            ),
+            'warning'
+          );
+        }
+        return;
+      }
       if (!landed) {
         // The recording uploaded fine (it is in Files) — only the landing failed.
         throw new Error(
@@ -3681,10 +3711,12 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       return originDesignId === null || current.designId === originDesignId;
     };
     // A resumed transform must not overwrite media the user replaced after the
-    // reload, nor an older job landing after a newer one on the same clip. Use
-    // the same operation/source guards as the live transform path.
+    // reload, before this remount, nor an older job landing after a newer one
+    // on the same clip. Require the clip to still match the source recorded on
+    // the job, then use the same operation/source guards as the live path.
     const before = clipAt(store, target);
     if (!before?.src) return;
+    if (!timelineTargetSourceMatches(target, before)) return;
     const operation = beginClipMediaOperation(store, target);
     const resultIsCurrent = () =>
       stillSameDesign() &&
@@ -3920,6 +3952,7 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
                     outputIndex: menu.outputIndex,
                     trackId: menu.trackId,
                     clipId: targetClipId,
+                    ...timelineTargetSourceFields(before),
                   },
                 }
               : {}),

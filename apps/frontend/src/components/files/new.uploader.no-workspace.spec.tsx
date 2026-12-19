@@ -1,12 +1,16 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS,
   NO_WORKSPACE_SAVE_BATCH_MAX_DEFERRAL_MS,
   beginNoWorkspaceSaveBatch,
   consumeNoWorkspaceRedirectPending,
   endNoWorkspaceSaveBatch,
+  flushExpiredNoWorkspaceBatchNotices,
+  isNoWorkspaceBatchActive,
   isNoWorkspaceSaveBatchActive,
   markNoWorkspaceRedirectPending,
+  readNoWorkspacePendingMedia,
   readNoWorkspaceSavedMedia,
 } from '@postmill-ai/frontend/components/layout/no.workspace';
 
@@ -459,6 +463,60 @@ describe('useUppyUploader save-media NO_WORKSPACE handling', () => {
     }
 
     expect(consumeNoWorkspaceRedirectPending()).toBe(true);
+  });
+
+  it('clears the pending notice when an expired batch settles late', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveLate!: (value: any) => void;
+      const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/files/limits') {
+          return { json: async () => limits };
+        }
+        const { name } = JSON.parse(String(init?.body));
+        if (name === 'b.png') {
+          return new Promise((resolve) => {
+            resolveLate = resolve;
+          });
+        }
+        return saveMediaResponse(200, savedMedia(`media-${name}`, name));
+      });
+      h.fetch = fetch;
+      const callbacks = renderUploader();
+      await act(async () => {});
+      const uppy = h.instances[0];
+
+      let completion: Promise<unknown> | undefined;
+      await act(async () => {
+        completion = uppy.emit(
+          'complete',
+          transloaditBatch([
+            { id: 'file-1', name: 'a.png', order: 0 },
+            { id: 'file-2', name: 'b.png', order: 1 },
+          ]),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      vi.advanceTimersByTime(NO_WORKSPACE_BATCH_MAX_DEFERRAL_MS + 1);
+      expect(isNoWorkspaceBatchActive()).toBe(false);
+      flushExpiredNoWorkspaceBatchNotices();
+      expect(readNoWorkspaceSavedMedia()?.count).toBe(1);
+      expect(readNoWorkspacePendingMedia()?.count).toBe(1);
+
+      await act(async () => {
+        resolveLate(saveMediaResponse(200, savedMedia('media-b.png', 'b.png')));
+        await completion;
+      });
+
+      expect(readNoWorkspacePendingMedia()).toBeNull();
+      expect(callbacks.onUploadSuccess).toHaveBeenCalledWith([
+        expect.objectContaining({ name: 'a.png' }),
+        expect.objectContaining({ name: 'b.png' }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('leaves the redirect to the last batch when another is in flight', async () => {
