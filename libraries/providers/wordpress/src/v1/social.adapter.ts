@@ -7,9 +7,9 @@ import {
   SocialCommentDTO,
   SocialProvider,
 } from '@postmill-ai/provider-kernel';
-import { SocialAbstract } from '@postmill-ai/provider-kernel';
 import {
-  BadBody,
+  SocialAbstract,
+  SocialCommentAmbiguousError,
   SocialRateLimitError,
   isRefreshTokenError,
 } from '@postmill-ai/provider-kernel';
@@ -88,6 +88,17 @@ function parseWordPressCallback(token: string): { domain: string; username: stri
     password: body.password,
   };
 }
+
+function normalizeWordPressCommentId(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+    return String(value);
+  }
+  if (typeof value === 'string' && /^[1-9]\d*$/.test(value.trim())) {
+    return value.trim();
+  }
+  return undefined;
+}
+
 export class WordpressProvider
   extends SocialAbstract
   implements SocialProvider
@@ -381,12 +392,6 @@ export class WordpressProvider
   ): Promise<SocialCommentDTO> {
     const body = parseWordPressCallback(accessToken);
     const auth = Buffer.from(`${body.username}:${body.password}`).toString('base64');
-
-    const requestBody = JSON.stringify({
-      post: parseInt(postId, 10),
-      parent: parseInt(parentCommentId, 10),
-      content: message,
-    });
     const ambiguousOutcomeMessage =
       'WordPress did not confirm whether the reply was posted. Check WordPress before retrying.';
 
@@ -400,25 +405,38 @@ export class WordpressProvider
             Authorization: `Basic ${auth}`,
             'Content-Type': 'application/json',
           },
-          body: requestBody,
+          body: JSON.stringify({
+            post: parseInt(postId, 10),
+            parent: parseInt(parentCommentId, 10),
+            content: message,
+          }),
         },
         this.identifier
       );
     } catch (err) {
-      // A definitive provider rejection stays intact. Transport failures after
-      // the POST was sent are ambiguous: WordPress may already have created
-      // the reply, so retrying automatically could publish a duplicate.
+      // Keep definite pre-write outcomes intact; convert 5xx, lost responses,
+      // and other post-send failures into the typed ambiguous outcome so the
+      // idempotency layer can retain the claim and replay the guidance.
       if (
         err instanceof SocialRateLimitError ||
-        isRefreshTokenError(err) ||
-        (err as Error)?.name === 'BadBodyError'
+        err instanceof SocialCommentAmbiguousError ||
+        isRefreshTokenError(err)
       ) {
         throw err;
       }
-      throw new BadBody(
+      if ((err as Error)?.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousOutcomeMessage,
+            status
+          );
+        }
+        throw err;
+      }
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         ambiguousOutcomeMessage
       );
     }
@@ -427,26 +445,16 @@ export class WordpressProvider
     try {
       data = await response.json();
     } catch {
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         ambiguousOutcomeMessage
       );
     }
 
-    const rawId = data?.id;
-    const commentId =
-      typeof rawId === 'number' && Number.isInteger(rawId) && rawId > 0
-        ? String(rawId)
-        : typeof rawId === 'string' && /^[1-9]\d*$/.test(rawId.trim())
-          ? rawId.trim()
-          : undefined;
+    const commentId = normalizeWordPressCommentId(data?.id);
     if (!commentId) {
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         ambiguousOutcomeMessage
       );
     }
