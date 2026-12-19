@@ -20,8 +20,11 @@ export interface PaymentRefundDecisionRecord {
   chargeId: string;
   organizationId: string | null;
   cancelSubscription: boolean;
+  pending: boolean;
   cancelled: boolean;
   cancellationError: string | null;
+  subscriptionId: string | null;
+  providerSubscriptionRef: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -316,8 +319,10 @@ export class PaymentEventRepository {
   /**
    * Persist the operator refund path's per-charge cancellation choice. Upserts
    * on `(provider, chargeId)` so a repeated operator refund for the same charge
-   * records the latest decision. This is read by the asynchronous
-   * `payment.refunded` webhook handler, never by the vendor adapter.
+   * records the latest decision. `refundCharges` writes a pending row before
+   * invoking the vendor refund, then finalizes it or deletes it when the charge
+   * was not refunded. This is read by the asynchronous `payment.refunded`
+   * webhook handler, never by the vendor adapter.
    */
   async recordRefundDecision(data: {
     provider: string;
@@ -325,8 +330,14 @@ export class PaymentEventRepository {
     organizationId: string | null;
     cancelSubscription: boolean;
     cancelled: boolean;
+    pending?: boolean;
     cancellationError?: string | null;
+    subscriptionId?: string | null;
+    providerSubscriptionRef?: string | null;
   }): Promise<PaymentRefundDecisionRecord> {
+    const pending = data.pending ?? false;
+    const subscriptionId = data.subscriptionId ?? null;
+    const providerSubscriptionRef = data.providerSubscriptionRef ?? null;
     return this._refundDecisionModel.upsert({
       where: {
         provider_chargeId: {
@@ -339,14 +350,20 @@ export class PaymentEventRepository {
         chargeId: data.chargeId,
         organizationId: data.organizationId,
         cancelSubscription: data.cancelSubscription,
+        pending,
         cancelled: data.cancelled,
         cancellationError: data.cancellationError ?? null,
+        subscriptionId,
+        providerSubscriptionRef,
       },
       update: {
         organizationId: data.organizationId,
         cancelSubscription: data.cancelSubscription,
+        pending,
         cancelled: data.cancelled,
         cancellationError: data.cancellationError ?? null,
+        subscriptionId,
+        providerSubscriptionRef,
       },
     });
   }
@@ -371,7 +388,20 @@ export class PaymentEventRepository {
     }
     await this._refundDecisionModel.updateMany({
       where: { provider, chargeId: { in: chargeIds } },
-      data: { cancelled: true, cancellationError: null },
+      data: { pending: false, cancelled: true, cancellationError: null },
+    });
+  }
+
+  /** Remove prewritten decisions for charges the vendor did not refund. */
+  async deleteRefundDecisions(
+    provider: string,
+    chargeIds: string[]
+  ): Promise<void> {
+    if (chargeIds.length === 0) {
+      return;
+    }
+    await this._refundDecisionModel.deleteMany({
+      where: { provider, chargeId: { in: chargeIds } },
     });
   }
 

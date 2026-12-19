@@ -470,21 +470,29 @@ model PaymentEventEffect {
 }
 
 // Durable per-charge record of the operator refund path's cancellation choice.
-// Written for every refunded charge before the asynchronous charge.refunded
-// webhook arrives, so the webhook can honor cancelSubscription=false and can
-// recognize a default-path cancellation instead of reporting the subscription
-// as left active. Not tied to an organization FK: the decision concerns the
+// Written for every requested charge BEFORE the vendor refund call so an
+// in-flight/asynchronous charge.refunded webhook can honor
+// cancelSubscription=false and can recognize a default-path cancellation
+// instead of reporting the subscription as left active. `pending` marks the
+// request's vendor call/cancellation as not yet finalized; rows for charges
+// that were not refunded are removed. The recorded `subscriptionId` /
+// `providerSubscriptionRef` identify the local subscription row this operator
+// action cancelled, so a delayed webhook cannot tear down a later
+// resubscription. Not tied to an organization FK: the decision concerns the
 // vendor charge and must survive org deletion.
 model PaymentRefundDecision {
-  id                 String   @id @default(cuid())
-  provider           String
-  chargeId           String
-  organizationId     String?
-  cancelSubscription Boolean
-  cancelled          Boolean  @default(false)
-  cancellationError  String?
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                      String   @id @default(cuid())
+  provider                String
+  chargeId                String
+  organizationId          String?
+  cancelSubscription      Boolean
+  pending                 Boolean  @default(false)
+  cancelled               Boolean  @default(false)
+  cancellationError       String?
+  subscriptionId          String?
+  providerSubscriptionRef String?
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
 
   @@unique([provider, chargeId])
   @@index([organizationId])

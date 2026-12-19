@@ -7,8 +7,11 @@ CREATE TABLE "PaymentRefundDecision" (
     "chargeId" TEXT NOT NULL,
     "organizationId" TEXT,
     "cancelSubscription" BOOLEAN NOT NULL,
+    "pending" BOOLEAN NOT NULL DEFAULT false,
     "cancelled" BOOLEAN NOT NULL DEFAULT false,
     "cancellationError" TEXT,
+    "subscriptionId" TEXT,
+    "providerSubscriptionRef" TEXT,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 
