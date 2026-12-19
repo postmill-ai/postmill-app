@@ -320,19 +320,50 @@ describe('ReplicateRunnerService', () => {
       expect(mockBudget.recordSpend).not.toHaveBeenCalled();
     });
 
-    it('does not record spend when the provider rejects a sync run', async () => {
-      mockSafeFetch.mockResolvedValue(
-        jsonResponse({ id: 'pred-1', status: 'failed', error: 'NSFW' }),
-      );
+    it.each([
+      ['failed', 'NSFW', 'NSFW'],
+      ['canceled', undefined, 'Generation failed'],
+    ])(
+      'returns the structured provider failure for a %s sync image prediction',
+      async (status, providerError, expectedError) => {
+        mockSafeFetch.mockResolvedValue(
+          jsonResponse({
+            id: 'pred-1',
+            status,
+            ...(providerError ? { error: providerError } : {}),
+          }),
+        );
 
-      await expect(
-        runner.runSync('org1', 'user-1', {
+        const result = await runner.runSync('org1', 'user-1', {
           modelId: 'black-forest-labs/flux-dev',
           input: { prompt: 'cat' },
           operation: 'image',
-        }),
-      ).rejects.toThrow('NSFW');
+        });
 
+        expect(result).toEqual({
+          status: 'error',
+          kind: 'image',
+          error: expectedError,
+        });
+        expect(mockBudget.recordSpend).not.toHaveBeenCalled();
+        expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
+      },
+    );
+
+    it('returns a structured error when a nonterminal sync image response has no prediction id', async () => {
+      mockSafeFetch.mockResolvedValue(jsonResponse({ status: 'processing' }));
+
+      const result = await runner.runSync('org1', 'user-1', {
+        modelId: 'black-forest-labs/flux-dev',
+        input: { prompt: 'cat' },
+        operation: 'image',
+      });
+
+      expect(result).toEqual({
+        status: 'error',
+        kind: 'image',
+        error: 'Replicate returned no prediction id',
+      });
       expect(mockBudget.recordSpend).not.toHaveBeenCalled();
       expect(mockBudget.releaseReservation).toHaveBeenCalledWith('res-1');
     });

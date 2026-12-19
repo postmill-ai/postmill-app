@@ -744,11 +744,19 @@ export class ReplicateRunnerService {
         }
 
         if (pred.status === 'failed' || pred.status === 'canceled') {
-          throw new Error(pred.error || 'Generation failed');
+          return {
+            status: 'error',
+            kind: 'image',
+            error: pred.error || 'Generation failed',
+          };
         }
 
         if (!pred.id) {
-          throw new Error('Replicate returned no prediction id');
+          return {
+            status: 'error',
+            kind: 'image',
+            error: 'Replicate returned no prediction id',
+          };
         }
 
         const job = await persistPending(pred, 'image');

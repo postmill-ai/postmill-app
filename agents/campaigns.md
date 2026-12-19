@@ -198,6 +198,12 @@ Two unrelated "utm" codepaths — do not conflate:
   `CampaignItemResolverRepository`, skip orphans, let the purge cron reap them.
 - Changing the UTM format requires editing both `post.activity.ts` and
   `posts.service.ts` implementations plus their specs.
+- Campaign draft approval is campaign-scoped: detaching clears the approval and reviewer fields;
+  attaching a `DRAFT` to a campaign, or moving it to a different campaign, resets it to `pending`
+  with cleared reviewer fields across metadata updates, direct post assignment, and campaign
+  tagging. Same-campaign saves and attaching a detached non-draft post keep their current state;
+  moving a non-draft post between distinct campaigns clears approval and reviewer fields to null
+  so it never renders as pending approval.
 - `ShortLinkSnapshot.clicks` is a link's **lifetime level**, not a daily delta. Campaign click
   totals take the latest level per link (`DISTINCT ON`); windowed goals use the gain from the
   pre-window baseline. Never `_sum` snapshots — that inflates totals by collection frequency.

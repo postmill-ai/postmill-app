@@ -268,13 +268,14 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, bodies = null } 
     if (char === "'" || char === '"') {
       const escapes =
         char === "'" && /[Ee]/.test(sql[i - 1] ?? '') && !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? '');
-      // `U&'...'` is a Unicode escape string literal; account for its prefix so
-      // the literal can still be recognized as a code body after `DO`/`AS`.
-      const unicodeEscape =
-        char === "'" &&
+      // `U&'...'` / `U&"..."` are Unicode-escaped string literals/identifiers;
+      // account for their prefix so the whole token is masked as one unit.
+      const unicodeEscapePrefix =
         sql[i - 1] === '&' &&
         /[Uu]/.test(sql[i - 2] ?? '') &&
         !/[A-Za-z0-9_$]/.test(sql[i - 3] ?? '');
+      const unicodeEscape = char === "'" && unicodeEscapePrefix;
+      const unicodeEscapeIdentifier = char === '"' && unicodeEscapePrefix;
       const prefixStart = escapes ? i - 1 : unicodeEscape ? i - 2 : i;
       if (char === "'" && !maskDollarQuoted && opensCodeBody(chars, prefixStart)) {
         // `DO '...'` or a function body `AS '...'`: the literal is code that runs
@@ -288,6 +289,10 @@ function maskCommentsAndQuotes(sql, { maskDollarQuoted = false, bodies = null } 
         }
         i = j;
         continue;
+      }
+      if (unicodeEscapeIdentifier) {
+        chars[i - 2] = ' ';
+        chars[i - 1] = ' ';
       }
       chars[i] = ' ';
       quote = char;
@@ -405,12 +410,65 @@ function blankDollarQuoteDelimiters(text) {
   return chars.join('');
 }
 
+// The offset just after a double-quoted identifier starting at `quoteAt`,
+// including doubled quotes (`"My""Table"`).
+function quotedIdentifierEnd(sql, quoteAt) {
+  let i = quoteAt + 1;
+  while (i < sql.length) {
+    if (sql[i] === '"') {
+      if (sql[i + 1] === '"') i += 2;
+      else return i + 1;
+    } else {
+      i++;
+    }
+  }
+  return i;
+}
+
+// The offset just after a PostgreSQL Unicode-escaped quoted identifier
+// `U&"..."` (with an optional `UESCAPE '...'` clause) at `index`, or -1 when
+// no such identifier starts there. The clause is part of the same identifier
+// token, just as PostgreSQL's parser consumes it after UIDENT.
+function unicodeEscapedIdentifierEnd(sql, index) {
+  if (
+    (sql[index] !== 'U' && sql[index] !== 'u') ||
+    sql[index + 1] !== '&' ||
+    sql[index + 2] !== '"' ||
+    (index > 0 && IDENTIFIER_CHAR.test(sql[index - 1] ?? ''))
+  ) {
+    return -1;
+  }
+  let end = quotedIdentifierEnd(sql, index + 2);
+  const at = skipWhitespaceAndComments(sql, end);
+  const word = IDENTIFIER_WORD.exec(sql.slice(at, at + 128));
+  if (!word || word[0].toUpperCase() !== 'UESCAPE') return end;
+  let quote = skipWhitespaceAndComments(sql, at + word[0].length);
+  let escapes = false;
+  if (/[Ee]/.test(sql[quote] ?? '') && sql[quote + 1] === "'") {
+    escapes = true;
+    quote++;
+  }
+  if (sql[quote] !== "'") return end;
+  let j = quote + 1;
+  while (j < sql.length) {
+    if (escapes && sql[j] === '\\') j += 2;
+    else if (sql[j] === "'") {
+      if (sql[j + 1] === "'") j += 2;
+      else return j + 1;
+    } else {
+      j++;
+    }
+  }
+  return j;
+}
+
 // The next token at or after `index` in the original SQL, skipping whitespace
-// and comments: `"` for a quoted identifier (consumed whole), an upper-cased
-// word, or the next character. Reads the original text because masking blanks
-// quoted identifiers, which would make `ADD "y" "Enum" NOT NULL` look like
-// `ADD NOT NULL`. PostgreSQL identifiers may contain non-ASCII characters, so
-// the word pattern is Unicode-aware (`RENAME café TO …`, `DROP ©col`).
+// and comments: `"` for a quoted identifier (consumed whole), including its
+// Unicode-escaped `U&"..."` form, an upper-cased word, or the next character.
+// Reads the original text because masking blanks quoted identifiers, which
+// would make `ADD "y" "Enum" NOT NULL` look like `ADD NOT NULL`. PostgreSQL
+// identifiers may contain non-ASCII characters, so the word pattern is
+// Unicode-aware (`RENAME café TO …`, `DROP ©col`).
 function tokenAt(sql, index) {
   let i = index;
   for (;;) {
@@ -432,22 +490,12 @@ function tokenAt(sql, index) {
     } else break;
   }
   const start = i;
+  const unicodeEnd = unicodeEscapedIdentifierEnd(sql, i);
+  if (unicodeEnd !== -1) return { token: '"', start, end: unicodeEnd };
   if (sql[i] === '"') {
     // A quoted identifier is one token; return its end so a caller can read the
     // token that follows it (`RENAME "a" TO "b"`).
-    let j = i + 1;
-    while (j < sql.length) {
-      if (sql[j] === '"') {
-        if (sql[j + 1] === '"') j += 2;
-        else {
-          j++;
-          break;
-        }
-      } else {
-        j++;
-      }
-    }
-    return { token: '"', start, end: j };
+    return { token: '"', start, end: quotedIdentifierEnd(sql, i) };
   }
   const word = IDENTIFIER_WORD.exec(sql.slice(i, i + 128));
   return word
@@ -629,6 +677,84 @@ function splitArgumentSpans(sql, start, end) {
   return spans;
 }
 
+// Skip the collation name after a `COLLATE` keyword (from `index`, just after
+// the keyword), returning the offset after it or -1 when none follows. A
+// collation is expression syntax, not a run-time value: its name (optionally
+// schema-qualified, quoted, or Unicode-escaped quoted as `U&"..."`) must not be
+// flattened into an identifier placeholder between adjacent literals
+// (`'ALTER TABLE x RENA' COLLATE "C" || 'ME TO y'`). Whitespace and comments
+// around the dots are ignored, matching PostgreSQL's name parser.
+function skipCollationName(sql, index, limit = sql.length) {
+  const skipTrivia = (from) => {
+    const at = skipWhitespaceAndComments(sql, from);
+    return at >= limit ? limit : at;
+  };
+  const readQuotedIdentifier = (quoteAt) => {
+    let i = quoteAt + 1;
+    while (i < limit) {
+      if (sql[i] === '"') {
+        if (i + 1 < limit && sql[i + 1] === '"') i += 2;
+        else return i + 1;
+      } else {
+        i++;
+      }
+    }
+    return i;
+  };
+  // A `UESCAPE '...'` clause is part of the preceding `U&"..."` identifier
+  // token, not a separate expression value.
+  const skipUescapeClause = (from) => {
+    const at = skipTrivia(from);
+    if (at >= limit) return from;
+    const word = IDENTIFIER_WORD.exec(sql.slice(at, limit));
+    if (!word || word[0].toUpperCase() !== 'UESCAPE') return from;
+    let quote = skipTrivia(at + word[0].length);
+    if (quote >= limit) return from;
+    let escapes = false;
+    if (/[Ee]/.test(sql[quote]) && quote + 1 < limit && sql[quote + 1] === "'") {
+      escapes = true;
+      quote++;
+    }
+    if (sql[quote] !== "'") return from;
+    let i = quote + 1;
+    while (i < limit) {
+      if (escapes && sql[i] === '\\') i += 2;
+      else if (sql[i] === "'") {
+        if (i + 1 < limit && sql[i + 1] === "'") i += 2;
+        else return i + 1;
+      } else i++;
+    }
+    return limit;
+  };
+  const readName = (from) => {
+    const at = skipTrivia(from);
+    if (at >= limit) return null;
+    if (sql[at] === '"') return readQuotedIdentifier(at);
+    if (
+      at + 2 < limit &&
+      (sql[at] === 'U' || sql[at] === 'u') &&
+      sql[at + 1] === '&' &&
+      sql[at + 2] === '"'
+    ) {
+      // PostgreSQL Unicode-escaped quoted identifier `U&"..."`, optionally
+      // followed by `UESCAPE '...'`; the whole thing is one identifier token.
+      return skipUescapeClause(readQuotedIdentifier(at + 2));
+    }
+    const word = IDENTIFIER_WORD.exec(sql.slice(at, limit));
+    return word ? at + word[0].length : null;
+  };
+
+  let end = readName(index);
+  if (end === null) return -1;
+  for (;;) {
+    const dot = skipTrivia(end);
+    if (dot >= limit || sql[dot] !== '.') return end;
+    const next = readName(dot + 1);
+    if (next === null) return end;
+    end = next;
+  }
+}
+
 // Read a plpgsql `EXECUTE command-string` expression starting at `start` (just
 // after the keyword) and flatten it to the SQL text it builds: string literals
 // and dollar-quoted arguments contribute their contents (with `format`
@@ -646,7 +772,8 @@ function splitArgumentSpans(sql, start, end) {
 // `%s` format placeholder still marks the expression unresolved, and every
 // argument not consumed as raw `%s` SQL (plus any other call argument or scalar
 // subquery) is scanned as its own execution scope so string literals inside it
-// are not silently dropped. A trailing `INTO`/`USING` clause or the `LOOP` that ends
+// are not silently dropped. A `COLLATE` collation name is expression syntax and
+// contributes nothing. A trailing `INTO`/`USING` clause or the `LOOP` that ends
 // `FOR ... IN EXECUTE` is not part of the command string.
 // Returns { code, map, end, unresolved, extraBodies, hasSqlPlaceholder }, where
 // map[i] is the source offset of code[i], `unresolved` is true when the
@@ -824,6 +951,18 @@ function readExecuteExpression(
     ) {
       const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 128));
       if (word) {
+        if (
+          word[0].toUpperCase() === 'COLLATE' &&
+          !IDENTIFIER_CHAR.test(sql[i - 1] ?? '') &&
+          !IDENTIFIER_CHAR.test(sql[i + word[0].length] ?? '')
+        ) {
+          const collationEnd = skipCollationName(sql, i + word[0].length, limit);
+          if (collationEnd !== -1) {
+            flush();
+            i = collationEnd;
+            continue;
+          }
+        }
         // A function call supplies a run-time value. Keep the whole call as one
         // identifier placeholder so its arguments do not split the relation head
         // (`quote_ident('x')`, `lower('X')`, `pg_catalog.format(...)`).
@@ -958,6 +1097,105 @@ function readExecuteExpression(
   return { code, map, end: i, unresolved, extraBodies, hasSqlPlaceholder };
 }
 
+// True when the unquoted word `execute` at `index` is an identifier in a SQL
+// CASE result position rather than a plpgsql dynamic EXECUTE statement. The
+// result position does not have to start with `execute`: qualified (`t.execute`),
+// expression-wrapped (`coalesce(execute, ...)`) and repeated (`execute + execute`)
+// identifiers are still inside the branch begun by THEN/ELSE. Scan backwards
+// through the already masked code body to the nearest enclosing branch keyword,
+// stopping at statement and control boundaries so an earlier statement's THEN
+// cannot qualify it. A SQL CASE expression closes with plain END and cannot
+// contain a top-level semicolon, while a plpgsql CASE statement closes with
+// END CASE and its statement branches are semicolon-separated.
+function isSqlCaseResultIdentifier(chars, sql, index, wordLength) {
+  let branchFound = false;
+  let previous = index - 1;
+  while (previous >= 0) {
+    const char = chars[previous];
+    if (/\s/.test(char)) {
+      previous--;
+      continue;
+    }
+    if (char === '"') {
+      let start = previous - 1;
+      while (start >= 0) {
+        if (chars[start] === '"') {
+          if (start > 0 && chars[start - 1] === '"') start -= 2;
+          else break;
+        } else {
+          start--;
+        }
+      }
+      if (start < 0) return false;
+      previous = start - 1;
+      continue;
+    }
+    if (IDENTIFIER_CHAR.test(char)) {
+      let start = previous;
+      while (start >= 0 && IDENTIFIER_CHAR.test(chars[start])) start--;
+      const token = chars
+        .slice(start + 1, previous + 1)
+        .join('')
+        .toUpperCase();
+      if (token === 'THEN' || token === 'ELSE') {
+        branchFound = true;
+        break;
+      }
+      if (
+        ['WHEN', 'CASE', 'END', 'BEGIN', 'LOOP', 'IF'].includes(token)
+      ) {
+        return false;
+      }
+      previous = start;
+      continue;
+    }
+    if (char === ';') return false;
+    previous--;
+  }
+  if (!branchFound) return false;
+
+  let depth = 1;
+  let i = index + wordLength;
+  while (i < sql.length) {
+    const skip = skipQuotedOrComment(sql, i);
+    if (skip !== -1) {
+      i = skip;
+      continue;
+    }
+    const char = sql[i];
+    if (char === ';') return false;
+    if (/[\p{L}_]/u.test(char) && !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')) {
+      const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(i, i + 64));
+      if (word) {
+        const upper = word[0].toUpperCase();
+        if (upper === 'CASE') {
+          depth++;
+        } else if (upper === 'END') {
+          const afterEnd = skipWhitespaceAndComments(sql, i + word[0].length);
+          const nextWord = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(sql.slice(afterEnd, afterEnd + 64));
+          const afterUpper = nextWord ? nextWord[0].toUpperCase() : '';
+          if (afterUpper === 'CASE') {
+            depth--;
+            if (depth === 0) return false;
+            i = afterEnd + nextWord[0].length;
+            continue;
+          }
+          if (['IF', 'LOOP', 'WHILE', 'REPEAT', 'FOR'].includes(afterUpper)) {
+            i = afterEnd + (nextWord ? nextWord[0].length : 0);
+            continue;
+          }
+          depth--;
+          if (depth === 0) return true;
+        }
+        i += word[0].length;
+        continue;
+      }
+    }
+    i++;
+  }
+  return false;
+}
+
 // Mask comments and quoted literals for executable-code scanning (renames and
 // required-column clauses). Unlike maskCommentsAndQuotes, quoted identifiers
 // stay visible because their punctuation (a hyphen, say) must not split a
@@ -984,6 +1222,20 @@ function maskForRenameScan(sql, inCodeBody = false) {
       continue;
     }
 
+    const unicodeEnd = unicodeEscapedIdentifierEnd(sql, i);
+    if (unicodeEnd !== -1) {
+      // Keep the whole `U&"..."` (and any `UESCAPE '...'` clause) visible for
+      // tokenization, including its optional escape string literal. Handle it
+      // before the code-body word scanner, which would otherwise consume the
+      // leading `U` and let the quote branch mask the UESCAPE literal.
+      i = unicodeEnd;
+      if (inCodeBody) {
+        atStatementStart = false;
+        previousWord = '';
+      }
+      continue;
+    }
+
     // Inside a code body, words also track whether the next word can start a
     // plpgsql statement or an expression-position dynamic query. EXECUTE is
     // dynamic SQL at statement position or after `FOR ... IN`, `OPEN ... FOR`
@@ -996,7 +1248,8 @@ function maskForRenameScan(sql, inCodeBody = false) {
         const keyword = word[0].toUpperCase();
         const dynamicExecute =
           keyword === 'EXECUTE' &&
-          (atStatementStart || ['IN', 'FOR', 'QUERY'].includes(previousWord));
+          (atStatementStart || ['IN', 'FOR', 'QUERY'].includes(previousWord)) &&
+          !isSqlCaseResultIdentifier(chars, sql, i, word[0].length);
         if (dynamicExecute) {
           // A plpgsql EXECUTE runs its command string at migration time.
           // Handle the whole expression here so `format(...)`, concat() and
@@ -1158,6 +1411,14 @@ function maskQuotedIdentifiers(text) {
   const chars = text.split('');
   let i = 0;
   while (i < text.length) {
+    const unicodeEnd = unicodeEscapedIdentifierEnd(text, i);
+    if (unicodeEnd !== -1) {
+      for (let end = i; end < unicodeEnd; end++) {
+        if (text[end] !== '\n') chars[end] = ' ';
+      }
+      i = unicodeEnd;
+      continue;
+    }
     if (text[i] !== '"') {
       i++;
       continue;
@@ -1312,6 +1573,97 @@ function findRenameFindings(sql) {
   return findings;
 }
 
+// DROP findings relative to `code`. `lineOf` maps an offset in `code` to the
+// line in the original migration. Scanning uses the same code-aware mask as
+// renames so comments, non-executed literals, and non-code dollar-quoted data
+// stay data, while executable bodies and flattened EXECUTE command strings are
+// scanned for DROP keywords.
+function collectDropFindings(code, lineOf, inCodeBody = false) {
+  const { masked, bodies } = maskForRenameScan(code, inCodeBody);
+  const scan = maskQuotedIdentifiers(masked);
+  // Uppercase only ASCII letters: `toUpperCase` can expand non-ASCII letters
+  // (`ß` -> `SS`), which would shift offsets away from the original SQL that
+  // `isColumnTarget` reads. Keywords are ASCII.
+  const upper = blankDollarQuoteDelimiters(scan).replace(/[a-z]/g, (char) =>
+    char.toUpperCase()
+  );
+  const findings = [];
+  const dropPatterns = [
+    [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
+    [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
+    // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`. A DROP
+    // that is an ALTER COLUMN subaction (`DROP NOT NULL`, `DROP DEFAULT`, …)
+    // is not a table-level action.
+    [
+      /\bDROP\b/g,
+      'DROP COLUMN',
+      (index) =>
+        startsAlterTableAction(upper, index) &&
+        !isAlterColumnSubaction(upper, index) &&
+        isColumnTarget(code, index + 4, 'DROP'),
+    ],
+    [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
+  ];
+  for (const [pattern, kind, accept] of dropPatterns) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(upper))) {
+      // `\b` only knows ASCII word characters, so inside `©drop` or `x$drop` it
+      // reports a DROP boundary. Require the keyword to stand alone, otherwise
+      // a symbol-led name would look like an action (`ADD ©drop int`).
+      if (!isStandaloneKeyword(upper, match.index, match[0].length)) continue;
+      if (accept && !accept(match.index)) continue;
+      findings.push({ line: lineOf(match.index), kind });
+    }
+  }
+
+  // Executable bodies are separate SQL scopes: scan each on its own, with
+  // flattened EXECUTE expressions mapped back to the literal they came from.
+  for (const body of bodies) {
+    if (body.synthetic) {
+      if (body.map.length === 0) continue;
+      const last = body.map.length - 1;
+      findings.push(
+        ...collectDropFindings(
+          body.code,
+          (index) => lineOf(body.map[Math.min(index, last)]),
+          true
+        )
+      );
+      continue;
+    }
+
+    const text = code.slice(body.start, body.end);
+    let bodyCode = text;
+    let offsetMap = null;
+    if (body.stringLiteral) {
+      const decoded = body.escapes ? unescapeEWithMap(text) : decodeDoubledQuotesWithMap(text);
+      bodyCode = decoded.code;
+      offsetMap = decoded.map;
+    }
+    if (bodyCode.length === 0) continue;
+    const bodyLineOf = offsetMap
+      ? (index) => lineOf(body.start + offsetMap[Math.min(index, offsetMap.length - 1)])
+      : (index) => lineOf(body.start + index);
+    findings.push(...collectDropFindings(bodyCode, bodyLineOf, true));
+  }
+
+  return findings;
+}
+
+function findDropFindings(sql) {
+  const lines = sql.split(/\r?\n/);
+  const seen = new Set();
+  const findings = [];
+  for (const found of collectDropFindings(sql, (index) => lineNumberAt(sql, index))) {
+    const key = `${found.line}:${found.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    findings.push({ line: found.line, kind: found.kind, text: lines[found.line - 1]?.trim() ?? '' });
+  }
+  return findings;
+}
+
 // The word that ends just before `index` in masked text, skipping whitespace
 // (masked comments and quoted identifiers are whitespace by then). Unlike
 // `wordBefore`, this works on the masked string instead of a char array.
@@ -1376,60 +1728,10 @@ function columnOperation(clause, pattern, keywordLength, base, sql, verb, inAlte
 
 function findDestructive(sql) {
   const findings = [];
-  const lines = sql.split(/\r?\n/);
-  // Mask comments and quoted content so a DROP keyword inside them is not a
-  // finding, while real DROP statements (including Prisma's generated
-  // formatting) still match.
-  const masked = maskCommentsAndQuotes(sql);
-  // Uppercase only ASCII letters, for case-insensitive keyword matching. The
-  // built-in `toUpperCase` can change the length of non-ASCII text (`ß` becomes
-  // `SS`), which shifts the masked offsets away from the original SQL that
-  // `isColumnTarget` reads: a table head such as `fußballstraße` then made a
-  // bare `DROP a` read the semicolon instead of the column. Keywords are ASCII,
-  // so an ASCII-only uppercase is enough and preserves offsets.
-  const maskedUpper = blankDollarQuoteDelimiters(masked).replace(
-    /[a-z]/g,
-    (char) => char.toUpperCase(),
-  );
-
-  // Scan the whole masked text rather than each line: a valid statement may put
-  // the DROP/RENAME keyword and the object keyword on separate lines (`DROP\nTABLE`,
-  // `RENAME\nCOLUMN`), which a per-line test never matches. Masking preserves
-  // newlines, so the reported line is still the line where the keyword starts.
-  // Deduplicate per line and kind to keep one finding per statement line.
-  const seen = new Set();
-  const dropPatterns = [
-    [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
-    [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
-    // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`. A DROP
-    // that is an ALTER COLUMN subaction (`DROP NOT NULL`, `DROP DEFAULT`, …)
-    // is not a table-level action.
-    [
-      /\bDROP\b/g,
-      'DROP COLUMN',
-      (index) =>
-        startsAlterTableAction(maskedUpper, index) &&
-        !isAlterColumnSubaction(maskedUpper, index) &&
-        isColumnTarget(sql, index + 4, 'DROP'),
-    ],
-    [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
-  ];
-  for (const [pattern, kind, accept] of dropPatterns) {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(maskedUpper))) {
-      // `\b` only knows ASCII word characters, so inside `©drop` or `x$drop` it
-      // reports a DROP boundary. Require the keyword to stand alone, otherwise
-      // a symbol-led name would look like an action (`ADD ©drop int`).
-      if (!isStandaloneKeyword(maskedUpper, match.index, match[0].length)) continue;
-      if (accept && !accept(match.index)) continue;
-      const line = lineNumberAt(maskedUpper, match.index);
-      const key = `${line}:${kind}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      findings.push({ line, kind, text: lines[line - 1].trim() });
-    }
-  }
+  // Scan executable code only, recursing into code bodies and flattened EXECUTE
+  // command strings, so real DROP statements are found while comments and
+  // non-executed literals stay data. Deduplicate per line and kind.
+  findings.push(...findDropFindings(sql));
 
   // Hand-written in-place renames (Prisma's diff spells a rename as DROP + ADD,
   // so this only applies to raw SQL): RENAME COLUMN, RENAME CONSTRAINT and
