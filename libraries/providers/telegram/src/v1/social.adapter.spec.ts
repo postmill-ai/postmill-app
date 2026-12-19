@@ -600,6 +600,40 @@ describe('TelegramProvider shared per-bot update reader', () => {
     expect(bot.getUpdates).toHaveBeenCalledTimes(2);
   });
 
+  it('an unclaimed /connect does not stop later updates in the queue from being processed', async () => {
+    vi.useFakeTimers();
+    const unclaimed = {
+      update_id: 1,
+      message: {
+        message_id: 9001,
+        text: '/connect other',
+        chat: { id: -1001234567890, type: 'channel' },
+      },
+    };
+    // The unclaimed command shares a full first page with channel chatter; the
+    // dialog's real command sits behind it on page two.
+    const queue = [
+      unclaimed,
+      ...Array.from({ length: 99 }, (_, index) => ordinaryUpdate(index + 2)),
+      connectAt(101),
+    ];
+    const bot = makeQueueBot(queue);
+    (bot.getChatMember as any).mockResolvedValue({ status: 'member' });
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({});
+    expect(bot.getUpdates).toHaveBeenCalledTimes(1);
+
+    // The command only pins acknowledgement for the short cap, not 5 minutes.
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+    expect(bot.getUpdates).toHaveBeenCalledTimes(3);
+  });
+
   it('persists replies before paging past them to reach a /connect', async () => {
     // The first page holds replies; the command sits behind them on page two.
     const queue: any[] = [];

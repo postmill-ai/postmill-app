@@ -5,7 +5,11 @@ import { SocialCommentUpdate } from '@postmill-ai/provider-kernel';
 // the comment drain. The word is generated per dialog, so an old command is
 // harmless once it expires.
 const CONNECT_COMMAND = /^\/connect\s+(\S+)\s*$/;
-const CONNECT_TTL_MS = 5 * 60 * 1000;
+// An unclaimed `/connect <word>` may only hold back the bot-wide
+// acknowledgement cursor for a few seconds — long enough for the dialog's 2s
+// poll to claim its own command, but short enough that anyone spamming a
+// shared bot with `/connect x` cannot pin every org on it to the same page.
+const CONNECT_TTL_MS = 5 * 1000;
 const UPDATES_LIMIT = 100;
 // A single connect poll reads at most this many pages so a long backlog cannot
 // hold the request open forever; the next poll continues from the last page.
@@ -372,8 +376,10 @@ export class TelegramBotUpdateReader {
   }
 
   /**
-   * A connect dialog may be closed before its command is polled. Expiring the
-   * command keeps a long-dead dialog from pinning the acknowledgement cursor.
+   * A connect dialog may be closed before its command is polled, or a message
+   * may name a word no dialog is waiting for. Expiring the command after a few
+   * seconds keeps an unclaimed connect from pinning the acknowledgement cursor
+   * and blocking every later update on the bot's shared queue.
    */
   private expireStaleConnects(): void {
     const now = Date.now();
@@ -381,7 +387,7 @@ export class TelegramBotUpdateReader {
       if (
         item.connect &&
         !item.connectClaimed &&
-        now - item.stagedAt > CONNECT_TTL_MS
+        now - item.stagedAt >= CONNECT_TTL_MS
       ) {
         item.connectClaimed = true;
         this.handledConnects.add(updateId);
