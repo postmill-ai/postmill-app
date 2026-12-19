@@ -1358,4 +1358,86 @@ describe('DeletionService vendor subscription cancellation (integration)', () =>
       await prisma.$disconnect();
     }
   });
+
+  it('clears every uncancelled claim when the first of several vendor cancellations fails', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    let cancelCalls = 0;
+    const cancelNow = vi.fn(async () => {
+      if (cancelCalls++ === 0) {
+        throw new Error('stripe unavailable');
+      }
+      return { canceled: true };
+    });
+    const { deletion } = makeService(prisma, cancelNow);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const email = `aborted-${suffix}@deletion.int`;
+    const orgIds: string[] = [];
+
+    try {
+      const user = await prisma.user.create({
+        data: { email, providerName: 'LOCAL' },
+      });
+      for (const label of ['a', 'b']) {
+        const org = await prisma.organization.create({
+          data: {
+            name: `Aborted deletion ${label} ${suffix}`,
+            paymentId: `cus_aborted_${label}_${suffix}`,
+            paymentProvider: 'stripe',
+          },
+        });
+        orgIds.push(org.id);
+        await prisma.userOrganization.create({
+          data: { userId: user.id, organizationId: org.id },
+        });
+        await prisma.subscription.create({
+          data: {
+            organizationId: org.id,
+            subscriptionTier: 'PRO',
+            totalChannels: 10,
+            provider: 'stripe',
+          },
+        });
+      }
+
+      await expect(deletion.deleteUser(user.id)).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining('stripe unavailable'),
+      });
+
+      // The first cancellation aborted the deletion; the second organization
+      // was never processed. Neither may keep a pending deletion claim.
+      expect(cancelNow).toHaveBeenCalledTimes(1);
+      expect(await prisma.user.findUnique({ where: { id: user.id } })).not.toBeNull();
+      for (const orgId of orgIds) {
+        expect(
+          await prisma.organization.findUnique({ where: { id: orgId } })
+        ).not.toBeNull();
+        expect(
+          await prisma.subscription.findUnique({
+            where: { organizationId: orgId },
+          })
+        ).not.toBeNull();
+        expect(
+          await prisma.organizationDeletionIntent.findUnique({
+            where: { organizationId: orgId },
+          })
+        ).toBeNull();
+      }
+    } finally {
+      await prisma.organizationDeletionIntent.deleteMany({
+        where: { organizationId: { in: orgIds.length ? orgIds : ['__none__'] } },
+      });
+      await prisma.subscription.deleteMany({
+        where: { organizationId: { in: orgIds.length ? orgIds : ['__none__'] } },
+      });
+      await prisma.userOrganization.deleteMany({
+        where: { organizationId: { in: orgIds.length ? orgIds : ['__none__'] } },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: { in: orgIds.length ? orgIds : ['__none__'] } },
+      });
+      await prisma.user.deleteMany({ where: { email } });
+      await prisma.$disconnect();
+    }
+  });
 });

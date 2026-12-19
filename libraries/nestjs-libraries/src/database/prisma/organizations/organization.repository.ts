@@ -12,6 +12,10 @@ import {
 } from '@postmill-ai/nestjs-libraries/database/prisma/owner-membership.guard';
 import { lockOrganizationForMembership } from '@postmill-ai/nestjs-libraries/database/prisma/organization-lock';
 import {
+  hasActiveOrganizationDeletionClaim,
+  isOrganizationDeletionClaimActive,
+} from '@postmill-ai/nestjs-libraries/database/prisma/organization-deletion-claim';
+import {
   effectiveTeamSeatLimit,
   TEAM_SEAT_LIMIT_MESSAGE,
   TeamSeatSubscriptionColumns,
@@ -423,11 +427,7 @@ export class OrganizationRepository {
         // admission lock used when billing is enabled.
         await lockOrganizationForMembership(tx, orgId);
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 0))`;
-        const deletionClaim = await tx.organizationDeletionIntent.findUnique({
-          where: { organizationId: orgId },
-          select: { id: true },
-        });
-        if (deletionClaim) {
+        if (await hasActiveOrganizationDeletionClaim(tx, orgId)) {
           Logger.warn(
             `addUserToOrg: org=${orgId} is being deleted`,
             OrganizationRepository.name
@@ -621,10 +621,15 @@ export class OrganizationRepository {
 
     const organization = await this._organization.model.organization.findFirst({
       where: { id: orgId },
-      select: { subscription: true, organizationDeletionIntent: { select: { id: true } } },
+      select: {
+        subscription: true,
+        organizationDeletionIntent: {
+          select: { id: true, vendorCanceledAt: true, updatedAt: true },
+        },
+      },
     });
 
-    if (organization?.organizationDeletionIntent) {
+    if (isOrganizationDeletionClaimActive(organization?.organizationDeletionIntent)) {
       return 'invitation_join_failed';
     }
 
@@ -660,11 +665,7 @@ export class OrganizationRepository {
       // erasing as its sole-member organization.
       await lockOrganizationForMembership(tx, invite.orgId);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${invite.id}, 0))`;
-      const deletionClaim = await tx.organizationDeletionIntent.findUnique({
-        where: { organizationId: invite.orgId },
-        select: { id: true },
-      });
-      if (deletionClaim) {
+      if (await hasActiveOrganizationDeletionClaim(tx, invite.orgId)) {
         throw new BadRequestException('Organization is being deleted');
       }
       await this._assertInviteOpen(tx, invite);
@@ -866,11 +867,7 @@ export class OrganizationRepository {
         // Hold the per-organization lock even when billing is disabled so
         // account deletion cannot erase this org while a member is added.
         await lockOrganizationForMembership(tx, orgId);
-        const deletionClaim = await tx.organizationDeletionIntent.findUnique({
-          where: { organizationId: orgId },
-          select: { id: true },
-        });
-        if (deletionClaim) {
+        if (await hasActiveOrganizationDeletionClaim(tx, orgId)) {
           throw new BadRequestException('Organization is being deleted');
         }
         if (billingEnabled()) {

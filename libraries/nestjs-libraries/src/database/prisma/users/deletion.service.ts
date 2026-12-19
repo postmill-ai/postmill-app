@@ -488,53 +488,61 @@ export class DeletionService {
       }
 
       const cancelledOrgIds: string[] = [];
-      for (const { orgId, plan } of plans) {
-        if (!plan) {
-          continue;
-        }
-        await this._prisma.organizationDeletionIntent.update({
-          where: { organizationId: orgId },
-          data: {
-            provider: plan.providerId,
-            customerRef: plan.customerRef,
-            status: 'cancelling',
-            lastError: null,
-          },
-        });
-        try {
-          await this._payments.cancelPreparedOrganizationDeletion(plan);
-        } catch (err) {
-          const hadRecordedCancellation = !!intentByOrg.get(orgId)?.vendorCanceledAt;
-          if (hadRecordedCancellation) {
-            await this._recordDeletionIntentFailure(
-              [orgId],
-              (err as Error)?.message ?? String(err)
-            );
-          } else {
-            await this._clearUncancelledDeletionClaims([orgId]);
+      try {
+        for (const { orgId, plan } of plans) {
+          if (!plan) {
+            continue;
           }
-          const message = (err as Error)?.message ?? String(err);
-          if (cancelledOrgIds.length > 0) {
-            const status =
-              err instanceof HttpException
-                ? err.getStatus()
-                : HttpStatus.BAD_REQUEST;
-            throw new HttpException(
-              `Failed to cancel the vendor subscription for organization ${orgId}: ${message}. Cancellation already completed for organization(s) ${cancelledOrgIds.join(', ')}; their vendor cancellations are recorded on the deletion intents and account deletion must be retried to finish erasing them.`,
-              status
-            );
+          const hadRecordedCancellation =
+            !!intentByOrg.get(orgId)?.vendorCanceledAt;
+          await this._prisma.organizationDeletionIntent.update({
+            where: { organizationId: orgId },
+            data: {
+              provider: plan.providerId,
+              customerRef: plan.customerRef,
+              status: 'cancelling',
+              lastError: null,
+            },
+          });
+          try {
+            await this._payments.cancelPreparedOrganizationDeletion(plan);
+          } catch (err) {
+            const message = (err as Error)?.message ?? String(err);
+            if (hadRecordedCancellation) {
+              await this._recordDeletionIntentFailure([orgId], message);
+            }
+            if (cancelledOrgIds.length > 0) {
+              const status =
+                err instanceof HttpException
+                  ? err.getStatus()
+                  : HttpStatus.BAD_REQUEST;
+              throw new HttpException(
+                `Failed to cancel the vendor subscription for organization ${orgId}: ${message}. Cancellation already completed for organization(s) ${cancelledOrgIds.join(', ')}; their vendor cancellations are recorded on the deletion intents and account deletion must be retried to finish erasing them.`,
+                status
+              );
+            }
+            throw err;
           }
-          throw err;
+          await this._prisma.organizationDeletionIntent.update({
+            where: { organizationId: orgId },
+            data: {
+              status: 'vendor_canceled',
+              vendorCanceledAt: new Date(),
+              lastError: null,
+            },
+          });
+          cancelledOrgIds.push(orgId);
         }
-        await this._prisma.organizationDeletionIntent.update({
-          where: { organizationId: orgId },
-          data: {
-            status: 'vendor_canceled',
-            vendorCanceledAt: new Date(),
-            lastError: null,
-          },
-        });
-        cancelledOrgIds.push(orgId);
+      } catch (err) {
+        // Abort the whole account deletion: clear every claim that has no
+        // confirmed vendor cancellation (the failing org if it was not already
+        // cancelled on an earlier attempt, unprocessed orgs, and plan-null
+        // orgs). Claims with vendorCanceledAt set are retained because those
+        // organizations must finish erasing on retry. This also covers a
+        // failure outside cancelPreparedOrganizationDeletion (for example an
+        // intent update).
+        await this._clearUncancelledDeletionClaims(claimedOrgIds);
+        throw err;
       }
     }
 

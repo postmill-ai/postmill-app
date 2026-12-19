@@ -1485,9 +1485,13 @@ describe('DeletionService', () => {
     expect(error.message).toContain('stripe unavailable');
     expect(error.message).toContain('already completed for organization(s) org-a');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    // org-a keeps its confirmed cancellation intent; org-b's failed claim clears.
+    // The bulk clear covers every claimed org but keeps org-a's confirmed
+    // cancellation (vendorCanceledAt is non-null); org-b's failed claim clears.
     expect(intent.deleteMany).toHaveBeenCalledWith({
-      where: { organizationId: { in: ['org-b'] }, vendorCanceledAt: null },
+      where: {
+        organizationId: { in: ['org-a', 'org-b'] },
+        vendorCanceledAt: null,
+      },
     });
     expect(intent.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1496,6 +1500,75 @@ describe('DeletionService', () => {
           status: 'vendor_canceled',
           vendorCanceledAt: expect.any(Date),
         }),
+      })
+    );
+  });
+
+  it('clears every uncancelled claim when the first of several vendor cancellations fails', async () => {
+    const memberships = [
+      { organizationId: 'org-a' },
+      { organizationId: 'org-b' },
+      { organizationId: 'org-c' },
+    ];
+    const payments = {
+      prepareOrganizationDeletion: vi
+        .fn()
+        .mockImplementation(async (orgId: string) =>
+          orgId === 'org-c'
+            ? null
+            : {
+                organizationId: orgId,
+                providerId: 'stripe',
+                customerRef: `cus_${orgId}`,
+                capability: {},
+              }
+        ),
+      cancelPreparedOrganizationDeletion: vi
+        .fn()
+        .mockRejectedValue(new HttpException('stripe unavailable', 400)),
+    } as any;
+    const claimTx = makeUserDeleteTx();
+    const teardownTx = makeUserDeleteTx();
+    const txs = [claimTx, teardownTx];
+    let txIndex = 0;
+    const intent = makeIntentDelegate({
+      findMany: vi.fn().mockResolvedValue([
+        { organizationId: 'org-a', provider: null, customerRef: null, vendorCanceledAt: null },
+        { organizationId: 'org-b', provider: null, customerRef: null, vendorCanceledAt: null },
+        { organizationId: 'org-c', provider: null, customerRef: null, vendorCanceledAt: null },
+      ]),
+    });
+    const prisma = {
+      userOrganization: {
+        findMany: vi.fn().mockResolvedValue(memberships),
+        count: vi.fn().mockResolvedValue(0),
+      },
+      organizationDeletionIntent: intent,
+      $transaction: vi.fn(async (cb: any) => cb(txs[txIndex++])),
+    } as any;
+    const service = new DeletionService(
+      prisma,
+      { create: vi.fn(), createInTransaction: vi.fn() } as any,
+      makeStorageCleanup(),
+      payments
+    );
+
+    const error = await service.deleteUser('u-1').catch((err) => err);
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect(error.message).toContain('stripe unavailable');
+    expect(error.message).not.toContain('already completed');
+    expect(payments.cancelPreparedOrganizationDeletion).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(intent.deleteMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: { in: ['org-a', 'org-b', 'org-c'] },
+        vendorCanceledAt: null,
+      },
+    });
+    expect(intent.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'vendor_canceled' }),
       })
     );
   });

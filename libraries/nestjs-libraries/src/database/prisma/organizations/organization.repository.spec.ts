@@ -15,6 +15,7 @@ const mockDigestQueue = {
 const mockDeletionIntent = {
   organizationDeletionIntent: {
     findUnique: vi.fn().mockResolvedValue(null),
+    deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
   },
 };
 const mockOrganization = {
@@ -377,6 +378,47 @@ describe('OrganizationRepository', () => {
       expect(userOrgModel.create).not.toHaveBeenCalled();
     });
 
+    it('clears an expired unconfirmed deletion claim and admits the join', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      userOrgModel.create.mockResolvedValue({ organizationId: 'org-1' });
+      mockDeletionIntent.organizationDeletionIntent.findUnique.mockResolvedValueOnce({
+        id: 'claim-stale',
+        vendorCanceledAt: null,
+        updatedAt: new Date(Date.now() - 60 * 60_000),
+      });
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toEqual({ organizationId: 'org-1' });
+      expect(
+        mockDeletionIntent.organizationDeletionIntent.deleteMany
+      ).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          vendorCanceledAt: null,
+          updatedAt: { lte: expect.any(Date) },
+        },
+      });
+      expect(userOrgModel.create).toHaveBeenCalled();
+    });
+
+    it('keeps blocking a join while a confirmed vendor cancellation claim is old', async () => {
+      appRoleModel.findFirst.mockResolvedValue({ id: 'role-editor', key: 'editor' });
+      mockDeletionIntent.organizationDeletionIntent.findUnique.mockResolvedValueOnce({
+        id: 'claim-cancelled',
+        vendorCanceledAt: new Date('2020-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2020-01-01T00:00:00.000Z'),
+      });
+
+      await expect(
+        repository.addUserToOrg('u-1', 'invite-1', 'org-1', 'USER')
+      ).resolves.toBe(false);
+      expect(
+        mockDeletionIntent.organizationDeletionIntent.deleteMany
+      ).not.toHaveBeenCalled();
+      expect(userOrgModel.create).not.toHaveBeenCalled();
+    });
+
     it('400s on a foreign-org roleId', async () => {
       appRoleModel.findFirst.mockResolvedValue(null);
 
@@ -591,6 +633,23 @@ describe('OrganizationRepository', () => {
       userModel.findFirst.mockResolvedValue(null);
       orgModel.findFirst.mockResolvedValue({
         subscription: { subscriptionTier: 'TEAM' },
+      });
+      userOrgModel.count.mockResolvedValue(1);
+
+      await expect(
+        repository.getInviteJoinFailureReason('invite-1', 'org-1')
+      ).resolves.toBeNull();
+    });
+
+    it('ignores an expired unconfirmed deletion claim', async () => {
+      userModel.findFirst.mockResolvedValue(null);
+      orgModel.findFirst.mockResolvedValue({
+        subscription: { subscriptionTier: 'TEAM' },
+        organizationDeletionIntent: {
+          id: 'claim-stale',
+          vendorCanceledAt: null,
+          updatedAt: new Date(Date.now() - 60 * 60_000),
+        },
       });
       userOrgModel.count.mockResolvedValue(1);
 
