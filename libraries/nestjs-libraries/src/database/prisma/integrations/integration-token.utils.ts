@@ -5,7 +5,9 @@ type TokenBearing = {
   refreshToken?: string | null;
 };
 
-function decryptTokenValue(value?: string | null): string | null | undefined {
+export function decryptStoredSecret(
+  value?: string | null
+): string | null | undefined {
   // v1.0.0: no plaintext pass-through. Non-empty values are always v2:-encrypted
   // (the "legacy secret re-encryption" backfill step rewrites older rows at
   // boot); AuthService.fixedDecryption throws on anything else.
@@ -13,6 +15,10 @@ function decryptTokenValue(value?: string | null): string | null | undefined {
     return value;
   }
   return AuthService.fixedDecryption(value);
+}
+
+function decryptTokenValue(value?: string | null): string | null | undefined {
+  return decryptStoredSecret(value);
 }
 
 export function decryptIntegrationTokens<T extends TokenBearing | null | undefined>(

@@ -1156,6 +1156,58 @@ describe('NotificationService', () => {
       expect(options.message).toContain('Verify the channel');
       expect(options.title).not.toMatch(/failure|could not be published/i);
       expect(options.message).not.toMatch(/failure|could not be published/i);
+      expect(options.link).toBeUndefined();
+      expect(options.metadata.releaseURLs).toBeUndefined();
+    });
+
+    it('names each already-resolved destination and links its release URL on a partial outcome_unknown', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+      const releaseURL =
+        'https://www.reddit.com/r/one/comments/abc123/a_title/,https://www.reddit.com/r/two/comments/def456/a_title/';
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'Reddit',
+        'post-1',
+        'Publish outcome unknown: verify the channel.',
+        releaseURL
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain(
+        'r/one (https://www.reddit.com/r/one/comments/abc123/a_title/)'
+      );
+      expect(options.message).toContain(
+        'r/two (https://www.reddit.com/r/two/comments/def456/a_title/)'
+      );
+      expect(options.message).toContain('Verify the channel');
+      expect(options.title).not.toMatch(/failure|could not be published/i);
+      expect(options.message).not.toMatch(/failure|could not be published/i);
+      expect(options.link).toBe(
+        'https://www.reddit.com/r/one/comments/abc123/a_title/'
+      );
+      expect(options.metadata.releaseURL).toBe(releaseURL);
+      expect(options.metadata.releaseURLs).toEqual([
+        'https://www.reddit.com/r/one/comments/abc123/a_title/',
+        'https://www.reddit.com/r/two/comments/def456/a_title/',
+      ]);
+    });
+
+    it('does not repeat resolved URLs already named in the review message', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+      const releaseURL =
+        'https://www.reddit.com/r/one/comments/abc123/a_title/';
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'Reddit',
+        'post-1',
+        `Publish outcome unknown: verify the channel. Already published: r/one (${releaseURL}).`,
+        releaseURL
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message.split(releaseURL)).toHaveLength(2);
     });
   });
 
@@ -2077,28 +2129,70 @@ describe('NotificationService', () => {
         },
       });
 
+      await service.notifyPostPublishFailure(
+        'org-1',
+        'Signature: Bob',
+        'post-1',
+        undefined,
+        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123'
+      );
+
+      const expectedMessage =
+        'Your post on Signature: Bob could not be published. timeout at https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED]';
+      expect(emailService.sendEmail).toHaveBeenCalledWith(
+        'a@b.com',
+        'Post publish failure',
+        expectedMessage,
+        'top',
+        undefined
+      );
+      const created = mockCreateNotification.mock.calls[0][0];
+      expect(created.title).toBe('Post publish failure');
+      expect(created.content).toBe(expectedMessage);
+      expect(created.metadata.integrationName).toBe('Signature: Bob');
+      expect(JSON.stringify(created)).not.toContain('SECRET');
+      expect(JSON.stringify(created)).toContain('[REDACTED]');
+    });
+
+    it('preserves user-authored post_failed text while redacting error metadata', async () => {
+      mockGetTeam.mockResolvedValue({
+        users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
+      });
+
       await service.notify({
         orgId: 'org-1',
         category: 'post_failed',
-        title: 'Post failed',
-        message: 'timeout at https://graph.threads.net/v1.0/1/threads?access_token=SECRET123',
+        title: 'Post failed on Signature: Bob',
+        message:
+          'Your post on Signature: Bob could not be published. password: y ?code=X',
         metadata: {
           postId: 'post-1',
-          errMessage: '{"access_token":"SECRET456"}',
+          integrationName: 'Signature: Bob',
+          errorMessage: 'request https://api.example/?access_token=SECRET456 failed',
+          error_message: 'client_secret=SECRET789',
+          content: 'password: y ?code=X',
         },
         channels: { email: true, push: true, inApp: true, comms: false },
       });
 
       expect(emailService.sendEmail).toHaveBeenCalledWith(
         'a@b.com',
-        'Post failed',
-        'timeout at https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED]',
+        'Post failed on Signature: Bob',
+        'Your post on Signature: Bob could not be published. password: y ?code=X',
         'top',
         undefined
       );
       const created = mockCreateNotification.mock.calls[0][0];
-      expect(JSON.stringify(created)).not.toContain('SECRET');
-      expect(JSON.stringify(created)).toContain('[REDACTED]');
+      expect(created.content).toBe(
+        'Your post on Signature: Bob could not be published. password: y ?code=X'
+      );
+      expect(created.metadata).toEqual({
+        postId: 'post-1',
+        integrationName: 'Signature: Bob',
+        errorMessage: 'request https://api.example/?access_token=[REDACTED] failed',
+        error_message: 'client_secret=[REDACTED]',
+        content: 'password: y ?code=X',
+      });
     });
 
     it('keeps layered post-publish redaction idempotent through actual notify delivery', async () => {
@@ -2138,27 +2232,35 @@ describe('NotificationService', () => {
       );
     });
 
-    it('preserves ordinary prose and post content while redacting credential-named metadata', async () => {
+    it('preserves user-authored notification text and metadata while redacting error fields', async () => {
       mockGetTeam.mockResolvedValue({
         users: [{ user: { id: 'user-1', email: 'a@b.com' } }],
       });
       const prose =
-        'This is basic information about the release; error code: 500, key: value, a bearer of good news.';
+        'Use https://shop.example/?code=X password: y — Signature: Bob (basic information, error code: 500, key: value).';
 
       await service.notify({
         orgId: 'org-1',
-        category: 'announcements',
-        title: 'Basic information',
+        category: 'comments',
+        title: 'New reply from Signature: Bob',
         message: prose,
         metadata: {
           postId: 'post-1',
           code: 'E123',
           key: 'not-secret',
-          access_token: 'SECRET123',
+          content: prose,
+          replyMessage: 'password: y',
+          authorName: 'Signature: Bob',
+          token: 'user-value',
+          secret: 'user-value',
+          signature: 'Bob',
+          cookie: 'user-value',
+          password: 'y',
+          error:
+            'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=SECRET123 timed out',
           nested: {
-            client_secret: 'SECRET456',
-            refreshToken: ['SECRET789'],
-            label: 'Release notes',
+            errMessage: 'client_secret=SECRET456',
+            content: prose,
           },
         },
         channels: { email: true, push: true, inApp: true, comms: false },
@@ -2166,22 +2268,31 @@ describe('NotificationService', () => {
 
       expect(emailService.sendEmail).toHaveBeenCalledWith(
         'a@b.com',
-        'Basic information',
+        'New reply from Signature: Bob',
         prose,
         'top',
         undefined
       );
       const created = mockCreateNotification.mock.calls[0][0];
+      expect(created.title).toBe('New reply from Signature: Bob');
       expect(created.content).toBe(prose);
       expect(created.metadata).toEqual({
         postId: 'post-1',
         code: 'E123',
         key: 'not-secret',
-        access_token: '[REDACTED]',
+        content: prose,
+        replyMessage: 'password: y',
+        authorName: 'Signature: Bob',
+        token: 'user-value',
+        secret: 'user-value',
+        signature: 'Bob',
+        cookie: 'user-value',
+        password: 'y',
+        error:
+          'Outbound request to https://graph.threads.net/v1.0/1/threads?access_token=[REDACTED] timed out',
         nested: {
-          client_secret: '[REDACTED]',
-          refreshToken: '[REDACTED]',
-          label: 'Release notes',
+          errMessage: 'client_secret=[REDACTED]',
+          content: prose,
         },
       });
     });
@@ -2192,7 +2303,7 @@ describe('NotificationService', () => {
       });
       mockGetDigestFrequencies.mockResolvedValue({ 'user-1': 'instant' });
       const content =
-        'This is basic information about the release; error code: 500, key: value, a bearer of good news.';
+        'Use https://shop.example/?code=SAVE20 password: y — Signature: Bob (basic information, error code: 500, key: value).';
 
       await service.notifyCommentDigest('org-1', 8, [
         {
