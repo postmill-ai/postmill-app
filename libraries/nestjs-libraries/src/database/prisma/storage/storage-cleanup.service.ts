@@ -548,6 +548,17 @@ export class StorageCleanupService {
     const referenced = await this._fileRepository.findStorageReference({
       identityKeys: [...identityKeys],
       rawPaths: [...rawPaths],
+      organizationId: task.organizationId,
+      storageProviderId: null,
+      storageConfig: task.baseStorage
+        ? null
+        : {
+            type: task.providerType,
+            bucket: task.bucket,
+            endpoint: task.endpoint,
+            publicUrl: task.publicUrl,
+            region: task.region,
+          },
     });
     if (!referenced) return false;
     if (!referenced.matched) {

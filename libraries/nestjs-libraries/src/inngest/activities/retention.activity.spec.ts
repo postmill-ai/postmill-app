@@ -166,4 +166,46 @@ describe('RetentionActivity', () => {
       expect(cutoff.toISOString()).toBe('2026-11-12T12:00:00.000Z');
     }
   );
+
+  it('periodically reconciles missing file storage identities during the sweep', async () => {
+    const repository = makeRepository();
+    const fileService = makeFileService();
+    const backfill = {
+      reconcileFileStorageIdentityKeys: vi.fn().mockResolvedValue(3),
+    };
+    const activity = new RetentionActivity(
+      repository,
+      fileService,
+      makeStorageCleanup(),
+      backfill as any,
+    );
+
+    const counts = await activity.runRetention();
+
+    expect(backfill.reconcileFileStorageIdentityKeys).toHaveBeenCalledTimes(1);
+    expect(counts.fileStorageIdentities).toBe(3);
+    expect(fileService.purgeSoftDeletedFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the retention sweep non-fatal when identity reconciliation fails', async () => {
+    const repository = makeRepository();
+    const fileService = makeFileService();
+    const backfill = {
+      reconcileFileStorageIdentityKeys: vi
+        .fn()
+        .mockRejectedValue(new Error('reconcile down')),
+    };
+    const activity = new RetentionActivity(
+      repository,
+      fileService,
+      makeStorageCleanup(),
+      backfill as any,
+    );
+
+    const counts = await activity.runRetention();
+
+    expect(counts.fileStorageIdentities).toBe(-1);
+    expect(fileService.purgeSoftDeletedFiles).toHaveBeenCalledTimes(1);
+    expect(counts.softDeletedFiles).toBe(2);
+  });
 });

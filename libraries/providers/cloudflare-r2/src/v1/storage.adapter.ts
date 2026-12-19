@@ -191,7 +191,8 @@ export class R2Storage implements StorageCapability {
 
   getFileUrl(key: string): string {
     if (this.publicUrl) {
-      return `${this.publicUrl}/${key}`;
+      const base = this.publicUrl.replace(/\/+$/, '');
+      return `${base}/${key}`;
     }
     // Unreachable for configs created after the config-test began requiring a
     // Public URL (see testConnection); kept only so pre-existing publicUrl-less

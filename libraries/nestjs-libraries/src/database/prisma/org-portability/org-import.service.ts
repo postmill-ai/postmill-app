@@ -1262,9 +1262,26 @@ export class OrgImportService {
           for (const path of secondaryPaths) {
             objectOptions.set(path, makeOptions(entryProvider(path)));
           }
+          let storagePrefixes: string[] | undefined;
+          if (
+            secondaryPaths.length &&
+            typeof this._storage?.getOrgStoragePublicPrefixes === 'function'
+          ) {
+            try {
+              const prefixes = await this._storage.getOrgStoragePublicPrefixes(
+                maps.organizationId,
+              );
+              if (Array.isArray(prefixes)) storagePrefixes = prefixes;
+            } catch (err) {
+              this._logger.warn(
+                `Organization import could not resolve storage prefixes; external thumbnail/poster URLs may remain keyed: ${(err as Error)?.message}`,
+              );
+            }
+          }
           const identityOptions: StoredStorageIdentityOptions = {
             ...makeOptions(primaryProviderId),
             objectOptions,
+            ...(storagePrefixes ? { storagePrefixes } : {}),
           };
           row.storageIdentityKeys = storedFileStorageIdentityKeys(
             maps.organizationId,

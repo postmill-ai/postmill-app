@@ -1437,9 +1437,21 @@ export class StorageService {
                 )
               );
             }
+            let storagePrefixes: string[] | undefined;
+            if (typeof this.getOrgStoragePublicPrefixes === 'function') {
+              try {
+                const prefixes = await this.getOrgStoragePublicPrefixes(orgId);
+                if (Array.isArray(prefixes)) storagePrefixes = prefixes;
+              } catch (err) {
+                this._logger.warn(
+                  `Storage migration: could not resolve storage prefixes for media ${media.id}; external secondary URLs may remain keyed: ${(err as Error).message}`
+                );
+              }
+            }
             identityOptions = {
               ...makeIdentityOptions(targetStorageProviderId),
               objectOptions,
+              ...(storagePrefixes ? { storagePrefixes } : {}),
             };
           }
         }

@@ -344,6 +344,85 @@ describe('storage-object-path — canonical identities', () => {
     ).toBe('https://cdn.example.com/Photos&2025/');
   });
 
+  it('collapses empty segments and trailing slashes instead of marking stored paths unresolved', () => {
+    expect(canonicalizeStorageObjectPath('https://pub-x.r2.dev//abc.png')).toBe(
+      'https://pub-x.r2.dev/abc.png',
+    );
+    expect(canonicalizeStorageObjectPath('https://example.com/a/')).toBe(
+      'https://example.com/a',
+    );
+    expect(
+      canonicalizeStoredStorageObjectPath('/uploads/org-1//dir///a.png/'),
+    ).toBe('/uploads/org-1/dir/a.png');
+
+    // Reproductions from KAN-2716: neither trailing-slash external thumbnails
+    // nor R2 double-slash paths may trip the global unresolved guard.
+    const externalThumb = storedFileStorageIdentityKeys(
+      'org1',
+      'https://cdn.example.com/org1/a.png',
+      'https://example.com/a/',
+    );
+    expect(externalThumb).not.toContain('unresolved');
+    expect(externalThumb).toEqual(
+      expect.arrayContaining([
+        'storage-identity:v4',
+        'path:https://cdn.example.com/org1/a.png',
+      ]),
+    );
+
+    const r2DoubleSlash = storedFileStorageIdentityKeys(
+      'org1',
+      'https://pub-x.r2.dev//abc.png',
+      null,
+    );
+    expect(r2DoubleSlash).not.toContain('unresolved');
+    expect(r2DoubleSlash).toEqual(
+      expect.arrayContaining([
+        'storage-identity:v4',
+        'path:https://pub-x.r2.dev/abc.png',
+      ]),
+    );
+  });
+
+  it('ignores external thumbnail and poster URLs outside the org storage prefixes', () => {
+    const keys = storedFileStorageIdentityKeys(
+      'org-1',
+      'https://cdn.example.com/org-1/video.mp4',
+      'https://example.com/thumb/',
+      'https://cdn.example.com/org-1/poster.jpg',
+      { storagePrefixes: ['https://cdn.example.com/org-1/'] },
+    );
+    expect(keys).not.toContain('unresolved');
+    expect(keys.some((key) => key.includes('https://example.com'))).toBe(false);
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        'storage-identity:v4',
+        'path:https://cdn.example.com/org-1/video.mp4',
+        'path:https://cdn.example.com/org-1/poster.jpg',
+      ]),
+    );
+
+    // A malformed external URL is not a storage object either, while a
+    // malformed URL under an owned origin still fails closed as unresolved.
+    const malformedExternal = storedFileStorageIdentityKeys(
+      'org-1',
+      'https://cdn.example.com/org-1/a.png',
+      'https://example.com/bad%ZZ.png',
+      null,
+      { storagePrefixes: ['https://cdn.example.com/org-1/'] },
+    );
+    expect(malformedExternal).not.toContain('unresolved');
+
+    const malformedOwned = storedFileStorageIdentityKeys(
+      'org-1',
+      'https://cdn.example.com/org-1/a.png',
+      'https://cdn.example.com/org-1/bad%ZZ.png',
+      null,
+      { storagePrefixes: ['https://cdn.example.com/org-1/'] },
+    );
+    expect(malformedOwned).toContain('unresolved');
+  });
+
   it('persists generated poster identities alongside path and thumbnail', () => {
     const poster =
       'https://app.example.com/uploads/org-1/./2026/01/15/poster.jpg?v=2';

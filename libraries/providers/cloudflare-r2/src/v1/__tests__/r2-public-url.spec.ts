@@ -39,4 +39,14 @@ describe('R2 public URL requirement', () => {
     );
     expect(cap.getFileUrl('abc123.png')).toBe('https://cdn.example.com/abc123.png');
   });
+
+  it('strips trailing slashes from publicUrl before joining the key', () => {
+    const cap = cloudflarer2StorageModule.create(
+      makeCtx({ publicUrl: 'https://pub-x.r2.dev/' }),
+    );
+    expect(cap.getFileUrl('abc.png')).toBe('https://pub-x.r2.dev/abc.png');
+    expect(cap.getFileUrl('2026/01/abc.png')).toBe(
+      'https://pub-x.r2.dev/2026/01/abc.png',
+    );
+  });
 });

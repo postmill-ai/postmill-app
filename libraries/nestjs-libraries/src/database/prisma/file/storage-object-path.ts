@@ -37,23 +37,22 @@ function normalizePathSegments(
   allowTrailingSlash: boolean,
   resolveDotSegments: boolean,
 ): { segments: string[]; trailingSlash: boolean } | null {
-  if (rawPath.startsWith('//')) {
-    return null;
-  }
-
   const trailingSlash = rawPath.endsWith('/');
-  if (trailingSlash && !allowTrailingSlash) {
-    return null;
-  }
-
   let body = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
+  // Adapters treat repeated separators and a trailing slash as equivalent to
+  // the collapsed path (WHATWG/R2 basename extraction, posix path.normalize),
+  // so collapse empty segments instead of declaring the stored row
+  // uncanonicalizable. Keep the resolved prefix shape via allowTrailingSlash.
   if (trailingSlash) {
-    body = body.slice(0, -1);
+    body = body.replace(/\/+$/, '');
   }
   const rawSegments = body === '' ? [] : body.split('/');
 
   const segments: string[] = [];
   for (const rawSegment of rawSegments) {
+    if (rawSegment === '') {
+      continue;
+    }
     let decoded: string;
     try {
       decoded = decodeURIComponent(rawSegment);
@@ -89,7 +88,7 @@ function normalizePathSegments(
     segments.push(encodeStoragePathSegment(decoded));
   }
 
-  return { segments, trailingSlash };
+  return { segments, trailingSlash: allowTrailingSlash && trailingSlash };
 }
 
 function canonicalizeStorageObjectPathInternal(
@@ -445,6 +444,13 @@ export interface StoredStorageObjectIdentityOptions {
    * instead of accepting weaker provider/path-only scopes.
    */
   unresolved?: boolean;
+  /**
+   * Canonical directory prefixes for objects owned by the organization. A
+   * secondary thumbnail or generated-poster URL outside every prefix is an
+   * external reference, not a storage object, so it contributes no identity
+   * key and cannot trip the unresolved guard.
+   */
+  storagePrefixes?: readonly string[];
 }
 
 export interface StoredStorageIdentityOptions extends StoredStorageObjectIdentityOptions {
@@ -838,6 +844,10 @@ function objectIdentityOptionsFor(
     flatKey: entry.flatKey !== undefined ? entry.flatKey : options.flatKey,
     unresolved:
       entry.unresolved !== undefined ? entry.unresolved : options.unresolved,
+    storagePrefixes:
+      entry.storagePrefixes !== undefined
+        ? entry.storagePrefixes
+        : options.storagePrefixes,
   };
 }
 
@@ -878,6 +888,38 @@ export function storedStorageIdentityKeys(
   return [...keys];
 }
 
+function secondaryPathIsExternalReference(
+  rawPath: string,
+  canonicalPrefixes: readonly string[],
+): boolean {
+  if (!canonicalPrefixes.length) return false;
+  const trimmed = rawPath.trim();
+  if (!HTTP_URL.test(trimmed)) return false;
+  const canonical = canonicalizeStoredStorageObjectPath(rawPath);
+  if (canonical) {
+    return !canonicalPrefixes.some(
+      (prefix) =>
+        canonical.startsWith(prefix) && canonical.length > prefix.length,
+    );
+  }
+  // A malformed URL still fails closed as unresolved when its origin belongs
+  // to one of the organization's configured storage prefixes. An unrelated
+  // external origin is not a storage object at all.
+  try {
+    const origin = new URL(trimmed).origin;
+    return !canonicalPrefixes.some((prefix) => {
+      if (!HTTP_URL.test(prefix)) return false;
+      try {
+        return new URL(prefix).origin === origin;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
 export function storedFileStorageIdentityKeys(
   orgId: string,
   path: string | null | undefined,
@@ -888,12 +930,26 @@ export function storedFileStorageIdentityKeys(
   if (options.unresolved) {
     return [unresolvedStorageIdentityKey()];
   }
+  const canonicalPrefixes = (options.storagePrefixes ?? [])
+    .map((prefix) => canonicalizeStoragePrefix(prefix))
+    .filter((prefix): prefix is string => !!prefix);
   const keys = new Set<string>([STORAGE_IDENTITY_KEYS_SCHEMA_KEY]);
-  for (const candidate of [path, thumbnail, generatedPosterUrl]) {
+  const candidates: Array<{ value: string | null | undefined; secondary: boolean }> = [
+    { value: path, secondary: false },
+    { value: thumbnail, secondary: true },
+    { value: generatedPosterUrl, secondary: true },
+  ];
+  for (const { value: candidate, secondary } of candidates) {
     if (!candidate) continue;
     const objectOptions = objectIdentityOptionsFor(options, candidate);
     if (objectOptions.unresolved) {
       return [unresolvedStorageIdentityKey()];
+    }
+    if (
+      secondary &&
+      secondaryPathIsExternalReference(candidate, canonicalPrefixes)
+    ) {
+      continue;
     }
     for (const key of storedStorageIdentityKeys(
       orgId,

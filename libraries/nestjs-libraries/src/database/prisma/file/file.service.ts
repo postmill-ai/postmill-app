@@ -23,6 +23,7 @@ import { DESIGN_IMPORT_MAX_BYTES } from '@postmill-ai/nestjs-libraries/upload/de
 import { getPlatformStorageConfig } from '@postmill-ai/helpers/storage/platform-storage';
 import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url-redaction';
 import {
+  canonicalizeStorageObjectPath,
   canonicalizeStoragePrefix,
   canonicalStoragePath,
   generatedPosterUrlFromMetadata,
@@ -619,6 +620,34 @@ export class FileService {
     return [...new Set(missing)];
   }
 
+  /**
+   * Canonical directory prefixes for objects the organization actually owns.
+   * Used to keep external thumbnail/poster URLs from contributing storage
+   * identity keys, and to reject a client-supplied thumbnail outside tenant
+   * storage. Optional in minimal test doubles.
+   */
+  async #storagePrefixesForOrg(
+    orgId: string,
+  ): Promise<string[] | undefined> {
+    const getter = (
+      this._storageService as unknown as {
+        getOrgStoragePublicPrefixes?: (
+          orgId: string,
+        ) => Promise<string[] | null | undefined>;
+      }
+    ).getOrgStoragePublicPrefixes;
+    if (typeof getter !== 'function') return undefined;
+    try {
+      const prefixes = await getter.call(this._storageService, orgId);
+      return Array.isArray(prefixes) ? prefixes : undefined;
+    } catch (err) {
+      this._logger?.warn?.(
+        `Could not resolve storage prefixes for org ${orgId}; external secondary URLs may remain keyed: ${(err as Error)?.message}`
+      );
+      return undefined;
+    }
+  }
+
   async #buildStorageIdentityOptions(
     orgId: string,
     entries: ReadonlyArray<{
@@ -670,9 +699,19 @@ export class FileService {
       objectOptions.set(entry.path, makeOptions(entry.storageProviderId));
     }
     const primary = entries.find((entry) => !!entry.path);
+    const distinctPaths = new Set(
+      entries
+        .map((entry) => entry.path)
+        .filter((path): path is string => typeof path === 'string' && !!path),
+    );
+    const storagePrefixes =
+      distinctPaths.size > 1
+        ? await this.#storagePrefixesForOrg(orgId)
+        : undefined;
     return {
       ...makeOptions(primary?.storageProviderId),
       objectOptions,
+      ...(storagePrefixes ? { storagePrefixes } : {}),
     };
   }
 
@@ -1522,20 +1561,78 @@ export class FileService {
     return this._fileRepository.findBySaveAttemptKey(org, saveAttemptKey);
   }
 
+  async #canonicalizeSecondaryStoragePath(
+    org: string,
+    value: string | null | undefined,
+    field: string,
+  ): Promise<string | null | undefined> {
+    if (typeof value !== 'string' || !value) return value;
+    const canonical = canonicalizeStorageObjectPath(value);
+    if (!canonical) {
+      throw new BadRequestException(`Invalid ${field} path`);
+    }
+    const getter = (
+      this._storageService as unknown as {
+        getOrgStoragePublicPrefixes?: (
+          orgId: string,
+        ) => Promise<string[] | null | undefined>;
+      }
+    ).getOrgStoragePublicPrefixes;
+    if (typeof getter === 'function') {
+      let prefixes: string[] | null | undefined;
+      try {
+        prefixes = await getter.call(this._storageService, org);
+      } catch (err) {
+        this._logger?.error?.(
+          `Could not resolve storage prefixes for org ${org}: ${(err as Error)?.message}`
+        );
+        throw new HttpException(
+          `Could not verify the ${field.toLowerCase()} storage path. Please try again later.`,
+          503
+        );
+      }
+      if (Array.isArray(prefixes)) {
+        const canonicalPrefixes = prefixes
+          .map((prefix) => canonicalizeStoragePrefix(prefix))
+          .filter((prefix): prefix is string => !!prefix);
+        if (
+          canonicalPrefixes.length &&
+          !isStoragePathWithinPrefixes(canonical, canonicalPrefixes)
+        ) {
+          throw new BadRequestException(
+            `${field} must reference a storage object owned by this organization`
+          );
+        }
+      }
+    }
+    return canonical;
+  }
+
   async saveMediaInformation(org: string, data: SaveMediaInformationDto) {
     const existing = await this._fileRepository.getFileById(org, data.id);
+    // Validate and canonicalize a client thumbnail before it is persisted or
+    // feeds the storage-identity writer. An external URL is not a storage
+    // object and must not disable cleanup through the unresolved guard.
+    const canonicalThumbnail = await this.#canonicalizeSecondaryStoragePath(
+      org,
+      data.thumbnail,
+      'Thumbnail',
+    );
+    const effectiveThumbnail =
+      canonicalThumbnail === undefined
+        ? existing?.thumbnail
+        : canonicalThumbnail;
     const identityOptions = existing?.path
       ? await this.#buildFileStorageIdentityOptions(org, {
           path: existing.path,
-          thumbnail:
-            data.thumbnail === undefined ? existing.thumbnail : data.thumbnail,
+          thumbnail: effectiveThumbnail,
           metadata: existing.metadata,
           storageProviderId: existing.storageProviderId,
         })
       : undefined;
     return this._fileRepository.saveMediaInformation(
       org,
-      data,
+      { ...data, thumbnail: canonicalThumbnail },
       identityOptions
     );
   }
@@ -1556,13 +1653,18 @@ export class FileService {
       file.metadata && typeof file.metadata === 'object' && !Array.isArray(file.metadata)
         ? file.metadata as Record<string, unknown>
         : {};
+    const generatedPosterUrl = await this.#canonicalizeSecondaryStoragePath(
+      org,
+      data.generatedPosterUrl,
+      'Poster',
+    );
     const updateIdentityOptions = file.path
       ? await this.#buildFileStorageIdentityOptions(org, {
           path: file.path,
           thumbnail: file.thumbnail,
           metadata: file.metadata,
           storageProviderId: file.storageProviderId,
-          generatedPosterUrl: data.generatedPosterUrl,
+          generatedPosterUrl: generatedPosterUrl ?? undefined,
         })
       : undefined;
     await this._fileRepository.updateFileMetadata(
@@ -1570,7 +1672,7 @@ export class FileService {
       data.id,
       {
         ...metadata,
-        generatedPosterUrl: data.generatedPosterUrl,
+        generatedPosterUrl: generatedPosterUrl ?? data.generatedPosterUrl,
       },
       updateIdentityOptions
     );
@@ -2507,6 +2609,9 @@ export class FileService {
             findStorageReference?: (candidate: {
               identityKeys: string[];
               rawPaths: string[];
+              organizationId?: string | null;
+              storageProviderId?: string | null;
+              storageConfig?: StorageConfigIdentityMetadata | null;
             }) => Promise<unknown>;
             findAnyByStorageReference?: (
               storagePaths: string[]
@@ -2614,6 +2719,9 @@ export class FileService {
               await repository.findStorageReference({
                 identityKeys: [...identityKeys],
                 rawPaths,
+                organizationId: orgId,
+                storageProviderId: source.configId ?? null,
+                storageConfig: sourceConfigMetadata,
               })
             );
           } else if (
@@ -2875,6 +2983,9 @@ export class FileService {
       const tracked = await repository.findStorageReference({
         identityKeys,
         rawPaths,
+        organizationId: orgId,
+        storageProviderId: owner?.configId ?? null,
+        storageConfig: ownerConfigMetadata,
       });
       if (tracked) {
         return false;

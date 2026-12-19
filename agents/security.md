@@ -997,7 +997,9 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   bucket-scoped scope from their snapshot bucket/endpoint metadata. A failed or incomplete config-metadata
   lookup during cleanup fails closed (keeping the row/object/task for retry) and during identity
   persistence writes only the global unresolved guard without the v4 marker, never weaker provider-only
-  v4 scopes. Removal always passes the canonical spelling so a raw C0,
+  v4 scopes. Stale/unresolved guard rows are scoped to the candidate's organization or same-bucket
+  provider configs so an unrelated tenant's unresolved row cannot disable deletion; confirmed
+  references stay global. Removal always passes the canonical spelling so a raw C0,
   whitespace, or backslash-dot alias that `importFromPath` accepted still unlinks the object.
 
 ## Organization portability — owner/admin import, owner-only export, encrypted, private

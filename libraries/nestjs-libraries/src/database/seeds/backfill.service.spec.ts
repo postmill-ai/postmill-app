@@ -3412,6 +3412,45 @@ describe('BackfillService — storage identity key reconciliation (KAN-2307)', (
   });
 });
 
+describe('BackfillService — periodic storage identity reconciliation (KAN-2716)', () => {
+  it('reconciles missing-marker rows repeatedly and reports the healed count', async () => {
+    const queryRaw = vi
+      .fn()
+      .mockResolvedValueOnce([
+        {
+          id: 'row-1',
+          organizationId: 'org-1',
+          path: 'https://pub-x.r2.dev//abc.png',
+          thumbnail: 'https://example.com/a/',
+          metadata: null,
+          storageProviderId: null,
+        },
+      ]);
+    const file = { updateMany: vi.fn().mockResolvedValue({ count: 1 }) };
+    const service = new BackfillService(
+      { file, $queryRaw: queryRaw } as never,
+      {} as never,
+      undefined,
+      {
+        getOrgStoragePublicPrefixes: vi
+          .fn()
+          .mockResolvedValue(['https://pub-x.r2.dev/prod/']),
+      } as never,
+    ) as any;
+
+    await expect(service.reconcileFileStorageIdentityKeys()).resolves.toBe(1);
+    const data = file.updateMany.mock.calls[0][0].data.storageIdentityKeys;
+    expect(data).not.toContain('unresolved');
+    expect(data).toEqual(
+      expect.arrayContaining([
+        'storage-identity:v4',
+        'path:https://pub-x.r2.dev/abc.png',
+      ]),
+    );
+    expect(data.some((key: string) => key.includes('https://example.com'))).toBe(false);
+  });
+});
+
 describe('BackfillService — storage identity reconciliation metadata failures (KAN-2486)', () => {
   it('writes only the unresolved guard when config metadata lookup rejects', async () => {
     const queryRaw = vi.fn().mockResolvedValueOnce([

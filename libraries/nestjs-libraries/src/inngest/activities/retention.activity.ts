@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { getRetentionDays } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { RetentionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/retention/retention.repository';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import { StorageCleanupService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage-cleanup.service';
+import { BackfillService } from '@postmill-ai/nestjs-libraries/database/seeds/backfill.service';
 
 const MS_PER_DAY = 86_400_000;
 
@@ -28,7 +29,8 @@ export class RetentionActivity {
   constructor(
     private readonly _retentionRepository: RetentionRepository,
     private readonly _fileService: FileService,
-    private readonly _storageCleanup: StorageCleanupService
+    private readonly _storageCleanup: StorageCleanupService,
+    @Optional() private readonly _backfill?: BackfillService
   ) {}
 
   async runRetention(): Promise<Record<string, number>> {
@@ -65,6 +67,19 @@ export class RetentionActivity {
         before(this._days('FILE_USAGE_EVENT_RETENTION_DAYS', 30))
       )
     );
+
+    // Heal File rows missing the current storage-identity marker on a periodic
+    // cadence too, not only at process boot. Rows written while config metadata
+    // was unavailable or by an older replica would otherwise keep the
+    // reference guard tripped until the next restart.
+    await this._safe('fileStorageIdentities', counts, async () => {
+      if (
+        typeof this._backfill?.reconcileFileStorageIdentityKeys !== 'function'
+      ) {
+        return 0;
+      }
+      return this._backfill.reconcileFileStorageIdentityKeys();
+    });
 
     await this._safe('softDeletedPosts', counts, async () =>
       this._retentionRepository.purgeSoftDeletedPosts(
