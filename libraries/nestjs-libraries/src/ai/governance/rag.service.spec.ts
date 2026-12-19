@@ -298,6 +298,7 @@ const mockRepo = {
   getOrgRagEnabled: vi.fn().mockResolvedValue(null),
   setOrgRagEnabled: vi.fn(),
   getOrgContentIndexEntries: vi.fn().mockResolvedValue([]),
+  getOrgContentIndexStatus: vi.fn().mockResolvedValue({ indexedItems: 0, lastIndexed: null }),
   getOrgContentIndexItemsPage: vi.fn().mockResolvedValue([]),
   countOrgContentIndexItems: vi.fn().mockResolvedValue(0),
   deleteContentIndexEntries: vi.fn(),
@@ -436,6 +437,7 @@ describe('RagService', () => {
     mockRepo.findTopPerformingPosts.mockResolvedValue([]);
     mockRepo.getOrgRagEnabled.mockResolvedValue(null);
     mockRepo.getOrgContentIndexEntries.mockResolvedValue([]);
+    mockRepo.getOrgContentIndexStatus.mockResolvedValue({ indexedItems: 0, lastIndexed: null });
     mockRepo.getOrgContentIndexItemsPage.mockResolvedValue([]);
     mockRepo.countOrgContentIndexItems.mockResolvedValue(0);
     mockBrands.getBrandStrict.mockResolvedValue({ id: 'brand-1', enabled: true });
