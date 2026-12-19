@@ -1336,6 +1336,36 @@ test('does not treat clean Unicode-escaped EXECUTE COLLATE expressions as destru
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('flags renames whose COLLATE UESCAPE clause is dollar-quoted', () => {
+  // PostgreSQL accepts dollar-quoted Sconst values after UESCAPE. The clause is
+  // part of the U&"..." collation name, not a runtime operand between adjacent
+  // EXECUTE literals (KAN-2702).
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE $$!$$ || ' TO y'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE U&\"C\" UESCAPE $q$!$q$ || ' TO b'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE pg_catalog.U&\"C\" UESCAPE $q$;$q$ || ' TO y'; END $do$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 3, result.stderr);
+});
+
+test('does not treat clean dollar-quoted COLLATE UESCAPE expressions as destructive', () => {
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\" UESCAPE $$!$$; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE ('SELECT 1' COLLATE pg_catalog.U&\"C\" UESCAPE $q$!$q$); END $do$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('treats execute as a column identifier in OPEN and FOR loop queries', () => {
   // Regression for KAN-2661: a column named execute after IN is a predicate
   // operand, not the plpgsql EXECUTE keyword. The query literal is data, and a
