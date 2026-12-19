@@ -1044,6 +1044,26 @@ test('flags renames on Unicode-escaped quoted identifiers', () => {
   assert.equal(findings.length, 8, result.stderr);
 });
 
+test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped identifiers', () => {
+  // PostgreSQL accepts any Sconst as the UESCAPE value, including dollar-quoted
+  // `$$!$$` and `$q$!$q$` forms. Consume the whole clause so the identifier
+  // stays a single token before the RENAME action.
+  const sql =
+    'ALTER TABLE U&"x" UESCAPE $$!$$ RENAME TO y;\n' +
+    'ALTER TABLE U&"x" UESCAPE $q$!$q$ RENAME COLUMN a TO b;\n' +
+    'ALTER TABLE x RENAME U&"a" UESCAPE $$!$$ TO b;\n' +
+    'ALTER TABLE U&"s".U&"x" UESCAPE $q$!$q$ RENAME U&"a" UESCAPE $$!$$ TO b;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+});
+
 test('flags bare column drops after Unicode-escaped quoted table names', () => {
   const sql =
     'ALTER TABLE U&"x" DROP a;\n' +
