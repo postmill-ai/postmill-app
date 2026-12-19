@@ -2994,34 +2994,42 @@ export class PostsRepository {
         );
       } else {
         // A group can mix campaigns and DRAFT/non-draft rows, so approval is
-        // compared per row: rows already in the destination and non-draft
-        // siblings move without touching approval.
+        // compared per row. Any DRAFT coming from a different campaign (or
+        // detached) starts a fresh destination-campaign review; non-draft rows
+        // moving between campaigns clear approval state to null instead of
+        // becoming pending approval. Rows already in the destination and
+        // detached non-draft rows attaching keep their approval state.
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              state: State.DRAFT,
+              OR: [{ campaignId: null }, { campaignId: { not: campaignId } }],
+            },
+            data: { campaignId, ...ATTACHED_CAMPAIGN_APPROVAL_RESET },
+          })
+        );
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              state: { not: State.DRAFT },
+              campaignId: { not: null },
+              NOT: { campaignId },
+            },
+            data: { campaignId, ...DETACHED_CAMPAIGN_APPROVAL_RESET },
+          })
+        );
         operations.push(
           this._post.model.post.updateMany({
             where: {
               ...groupWhere,
               OR: [
-                { state: 'DRAFT', campaignId },
-                { state: { not: 'DRAFT' } },
+                { campaignId },
+                { campaignId: null, state: { not: State.DRAFT } },
               ],
             },
             data: { campaignId },
-          })
-        );
-        // Any DRAFT coming from a different campaign (or detached) starts a
-        // fresh destination-campaign review. This runs after the move above,
-        // which excludes those rows, so the two writes stay disjoint.
-        operations.push(
-          this._post.model.post.updateMany({
-            where: {
-              ...groupWhere,
-              state: 'DRAFT',
-              OR: [
-                { campaignId: null },
-                { campaignId: { not: campaignId } },
-              ],
-            },
-            data: { campaignId, ...ATTACHED_CAMPAIGN_APPROVAL_RESET },
           })
         );
       }
