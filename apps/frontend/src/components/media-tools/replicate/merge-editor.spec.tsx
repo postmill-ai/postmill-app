@@ -1,6 +1,6 @@
 import React from 'react';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MergeEditor } from './merge-editor';
 import { useReplicateStore } from './replicate.store';
 
@@ -8,6 +8,12 @@ const fetchMock = vi.hoisted(() => vi.fn());
 const picker = vi.hoisted(() => ({ config: null as any }));
 const show = vi.hoisted(() => vi.fn());
 
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT:
+    () =>
+    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
+      vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : fallback,
+}));
 vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
   useFetch: () => fetchMock,
 }));
@@ -35,6 +41,10 @@ describe('MergeEditor', () => {
     fetchMock.mockReset();
     show.mockClear();
     useReplicateStore.setState({ saveFolderId: 'folder-1' });
+  });
+
+  afterEach(() => {
+    cleanup();
   });
 
   it('shows the localized rate-limit notice when Merge is throttled', async () => {
