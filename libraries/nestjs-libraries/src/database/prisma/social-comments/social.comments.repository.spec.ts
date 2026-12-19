@@ -1069,10 +1069,39 @@ describe('SocialCommentsRepository', () => {
       });
     });
 
-    it('excludes unbound integrations when the drained token is not the env token', async () => {
+    it('includes keyless config rows that fall back to the drained env token', async () => {
+      process.env.TELEGRAM_TOKEN = 'env-bot';
+      mockOrgProviderConfiguration.findMany.mockResolvedValue([
+        { id: 'cfg-null', clientId: null },
+        { id: 'cfg-empty', clientId: '' },
+        { id: 'cfg-other', clientId: AuthService.fixedEncryption('byo-bot') },
+      ]);
+      mockIntegration.findMany.mockResolvedValue([{ id: 'i-keyless' }]);
+
+      const result = await repository.getCommentQueueIntegrationIds(
+        'telegram',
+        'env-bot',
+      );
+
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: 'telegram',
+          deletedAt: null,
+          OR: [
+            { providerConfigId: { in: ['cfg-null', 'cfg-empty'] } },
+            { providerConfigId: null },
+          ],
+        },
+        select: { id: true },
+      });
+      expect(result).toEqual(['i-keyless']);
+    });
+
+    it('excludes unbound integrations and keyless configs when the drained token is not the env token', async () => {
       process.env.TELEGRAM_TOKEN = 'env-bot';
       mockOrgProviderConfiguration.findMany.mockResolvedValue([
         { id: 'cfg-a', clientId: AuthService.fixedEncryption('byo-bot') },
+        { id: 'cfg-empty', clientId: null },
       ]);
       mockIntegration.findMany.mockResolvedValue([{ id: 'i-bound' }]);
 

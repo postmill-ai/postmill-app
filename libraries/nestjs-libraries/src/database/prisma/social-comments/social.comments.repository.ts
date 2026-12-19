@@ -404,12 +404,15 @@ export class SocialCommentsRepository {
   // drain read. One bot token can be saved in several config rows (two orgs, or
   // two named configs in one org) and can also match the platform env app
   // (`TELEGRAM_TOKEN`), which powers every unbound integration
-  // (`providerConfigId: null`). A scoped-by-config-id lookup misses the other
-  // configs/env rows sharing the token, so a reply for them is dropped when the
-  // cursor is acknowledged. Config `clientId` is v2:-encrypted with a random
-  // IV, so match after decrypting in memory; only config ids are returned.
-  // Callers pass `undefined` when the bot token is unknown so the lookup stays
-  // unscoped rather than dropping legitimate targets.
+  // (`providerConfigId: null`). A config row with no own token (`clientId`
+  // empty/null) also resolves the platform env app when one is set, so an
+  // integration bound to that keyless row shares the env bot too. A
+  // scoped-by-config-id lookup misses the other configs/env rows sharing the
+  // token, so a reply for them is dropped when the cursor is acknowledged.
+  // Config `clientId` is v2:-encrypted with a random IV, so match after
+  // decrypting in memory; only config ids are returned. Callers pass `undefined`
+  // when the bot token is unknown so the lookup stays unscoped rather than
+  // dropping legitimate targets.
   async getCommentQueueIntegrationIds(
     providerIdentifier: string,
     botToken?: string
@@ -440,11 +443,22 @@ export class SocialCommentsRepository {
           select: { id: true, clientId: true },
         })
       : [];
+    const envToken = getEnvClientInfo(providerIdentifier)?.token?.trim();
+    const includeEnvFallback = !!envToken && envToken === normalizedToken;
     const matchingConfigIds: string[] = [];
     for (const config of configs) {
-      if (!config.clientId) continue;
+      // Keyless rows resolve the platform env app (the only credential source
+      // left for them), so include them only when this drain is for that env
+      // token — never widen a BYO-token scope.
+      if (!config.clientId) {
+        if (includeEnvFallback) matchingConfigIds.push(config.id);
+        continue;
+      }
       try {
-        if (decryptStoredSecret(config.clientId)?.trim() === normalizedToken) {
+        const decrypted = decryptStoredSecret(config.clientId)?.trim();
+        if (!decrypted) {
+          if (includeEnvFallback) matchingConfigIds.push(config.id);
+        } else if (decrypted === normalizedToken) {
           matchingConfigIds.push(config.id);
         }
       } catch {
@@ -452,13 +466,11 @@ export class SocialCommentsRepository {
       }
     }
 
-    const envToken = getEnvClientInfo(providerIdentifier)?.token?.trim();
-    const includeUnbound = !!envToken && envToken === normalizedToken;
     const scopes: Array<Record<string, unknown>> = [];
     if (matchingConfigIds.length) {
       scopes.push({ providerConfigId: { in: matchingConfigIds } });
     }
-    if (includeUnbound) {
+    if (includeEnvFallback) {
       scopes.push({ providerConfigId: null });
     }
     if (!scopes.length) {
