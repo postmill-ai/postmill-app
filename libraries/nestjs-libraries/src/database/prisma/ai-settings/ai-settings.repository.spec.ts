@@ -634,7 +634,7 @@ describe('AiSettingsRepository', () => {
       const rows = await repository.getPendingExtraArtifactBatches(15);
 
       expect(mockMediaJob.findMany).toHaveBeenCalledWith({
-        where: { extraBatchPending: true },
+        where: { extraBatchPending: true, status: 'completed' },
         orderBy: { updatedAt: 'asc' },
         take: 15,
       });
@@ -645,10 +645,20 @@ describe('AiSettingsRepository', () => {
       await repository.getPendingExtraArtifactBatches();
 
       expect(mockMediaJob.findMany).toHaveBeenCalledWith({
-        where: { extraBatchPending: true },
+        where: { extraBatchPending: true, status: 'completed' },
         orderBy: { updatedAt: 'asc' },
         take: 20,
       });
+    });
+
+    it('excludes non-completed primaries so landing batches cannot resume early', async () => {
+      mockMediaJob.findMany.mockResolvedValue([]);
+
+      await repository.getPendingExtraArtifactBatches();
+
+      const query = mockMediaJob.findMany.mock.calls[0][0];
+      expect(query.where).toEqual({ extraBatchPending: true, status: 'completed' });
+      expect(query.where.status).not.toBeUndefined();
     });
   });
 
@@ -785,6 +795,29 @@ describe('AiSettingsRepository', () => {
         data: { status: 'completed', artifactUrl: '/uploads/org-1/render.mp4', error: null },
       });
       expect(count).toBe(1);
+    });
+
+    it('includes a recovered extra-artifact plan when supplied', async () => {
+      mockMediaJob.updateMany.mockResolvedValue({ count: 1 });
+
+      await repository.completeMediaJobFromArtifact(
+        'org-1',
+        'mj1',
+        ['landing'],
+        '/uploads/org-1/render.mp4',
+        { extraArtifactsJson: '{"urls":["u2"],"total":2}', extraBatchPending: true },
+      );
+
+      expect(mockMediaJob.updateMany).toHaveBeenCalledWith({
+        where: { id: 'mj1', organizationId: 'org-1', status: { in: ['landing'] } },
+        data: {
+          status: 'completed',
+          artifactUrl: '/uploads/org-1/render.mp4',
+          error: null,
+          extraArtifactsJson: '{"urls":["u2"],"total":2}',
+          extraBatchPending: true,
+        },
+      });
     });
 
     it('returns 0 when another sweeper already resumed the row', async () => {

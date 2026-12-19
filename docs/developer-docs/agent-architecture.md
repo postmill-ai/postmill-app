@@ -213,9 +213,9 @@ Every entrypoint stamps an **access mode** into the tool request context, and ea
 |---|---|---|
 | `AGENT_SUPERVISOR_ENABLED` | `true` | Enables the supervisor + specialists model. Set to `false` for a flat single agent. Read once at agent-build time — a change requires a process restart. |
 | `AGENT_DIGEST_ENABLED` | unset (off) | Weekly headless AI digest per org (requires `USE_INNGEST=true` + a member opting into the `agent` notification category). Skips cleanly for orgs with no active AI provider. |
-| `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` | `300000` | Overall wall-clock deadline for a `runContentPipeline` run (checked between stages). |
+| `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` | `300000` | Overall wall-clock deadline for a `runContentPipeline` run (checked between stages; each stage's in-flight dispatch is also aborted at its own stage timeout or the remaining deadline). |
 | `BACKEND_URL` | falls back to `NEXT_PUBLIC_BACKEND_URL` | Server-side backend URL for the MCP surface; `start.mcp.ts` fails fast at boot if neither is set. |
 | `MEDIA_MCP_ARTIFACTS_PATH` | `./artifacts` | Relative path the pinned media MCP server uses for local artifact storage. |
 | `DEV_DISABLE_AGENT` | unset | When set, `/copilot/agent` and `/copilot/chat` return 422/empty and MCP skips the agent surface. |
 
-> **Content-pipeline timeout is a caller-wait bound, not a hard cancel.** The `CONTENT_PIPELINE_TOTAL_TIMEOUT_MS` `Promise.race` bounds only how long the caller **waits**; it does not abort in-flight agent-mesh work or its spend (no `AbortSignal` reaches `dispatchToAgent`). The deadline is re-checked **between** stages, so a stage already dispatched runs to completion even past the deadline — the run just rejects before starting the next one. Plumbing a real `AbortSignal` through agent-mesh is a tracked follow-up.
+> **Content-pipeline timeouts abort the in-flight stage.** Each stage computes `min(CONTENT_PIPELINE_AGENT_TIMEOUT_MS, remaining total deadline)` and passes a per-stage `AbortController` signal to `dispatchToAgent` (agent-mesh 2.0's third argument), which forwards it to the in-process handler and its LLM call; a timed-out stage therefore stops working/spending instead of running detached to completion. The overall deadline is still re-checked **between** stages so a run past the deadline rejects before starting the next one.
