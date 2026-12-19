@@ -51,6 +51,7 @@ describe('frontend Sentry Replay privacy', () => {
     '/settings/templates/callback?code=store-code&state=store-state',
     '/auth/activate/activation-jwt',
     '/auth/forgot/reset-token',
+    '/auth/verify-email/verification-jwt',
   ])('does not record credential callback page loads (%s)', (url) => {
     window.history.replaceState({}, '', url);
 

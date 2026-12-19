@@ -241,6 +241,12 @@ export class UsersController {
     return { success: true, preferredLanguage: body.preferredLanguage };
   }
 
+  @Post('/email-verification')
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  async requestEmailVerification(@GetActorFromRequest() actor: User) {
+    return this._authService.requestEmailVerification(actor);
+  }
+
   @Post('/change-password')
   async changePassword(
     @GetActorFromRequest() actor: User,

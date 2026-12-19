@@ -365,6 +365,21 @@ paths:
           description: ""
       tags:
         - Auth
+  /auth/verify-email:
+    post:
+      operationId: AuthController_verifyEmail
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyEmailDto"
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Auth
   /auth/resend-activation:
     post:
       operationId: AuthController_resendActivation
@@ -1173,6 +1188,19 @@ paths:
       responses:
         "201":
           description: ""
+      tags:
+        - User
+  /user/email-verification:
+    post:
+      operationId: UsersController_requestEmailVerification
+      parameters: []
+      responses:
+        "201":
+          description: ""
+          content:
+            application/json:
+              schema:
+                type: object
       tags:
         - User
   /user/change-password:
@@ -11947,6 +11975,14 @@ components:
         - code
         - password
         - repeatPassword
+    VerifyEmailDto:
+      type: object
+      properties:
+        code:
+          type: string
+          minLength: 5
+      required:
+        - code
     ResendActivationDto:
       type: object
       properties:
