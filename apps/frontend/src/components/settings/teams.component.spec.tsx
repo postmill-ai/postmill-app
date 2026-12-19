@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   teamData: vi.fn(),
   members: [] as Array<{
     roleId: string | null;
+    disabled?: boolean;
     user: {
       email: string;
       id: string;
@@ -272,6 +273,58 @@ describe('TeamsComponent', () => {
       body: JSON.stringify({ roleId: 'role-admin' }),
     });
     expect(mocks.mutate).toHaveBeenCalled();
+  });
+
+  it('shows a disabled member with a Re-enable action and re-enables them', async () => {
+    mocks.members = [
+      { ...member('user-1', 'alice@example.com'), disabled: true },
+    ];
+    mocks.fetch.mockResolvedValue(response({ id: 'uo-1' }));
+
+    render(<TeamsComponent />);
+
+    expect(screen.getByText('Disabled')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Re-enable' }));
+
+    await waitFor(() =>
+      expect(mocks.fetch).toHaveBeenCalledWith('/settings/team/user-1/re-enable', {
+        method: 'POST',
+      })
+    );
+    await waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith('Team member re-enabled', 'success')
+    );
+    expect(mocks.mutate).toHaveBeenCalled();
+  });
+
+  it('surfaces a failed re-enable without reporting success', async () => {
+    mocks.members = [
+      { ...member('user-1', 'alice@example.com'), disabled: true },
+    ];
+    mocks.fetch.mockResolvedValue(
+      response({ message: 'This workspace has no available team seats.' }, false, 402)
+    );
+
+    render(<TeamsComponent />);
+    fireEvent.click(screen.getByRole('button', { name: 'Re-enable' }));
+
+    await waitFor(() =>
+      expect(mocks.toast).toHaveBeenCalledWith(
+        'This workspace has no available team seats.',
+        'warning'
+      )
+    );
+    expect(mocks.toast).not.toHaveBeenCalledWith('Team member re-enabled', 'success');
+    expect(mocks.mutate).toHaveBeenCalled();
+  });
+
+  it('does not offer Re-enable for an active member', () => {
+    mocks.members = [member('user-1', 'alice@example.com')];
+
+    render(<TeamsComponent />);
+
+    expect(screen.queryByRole('button', { name: 'Re-enable' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
   });
 
   it('keeps failed members selected after a partial bulk removal', async () => {

@@ -9,6 +9,7 @@ const mcpServerConfigs = vi.hoisted(() => ({
   statuses: [] as number[],
 }));
 const mediaMcpMock = vi.hoisted(() => ({ proxy: vi.fn(async () => undefined) }));
+const contextCapture = vi.hoisted(() => ({ contexts: [] as any[] }));
 
 vi.mock('@mastra/mcp', () => ({
   MCPServer: class MockMCPServer {
@@ -105,7 +106,10 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
 }));
 
 vi.mock('./async.storage', () => ({
-  runWithContext: vi.fn(async (_context, callback) => callback()),
+  runWithContext: vi.fn(async (context, callback) => {
+    contextCapture.contexts.push(context);
+    return callback();
+  }),
 }));
 
 vi.mock('./oauth-middleware', () => ({
@@ -133,7 +137,8 @@ import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/pris
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
 import { OAuthService } from '@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service';
-import { requireWrite } from './tools/tool.helpers';
+import { requireToolPermission, requireWrite } from './tools/tool.helpers';
+import { TOOL_PERMISSIONS, resolveToolPolicy } from './tools/tool-permissions';
 import * as startMcpHelpers from './start.mcp';
 
 // The per-tool write gate reads `access.scopes` — the exact set the entrypoints
@@ -483,7 +488,10 @@ describe('startMcp /media-mcp scope gate', () => {
       organization: { id: 'org-1' },
       user: {
         id: 'user-1',
-        organizations: [{ organizationId: 'org-1', roleRef: { key: role } }],
+        isSuperAdmin: false,
+        organizations: [
+          { organizationId: 'org-1', roleRef: { key: role, isSystem: true } },
+        ],
       },
       scope,
     };
@@ -573,6 +581,193 @@ describe('startMcp /media-mcp scope gate', () => {
     await invokeMedia(handler);
 
     expect(mediaMcpMock.proxy).toHaveBeenCalledTimes(1);
+  });
+
+  it('strips mcp:posts:write from a viewer OAuth token before the media scope gate', async () => {
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    const { app, handlers } = makeMediaApp(
+      'mcp:read mcp:posts:write',
+      'viewer',
+    );
+    await startMcp(app);
+
+    const handler = handlers.get('/media-mcp');
+    const res = await invokeMedia(handler);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).toMatchObject({ error: 'insufficient_scope' });
+    expect(mediaMcpMock.proxy).not.toHaveBeenCalled();
+  });
+});
+
+describe('startMcp OAuth token role ceiling', () => {
+  afterEach(() => {
+    contextCapture.contexts.length = 0;
+    mcpServerConfigs.executions = 0;
+    mcpServerConfigs.statuses.length = 0;
+    vi.unstubAllEnvs();
+  });
+
+  const grants: Record<string, any> = {
+    pos_viewer: {
+      organization: { id: 'org-viewer' },
+      scope: 'mcp:read mcp:posts:write mcp:admin',
+      user: {
+        id: 'user-viewer',
+        isSuperAdmin: false,
+        organizations: [
+          {
+            organizationId: 'org-viewer',
+            disabled: false,
+            roleRef: { key: 'viewer', isSystem: true },
+          },
+        ],
+      },
+    },
+    pos_owner: {
+      organization: { id: 'org-owner' },
+      scope: 'mcp:read mcp:posts:write',
+      user: {
+        id: 'user-owner',
+        isSuperAdmin: false,
+        organizations: [
+          {
+            organizationId: 'org-owner',
+            disabled: false,
+            roleRef: { key: 'owner', isSystem: true },
+          },
+        ],
+      },
+    },
+  };
+
+  const mount = async () => {
+    const handlers = new Map<string, any>();
+    const app = {
+      get: (token: any) => {
+        if (token === FeatureFlagsService) return { isDisabled: () => false };
+        if (token === MastraService) {
+          return {
+            mastra: async () => ({ getAgent: () => ({ __getStaticAgents: () => ({}) }) }),
+          };
+        }
+        if (token === AiSettingsManager) {
+          return { getSettings: async () => ({ mcpSettings: { enabled: true } }) };
+        }
+        if (token === LoadToolsService) return { loadTools: async () => ({}) };
+        if (token === OAuthService) {
+          return {
+            getOrgByOAuthToken: async (value: string) => grants[value] ?? null,
+          };
+        }
+        if (token === ApiKeysService) {
+          return { findActiveByHash: async () => null };
+        }
+        if (token === SubscriptionService) {
+          return { getSubscriptionByOrganizationId: async () => null };
+        }
+        return {};
+      },
+      use: (path: string, handler: any) => {
+        if (typeof path === 'string') handlers.set(path, handler);
+      },
+    } as any;
+
+    await startMcp(app);
+    return handlers.get('/mcp')!;
+  };
+
+  const invoke = async (handler: any, token: string) => {
+    const res: any = {
+      statusCode: 200,
+      headers: {},
+      setHeader() {},
+      status(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      json() {
+        return this;
+      },
+      send() {
+        return this;
+      },
+      sendStatus(code: number) {
+        this.statusCode = code;
+        return this;
+      },
+      writeHead() {
+        return this;
+      },
+      end() {},
+    };
+    await handler(
+      {
+        method: 'POST',
+        path: '/',
+        originalUrl: '/mcp',
+        headers: { authorization: `Bearer ${token}` },
+        rawHeaders: [],
+        ip: '203.0.113.9',
+      },
+      res,
+      () => {},
+    );
+    return res;
+  };
+
+  const toolContext = (scopes: string[]) => ({
+    requestContext: new Map([
+      ['access', JSON.stringify({ mode: 'mcp', scopes })],
+    ]),
+  });
+
+  it('denies a viewer OAuth token every write tool while allowing an owner', async () => {
+    for (const key of [
+      'STRIPE_PUBLISHABLE_KEY',
+      'PAYPAL_CLIENT_ID',
+      'APPLE_IAP_BUNDLE_ID',
+      'GOOGLE_PLAY_PACKAGE_NAME',
+    ]) {
+      vi.stubEnv(key, '');
+    }
+    vi.stubEnv('BACKEND_URL', 'http://localhost:3000');
+    const handler = await mount();
+
+    await invoke(handler, 'pos_viewer');
+    await invoke(handler, 'pos_owner');
+
+    expect(contextCapture.contexts).toHaveLength(2);
+    const viewerScopes = contextCapture.contexts[0].access.scopes as string[];
+    const ownerScopes = contextCapture.contexts[1].access.scopes as string[];
+    expect(viewerScopes).toEqual(['mcp:read']);
+    expect(ownerScopes).toEqual(
+      expect.arrayContaining(['mcp:read', 'mcp:posts:write']),
+    );
+
+    const writeCases: Array<{ tool: string; input: unknown }> = [];
+    for (const tool of Object.keys(TOOL_PERMISSIONS)) {
+      for (const input of [{}, { isPicture: true }, { designId: 'design-1' }]) {
+        if (resolveToolPolicy(tool, input)?.access === 'write') {
+          writeCases.push({ tool, input });
+          break;
+        }
+      }
+    }
+    expect(writeCases.length).toBeGreaterThan(5);
+
+    const viewerContext = toolContext(viewerScopes);
+    const ownerContext = toolContext(ownerScopes);
+    for (const { tool, input } of writeCases) {
+      expect(
+        () => requireToolPermission(viewerContext, tool, input),
+        `${tool} must deny a viewer's OAuth token`,
+      ).toThrow(/mcp:posts:write/);
+      expect(
+        () => requireToolPermission(ownerContext, tool, input),
+        `${tool} must allow an owner's OAuth token`,
+      ).not.toThrow();
+    }
   });
 });
 

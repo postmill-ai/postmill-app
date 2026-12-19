@@ -9115,5 +9115,8 @@
   "generator_thread_storage_unavailable": "Browser Anda memblokir penyimpanan utas yang dihasilkan ini. Izinkan penyimpanan situs untuk tab ini, lalu coba lagi.",
   "comment_inbox.mark_handled_failed": "Tidak dapat menandai komentar ini sebagai ditangani — coba lagi",
   "comment_inbox.status_update_failed": "Tidak dapat memperbarui status komentar — coba lagi",
-  "comment_inbox.assign_failed": "Tidak dapat memperbarui penetapan komentar — coba lagi"
+  "comment_inbox.assign_failed": "Tidak dapat memperbarui penetapan komentar — coba lagi",
+  "re_enable_member": "Aktifkan kembali anggota",
+  "re_enable_team_member_failed": "Gagal mengaktifkan kembali anggota tim",
+  "team_member_reenabled": "Anggota tim berhasil diaktifkan kembali"
 }

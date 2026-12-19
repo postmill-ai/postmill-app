@@ -9115,5 +9115,8 @@
   "generator_thread_storage_unavailable": "Tarayıcınız bu oluşturulan ileti dizisinin kaydedilmesini engelledi. Bu sekme için site depolamasına izin verip tekrar deneyin.",
   "comment_inbox.mark_handled_failed": "Bu yorum işlendi olarak işaretlenemedi — lütfen tekrar deneyin",
   "comment_inbox.status_update_failed": "Yorum durumu güncellenemedi — lütfen tekrar deneyin",
-  "comment_inbox.assign_failed": "Yorum ataması güncellenemedi — lütfen tekrar deneyin"
+  "comment_inbox.assign_failed": "Yorum ataması güncellenemedi — lütfen tekrar deneyin",
+  "re_enable_member": "Üyeyi yeniden etkinleştir",
+  "re_enable_team_member_failed": "Ekip üyesi yeniden etkinleştirilemedi",
+  "team_member_reenabled": "Ekip üyesi yeniden etkinleştirildi"
 }

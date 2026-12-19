@@ -15,6 +15,23 @@ export interface ConvertedPng {
 }
 
 /**
+ * Read the TIFF header without decoding the raster and return how many pages
+ * the file contains. Throws when the bytes are not a TIFF or the image exceeds
+ * {@link TIFF_CONVERSION_LIMIT_INPUT_PIXELS}. Sharp reports the full page count
+ * even when `pages: 1` limits decoding.
+ */
+export async function getTiffPageCount(input: Buffer): Promise<number> {
+  const metadata = await sharp(input, {
+    pages: 1,
+    limitInputPixels: TIFF_CONVERSION_LIMIT_INPUT_PIXELS,
+  }).metadata();
+  if (metadata.format !== 'tiff') {
+    throw new Error(`Expected a TIFF image, got ${metadata.format ?? 'unknown'}`);
+  }
+  return metadata.pages && metadata.pages > 1 ? metadata.pages : 1;
+}
+
+/**
  * Convert the first page of a TIFF buffer to PNG. Throws when the bytes are not
  * a decodable TIFF or exceed {@link TIFF_CONVERSION_LIMIT_INPUT_PIXELS}; callers
  * decide whether that leaves a row untouched (the backfill) or returns a 4xx
