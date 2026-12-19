@@ -153,8 +153,11 @@ Consumed by `HealthService` (`apps/backend/src/services/health.service.ts:131`,
 
 `claimForPublish` writes `state: PUBLISHING`, `publishClaimedAt` and `publishRunId` in one
 atomic update. When the run reaches the provider, `markPublishAttempt` stamps
-`publishAttemptedAt` inside the existing `post-social` step (before `postSocial`), so an
-in-flight run replays its memo instead of re-stamping.
+`publishAttemptedAt` inside the existing provider step — `post-social` for the root row, and
+`post-comment` for a claimed (retried) thread child — before the provider call, so an in-flight
+run replays its memo instead of re-stamping. Without the child stamp, a run that died after
+posting a retried follow-up comment would be seen as claimed-but-never-attempted and reset to
+`QUEUE`, where the root-only finder and retry paths can never recover it.
 
 A stale `PUBLISHING` row is **never** put back on the automatic publish path just because its
 run died — the run may have called the provider and then lost `update-post` and `mark-error`

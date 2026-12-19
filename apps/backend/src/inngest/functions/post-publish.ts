@@ -489,6 +489,19 @@ const runPostPublish = (postActivity: PostActivity) =>
             const commentStep = await step.run(
               'post-comment',
               async (): Promise<any> => {
+                if (isResumedChildRetry && i === resumeIndex) {
+                  // KAN-2756: a retried thread child is claimed PUBLISHING by
+                  // this run. Stamp it immediately before the provider call,
+                  // inside the existing step id so in-flight runs replay their
+                  // memo. A run that dies before this point never reached the
+                  // provider and is safe for stale recovery to re-queue; one
+                  // that dies after is flagged ERROR for review, not reset to
+                  // a QUEUE the finder never re-dispatches.
+                  await postActivity.markPublishAttempt(
+                    postsList[i].id,
+                    organizationId
+                  );
+                }
                 try {
                   return {
                     ok: true as const,
