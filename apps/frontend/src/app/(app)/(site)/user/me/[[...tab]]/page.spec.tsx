@@ -127,7 +127,7 @@ describe('ProfilePage sessions', () => {
       ([path]) => path === '/user/logout'
     );
     expect(revokeCall).toBeLessThan(logoutCall);
-    await waitFor(() => expect(locationMock.href).toBe('/login'));
+    await waitFor(() => expect(locationMock.href).toBe('/auth/login'));
   });
 
   it('uses the server current flag instead of matching Chrome on macOS user agents', async () => {

@@ -111,7 +111,7 @@ export default function ProfilePage() {
                 if (confirmed) {
                   await fetch('/user/sessions/revoke-all', { method: 'POST' });
                   await fetch('/user/logout', { method: 'POST' });
-                  window.location.href = '/login';
+                  window.location.href = '/auth/login';
                 }
               }}
               className="bg-red/10 border border-red/30 text-red rounded-[6px] px-[16px] py-[10px] text-[13px] font-[500] w-fit cursor-pointer hover:bg-red/20 transition-colors"
