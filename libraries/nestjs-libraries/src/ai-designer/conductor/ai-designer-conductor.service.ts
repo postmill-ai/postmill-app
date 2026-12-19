@@ -5891,13 +5891,12 @@ export class AiDesignerConductorService {
 
     const timeoutMs = this._agentTimeoutMs();
     const sessionSignal = this._aborts.get(ctx.sessionId)?.signal;
-    // dispatchToAgent accepts no signal, but the agents run in-process and
-    // metadata reaches the handler by reference (agent-mesh-router passes
-    // `metadata: input.metadata` through unserialized), so an AbortSignal
-    // rides along and a lost race aborts the underlying LLM/image call
-    // instead of abandoning it mid-billing. The signal is per-dispatch: a
-    // timeout aborts THIS agent call only — the session signal gates the
-    // whole run and must stay un-aborted for the pipeline's own cancel path.
+    // agent-mesh 2.0 forwards the third `dispatchToAgent` argument as the
+    // in-process handler's AbortSignal, so a lost race (cancel or timeout)
+    // aborts the underlying LLM/image call instead of abandoning it
+    // mid-billing. The signal is per-dispatch: a timeout aborts THIS agent
+    // call only — the session signal gates the whole run and must stay
+    // un-aborted for the pipeline's own cancel path.
     const dispatchAbort = new AbortController();
     const linkSessionAbort = () => dispatchAbort.abort();
     if (sessionSignal?.aborted) {
@@ -5909,23 +5908,27 @@ export class AiDesignerConductorService {
     }
     try {
       const response = await raceWithTimeout(
-        dispatchToAgent(agent, {
-          sessionId: ctx.sessionId,
-          employeeId: ctx.userId,
-          displayName: 'AI Designer User',
-          rawInput: JSON.stringify(payload),
-          intentSummary: `dispatch to ${agentId}`,
-          entities: {},
-          detectedLanguage: 'en',
-          turnHistory: [],
-          workflowState: {},
-          metadata: {
-            orgId: ctx.orgId,
-            userId: ctx.userId,
+        dispatchToAgent(
+          agent,
+          {
             sessionId: ctx.sessionId,
-            signal: dispatchAbort.signal,
+            employeeId: ctx.userId,
+            displayName: 'AI Designer User',
+            rawInput: JSON.stringify(payload),
+            intentSummary: `dispatch to ${agentId}`,
+            entities: {},
+            detectedLanguage: 'en',
+            turnHistory: [],
+            workflowState: {},
+            tenantId: ctx.orgId,
+            metadata: {
+              orgId: ctx.orgId,
+              userId: ctx.userId,
+              sessionId: ctx.sessionId,
+            },
           },
-        }),
+          dispatchAbort.signal
+        ),
         timeoutMs,
         {
           signal: sessionSignal,
