@@ -384,12 +384,12 @@ describe('Generator wizard (1.3 — no infinite hang on error)', () => {
     ]);
   });
 
-  it('falls back to the first post in the URL when session storage is unavailable', async () => {
+  it('falls back to the single post in the URL when session storage is unavailable', async () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('Session storage is unavailable');
     });
     const reader = makeReader([
-      '{"name":"post-time","data":{"output":{"content":[{"content":"first","image":{"id":"file-1","path":"/uploads/one.png"}},{"content":"second"}],"hook":"H","date":"2026-07-10T09:00:00.000Z"}}}\n',
+      '{"name":"post-time","data":{"output":{"content":[{"content":"first","image":{"id":"file-1","path":"/uploads/one.png"}}],"hook":"H","date":"2026-07-10T09:00:00.000Z"}}}\n',
     ]);
     fetchMock.mockResolvedValue({ ok: true, body: { getReader: () => reader } });
 
@@ -403,5 +403,32 @@ describe('Generator wizard (1.3 — no infinite hang on error)', () => {
       'H\nfirst'
     );
     expect(url.searchParams.get('image')).toBe('file-1');
+    expect(showMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the wizard open instead of truncating a multi-post thread when session storage is unavailable', async () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Session storage is unavailable');
+    });
+    const reader = makeReader([
+      '{"name":"post-time","data":{"output":{"content":[{"content":"first","image":{"id":"file-1","path":"/uploads/one.png"}},{"content":"second"}],"hook":"H","date":"2026-07-10T09:00:00.000Z"}}}\n',
+    ]);
+    fetchMock.mockResolvedValue({ ok: true, body: { getReader: () => reader } });
+
+    render(<GeneratorPopup />);
+    await submit();
+
+    await waitFor(() =>
+      expect(showMock).toHaveBeenCalledWith(
+        'Your browser blocked saving this generated thread. Allow site storage for this tab, then try again.',
+        'warning'
+      )
+    );
+    const button = screen.getByRole('button', { name: /generate/i });
+    await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(
+      (screen.getByRole('textbox') as HTMLTextAreaElement).value
+    ).toBe('write about anything at all');
   });
 });
