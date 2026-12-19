@@ -22,6 +22,7 @@ import { WebhooksService } from '@postmill-ai/nestjs-libraries/database/prisma/w
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { PROVIDER_CAPABILITIES } from '@postmill-ai/nestjs-libraries/integrations/social/provider-capabilities';
 import { SubscriptionService } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import {
   inngest,
   isInngestEnabled,
@@ -42,6 +43,10 @@ import { webhookSignature, webhookTimeoutMs } from '@postmill-ai/nestjs-librarie
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import dayjs from 'dayjs';
 import { appendUtmToUrl } from '@postmill-ai/nestjs-libraries/utils/utm';
+
+/** Error text recorded on a post whose workspace has no live billing plan (KAN-2707). */
+export const NO_ACTIVE_PLAN_MESSAGE =
+  'This workspace has no active plan. Choose a plan in Settings > Subscription, then retry the post.';
 
 // Drops fields the workflow and downstream activities never read — biggest wins are `error` (grows per retry) and `childrenPost` (Prisma side-loads it on every recursive row).
 // 2.5: also strips the decrypted OAuth secrets (`token`/`refreshToken`/
@@ -388,15 +393,22 @@ export class PostActivity {
     return responses as PostResponse[];
   }
 
-  async getPost(orgId: string, postId: string) {
-    if (billingEnabled()) {
-      const subscription = await this._subscriptionService.getSubscription(
-        orgId
-      );
-      if (!subscription) {
-        return false;
-      }
+  /**
+   * Shared publish-time entitlement check. Uses the same liveness rule as the
+   * other billing gates (`isSubscriptionLive`): a soft-deleted row, a lapsed
+   * dunning grace window, or a row past its cancelAt slack does not entitle the
+   * workspace to publish. The caller decides how to surface a missing plan
+   * (KAN-2707); the fetch helpers below stay post-only.
+   */
+  async hasActivePublishingPlan(orgId: string): Promise<boolean> {
+    if (!billingEnabled()) {
+      return true;
     }
+    const subscription = await this._subscriptionService.getSubscription(orgId);
+    return isSubscriptionLive(subscription);
+  }
+
+  async getPost(orgId: string, postId: string) {
     const post = await this._postService.getPostById(postId, orgId);
     // 4.4b: getPostById can return null for a missing/foreign id — guard before
     // reading .deletedAt so a deleted/absent post returns false instead of
@@ -409,15 +421,6 @@ export class PostActivity {
   }
 
   async getPostsList(orgId: string, postId: string) {
-    if (billingEnabled()) {
-      const subscription = await this._subscriptionService.getSubscription(
-        orgId
-      );
-      if (!subscription) {
-        return [];
-      }
-    }
-
     let getPosts = await this._postService.getPostsRecursively(
       postId,
       true,
@@ -707,14 +710,8 @@ export class PostActivity {
       return [];
     }
 
-    if (billingEnabled()) {
-      const subscription = await this._subscriptionService.getSubscription(
-        integration.organizationId
-      );
-
-      if (!subscription) {
-        throw new Error('No active subscription found for this organization.');
-      }
+    if (!(await this.hasActivePublishingPlan(integration.organizationId))) {
+      throw new Error(NO_ACTIVE_PLAN_MESSAGE);
     }
 
     // 2.5: re-read the decrypted token (slimmed out of step state).
