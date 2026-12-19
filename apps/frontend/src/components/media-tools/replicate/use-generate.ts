@@ -78,6 +78,14 @@ export function useGenerate() {
     const model = store.selectedModel;
     const category = store.selectedCategory;
     if (!model || !category) return;
+    const startedModelId = model.id;
+    const isSuperseded = () => {
+      const current = useReplicateStore.getState();
+      return (
+        current.selectedModel?.id !== startedModelId ||
+        current.selectedCategory !== category
+      );
+    };
 
     // A new attempt supersedes the previous result/error, including any
     // budget-refusal guidance. Clear before client-side validation so an early
@@ -145,6 +153,9 @@ export function useGenerate() {
       });
 
       const data = await res.json().catch(() => ({}));
+      // A response that lands after the selection changed belongs to the
+      // superseded model/category; never write its result under the new one.
+      if (isSuperseded()) return;
 
       // An org/provider AI-budget refusal is a 429 but not throttling: show the
       // translated budget message (the panel adds a Settings → AI link) instead
@@ -168,6 +179,7 @@ export function useGenerate() {
         throw new Error(data.error || t('generation_failed', 'Generation failed'));
       }
     } catch (err: any) {
+      if (isSuperseded()) return;
       store.setBudgetExceeded(false);
       store.setError(err?.message || t('generation_failed', 'Generation failed'));
       store.setRunState('error');

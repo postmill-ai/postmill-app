@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.directory';
@@ -188,9 +188,61 @@ export function ResultPanel({ medium }: { medium: Medium }) {
 
   const isPolling = runState === 'running' && !!result?.jobId;
   const { data: jobData } = useJobPoll(isPolling ? result!.jobId! : null);
+  // Captures the selection that owns the polled job. If the shared store's
+  // selection changes while the job is pending, its completion belongs to the
+  // superseded model and must not land under the new selection.
+  const polledJobRef = useRef<{
+    jobId: string;
+    modelId: string | undefined;
+    category: string | null;
+  } | null>(null);
 
   useEffect(() => {
-    if (jobData?.status === 'completed' && jobData.result) {
+    if (!isPolling || !resultJobId) {
+      polledJobRef.current = null;
+      return;
+    }
+    if (polledJobRef.current?.jobId !== resultJobId) {
+      polledJobRef.current = {
+        jobId: resultJobId,
+        modelId: selectedModel?.id,
+        category: selectedCategory,
+      };
+    }
+  }, [isPolling, resultJobId, selectedModel?.id, selectedCategory]);
+
+  // If the selection changes while a job is still polling, abandon that job
+  // instead of leaving the panel spinning on a result that can never apply.
+  useEffect(() => {
+    const pending = polledJobRef.current;
+    if (!pending) return;
+    if (
+      selectedModel?.id === pending.modelId &&
+      selectedCategory === pending.category
+    ) {
+      return;
+    }
+    polledJobRef.current = null;
+    const store = useReplicateStore.getState();
+    store.setResult(null);
+    store.setResultMeta(null);
+    store.setError(null);
+    store.setBudgetExceeded(false);
+    store.setRunState('idle');
+  }, [selectedModel?.id, selectedCategory]);
+
+  useEffect(() => {
+    if (!jobData || !resultJobId) return;
+    const pending = polledJobRef.current;
+    if (!pending || pending.jobId !== resultJobId) return;
+    const current = useReplicateStore.getState();
+    if (
+      current.selectedModel?.id !== pending.modelId ||
+      current.selectedCategory !== pending.category
+    ) {
+      return;
+    }
+    if (jobData.status === 'completed' && jobData.result) {
       setResult({
         kind: jobData.result.kind as Medium | 'text',
         urls: jobData.result.urls,
@@ -201,7 +253,7 @@ export function ResultPanel({ medium }: { medium: Medium }) {
       });
       setRunState('success');
     }
-    if (jobData?.status === 'failed') {
+    if (jobData.status === 'failed') {
       setError(presentJobError(t, jobData.error).message);
       setBudgetExceeded(false);
       setRunState('error');
