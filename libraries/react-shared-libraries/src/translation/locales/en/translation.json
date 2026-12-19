@@ -8748,6 +8748,7 @@
   "remote_delete_confirmation_other": "Permanently delete {{count}} published releases from Postmill and every supported platform. This cannot be undone.",
   "transcript_label": "Transcript",
   "transcript_empty": "No speech was detected.",
+  "transcript_unavailable": "Transcript could not be loaded. Please try again.",
   "telegram_bot_webhook_conflict": "This bot already receives chat messages in another workspace or deployment. Telegram allows a bot to either receive chat updates or post to a channel, not both. Create a separate bot with @BotFather for this channel.",
   "telegram_bot_in_use_by_channel": "This bot is already connected as a posting channel in another workspace or deployment. Chat needs its own bot. Create a separate bot with @BotFather for chat.",
   "telegram_bot_in_use_by_comms": "This bot already receives chat messages in this or another workspace. This channel needs its own bot. Create a separate bot with @BotFather for this channel.",
@@ -9114,5 +9115,8 @@
   "generator_thread_storage_unavailable": "Your browser blocked saving this generated thread. Allow site storage for this tab, then try again.",
   "comment_inbox.mark_handled_failed": "Couldn't mark this comment as handled — please try again",
   "comment_inbox.status_update_failed": "Couldn't update the comment status — please try again",
-  "comment_inbox.assign_failed": "Couldn't update the comment assignment — please try again"
+  "comment_inbox.assign_failed": "Couldn't update the comment assignment — please try again",
+  "re_enable_member": "Re-enable",
+  "re_enable_team_member_failed": "Failed to re-enable team member",
+  "team_member_reenabled": "Team member re-enabled"
 }

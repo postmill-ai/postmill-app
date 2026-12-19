@@ -316,9 +316,9 @@ function userFacingFailureReason(raw?: string | null): string {
   return canonical || 'an unexpected storage error';
 }
 
-// 'stt' jobs are created already-complete (transcript stored inline via
-// completeJobWithBuffer), so they never enter the async poll path — but the type must
-// admit them so the Deepgram studio can record transcript history as media jobs.
+// 'stt' jobs are either created already-complete (Deepgram transcript history via
+// completeJobWithBuffer) or accepted while still running (Replicate sync-wait timeout,
+// polled for a text result and completed through the same buffer path — KAN-2579).
 type AsyncOperation = 'video' | 'audio' | 'avatar' | 'image' | 'stt' | 'slide' | 'caption' | 'video-bg' | 'video-upscale' | 'design-export' | 'design-bulk-create';
 
 const OPERATION_FOLDER: Record<string, string> = {
@@ -625,7 +625,11 @@ export class MediaJobLifecycleService {
 
     let poll;
     try {
-      poll = await adapter.pollJob(providerJobId, { credentials: config.credentials });
+      poll = await adapter.pollJob(providerJobId, {
+        credentials: config.credentials,
+        // STT status endpoints return transcript text rather than a media URL.
+        ...(job.operation === 'stt' ? { operation: 'stt' } : {}),
+      });
     } catch (err) {
       // Transient polling errors leave the job pending — the next sweep retries
       // until the 24h timeout fails it.
@@ -651,6 +655,36 @@ export class MediaJobLifecycleService {
         retryable: true,
       });
       return ok ? 'completed' : this._resultAfterFailedCompletion(job);
+    }
+    if (poll.status === 'completed' && poll.text !== undefined) {
+      // Text results (STT transcripts) are stored inline as a documents/ file;
+      // completeJobWithBuffer owns the atomic terminal claim.
+      const completion = await this.completeJobWithBuffer(
+        job,
+        Buffer.from(poll.text, 'utf-8'),
+        'text/plain',
+        {
+          provider: job.provider,
+          source: 'stt',
+          mime: 'text/plain',
+          ...(poll.segments
+            ? {
+                segments: poll.segments.map((seg) => ({
+                  text: seg.text,
+                  start: seg.start ?? 0,
+                  end: seg.end ?? 0,
+                })),
+              }
+            : {}),
+        },
+        undefined,
+        job.folderId,
+      );
+      if (completion === 'completed') return 'completed';
+      const latest = await this.getJob(job.id, job.organizationId).catch(() => null);
+      if (latest?.status === 'completed') return 'completed';
+      if (latest?.status === 'failed') return 'failed';
+      return 'pending';
     }
     if (poll.status === 'completed' && poll.artifactUrl) {
       // §3.1: atomically claim the terminal transition before doing any work. Two
@@ -1519,7 +1553,11 @@ export class MediaJobLifecycleService {
       );
       await this.failJob(current, `Failed to store generated artifact: ${(err as Error).message}`, {
         notify: options?.notify,
-        reverseSpend: false,
+        // A paid STT transcript that could not be stored (e.g. a storage quota
+        // refusal racing the admission gate) was never delivered, so refund its
+        // charge instead of keeping it. Other artifact failures keep the charge
+        // because the provider completed the work and the caller may retry.
+        reverseSpend: current.operation === 'stt',
       });
       return 'failed';
     }
@@ -1543,10 +1581,13 @@ export class MediaJobLifecycleService {
     }
     let notified = true;
     if (shouldNotify) {
+      const isTranscript = job.operation === 'stt';
       notified = await this._notifyMediaJobWithResult(
         job,
-        `AI ${job.operation} ready`,
-        `Your generated ${job.operation} is ready in the media library.`,
+        isTranscript ? 'Transcript ready' : `AI ${job.operation} ready`,
+        isTranscript
+          ? 'Your transcript is ready in Files.'
+          : `Your generated ${job.operation} is ready in the media library.`,
         fileId
           ? { link: `/files?highlight=${encodeURIComponent(fileId)}` }
           : undefined,
@@ -2809,10 +2850,22 @@ export class MediaJobLifecycleService {
           : {};
       if (metadata.readyNoticePending === false) continue;
       const jobId = typeof metadata.mediaJobId === 'string' ? metadata.mediaJobId : null;
-      if (!jobId) continue;
+      if (!jobId) {
+        // Orphaned marker (no job id): clear it so it cannot occupy the sweep's
+        // oldest-first batch forever.
+        await this._clearReadyNoticePending(file.organizationId, file.id);
+        continue;
+      }
       try {
         const job = await this._aiSettings.getMediaJobByIdUnscoped(jobId);
-        if (!job) continue;
+        if (!job || job.organizationId !== file.organizationId) {
+          // A missing job row, or one belonging to another org (e.g. an
+          // imported File retaining its original metadata.mediaJobId), cannot
+          // own this File's notice. Clear the marker with the File's org so it
+          // never starves real markers.
+          await this._clearReadyNoticePending(file.organizationId, file.id);
+          continue;
+        }
         const key = `${job.organizationId}:${job.id}`;
         if (this._unresolvedMediaJobs.has(key)) continue;
         if (job.status === 'completed') {
@@ -2824,7 +2877,7 @@ export class MediaJobLifecycleService {
             }
             reclaimed++;
           } else {
-            await this._clearReadyNoticePending(job.organizationId, file.id);
+            await this._clearReadyNoticePending(file.organizationId, file.id);
           }
         } else if (
           job.status === 'landing' ||
@@ -2892,11 +2945,11 @@ export class MediaJobLifecycleService {
               }
               reclaimed++;
             } else if (latest?.status === 'failed') {
-              await this._clearReadyNoticePending(job.organizationId, file.id);
+              await this._clearReadyNoticePending(file.organizationId, file.id);
             }
           }
         } else if (job.status === 'failed') {
-          await this._clearReadyNoticePending(job.organizationId, file.id);
+          await this._clearReadyNoticePending(file.organizationId, file.id);
         }
       } catch (err) {
         this._logger.warn(

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 
 const mockGroupBy = vi.fn().mockResolvedValue([]);
 const mockCreateSpendLog = vi.fn().mockResolvedValue(undefined);
@@ -450,6 +451,60 @@ describe('BudgetService', () => {
       });
     });
 
+    it('admits parallel media calls when their operation-cost leases fit under the cap', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(0.1));
+      mockGroupBy.mockResolvedValue([
+        { organizationId: 'org-1', _sum: { costUsd: 0 } },
+      ]);
+      const reservations = new Map<string, number>();
+      let sequence = 0;
+      mockReservationGroupBy.mockImplementation(async (args: any) => {
+        const total = [...reservations.values()].reduce((sum, value) => sum + value, 0);
+        return total > 0
+          ? [{ provider: args?.where?.provider, _sum: { amountUsd: total } }]
+          : [];
+      });
+      mockReservationCreate.mockImplementation(async (args: any) => {
+        const id = `reservation-${++sequence}`;
+        reservations.set(id, args.data.amountUsd);
+        return { id };
+      });
+      let tail: Promise<void> = Promise.resolve();
+      const transactionMock = mockTransaction.model.$transaction as any;
+      const originalImpl = transactionMock.getMockImplementation();
+      transactionMock.mockImplementation(async (callback: any) => {
+        const previous = tail;
+        let release!: () => void;
+        tail = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await previous;
+        try {
+          return await callback(mockTx);
+        } finally {
+          release();
+        }
+      });
+      service = freshService();
+
+      try {
+        const results = await Promise.all(
+          Array.from({ length: 2 }, () =>
+            service.checkBudget('media', 'org-1', 'fal', {
+              reservationUsd: OPERATION_COST_USD.image,
+            }),
+          ),
+        );
+
+        expect(results.every((result) => result.allowed)).toBe(true);
+        expect([...reservations.values()].reduce((sum, value) => sum + value, 0)).toBeCloseTo(
+          OPERATION_COST_USD.image * 2,
+        );
+      } finally {
+        transactionMock.mockImplementation(originalImpl);
+      }
+    });
+
     it('admits a call under a cap smaller than the default lease and leases only the headroom', async () => {
       mockGetOrgBudget.mockResolvedValue(orgRow(null, 0.5));
       ledger(0, 0);
@@ -806,6 +861,30 @@ describe('BudgetService', () => {
       );
     });
 
+    it('prefers the engine price over the caller fallback estimate', async () => {
+      mockComputeCost.mockReturnValue(90);
+      await service.recordSpend({
+        organizationId: 'org-1',
+        provider: 'anthropic',
+        model: 'claude-opus-4-1',
+        scope: 'utility',
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        costUsd: 0,
+        fallbackCostUsd: 1.5,
+      });
+      expect(mockComputeCost).toHaveBeenCalledWith(
+        1_000_000,
+        1_000_000,
+        'claude-opus-4-1',
+        'anthropic',
+      );
+      expect(mockCreateSpendLog).toHaveBeenCalledWith(
+        { data: expect.objectContaining({ costUsd: 90 }) },
+      );
+      expect(mockCreateSpendLog.mock.calls[0][0].data).not.toHaveProperty('fallbackCostUsd');
+    });
+
     it('can be called multiple times in succession', async () => {
       for (let i = 0; i < 5; i++) {
         await service.recordSpend({
@@ -983,6 +1062,32 @@ describe('BudgetService', () => {
   });
 
   describe('cost resolution (_resolveCost / pricing engine)', () => {
+    it('uses fallbackCostUsd when the pricing engine has no entry for the model', async () => {
+      mockComputeCost.mockImplementation(() => {
+        throw new Error('Price not found for model: unknown-model');
+      });
+      await service.recordSpend({
+        organizationId: 'org-1',
+        provider: 'xai',
+        model: 'unknown-model',
+        scope: 'utility',
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        costUsd: 0,
+        fallbackCostUsd: 0.75,
+      });
+      expect(mockComputeCost).toHaveBeenCalledWith(
+        1_000_000,
+        1_000_000,
+        'unknown-model',
+        'xai',
+      );
+      expect(mockCreateSpendLog).toHaveBeenCalledWith(
+        { data: expect.objectContaining({ costUsd: 0.75 }) },
+      );
+      expect(mockCreateSpendLog.mock.calls[0][0].data).not.toHaveProperty('fallbackCostUsd');
+    });
+
     it('falls back to the caller cost when the pricing engine throws', async () => {
       mockComputeCost.mockImplementation(() => {
         throw new Error('pricing boom');

@@ -8742,6 +8742,7 @@
   "remote_delete_confirmation_other": "{{count}} veröffentlichte Veröffentlichungen endgültig löschen – aus Postmill und von jeder unterstützten Plattform. Dies kann nicht rückgängig gemacht werden.",
   "transcript_label": "Transkript",
   "transcript_empty": "Es wurde keine Sprache erkannt",
+  "transcript_unavailable": "Das Transkript konnte nicht geladen werden. Bitte versuche es erneut.",
   "telegram_bot_webhook_conflict": "Dieser Bot empfängt bereits Chatnachrichten in einem anderen Workspace oder einer anderen Bereitstellung. Telegram erlaubt einem Bot entweder Chat-Updates oder das Posten in einen Kanal, nicht beides. Erstelle für diesen Kanal einen separaten Bot mit @BotFather.",
   "telegram_bot_in_use_by_channel": "Dieser Bot ist bereits als Posting-Kanal in einem anderen Workspace oder einer anderen Bereitstellung verbunden. Chat benötigt einen eigenen Bot. Erstelle für den Chat einen separaten Bot mit @BotFather.",
   "telegram_bot_in_use_by_comms": "Dieser Bot empfängt bereits Chatnachrichten in diesem oder einem anderen Workspace. Dieser Kanal benötigt einen eigenen Bot. Erstelle für diesen Kanal einen separaten Bot mit @BotFather.",
@@ -9114,5 +9115,8 @@
   "generator_thread_storage_unavailable": "Dein Browser hat das Speichern dieses generierten Threads blockiert. Erlaube den Website-Speicher für diesen Tab und versuche es erneut.",
   "comment_inbox.mark_handled_failed": "Kommentar konnte nicht als erledigt markiert werden – bitte versuche es erneut",
   "comment_inbox.status_update_failed": "Kommentarstatus konnte nicht aktualisiert werden – bitte versuche es erneut",
-  "comment_inbox.assign_failed": "Kommentarzuweisung konnte nicht aktualisiert werden – bitte versuche es erneut"
+  "comment_inbox.assign_failed": "Kommentarzuweisung konnte nicht aktualisiert werden – bitte versuche es erneut",
+  "re_enable_member": "Mitglied erneut aktivieren",
+  "re_enable_team_member_failed": "Team-Mitglied konnte nicht erneut aktiviert werden",
+  "team_member_reenabled": "Team-Mitglied erneut aktiviert"
 }

@@ -8742,6 +8742,7 @@
   "remote_delete_confirmation_other": "Postmill 및 지원되는 모든 플랫폼에서 게시된 릴리스 {{count}}개를 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
   "transcript_label": "스크립트",
   "transcript_empty": "음성이 감지되지 않았습니다",
+  "transcript_unavailable": "스크립트를 불러오지 못했습니다. 다시 시도해 주세요.",
   "telegram_bot_webhook_conflict": "이 봇은 이미 다른 워크스페이스 또는 배포에서 채팅 메시지를 받고 있습니다. Telegram에서는 봇이 채팅 업데이트를 받거나 채널에 게시하는 것 중 하나만 가능합니다. 이 채널용으로 @BotFather에서 별도 봇을 만드세요.",
   "telegram_bot_in_use_by_channel": "이 봇은 이미 다른 워크스페이스 또는 배포에서 게시 채널로 연결되어 있습니다. 채팅에는 전용 봇이 필요합니다. 채팅용으로 @BotFather에서 별도 봇을 만드세요.",
   "telegram_bot_in_use_by_comms": "이 봇은 이미 이 워크스페이스 또는 다른 워크스페이스에서 채팅 메시지를 받고 있습니다. 이 채널에는 전용 봇이 필요합니다. 이 채널용으로 @BotFather에서 별도 봇을 만드세요.",
@@ -9114,5 +9115,8 @@
   "generator_thread_storage_unavailable": "브라우저에서 이 생성된 스레드 저장을 차단했습니다. 이 탭의 사이트 저장소를 허용한 후 다시 시도해 주세요.",
   "comment_inbox.mark_handled_failed": "이 댓글을 처리됨으로 표시하지 못했습니다 — 다시 시도해 주세요",
   "comment_inbox.status_update_failed": "댓글 상태를 업데이트하지 못했습니다 — 다시 시도해 주세요",
-  "comment_inbox.assign_failed": "댓글 담당자를 업데이트하지 못했습니다 — 다시 시도해 주세요"
+  "comment_inbox.assign_failed": "댓글 담당자를 업데이트하지 못했습니다 — 다시 시도해 주세요",
+  "re_enable_member": "멤버 다시 활성화",
+  "re_enable_team_member_failed": "팀 멤버를 다시 활성화하지 못했습니다",
+  "team_member_reenabled": "팀 멤버가 다시 활성화되었습니다"
 }

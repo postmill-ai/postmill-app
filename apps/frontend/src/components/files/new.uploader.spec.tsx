@@ -671,6 +671,29 @@ describe('useUppyUploader', () => {
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(2));
   });
 
+  it('sends a stable per-file saveAttemptKey on local uploads across retries', async () => {
+    const { uppy } = setup({ validateBeforeAdd: true, preserveFilesOnError: true });
+    uppy.addFile(makeFile('first.png', 'image/png'));
+    uppy.addFile(makeFile('second.png', 'image/png'));
+    await waitFor(() => {
+      expect(requestNamed('first.png')).toBeDefined();
+      expect(requestNamed('second.png')).toBeDefined();
+    });
+
+    const firstKey = requestNamed('first.png').body?.get('saveAttemptKey');
+    const secondKey = requestNamed('second.png').body?.get('saveAttemptKey');
+    expect(typeof firstKey).toBe('string');
+    expect(String(firstKey)).toMatch(/^[A-Za-z0-9._:-]+$/);
+    expect(secondKey).toEqual(expect.any(String));
+    expect(secondKey).not.toBe(firstKey);
+
+    await act(async () => {
+      requestNamed('first.png').networkFail();
+    });
+    await waitFor(() => expect(requestNamed('first.png', 1)).toBeDefined());
+    expect(requestNamed('first.png', 1).body?.get('saveAttemptKey')).toBe(firstKey);
+  });
+
   it('aborts an in-flight upload on unmount so a late failure cannot surface', async () => {
     const { uppy, onFileUploadError, unmount } = setup({
       validateBeforeAdd: true,

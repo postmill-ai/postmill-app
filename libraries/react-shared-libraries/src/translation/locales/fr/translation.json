@@ -8750,6 +8750,7 @@
   "remote_delete_confirmation_other": "Supprimer définitivement {{count}} publications publiées de Postmill et de toutes les plateformes compatibles. Cette action est irréversible.",
   "transcript_label": "Transcription",
   "transcript_empty": "Aucune parole n'a été détectée",
+  "transcript_unavailable": "La transcription n'a pas pu être chargée. Veuillez réessayer.",
   "telegram_bot_webhook_conflict": "Ce bot reçoit déjà des messages de chat dans un autre espace de travail ou déploiement. Telegram permet à un bot soit de recevoir les mises à jour de chat, soit de publier dans un canal, mais pas les deux. Créez un bot séparé avec @BotFather pour ce canal.",
   "telegram_bot_in_use_by_channel": "Ce bot est déjà connecté comme canal de publication dans un autre espace de travail ou déploiement. Le chat a besoin de son propre bot. Créez un bot séparé avec @BotFather pour le chat.",
   "telegram_bot_in_use_by_comms": "Ce bot reçoit déjà des messages de chat dans cet espace de travail ou un autre. Ce canal a besoin de son propre bot. Créez un bot séparé avec @BotFather pour ce canal.",
@@ -9122,5 +9123,8 @@
   "generator_thread_storage_unavailable": "Votre navigateur a bloqué l'enregistrement de ce fil généré. Autorisez le stockage du site pour cet onglet, puis réessayez.",
   "comment_inbox.mark_handled_failed": "Impossible de marquer ce commentaire comme traité — réessayez",
   "comment_inbox.status_update_failed": "Impossible de mettre à jour le statut du commentaire — réessayez",
-  "comment_inbox.assign_failed": "Impossible de mettre à jour l'attribution du commentaire — réessayez"
+  "comment_inbox.assign_failed": "Impossible de mettre à jour l'attribution du commentaire — réessayez",
+  "re_enable_member": "Réactiver le membre",
+  "re_enable_team_member_failed": "Impossible de réactiver le membre de l’équipe",
+  "team_member_reenabled": "Membre de l’équipe réactivé"
 }

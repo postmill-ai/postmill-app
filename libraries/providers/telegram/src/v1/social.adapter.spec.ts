@@ -587,6 +587,25 @@ describe('TelegramProvider shared per-bot update reader', () => {
     ).resolves.toEqual({ chatId: -1001234567890 });
   });
 
+  it('retries a released /connect even after the unclaimed-command cap elapses', async () => {
+    vi.useFakeTimers();
+    const bot = makeBot([connectUpdate]);
+    (bot.getMe as any).mockRejectedValueOnce(new Error('telegram down'));
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).rejects.toThrow('telegram down');
+
+    // The dialog's retry poll can arrive at or beyond the 5-second unclaimed
+    // cap measured from when the update was first staged.
+    await vi.advanceTimersByTimeAsync(5000);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+  });
+
   it('reaches a /connect behind a full page of channel chatter', async () => {
     // 120 ordinary group messages fill the first page; the command is 121.
     const queue = [
@@ -602,6 +621,40 @@ describe('TelegramProvider shared per-bot update reader', () => {
     // It acknowledged the first page (which staged nothing it could lose) to
     // reach the second, and stopped as soon as the command was staged.
     expect(bot.getUpdates).toHaveBeenCalledTimes(2);
+  });
+
+  it('an unclaimed /connect does not stop later updates in the queue from being processed', async () => {
+    vi.useFakeTimers();
+    const unclaimed = {
+      update_id: 1,
+      message: {
+        message_id: 9001,
+        text: '/connect other',
+        chat: { id: -1001234567890, type: 'channel' },
+      },
+    };
+    // The unclaimed command shares a full first page with channel chatter; the
+    // dialog's real command sits behind it on page two.
+    const queue = [
+      unclaimed,
+      ...Array.from({ length: 99 }, (_, index) => ordinaryUpdate(index + 2)),
+      connectAt(101),
+    ];
+    const bot = makeQueueBot(queue);
+    (bot.getChatMember as any).mockResolvedValue({ status: 'member' });
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({});
+    expect(bot.getUpdates).toHaveBeenCalledTimes(1);
+
+    // The command only pins acknowledgement for the short cap, not 5 minutes.
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+    expect(bot.getUpdates).toHaveBeenCalledTimes(3);
   });
 
   it('persists replies before paging past them to reach a /connect', async () => {
