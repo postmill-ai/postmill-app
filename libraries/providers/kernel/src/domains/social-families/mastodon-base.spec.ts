@@ -389,4 +389,20 @@ describe('MastodonProvider.replyToComment outcomes', () => {
       ),
     });
   });
+
+  it('names the connected Mastodon-family channel in the ambiguous guidance', async () => {
+    class AkkomaProvider extends MastodonProvider {
+      override identifier = 'akkoma';
+      override name = 'Akkoma';
+    }
+
+    const provider = new AkkomaProvider();
+    vi.spyOn(provider, 'fetch').mockRejectedValue(new Error('socket hang up'));
+
+    await expect(reply(provider)).rejects.toMatchObject({
+      name: 'BadBodyError',
+      message:
+        'Akkoma did not confirm whether the reply was posted. Check the post on Akkoma before trying again to avoid posting a duplicate.',
+    });
+  });
 });

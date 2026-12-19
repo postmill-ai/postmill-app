@@ -471,8 +471,9 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
     clientInformation?: ClientInformation
   ) {
     const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    const providerName = this.name || 'Mastodon';
     const ambiguousMessage =
-      'Mastodon did not confirm whether the reply was posted. Check the post on Mastodon before trying again to avoid posting a duplicate.';
+      `${providerName} did not confirm whether the reply was posted. Check the post on ${providerName} before trying again to avoid posting a duplicate.`;
 
     const form = new FormData();
     form.append('status', message);
@@ -486,7 +487,7 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
         body: form,
       });
     } catch (err) {
-      this.logger.error(`Mastodon replyToComment error: ${(err as Error)?.message || String(err)}`);
+      this.logger.error(`${this.name || 'Mastodon'} replyToComment error: ${(err as Error)?.message || String(err)}`);
       if (
         isRefreshTokenError(err) ||
         err instanceof SocialRateLimitError
