@@ -1359,6 +1359,12 @@ export class PaymentsService {
     // it ran, reject before persisting stale quantities.
     await lease?.assertHeld();
     await this._subscriptionService.updateAddonQuantities(org.id, payload);
+    // Prune on every pass instead of inferring a decrease from the pre-update
+    // snapshot: pruning is idempotent and re-reads the stored extras, so a
+    // retry after the quantity write commits and pruning fails still converges.
+    // A reduced add-on frees capacity immediately instead of waiting for a
+    // base-plan event.
+    await this._subscriptionService.pruneToPlanLimits(org.id);
     return { ok: true };
   }
 

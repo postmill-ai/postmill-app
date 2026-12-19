@@ -14009,6 +14009,7 @@ components:
         packs:
           type: number
           minimum: 1
+          maximum: 1000
       required:
         - type
         - packs

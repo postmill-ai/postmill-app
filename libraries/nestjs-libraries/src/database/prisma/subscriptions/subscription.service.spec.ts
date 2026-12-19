@@ -567,6 +567,121 @@ describe('SubscriptionService', () => {
     });
   });
 
+  describe('pruneToPlanLimits', () => {
+    it('prunes channels and seats to the effective limits after an add-on decrease', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService();
+      subscriptionRepository.getSubscription.mockResolvedValue({
+        subscriptionTier: 'PRO',
+        totalChannels: pricing.PRO.channel,
+        extraStorageGb: 0,
+        extraVideoExports: 0,
+        extraChannels: 5,
+        extraTeamMembers: 5,
+        extraPosts: 0,
+        extraBrandKits: 0,
+        extraWebhooks: 0,
+        extraCompetitors: 0,
+        limitOverrides: null,
+      });
+      integrationService.getIntegrationsList.mockResolvedValue(
+        Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, disabled: false }))
+      );
+
+      expect(await service.pruneToPlanLimits(orgId)).toBe(true);
+
+      expect(subscriptionRepository.getSubscription).toHaveBeenCalledTimes(1);
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        20 - (pricing.PRO.channel + 5)
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.PRO.team_members + 5
+      );
+    });
+
+    it('is a no-op when the organization has no subscription row', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService();
+      subscriptionRepository.getSubscription.mockResolvedValue(null);
+
+      expect(await service.pruneToPlanLimits(orgId)).toBe(false);
+      expect(integrationService.disableIntegrations).not.toHaveBeenCalled();
+      expect(organizationService.disableExcessNonOwnerUsers).not.toHaveBeenCalled();
+    });
+
+    it('prunes a lapsed-grace row to STARTER with no add-ons or overrides', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService();
+      subscriptionRepository.getSubscription.mockResolvedValue({
+        subscriptionTier: 'AGENCY',
+        totalChannels: pricing.AGENCY.channel,
+        gracePeriodEnd: new Date(Date.now() - 60_000),
+        cancelAt: null,
+        deletedAt: null,
+        extraStorageGb: 0,
+        extraVideoExports: 0,
+        extraChannels: 50,
+        extraTeamMembers: 10,
+        extraPosts: 0,
+        extraBrandKits: 0,
+        extraWebhooks: 0,
+        extraCompetitors: 0,
+        limitOverrides: { channel: 200, team_members: 50 },
+      });
+      integrationService.getIntegrationsList.mockResolvedValue(
+        Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, disabled: false }))
+      );
+
+      expect(await service.pruneToPlanLimits(orgId)).toBe(true);
+
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        20 - pricing.STARTER.channel
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
+    });
+
+    it('prunes a row past the cancelAt slack to STARTER with no add-ons or overrides', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService();
+      subscriptionRepository.getSubscription.mockResolvedValue({
+        subscriptionTier: 'AGENCY',
+        totalChannels: pricing.AGENCY.channel,
+        gracePeriodEnd: null,
+        cancelAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+        deletedAt: null,
+        extraStorageGb: 0,
+        extraVideoExports: 0,
+        extraChannels: 50,
+        extraTeamMembers: 10,
+        extraPosts: 0,
+        extraBrandKits: 0,
+        extraWebhooks: 0,
+        extraCompetitors: 0,
+        limitOverrides: { channel: 200, team_members: 50 },
+      });
+      integrationService.getIntegrationsList.mockResolvedValue(
+        Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, disabled: false }))
+      );
+
+      expect(await service.pruneToPlanLimits(orgId)).toBe(true);
+
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        20 - pricing.STARTER.channel
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.STARTER.team_members
+      );
+    });
+  });
+
   describe('downgrade pruning with active add-on packs (effective limits)', () => {
     it('prunes channels to plan + surviving add-on packs, not the bare plan', async () => {
       const { service, integrationService, organizationService, subscriptionRepository } =
