@@ -13,6 +13,7 @@ import {
   type AddonType,
   type PlanInterface,
 } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
+import { useSWRConfig } from 'swr';
 import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import Link from 'next/link';
@@ -295,6 +296,7 @@ export const SubscriptionPanel: React.FC = () => {
   const openCancellationFeedback = useCancellationFeedbackModal();
   const searchParams = useSearchParams();
   const router = useRouter();
+  const { mutate } = useSWRConfig();
   const feedbackDeepLinkHandled = useRef(false);
 
   const { data: subscription, isLoading: subLoading, error: subError } = useSubscription();
@@ -369,12 +371,13 @@ export const SubscriptionPanel: React.FC = () => {
       toaster.show(t('plan_updated', 'Plan updated'), 'success');
       setSelectedTier(null);
       refreshSubscriptionData();
+      mutate('/user/self');
     } catch (err) {
       toaster.show(t('change_plan_failed', 'Failed to change plan'), 'warning');
     } finally {
       setChangeLoading(false);
     }
-  }, [fetch, selectedTier, currentTier, toaster, t]);
+  }, [fetch, selectedTier, currentTier, toaster, t, mutate]);
 
   const handleCancel = useCallback(async () => {
     const resuming = !!subscription?.cancelAt;
@@ -481,13 +484,14 @@ export const SubscriptionPanel: React.FC = () => {
         );
         return;
       }
+      mutate('/user/self');
       toaster.show(t('pending_change_cleared', 'Pending change cleared'), 'success');
     } catch (err) {
       toaster.show(t('undo_pending_failed', 'Failed to undo pending change'), 'warning');
     } finally {
       setChangeLoading(false);
     }
-  }, [fetch, currentTier, toaster, t]);
+  }, [fetch, currentTier, toaster, t, mutate]);
 
   const updateAddon = useCallback(
     async (type: AddonType, packs: number) => {

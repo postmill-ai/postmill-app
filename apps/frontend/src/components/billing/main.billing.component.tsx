@@ -621,16 +621,7 @@ export const MainBillingComponent: FC<{
           pendingTier: null,
           cancelAt: null,
         }));
-        mutate(
-          '/user/self',
-          {
-            ...user,
-            tier: pricing[billing],
-          },
-          {
-            revalidate: false,
-          }
-        );
+        mutate('/user/self');
         toast.show(
           t(
             'billing_subscription_updated_successfully',
@@ -640,7 +631,7 @@ export const MainBillingComponent: FC<{
       }
       setLoading(false);
     },
-    [dub, fetch, monthlyOrYearly, mutate, period, subscription, t, toast, track, user, utm]
+    [dub, fetch, monthlyOrYearly, mutate, period, subscription, t, toast, track, utm]
   );
 
   if (user?.isLifetime) {
