@@ -9037,7 +9037,7 @@
   "designer_submenu_sharpen": "Enfocar",
   "designer_submenu_stylize": "Estilizar",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba.",
+  "billing_finish_trial_manager_required": "Solo un propietario o un responsable de facturación puede finalizar la prueba.",
   "current_key": "Clave actual",
   "current_expiry": "Caducidad actual",
   "no_expiry": "Sin caducidad",
@@ -9112,5 +9112,13 @@
   "sell_legacy_destination_title": "Cuenta de tienda original no registrada",
   "sell_legacy_destination_notice": "Este envío se creó antes de que Postmill registrara su cuenta de tienda. La cuenta original nunca se guardó, por lo que Postmill no puede reanudarlo ni actualizar su estado. Inicia un nuevo envío para publicar este diseño de nuevo.",
   "sell_legacy_confirm_description": "Es posible que la tienda ya tenga un anuncio de este envío anterior a la actualización. Revisa primero el panel de ventas. Si continúas, puede crearse un anuncio duplicado.",
-  "sell_error_destination_unbound": "Este envío se creó antes de que Postmill registrara su cuenta de tienda, por lo que no puede reanudarse ni actualizarse. Cancélalo e inicia un nuevo envío."
+  "sell_error_destination_unbound": "Este envío se creó antes de que Postmill registrara su cuenta de tienda, por lo que no puede reanudarse ni actualizarse. Cancélalo e inicia un nuevo envío.",
+  "copy_campaign_unconfirmed_locked": "Esta copia está pendiente de confirmación. Reinténtala con los mismos datos o inicia una nueva copia antes de cambiar las opciones.",
+  "copy_campaign_start_new": "Iniciar nueva copia",
+  "copy_campaign_retry": "Reintentar copia",
+  "comment_inbox.load_more_failed": "No se pudieron cargar más comentarios",
+  "generator_thread_storage_unavailable": "Tu navegador bloqueó el guardado de este hilo generado. Permite el almacenamiento del sitio para esta pestaña y vuelve a intentarlo.",
+  "comment_inbox.mark_handled_failed": "No se pudo marcar este comentario como gestionado — inténtalo de nuevo",
+  "comment_inbox.status_update_failed": "No se pudo actualizar el estado del comentario — inténtalo de nuevo",
+  "comment_inbox.assign_failed": "No se pudo actualizar la asignación del comentario — inténtalo de nuevo"
 }

@@ -5,6 +5,7 @@ import {
   ProviderKernel,
   ContentPackDailyCapError,
   ProviderUpstreamError,
+  SocialCommentAmbiguousError,
   SocialRateLimitError,
 } from '@postmill-ai/provider-kernel';
 import * as Sentry from '@sentry/nestjs';
@@ -221,6 +222,36 @@ describe('ProviderExceptionFilter — retired version → 410', () => {
 
       expect(json.mock.calls[0][0].message).toContain('rejected the request');
       expect(json.mock.calls[0][0].message).not.toContain('Unknown Error');
+    });
+  });
+
+  describe('SocialCommentAmbiguousError → 422 response', () => {
+    const filter = () =>
+      new ProviderExceptionFilter({ latestActive: vi.fn() } as unknown as ProviderKernel);
+
+    it('maps an ambiguous comment write to 422 with check-before-retrying guidance and no Sentry capture', () => {
+      (Sentry.captureException as any).mockClear();
+      (Sentry.captureMessage as any).mockClear();
+      const { host, status, json } = makeHost();
+
+      filter().catch(
+        new SocialCommentAmbiguousError(
+          'youtube',
+          'YouTube may have posted the comment. Check YouTube before retrying.',
+          503,
+        ),
+        host,
+      );
+
+      expect(status).toHaveBeenCalledWith(422);
+      expect(json).toHaveBeenCalledWith({
+        statusCode: 422,
+        error: 'SocialCommentAmbiguousError',
+        message:
+          'YouTube may have posted the comment. Check YouTube before retrying.',
+      });
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+      expect(Sentry.captureMessage).not.toHaveBeenCalled();
     });
   });
 

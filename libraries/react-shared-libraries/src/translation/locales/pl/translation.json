@@ -9205,7 +9205,7 @@
   "designer_submenu_sharpen": "Wyostrzanie",
   "designer_submenu_stylize": "Stylizacja",
   "designer_submenu_video": "Wideo",
-"billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny.",
+  "billing_finish_trial_manager_required": "Tylko właściciel lub menedżer rozliczeń może zakończyć okres próbny.",
   "current_key": "Bieżący klucz",
   "current_expiry": "Bieżąca data wygaśnięcia",
   "no_expiry": "Bez wygaśnięcia",
@@ -9284,5 +9284,13 @@
   "sell_legacy_destination_title": "Nie zapisano pierwotnego konta sklepu",
   "sell_legacy_destination_notice": "To zgłoszenie utworzono, zanim Postmill zaczął zapisywać konto sklepu. Pierwotne konto nigdy nie zostało zapisane, więc Postmill nie może go wznowić ani odświeżyć jego statusu. Rozpocznij nowe zgłoszenie, aby ponownie opublikować ten projekt.",
   "sell_legacy_confirm_description": "Sklep może już mieć ofertę pochodzącą z tego zgłoszenia sprzed aktualizacji. Najpierw sprawdź panel sprzedaży. Kontynuowanie może utworzyć zduplikowaną ofertę.",
-  "sell_error_destination_unbound": "To zgłoszenie utworzono, zanim Postmill zaczął zapisywać konto sklepu, więc nie można go wznowić ani odświeżyć. Anuluj je i rozpocznij nowe zgłoszenie."
+  "sell_error_destination_unbound": "To zgłoszenie utworzono, zanim Postmill zaczął zapisywać konto sklepu, więc nie można go wznowić ani odświeżyć. Anuluj je i rozpocznij nowe zgłoszenie.",
+  "copy_campaign_unconfirmed_locked": "Ta kopia oczekuje na potwierdzenie. Spróbuj ponownie z tymi samymi danymi lub rozpocznij nową kopię przed zmianą opcji.",
+  "copy_campaign_start_new": "Rozpocznij nową kopię",
+  "copy_campaign_retry": "Ponów kopiowanie",
+  "comment_inbox.load_more_failed": "Nie udało się załadować więcej komentarzy",
+  "generator_thread_storage_unavailable": "Przeglądarka zablokowała zapisanie tego wygenerowanego wątku. Zezwól na pamięć witryny dla tej karty i spróbuj ponownie.",
+  "comment_inbox.mark_handled_failed": "Nie udało się oznaczyć tego komentarza jako obsłużonego — spróbuj ponownie",
+  "comment_inbox.status_update_failed": "Nie udało się zaktualizować statusu komentarza — spróbuj ponownie",
+  "comment_inbox.assign_failed": "Nie udało się zaktualizować przypisania komentarza — spróbuj ponownie"
 }

@@ -9029,7 +9029,7 @@
   "designer_submenu_sharpen": "Scharfzeichnen",
   "designer_submenu_stylize": "Stilisieren",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden.",
+  "billing_finish_trial_manager_required": "Nur ein Eigentümer oder Abrechnungsmanager kann die Testphase beenden.",
   "current_key": "Aktueller Schlüssel",
   "current_expiry": "Aktuelles Ablaufdatum",
   "no_expiry": "Kein Ablaufdatum",
@@ -9104,5 +9104,13 @@
   "sell_legacy_destination_title": "Ursprüngliches Shop-Konto nicht aufgezeichnet",
   "sell_legacy_destination_notice": "Diese Übermittlung wurde erstellt, bevor Postmill das Shop-Konto aufgezeichnet hat. Das ursprüngliche Konto wurde nie gespeichert, daher kann Postmill sie weder fortsetzen noch ihren Status aktualisieren. Starte eine neue Übermittlung, um dieses Design erneut zu veröffentlichen.",
   "sell_legacy_confirm_description": "Der Shop hat für diese Übermittlung von vor dem Upgrade möglicherweise bereits ein Angebot. Prüfe zuerst das Verkaufs-Dashboard. Wenn du fortfährst, kann ein doppeltes Angebot entstehen.",
-  "sell_error_destination_unbound": "Diese Übermittlung wurde erstellt, bevor Postmill das Shop-Konto aufgezeichnet hat, daher kann sie weder fortgesetzt noch aktualisiert werden. Brich sie ab und starte eine neue Übermittlung."
+  "sell_error_destination_unbound": "Diese Übermittlung wurde erstellt, bevor Postmill das Shop-Konto aufgezeichnet hat, daher kann sie weder fortgesetzt noch aktualisiert werden. Brich sie ab und starte eine neue Übermittlung.",
+  "copy_campaign_unconfirmed_locked": "Diese Kopie wartet auf die Bestätigung. Wiederhole den Vorgang mit denselben Angaben oder starte eine neue Kopie, bevor du die Optionen änderst.",
+  "copy_campaign_start_new": "Neue Kopie starten",
+  "copy_campaign_retry": "Kopie erneut versuchen",
+  "comment_inbox.load_more_failed": "Weitere Kommentare konnten nicht geladen werden",
+  "generator_thread_storage_unavailable": "Dein Browser hat das Speichern dieses generierten Threads blockiert. Erlaube den Website-Speicher für diesen Tab und versuche es erneut.",
+  "comment_inbox.mark_handled_failed": "Kommentar konnte nicht als erledigt markiert werden – bitte versuche es erneut",
+  "comment_inbox.status_update_failed": "Kommentarstatus konnte nicht aktualisiert werden – bitte versuche es erneut",
+  "comment_inbox.assign_failed": "Kommentarzuweisung konnte nicht aktualisiert werden – bitte versuche es erneut"
 }

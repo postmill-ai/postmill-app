@@ -9037,7 +9037,7 @@
   "designer_submenu_sharpen": "Nitidezza",
   "designer_submenu_stylize": "Stilizzazione",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova.",
+  "billing_finish_trial_manager_required": "Solo un proprietario o un responsabile della fatturazione può terminare la prova.",
   "current_key": "Chiave attuale",
   "current_expiry": "Scadenza attuale",
   "no_expiry": "Nessuna scadenza",
@@ -9112,5 +9112,13 @@
   "sell_legacy_destination_title": "Account del negozio originale non registrato",
   "sell_legacy_destination_notice": "Questo invio è stato creato prima che Postmill registrasse l'account del negozio. L'account originale non è mai stato salvato, quindi Postmill non può riprenderlo o aggiornarne lo stato. Avvia un nuovo invio per pubblicare di nuovo questo design.",
   "sell_legacy_confirm_description": "Il negozio potrebbe già avere un annuncio da questo invio precedente all'aggiornamento. Controlla prima la dashboard di vendita. Continuando potresti creare un annuncio duplicato.",
-  "sell_error_destination_unbound": "Questo invio è stato creato prima che Postmill registrasse l'account del negozio, quindi non può essere ripreso o aggiornato. Annullalo e avvia un nuovo invio."
+  "sell_error_destination_unbound": "Questo invio è stato creato prima che Postmill registrasse l'account del negozio, quindi non può essere ripreso o aggiornato. Annullalo e avvia un nuovo invio.",
+  "copy_campaign_unconfirmed_locked": "Questa copia è in attesa di conferma. Riprova con gli stessi dettagli oppure avvia una nuova copia prima di modificare le opzioni.",
+  "copy_campaign_start_new": "Avvia nuova copia",
+  "copy_campaign_retry": "Riprova copia",
+  "comment_inbox.load_more_failed": "Impossibile caricare altri commenti",
+  "generator_thread_storage_unavailable": "Il browser ha bloccato il salvataggio di questa discussione generata. Consenti l'archiviazione del sito per questa scheda e riprova.",
+  "comment_inbox.mark_handled_failed": "Impossibile contrassegnare questo commento come gestito — riprova",
+  "comment_inbox.status_update_failed": "Impossibile aggiornare lo stato del commento — riprova",
+  "comment_inbox.assign_failed": "Impossibile aggiornare l'assegnazione del commento — riprova"
 }

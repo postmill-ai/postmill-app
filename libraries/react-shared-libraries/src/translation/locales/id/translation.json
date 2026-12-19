@@ -9029,7 +9029,7 @@
   "designer_submenu_sharpen": "Penajaman",
   "designer_submenu_stylize": "Stilisasi",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Hanya pemilik atau manajer penagihan yang dapat menyelesaikan masa uji coba.",
+  "billing_finish_trial_manager_required": "Hanya pemilik atau manajer penagihan yang dapat menyelesaikan masa uji coba.",
   "current_key": "Kunci saat ini",
   "current_expiry": "Kedaluwarsa saat ini",
   "no_expiry": "Tanpa kedaluwarsa",
@@ -9104,5 +9104,13 @@
   "sell_legacy_destination_title": "Akun toko asli tidak tercatat",
   "sell_legacy_destination_notice": "Pengiriman ini dibuat sebelum Postmill mencatat akun tokonya. Akun aslinya tidak pernah disimpan, sehingga Postmill tidak dapat melanjutkan atau menyegarkan statusnya. Mulai pengiriman baru untuk menerbitkan desain ini lagi.",
   "sell_legacy_confirm_description": "Toko mungkin sudah memiliki daftar dari pengiriman sebelum peningkatan ini. Periksa dasbor penjualan terlebih dahulu. Melanjutkan dapat membuat daftar duplikat.",
-  "sell_error_destination_unbound": "Pengiriman ini dibuat sebelum Postmill mencatat akun tokonya, sehingga tidak dapat dilanjutkan atau disegarkan. Batalkan dan mulai pengiriman baru."
+  "sell_error_destination_unbound": "Pengiriman ini dibuat sebelum Postmill mencatat akun tokonya, sehingga tidak dapat dilanjutkan atau disegarkan. Batalkan dan mulai pengiriman baru.",
+  "copy_campaign_unconfirmed_locked": "Salinan ini menunggu konfirmasi. Coba lagi dengan detail yang sama, atau mulai salinan baru sebelum mengubah opsi.",
+  "copy_campaign_start_new": "Mulai salinan baru",
+  "copy_campaign_retry": "Coba salin lagi",
+  "comment_inbox.load_more_failed": "Tidak dapat memuat lebih banyak komentar",
+  "generator_thread_storage_unavailable": "Browser Anda memblokir penyimpanan utas yang dihasilkan ini. Izinkan penyimpanan situs untuk tab ini, lalu coba lagi.",
+  "comment_inbox.mark_handled_failed": "Tidak dapat menandai komentar ini sebagai ditangani — coba lagi",
+  "comment_inbox.status_update_failed": "Tidak dapat memperbarui status komentar — coba lagi",
+  "comment_inbox.assign_failed": "Tidak dapat memperbarui penetapan komentar — coba lagi"
 }

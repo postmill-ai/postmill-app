@@ -9037,7 +9037,7 @@
   "designer_submenu_sharpen": "Nitidez",
   "designer_submenu_stylize": "Estilização",
   "designer_submenu_video": "Vídeo",
-"billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste.",
+  "billing_finish_trial_manager_required": "Apenas um proprietário ou gestor de faturação pode concluir o período de teste.",
   "current_key": "Chave atual",
   "current_expiry": "Expiração atual",
   "no_expiry": "Sem expiração",
@@ -9112,5 +9112,13 @@
   "sell_legacy_destination_title": "Conta da loja original não registada",
   "sell_legacy_destination_notice": "Este envio foi criado antes de o Postmill registar a conta da loja. A conta original nunca foi guardada, por isso o Postmill não pode retomá-lo nem atualizar o estado. Inicie um novo envio para publicar novamente este design.",
   "sell_legacy_confirm_description": "A loja pode já ter uma listagem deste envio anterior à atualização. Verifique primeiro o painel de vendas. Continuar pode criar uma listagem duplicada.",
-  "sell_error_destination_unbound": "Este envio foi criado antes de o Postmill registar a conta da loja, por isso não pode ser retomado nem atualizado. Cancele-o e inicie um novo envio."
+  "sell_error_destination_unbound": "Este envio foi criado antes de o Postmill registar a conta da loja, por isso não pode ser retomado nem atualizado. Cancele-o e inicie um novo envio.",
+  "copy_campaign_unconfirmed_locked": "Esta cópia está aguardando confirmação. Tente novamente com os mesmos detalhes ou inicie uma nova cópia antes de alterar as opções.",
+  "copy_campaign_start_new": "Iniciar nova cópia",
+  "copy_campaign_retry": "Tentar copiar novamente",
+  "comment_inbox.load_more_failed": "Não foi possível carregar mais comentários",
+  "generator_thread_storage_unavailable": "Seu navegador bloqueou o salvamento deste tópico gerado. Permita o armazenamento do site para esta guia e tente novamente.",
+  "comment_inbox.mark_handled_failed": "Não foi possível marcar este comentário como tratado — tente novamente",
+  "comment_inbox.status_update_failed": "Não foi possível atualizar o status do comentário — tente novamente",
+  "comment_inbox.assign_failed": "Não foi possível atualizar a atribuição do comentário — tente novamente"
 }

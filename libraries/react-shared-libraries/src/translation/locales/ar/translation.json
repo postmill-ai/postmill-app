@@ -9365,7 +9365,7 @@
   "designer_submenu_sharpen": "حدة",
   "designer_submenu_stylize": "تنميط",
   "designer_submenu_video": "فيديو",
-"billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية.",
+  "billing_finish_trial_manager_required": "يمكن للمالك أو مدير الفوترة فقط إنهاء الفترة التجريبية.",
   "current_key": "المفتاح الحالي",
   "current_expiry": "تاريخ انتهاء الصلاحية الحالي",
   "no_expiry": "بلا تاريخ انتهاء",
@@ -9448,5 +9448,13 @@
   "sell_legacy_destination_title": "لم يتم تسجيل حساب المتجر الأصلي",
   "sell_legacy_destination_notice": "أُنشئ هذا الإرسال قبل أن يسجل Postmill حساب متجره. لم يُحفظ الحساب الأصلي أبداً، لذا لا يمكن لـ Postmill استئنافه أو تحديث حالته. ابدأ إرسالاً جديداً لنشر هذا التصميم مرة أخرى.",
   "sell_legacy_confirm_description": "قد يحتوي المتجر بالفعل على قائمة من هذا الإرسال السابق للترقية. تحقق من لوحة البيع أولاً. المتابعة قد تنشئ قائمة مكررة.",
-  "sell_error_destination_unbound": "أُنشئ هذا الإرسال قبل أن يسجل Postmill حساب متجره، لذا لا يمكن استئنافه أو تحديث حالته. ألغِه وابدأ إرسالاً جديداً."
+  "sell_error_destination_unbound": "أُنشئ هذا الإرسال قبل أن يسجل Postmill حساب متجره، لذا لا يمكن استئنافه أو تحديث حالته. ألغِه وابدأ إرسالاً جديداً.",
+  "copy_campaign_unconfirmed_locked": "هذه النسخة بانتظار التأكيد. أعد المحاولة بنفس التفاصيل، أو ابدأ نسخة جديدة قبل تغيير الخيارات.",
+  "copy_campaign_start_new": "بدء نسخة جديدة",
+  "copy_campaign_retry": "إعادة محاولة النسخ",
+  "comment_inbox.load_more_failed": "تعذّر تحميل المزيد من التعليقات",
+  "generator_thread_storage_unavailable": "حظر متصفحك حفظ سلسلة المنشورات التي تم إنشاؤها. اسمح بتخزين الموقع لهذا التبويب، ثم حاول مرة أخرى.",
+  "comment_inbox.mark_handled_failed": "تعذّر وضع علامة على هذا التعليق كتمت معالجته — يُرجى المحاولة مرة أخرى",
+  "comment_inbox.status_update_failed": "تعذّر تحديث حالة التعليق — يُرجى المحاولة مرة أخرى",
+  "comment_inbox.assign_failed": "تعذّر تحديث إسناد التعليق — يُرجى المحاولة مرة أخرى"
 }

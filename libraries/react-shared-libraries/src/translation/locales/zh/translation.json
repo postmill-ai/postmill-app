@@ -9029,7 +9029,7 @@
   "designer_submenu_sharpen": "锐化",
   "designer_submenu_stylize": "风格化",
   "designer_submenu_video": "视频",
-"billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。",
+  "billing_finish_trial_manager_required": "只有所有者或账单管理员才能结束试用。",
   "current_key": "当前密钥",
   "current_expiry": "当前到期时间",
   "no_expiry": "无到期时间",
@@ -9104,5 +9104,13 @@
   "sell_legacy_destination_title": "未记录原始商店账户",
   "sell_legacy_destination_notice": "此提交是在 Postmill 开始记录其商店账户之前创建的。原始账户从未保存，因此 Postmill 无法恢复提交或刷新其状态。请开始新的提交以重新发布此设计。",
   "sell_legacy_confirm_description": "商店可能已有来自此升级前提交的刊登。请先检查销售仪表板。继续可能会创建重复刊登。",
-  "sell_error_destination_unbound": "此提交是在 Postmill 开始记录其商店账户之前创建的，因此无法恢复或刷新。请取消并开始新的提交。"
+  "sell_error_destination_unbound": "此提交是在 Postmill 开始记录其商店账户之前创建的，因此无法恢复或刷新。请取消并开始新的提交。",
+  "copy_campaign_unconfirmed_locked": "此副本正在等待确认。请使用相同信息重试，或在更改选项前开始新副本。",
+  "copy_campaign_start_new": "开始新副本",
+  "copy_campaign_retry": "重试复制",
+  "comment_inbox.load_more_failed": "无法加载更多评论",
+  "generator_thread_storage_unavailable": "浏览器阻止了保存此生成的主题串。请允许此标签页使用网站存储，然后重试。",
+  "comment_inbox.mark_handled_failed": "无法将此评论标记为已处理 — 请重试",
+  "comment_inbox.status_update_failed": "无法更新评论状态 — 请重试",
+  "comment_inbox.assign_failed": "无法更新评论分配 — 请重试"
 }

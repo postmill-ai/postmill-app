@@ -9029,7 +9029,7 @@
   "designer_submenu_sharpen": "シャープ",
   "designer_submenu_stylize": "表現手法",
   "designer_submenu_video": "ビデオ",
-"billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。",
+  "billing_finish_trial_manager_required": "トライアルを終了できるのは、オーナーまたは請求管理者のみです。",
   "current_key": "現在のキー",
   "current_expiry": "現在の有効期限",
   "no_expiry": "有効期限なし",
@@ -9104,5 +9104,13 @@
   "sell_legacy_destination_title": "元のストアアカウントは記録されていません",
   "sell_legacy_destination_notice": "この送信は Postmill がストアアカウントを記録する前に作成されました。元のアカウントは保存されていないため、Postmill は再開やステータスの更新ができません。このデザインを再び公開するには、新しい送信を開始してください。",
   "sell_legacy_confirm_description": "ストアには、このアップグレード前の送信による出品がすでにある可能性があります。先に販売ダッシュボードを確認してください。続行すると重複した出品が作成される可能性があります。",
-  "sell_error_destination_unbound": "この送信は Postmill がストアアカウントを記録する前に作成されたため、再開も更新もできません。キャンセルして新しい送信を開始してください。"
+  "sell_error_destination_unbound": "この送信は Postmill がストアアカウントを記録する前に作成されたため、再開も更新もできません。キャンセルして新しい送信を開始してください。",
+  "copy_campaign_unconfirmed_locked": "このコピーは確認待ちです。同じ内容で再試行するか、オプションを変更する前に新しいコピーを開始してください。",
+  "copy_campaign_start_new": "新しいコピーを開始",
+  "copy_campaign_retry": "コピーを再試行",
+  "comment_inbox.load_more_failed": "さらにコメントを読み込めませんでした",
+  "generator_thread_storage_unavailable": "ブラウザがこの生成されたスレッドの保存をブロックしました。このタブでサイトストレージを許可してから、もう一度お試しください。",
+  "comment_inbox.mark_handled_failed": "このコメントを対応済みにできませんでした — もう一度お試しください",
+  "comment_inbox.status_update_failed": "コメントのステータスを更新できませんでした — もう一度お試しください",
+  "comment_inbox.assign_failed": "コメントの担当者を更新できませんでした — もう一度お試しください"
 }

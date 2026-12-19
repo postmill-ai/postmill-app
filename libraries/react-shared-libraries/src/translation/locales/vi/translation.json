@@ -9029,7 +9029,7 @@
   "designer_submenu_sharpen": "Làm nét",
   "designer_submenu_stylize": "Cách điệu",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử.",
+  "billing_finish_trial_manager_required": "Chỉ chủ sở hữu hoặc người quản lý thanh toán mới có thể kết thúc bản dùng thử.",
   "current_key": "Khóa hiện tại",
   "current_expiry": "Ngày hết hạn hiện tại",
   "no_expiry": "Không có ngày hết hạn",
@@ -9104,5 +9104,13 @@
   "sell_legacy_destination_title": "Chưa ghi lại tài khoản cửa hàng gốc",
   "sell_legacy_destination_notice": "Lần gửi này được tạo trước khi Postmill ghi lại tài khoản cửa hàng. Tài khoản gốc chưa bao giờ được lưu, nên Postmill không thể tiếp tục hay làm mới trạng thái của nó. Hãy bắt đầu một lần gửi mới để đăng lại thiết kế này.",
   "sell_legacy_confirm_description": "Cửa hàng có thể đã có một danh mục từ lần gửi trước khi nâng cấp này. Hãy kiểm tra bảng điều khiển bán hàng trước. Nếu tiếp tục có thể tạo danh mục trùng lặp.",
-  "sell_error_destination_unbound": "Lần gửi này được tạo trước khi Postmill ghi lại tài khoản cửa hàng, nên không thể tiếp tục hay làm mới. Hãy hủy và bắt đầu một lần gửi mới."
+  "sell_error_destination_unbound": "Lần gửi này được tạo trước khi Postmill ghi lại tài khoản cửa hàng, nên không thể tiếp tục hay làm mới. Hãy hủy và bắt đầu một lần gửi mới.",
+  "copy_campaign_unconfirmed_locked": "Bản sao này đang chờ xác nhận. Hãy thử lại với cùng thông tin hoặc bắt đầu bản sao mới trước khi thay đổi tùy chọn.",
+  "copy_campaign_start_new": "Bắt đầu bản sao mới",
+  "copy_campaign_retry": "Thử sao chép lại",
+  "comment_inbox.load_more_failed": "Không thể tải thêm bình luận",
+  "generator_thread_storage_unavailable": "Trình duyệt của bạn đã chặn việc lưu chuỗi bài đăng đã tạo này. Hãy cho phép bộ nhớ trang web cho tab này rồi thử lại.",
+  "comment_inbox.mark_handled_failed": "Không thể đánh dấu bình luận này là đã xử lý — vui lòng thử lại",
+  "comment_inbox.status_update_failed": "Không thể cập nhật trạng thái bình luận — vui lòng thử lại",
+  "comment_inbox.assign_failed": "Không thể cập nhật phân công bình luận — vui lòng thử lại"
 }

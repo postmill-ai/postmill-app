@@ -9035,7 +9035,7 @@
   "designer_submenu_sharpen": "Sharpen",
   "designer_submenu_stylize": "Stylize",
   "designer_submenu_video": "Video",
-"billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial.",
+  "billing_finish_trial_manager_required": "Only an owner or billing manager can finish the trial.",
   "remove_team_member_failed": "Failed to remove team member",
   "change_team_member_role_failed": "Failed to change team member role",
   "remove_selected_failed": "Failed to remove the selected members",
@@ -9104,5 +9104,13 @@
   "sell_legacy_destination_title": "Original store account not recorded",
   "sell_legacy_destination_notice": "This submission was created before Postmill recorded its store account. Its original account was never saved, so Postmill cannot resume it or refresh its status. Start a new submission to publish this design again.",
   "sell_legacy_confirm_description": "The store may already have a listing from this pre-upgrade submission. Check the selling dashboard first. Continuing can create a duplicate listing.",
-  "sell_error_destination_unbound": "This submission was created before Postmill recorded its store account, so it cannot be resumed or refreshed. Cancel it and start a new submission."
+  "sell_error_destination_unbound": "This submission was created before Postmill recorded its store account, so it cannot be resumed or refreshed. Cancel it and start a new submission.",
+  "copy_campaign_unconfirmed_locked": "This copy is waiting to be confirmed. Retry with the same details, or start a new copy before changing the options.",
+  "copy_campaign_start_new": "Start new copy",
+  "copy_campaign_retry": "Retry copy",
+  "comment_inbox.load_more_failed": "Couldn't load more comments",
+  "generator_thread_storage_unavailable": "Your browser blocked saving this generated thread. Allow site storage for this tab, then try again.",
+  "comment_inbox.mark_handled_failed": "Couldn't mark this comment as handled — please try again",
+  "comment_inbox.status_update_failed": "Couldn't update the comment status — please try again",
+  "comment_inbox.assign_failed": "Couldn't update the comment assignment — please try again"
 }

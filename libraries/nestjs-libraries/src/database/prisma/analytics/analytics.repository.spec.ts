@@ -300,6 +300,26 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     });
   });
 
+  it('getMetricDetailTopPosts reads the full window in date order for contribution ranking', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+
+    await repo.getMetricDetailTopPosts(
+      'org1',
+      ['i1'],
+      'likes',
+      new Date('2024-01-01'),
+      new Date('2024-01-31'),
+    );
+
+    const args = findMany.mock.calls[0][0];
+    expect(args.orderBy).toEqual({ date: 'asc' });
+    expect(args.take).toBeUndefined();
+  });
+
   it('getMetricDetailTopPosts leaves the post filter unscoped when no campaigns are given', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
@@ -904,6 +924,26 @@ describe('AnalyticsRepository — channel metric top posts', () => {
 
     expect(result.map((r) => r.postId)).toEqual(['p-live']);
     expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
+  });
+
+  it('getChannelPostSnapshots reads the full window in date order for contribution ranking', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._postAnalyticsSnapshot = {
+      model: { postAnalyticsSnapshot: { findMany } },
+    };
+
+    await repo.getChannelPostSnapshots(
+      'org1',
+      'i1',
+      'impressions',
+      new Date('2026-01-01'),
+      new Date('2026-01-07')
+    );
+
+    const args = findMany.mock.calls[0][0];
+    expect(args.orderBy).toEqual({ date: 'asc' });
+    expect(args.take).toBeUndefined();
   });
 });
 
