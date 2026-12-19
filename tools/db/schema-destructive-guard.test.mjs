@@ -1316,6 +1316,30 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('flags renames whose EXECUTE literals carry type casts', () => {
+  // A cast's type name is expression syntax, not a runtime value; it must not
+  // leave a ` x ` placeholder between concatenated literals (KAN-2658).
+  const sql =
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x '::text) || 'RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x '::text || 'RENAME COLUMN a TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || ('x'::varchar(50)) || ' RENAME CONSTRAINT old TO new'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || quote_ident('x')::text || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE CAST('ALTER TABLE x ' AS text) || 'RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE CAST(('ALTER TABLE x ' || 'RENAME COLUMN a TO b') AS varchar(50)); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 6\)/);
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 6, result.stderr);
+});
+
 test('treats E and U& string literal prefixes as literal syntax in EXECUTE', () => {
   // The E prefix and U& prefix are part of the string literal token, not a
   // runtime operand. They must not inject a placeholder between adjacent
@@ -1407,6 +1431,32 @@ test('flags renames whose EXECUTE literals carry COLLATE clauses', () => {
   assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
   const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
   assert.equal(findings.length, 6, result.stderr);
+});
+
+test('handles qualified, multi-word, array and quoted EXECUTE cast types', () => {
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || (x::pg_catalog.text) || ' RENAME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || ('x'::character varying(50)[]) || ' RENAME COLUMN a TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE ' || (x::timestamp with time zone) || ' RENAME CONSTRAINT old TO new'; END $$;\n" +
+    "DO $$\n  BEGIN\n    EXECUTE ('ALTER TABLE x '::\"MyType\")\n      || 'RENAME TO y';\n  END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME CONSTRAINT\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+});
+
+test('does not treat clean EXECUTE cast expressions as destructive', () => {
+  const sql =
+    "DO $$ BEGIN EXECUTE ('SELECT 1'::text); END $$;\n" +
+    "DO $$ BEGIN EXECUTE CAST('SELECT 1' AS text); END $$;";
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
 });
 
 test('does not treat clean EXECUTE COLLATE expressions as destructive', () => {
