@@ -80,6 +80,46 @@ describe('useGenerate routing', () => {
   });
 });
 
+describe('useGenerate timed-out STT polling', () => {
+  it('KAN-2579: keeps a pending STT sync run polling as a text result', async () => {
+    fetchMock.mockResolvedValue(
+      ok({ status: 'pending', kind: 'text', jobId: 'job-stt' })
+    );
+    useReplicateStore.setState({
+      selectedCategory: 'stt',
+      selectedModel: {
+        id: 'openai/whisper',
+        name: 'Whisper',
+        coverImageUrl: null,
+        warm: false,
+        versionId: 'v1',
+        inputSchema: {
+          required: ['audio'],
+          properties: { audio: { type: 'string', title: 'Audio' } },
+        },
+      },
+      formInput: { audio: 'https://example.com/a.mp3' },
+      saveFolderId: null,
+    });
+
+    const { result } = renderHook(() => useGenerate());
+    await act(async () => {
+      await result.current();
+    });
+
+    const state = useReplicateStore.getState();
+    expect(state.runState).toBe('running');
+    expect(state.result).toEqual({
+      kind: 'text',
+      urls: [],
+      jobId: 'job-stt',
+    });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/media/replicate/run/sync');
+    expect(JSON.parse((init as RequestInit).body as string).operation).toBe('stt');
+  });
+});
+
 describe('useGenerate selection changes', () => {
   it('KAN-2687: ignores a run response when the model selection changed in flight', async () => {
     let resolveFetch!: (value: Response) => void;

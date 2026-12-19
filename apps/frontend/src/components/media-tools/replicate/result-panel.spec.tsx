@@ -9,7 +9,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback: string) => fallback || key,
+  useT: () => (key: string, fallback: string) =>
+    key === 'transcript_unavailable'
+      ? 'Transcript unavailable (translated)'
+      : fallback || key,
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -82,6 +85,56 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useReplicateStore.getState().reset();
+});
+
+describe('ResultPanel completed transcript loading', () => {
+  const setRunningJob = (category: string, jobId: string) => {
+    useReplicateStore.setState({
+      selectedModel: MODEL,
+      selectedCategory: category,
+      runState: 'running',
+      result: { kind: 'text', urls: [], jobId },
+      error: null,
+      budgetExceeded: false,
+    });
+  };
+
+  it('KAN-2579: shows an error and retry when a completed transcript could not be loaded', async () => {
+    fetchMock.mockResolvedValue(
+      ok({
+        status: 'completed',
+        result: { kind: 'text', urls: [] },
+        error: 'Transcript could not be loaded. Please try again.',
+        errorCode: 'transcript_unavailable',
+      })
+    );
+    setRunningJob('stt', 'job-stt-error');
+
+    wrap(<ResultPanel medium="audio" />);
+
+    await waitFor(() =>
+      expect(screen.getByText('Transcript unavailable (translated)')).toBeTruthy()
+    );
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByText('No speech was detected.')).toBeNull();
+  });
+
+  it('KAN-2579: renders a genuinely empty transcript instead of a blank success result', async () => {
+    fetchMock.mockResolvedValue(
+      ok({
+        status: 'completed',
+        result: { kind: 'text', urls: [], text: '' },
+        error: null,
+      })
+    );
+    setRunningJob('stt', 'job-stt-empty');
+
+    wrap(<ResultPanel medium="audio" />);
+
+    expect(await screen.findByText('No speech was detected.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New' })).toBeTruthy();
+  });
 });
 
 describe('ResultPanel model selection while polling', () => {
