@@ -1226,6 +1226,25 @@ test('flags renames whose EXECUTE literals carry Unicode-escaped COLLATE names',
   assert.equal(findings.length, 8, result.stderr);
 });
 
+test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped COLLATE names', () => {
+  // Any PostgreSQL Sconst is a valid UESCAPE value, including dollar-quoted
+  // `$$!$$` and `$q$!$q$` forms; consume the whole clause so it does not split
+  // the flattened EXECUTE command string.
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE $$!$$ || ' TO y'; END $do$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE pg_catalog.U&\"C\" UESCAPE $q$!$q$ || ' TO b'; END $$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE \"pg_catalog\".U&\"C\" UESCAPE $$!$$ || ' TO y'; END $do$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+});
+
 test('does not treat clean Unicode-escaped EXECUTE COLLATE expressions as destructive', () => {
   const sql =
     "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\"; END $$;\n" +

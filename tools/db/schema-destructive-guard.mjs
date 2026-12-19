@@ -677,6 +677,98 @@ function splitArgumentSpans(sql, start, end) {
   return spans;
 }
 
+// True when `value` is a valid PostgreSQL `UESCAPE` character: a single
+// character other than a hex digit, `+`, a quote, or whitespace.
+function isValidCollationUescapeValue(value) {
+  return Array.from(value).length === 1 && !/[0-9a-fA-F+'"\s]/u.test(value);
+}
+
+// Read a PostgreSQL Sconst starting at `start` within `limit` (`'...'`,
+// `E'...'`, `U&'...'`, `$$...$$` or `$tag$...$tag$`) for a collation
+// identifier's `UESCAPE` clause, returning its value and end offset.
+function readCollationUescapeString(sql, start, limit) {
+  const char = sql[start];
+  if (char === "'" || (/[Ee]/.test(char ?? '') && sql[start + 1] === "'")) {
+    const escapes = char !== "'";
+    let i = start + (escapes ? 2 : 1);
+    let raw = '';
+    let closed = false;
+    while (i < limit) {
+      if (escapes && sql[i] === '\\') {
+        raw += sql[i] + (sql[i + 1] ?? '');
+        i += 2;
+      } else if (sql[i] === "'") {
+        if (i + 1 < limit && sql[i + 1] === "'") {
+          raw += "'";
+          i += 2;
+        } else {
+          i++;
+          closed = true;
+          break;
+        }
+      } else {
+        raw += sql[i];
+        i++;
+      }
+    }
+    if (!closed) return null;
+    return { value: escapes ? unescapeE(raw) : raw, end: i };
+  }
+  if (
+    (char === 'U' || char === 'u') &&
+    sql[start + 1] === '&' &&
+    sql[start + 2] === "'"
+  ) {
+    let raw = '';
+    let i = start + 3;
+    let closed = false;
+    while (i < limit) {
+      if (sql[i] === "'") {
+        if (i + 1 < limit && sql[i + 1] === "'") {
+          raw += "'";
+          i += 2;
+        } else {
+          i++;
+          closed = true;
+          break;
+        }
+      } else {
+        raw += sql[i];
+        i++;
+      }
+    }
+    if (!closed) return null;
+    let value = '';
+    for (let k = 0; k < raw.length; ) {
+      if (raw[k] === '\\') {
+        if (raw[k + 1] === '\\') {
+          value += '\\';
+          k += 2;
+          continue;
+        }
+        const hexLen = raw[k + 1] === '+' ? 6 : 4;
+        const hexStart = k + (raw[k + 1] === '+' ? 2 : 1);
+        const hex = raw.slice(hexStart, hexStart + hexLen);
+        if (hex.length === hexLen && /^[0-9a-fA-F]+$/.test(hex)) {
+          value += String.fromCodePoint(parseInt(hex, 16));
+          k = hexStart + hexLen;
+          continue;
+        }
+      }
+      value += raw[k];
+      k++;
+    }
+    return { value, end: i };
+  }
+  const tag = dollarTagAt(sql, start);
+  if (tag) {
+    const close = sql.indexOf(tag[0], start + tag[0].length);
+    if (close === -1 || close + tag[0].length > limit) return null;
+    return { value: sql.slice(start + tag[0].length, close), end: close + tag[0].length };
+  }
+  return null;
+}
+
 // Skip the collation name after a `COLLATE` keyword (from `index`, just after
 // the keyword), returning the offset after it or -1 when none follows. A
 // collation is expression syntax, not a run-time value: its name (optionally
@@ -708,23 +800,11 @@ function skipCollationName(sql, index, limit = sql.length) {
     if (at >= limit) return from;
     const word = IDENTIFIER_WORD.exec(sql.slice(at, limit));
     if (!word || word[0].toUpperCase() !== 'UESCAPE') return from;
-    let quote = skipTrivia(at + word[0].length);
+    const quote = skipTrivia(at + word[0].length);
     if (quote >= limit) return from;
-    let escapes = false;
-    if (/[Ee]/.test(sql[quote]) && quote + 1 < limit && sql[quote + 1] === "'") {
-      escapes = true;
-      quote++;
-    }
-    if (sql[quote] !== "'") return from;
-    let i = quote + 1;
-    while (i < limit) {
-      if (escapes && sql[i] === '\\') i += 2;
-      else if (sql[i] === "'") {
-        if (i + 1 < limit && sql[i + 1] === "'") i += 2;
-        else return i + 1;
-      } else i++;
-    }
-    return limit;
+    const constant = readCollationUescapeString(sql, quote, limit);
+    if (constant && isValidCollationUescapeValue(constant.value)) return constant.end;
+    return from;
   };
   const readName = (from) => {
     const at = skipTrivia(from);
