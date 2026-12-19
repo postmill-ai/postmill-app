@@ -142,23 +142,6 @@ function dollarTagAt(sql, index) {
   return DOLLAR_QUOTE_TAG.exec(sql);
 }
 
-// The offset of the `$tag$` that closes a dollar-quoted body starting at
-// `bodyStart`, or -1 when it is unterminated. A `UESCAPE` clause may itself use
-// the same dollar-quote delimiter (`DO $$ ... UESCAPE $$!$$ ... END $$` in
-// malformed-but-guarded input); skip that clause's literal instead of ending
-// the body at its opening delimiter.
-function dollarQuoteClose(sql, bodyStart, tagText) {
-  let close = sql.indexOf(tagText, bodyStart);
-  while (close !== -1) {
-    const before = sql.slice(Math.max(0, close - 128), close).trimEnd();
-    if (!/(?:^|[^\p{L}\p{N}_$])UESCAPE$/iu.test(before)) return close;
-    close = sql.indexOf(tagText, close + tagText.length);
-    if (close === -1) return -1;
-    close = sql.indexOf(tagText, close + tagText.length);
-  }
-  return -1;
-}
-
 /**
  * Replace the contents of SQL comments and quoted string literals/identifiers
  * with spaces, preserving newlines so findings still report the original line.
@@ -1644,7 +1627,7 @@ function maskForRenameScan(sql, inCodeBody = false) {
     const tag = dollarTagAt(sql, i);
     if (tag) {
       const bodyStart = i + tag[0].length;
-      const close = dollarQuoteClose(sql, bodyStart, tag[0]);
+      const close = sql.indexOf(tag[0], bodyStart);
       const bodyEnd = close === -1 ? sql.length : close;
       const endExclusive = close === -1 ? sql.length : close + tag[0].length;
       if (opensCodeBody(chars, i)) {

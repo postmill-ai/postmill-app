@@ -1388,14 +1388,15 @@ test('recognizes Unicode-escaped quoted schema and function qualifiers on format
 test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped format qualifiers', () => {
   // PostgreSQL accepts any Sconst as the UESCAPE value, including dollar-quoted
   // strings (`$$!$$` and `$q$!$q$`). Consume the whole clause on both function
-  // and schema qualifiers so the qualifier stays call syntax.
+  // and schema qualifiers so the qualifier stays call syntax. The outer DO
+  // bodies use a distinct tag wherever the inner literal uses `$$`.
   const sql =
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE $$!$$('ME TO %I', 'y'); END $$;\n" +
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || pg_catalog.U&\"format\" UESCAPE $$!$$(' TO %I', 'y'); END $$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE $$!$$('ME TO %I', 'y'); END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || pg_catalog.U&\"format\" UESCAPE $$!$$(' TO %I', 'y'); END $do$;\n" +
     "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.U&\"form!0061t\" UESCAPE $q$!$q$('ME TO %I', 'y'); END $$;\n" +
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg!005f_catalog\" UESCAPE $$!$$.format('ME TO %I', 'y'); END $$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg!005f_catalog\" UESCAPE $$!$$.format('ME TO %I', 'y'); END $do$;\n" +
     "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || U&\"pg_catalog\" UESCAPE $q$!$q$.format('ME TO %I', 'y'); END $$;\n" +
-    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&\"pg_catalog\" UESCAPE $$!$$.format(' TO %I', 'y'); END $$;";
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&\"pg_catalog\" UESCAPE $$!$$.format(' TO %I', 'y'); END $do$;";
 
   const result = runGuard(sql);
 
@@ -1404,6 +1405,24 @@ test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped format qualifi
     assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
   }
   assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
+test('does not treat a dollar-quoted literal ending in UESCAPE as an inner clause', () => {
+  const sql =
+    'SELECT $$note UESCAPE$$;\n' +
+    'ALTER TABLE x RENAME TO y;\n' +
+    'DROP TABLE z;\n' +
+    'SELECT $q$note UESCAPE$q$;\n' +
+    'ALTER TABLE x RENAME TO y;\n' +
+    'DROP TABLE z;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 6\)/);
 });
 
 test('maps split EXECUTE keywords across expression whitespace to the source line', () => {
