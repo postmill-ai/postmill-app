@@ -23,11 +23,14 @@ export const ATTACHED_CAMPAIGN_APPROVAL_RESET = {
 } satisfies Prisma.PostUpdateManyMutationInput;
 
 /**
- * Approval-field reset for a campaign assignment write. Detaching clears the
- * whole approval state; assigning a draft to a different campaign (including
- * from detached) returns it to pending and clears its reviewer fields. Saving
- * the same campaign and moving/attaching a non-draft post keep the current
- * state.
+ * Approval-field reset for a campaign assignment change. Detaching clears the
+ * whole approval state. Assigning a draft to a different campaign, including
+ * attaching a detached draft, returns it to pending and clears its reviewer
+ * fields so the destination campaign must review it. Moving a non-draft post
+ * between two campaigns clears approval state to null instead: approval only
+ * applies to drafts, and a published/queued/failed post must not become
+ * displayable as pending approval. Attaching a detached non-draft post and
+ * saving the same campaign keep the current state.
  */
 export function campaignAssignmentApprovalReset(
   previousCampaignId: string | null | undefined,
@@ -37,8 +40,13 @@ export function campaignAssignmentApprovalReset(
   if (nextCampaignId === null) {
     return DETACHED_CAMPAIGN_APPROVAL_RESET;
   }
-  if (state === 'DRAFT' && previousCampaignId !== nextCampaignId) {
-    return ATTACHED_CAMPAIGN_APPROVAL_RESET;
+  if (state === 'DRAFT') {
+    return previousCampaignId !== nextCampaignId
+      ? ATTACHED_CAMPAIGN_APPROVAL_RESET
+      : {};
+  }
+  if (previousCampaignId && previousCampaignId !== nextCampaignId) {
+    return DETACHED_CAMPAIGN_APPROVAL_RESET;
   }
   return {};
 }

@@ -27,7 +27,7 @@ const UNIQUE_INDEX_SQL = readFileSync(
 const DROP_OLD_INDEX_SQL = readFileSync(
   path.join(
     __dirname,
-    '../migrations/20261218160000_email_log_provider_message_idx_drop/migration.sql',
+    '../migrations/20261218234000_email_log_provider_message_idx_drop/migration.sql',
   ),
   'utf8',
 )
