@@ -280,6 +280,48 @@ describe('runPostPublish handler', () => {
     expect(activity.changeState).not.toHaveBeenCalled();
   });
 
+  it('KAN-2774 — a repeat occurrence still publishes when the attempt stamp matches the PUBLISHED row', async () => {
+    const post = rootPost({
+      state: 'PUBLISHED',
+      intervalInDays: 1,
+      repeatGeneration: 4,
+    });
+    const activity = makeActivity({
+      getPost: vi.fn(async () => post),
+      getPostsList: vi.fn(async () => [post]),
+      markPublishAttempt: vi.fn(async () => 0),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({
+      step,
+      event: runEvent({
+        postNow: true,
+        repeat: true,
+        repeatGeneration: 4,
+        occurrenceDate: '2026-07-08T00:00:00.000Z',
+      }),
+    });
+
+    expect(activity.claimForRepeat).toHaveBeenCalledTimes(1);
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith('post-1', 'org-1');
+    expect(activity.postSocial).toHaveBeenCalledTimes(1);
+    expect(activity.updatePost).toHaveBeenCalledWith(
+      'post-1',
+      'PLATFORM123',
+      'http://x/1',
+      'org-1',
+      undefined,
+      undefined
+    );
+    const repeatSends = step.sendEvent.mock.calls.filter(([id]: [string]) =>
+      id.startsWith('repeat-post-')
+    );
+    expect(repeatSends).toHaveLength(1);
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
   it('KAN-2774 — waits for a retried child comment delay before claiming it', async () => {
     const root = rootPost({
       state: 'PUBLISHED',

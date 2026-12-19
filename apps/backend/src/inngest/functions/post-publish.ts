@@ -503,7 +503,11 @@ const runPostPublish = (postActivity: PostActivity) =>
                 postsList[i].id,
                 organizationId
               );
-              if (!stamped) {
+              // Repeat occurrences legitimately stay PUBLISHED (claimForRepeat
+              // only advances lastRepeatOccurrence), so markPublishAttempt
+              // matching zero rows is expected there. Only QUEUE->PUBLISHING
+              // claims gate the provider call on a successful attempt stamp.
+              if (!repeat && !stamped) {
                 // Stale recovery requeued the row before this live run reached
                 // the provider. Do not publish against a lost claim.
                 return [];

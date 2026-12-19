@@ -160,7 +160,9 @@ and organization-pause resume wait **before** `claimForPublish`, so stale recove
 a live claimed-but-not-attempted child to `QUEUE` during the wait. If either stamp matches zero
 rows (the claim was lost), the provider call is skipped rather than publishing against a stale
 claim; once stamped, an interrupted post-call run is flagged for review instead of reset to a
-`QUEUE` the root-only finder and retry paths can never recover.
+`QUEUE` the root-only finder and retry paths can never recover. Repeat occurrences keep their row
+`PUBLISHED` (`claimForRepeat` only advances `lastRepeatOccurrence`), so the repeat attempt stamp is
+not required to match a row and never skips the repeat publish.
 
 A stale `PUBLISHING` row is **never** put back on the automatic publish path just because its
 run died — the run may have called the provider and then lost `update-post` and `mark-error`
