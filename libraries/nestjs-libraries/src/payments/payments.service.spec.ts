@@ -2100,6 +2100,28 @@ describe('payment.succeeded — pendingTier apply-on-renewal (B9.2) + tracking',
 });
 
 describe('web checkout + plan changes', () => {
+  it('refuses checkout for a lifetime organization before any vendor call', async () => {
+    const { service, capability, subscriptionService, userService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      subscriptionTier: 'AGENCY',
+      period: 'MONTHLY',
+      isLifetime: true,
+      provider: 'manual',
+    });
+
+    await expect(
+      service.startCheckout('hosted', 't', 'org-1', 'user-1', { billing: 'PRO', period: 'MONTHLY' } as any, false)
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Checkout is not available for a lifetime subscription',
+    });
+    expect(capability.ensureCustomer).not.toHaveBeenCalled();
+    expect(capability.createCheckout).not.toHaveBeenCalled();
+    expect(capability.changePlan).not.toHaveBeenCalled();
+    expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+    expect(userService.getUserById).not.toHaveBeenCalled();
+  });
+
   it('first purchase creates the vendor customer, binds it and returns the embedded secret', async () => {
     const { service, capability, subscriptionService } = build(fakeCapability(), { paymentId: null, paymentProvider: null });
     capability.createCheckout.mockResolvedValue({ kind: 'client_secret', clientSecret: 'cs', autoApplyCoupon: 'WELCOME' });

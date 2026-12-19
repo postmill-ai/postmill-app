@@ -69,6 +69,34 @@ describe('SubscriptionRepository.recordCredit', () => {
   });
 });
 
+describe('SubscriptionRepository.deleteSubscriptionByCustomerId', () => {
+  function build() {
+    const deleteMany = vi.fn().mockResolvedValue({ count: 1 });
+    const repository = new SubscriptionRepository(
+      { model: { subscription: { deleteMany } } } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    return { repository, deleteMany };
+  }
+
+  it('leaves lifetime rows in place when a vendor customer is cancelled', async () => {
+    const { repository, deleteMany } = build();
+
+    await repository.deleteSubscriptionByCustomerId('cus_1', 'stripe');
+
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: {
+        organization: { paymentId: 'cus_1', paymentProvider: 'stripe' },
+        isLifetime: false,
+      },
+    });
+  });
+});
+
 /**
  * KAN-1354: a manual/lifetime grant is a fresh entitlement. The shared upsert
  * must clear a stale dunning marker left by an earlier vendor row, or the org

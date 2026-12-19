@@ -345,9 +345,10 @@ export class PaymentsService {
   /**
    * `/billing/embedded` and `/billing/subscribe`. First purchase → vendor
    * checkout; an org whose subscription is billed by this provider → in-place
-   * plan change. Manual (admin-granted) and lifetime rows have no vendor
-   * subscription, so they take the checkout path instead — the plan-change path
-   * must never create a customer.
+   * plan change. Manual (admin-granted) rows have no vendor subscription, so
+   * they take the checkout path instead — the plan-change path must never
+   * create a customer. Lifetime rows are refused: the entitlement exists
+   * outside any vendor subscription, so a checkout would charge for nothing.
    * Response shapes are the historical wire contract.
    */
   async startCheckout(
@@ -359,6 +360,10 @@ export class PaymentsService {
     allowTrial: boolean
   ) {
     const org = await this._org(organizationId);
+    const current = await this._subscriptionService.getSubscription(organizationId);
+    if (current?.isLifetime) {
+      throw new BadRequestException('Checkout is not available for a lifetime subscription');
+    }
     const binding = await this._bind(org);
     const identifier = makeId(10);
     const { billing, period, ...attribution } = body;
@@ -366,7 +371,6 @@ export class PaymentsService {
       Object.entries(attribution).filter(([, v]) => typeof v === 'string' && v !== '')
     ) as Record<string, string>;
 
-    const current = await this._subscriptionService.getSubscription(organizationId);
     // A manual (admin-granted) row has no vendor subscription. Treat it like a
     // first purchase: start a fresh checkout (which creates the customer
     // legitimately) instead of attempting an in-place change at the vendor.

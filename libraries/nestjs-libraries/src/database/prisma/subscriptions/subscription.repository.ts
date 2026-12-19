@@ -95,6 +95,9 @@ export class SubscriptionRepository {
     return this._subscription.model.subscription.deleteMany({
       where: {
         organization: this._customerWhere(customerId, provider),
+        // A lifetime entitlement has no vendor subscription, so a vendor
+        // cancellation must never tombstone it.
+        isLifetime: false,
       },
     });
   }
