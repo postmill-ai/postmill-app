@@ -20,6 +20,14 @@ import { PublicApiModule } from './public.api.module';
  */
 describe('PublicApiModule — idempotency middleware (J4)', () => {
   const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const waitUntil = async (condition: () => boolean, timeoutMs = 2_000) => {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      if (condition()) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error('timed out waiting for condition');
+  };
 
   const makeFakeRedis = () => {
     const store = new Map<string, string>();
@@ -167,7 +175,7 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     releaseFirst();
-    await flush();
+    await waitUntil(() => b.res.body !== undefined);
 
     expect(handler).toHaveBeenCalledTimes(1);
     expect(b.res.statusCode).toBe(201);
