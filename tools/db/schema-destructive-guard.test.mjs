@@ -794,6 +794,63 @@ test('drops ON COMMIT DROP temporary tables when the transaction commits', () =>
   assert.match(kept.stdout, /no destructive statements found/);
 });
 
+test('drops ON COMMIT DROP temporary tables at the end of an implicit statement transaction', () => {
+  const cases = [
+    ['CREATE TEMP TABLE gone (id int) ON COMMIT DROP;\nDROP TABLE gone;', 2],
+    ['DO $$ BEGIN CREATE TEMP TABLE gone (id int) ON COMMIT DROP; END $$;\nDROP TABLE gone;', 2],
+    ['CREATE TEMP TABLE gone (id int) ON COMMIT DROP;\nBEGIN;\nDROP TABLE gone;', 3],
+  ];
+  for (const [sql, line] of cases) {
+    const result = runGuard(sql);
+    assert.equal(result.status, 1, `${sql}: ${result.stderr}`);
+    assert.match(result.stderr, new RegExp(`\\[DROP TABLE\\] \\(line ${line}\\)`), sql);
+  }
+});
+
+test('clears tracked temporary tables on dynamic DISCARD built by assignment expressions inside DO', () => {
+  const statements = [
+    "DO $$ DECLARE cmd text := 'DISCARD ' || 'TEMP'; BEGIN EXECUTE cmd; END $$;",
+    "DO $$ DECLARE cmd text := concat('DISCARD ', 'TEMP'); BEGIN EXECUTE cmd; END $$;",
+    "DO $$ DECLARE mode text := 'TEMP'; BEGIN EXECUTE 'DISCARD ' || mode; END $$;",
+    "DO $$ DECLARE cmd text := format('DISCARD %s', 'TEMP'); BEGIN EXECUTE cmd; END $$;",
+    "DO $$ BEGIN EXECUTE 'DISCARD ' || 'TEMP'; END $$;",
+    "DO $$ BEGIN EXECUTE concat('DISCARD ', 'TEMP'); END $$;",
+    "DO $$ BEGIN EXECUTE format('DISCARD %s', 'TEMP'); END $$;",
+    "DO $$ BEGIN EXECUTE 'DISCARD ' || lower('TEMP'); END $$;",
+  ];
+  for (const statement of statements) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+});
+
+test('consumes temporary tables dropped by dynamic DROP TABLE inside DO', () => {
+  const statements = [
+    "DO $$ BEGIN EXECUTE 'DROP ' || 'TABLE gone'; END $$;",
+    "DO $$ BEGIN EXECUTE concat('DROP ', 'TABLE gone'); END $$;",
+    "DO $$ BEGIN EXECUTE format('DROP %s', 'TABLE gone'); END $$;",
+    "DO $$ BEGIN EXECUTE format('DROP TABLE %I', 'gone'); END $$;",
+    "DO $$ BEGIN EXECUTE 'DROP TABLE ' || quote_ident('gone'); END $$;",
+    "DO $$ DECLARE cmd text := 'DROP ' || 'TABLE gone'; BEGIN EXECUTE cmd; END $$;",
+    "DO $$ DECLARE cmd text := concat('DROP ', 'TABLE gone'); BEGIN EXECUTE cmd; END $$;",
+    "DO $$ DECLARE cmd text := format('DROP %s', 'TABLE gone'); BEGIN EXECUTE cmd; END $$;",
+  ];
+  for (const statement of statements) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+});
+
 test('ignores DROP keywords in SQL comments', () => {
   const sql =
     '-- DROP TABLE is only a comment\n' +

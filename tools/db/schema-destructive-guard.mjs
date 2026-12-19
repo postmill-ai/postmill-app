@@ -763,6 +763,14 @@ function findTemporaryTableDropExemptions(sql) {
     onCommitDropTables.clear();
     for (const key of snapshot.onCommitDrop) onCommitDropTables.add(key);
   };
+  // Outside an explicit transaction each top-level statement runs in its own
+  // implicit transaction, so an ON COMMIT DROP temporary table created by that
+  // statement is gone before the next statement starts.
+  const settleImplicitTransaction = () => {
+    if (transaction) return;
+    for (const key of onCommitDropTables) liveTemporaryTables.delete(key);
+    onCommitDropTables.clear();
+  };
   const identifierAfter = (text, pattern) => {
     const match = pattern.exec(text);
     if (!match) return { matched: false, name: null };
@@ -881,9 +889,10 @@ function findTemporaryTableDropExemptions(sql) {
           event,
           allowCreate: !ambiguous,
         }));
-        // Dynamic EXECUTE command strings run at migration time too: recognize
-        // DISCARD inside them (including unresolved variable assignments kept as
-        // data bodies) so a later persistent drop is not exempted.
+        // Dynamic EXECUTE command strings run at migration time too: apply their
+        // resolved DROP/DISCARD events to the live temporary tables (consuming
+        // dropped names) and conservatively clear the set for bit-constructed
+        // or variable expressions we cannot resolve.
         for (const inner of nested.bodies) {
           let bodyCode;
           let orderForEvent;
@@ -894,6 +903,12 @@ function findTemporaryTableDropExemptions(sql) {
               map && map.length > 0
                 ? map[Math.min(index, map.length - 1)]
                 : inner.end ?? code.length;
+            if (inner.unresolved || inner.hasPlaceholder) {
+              queued.push({
+                order: inner.start ?? orderForEvent(0),
+                clear: true,
+              });
+            }
           } else {
             bodyCode = decodeCodeBody(code, inner);
             orderForEvent = (index) => inner.start + index;
@@ -902,7 +917,6 @@ function findTemporaryTableDropExemptions(sql) {
           const maskedBody = maskForRenameScan(bodyCode, false).masked;
           const bodyScan = maskQuotedIdentifiers(maskedBody);
           for (const event of collectTempTableEvents(maskedBody, bodyScan)) {
-            if (event.kind !== 'DISCARD') continue;
             queued.push({
               order: orderForEvent(event.index),
               source: bodyCode,
@@ -915,6 +929,11 @@ function findTemporaryTableDropExemptions(sql) {
         }
         queued.sort((a, b) => a.order - b.order);
         for (const item of queued) {
+          if (item.clear) {
+            liveTemporaryTables.clear();
+            onCommitDropTables.clear();
+            continue;
+          }
           applyTempTableEvent(item.source, item.sourceOffset, item.scan, item.event, {
             liveTemporaryTables,
             onCommitDropTables,
@@ -924,6 +943,7 @@ function findTemporaryTableDropExemptions(sql) {
           });
         }
       }
+      settleImplicitTransaction();
       continue;
     }
     applyTempTableEvents(sql, span.start, stmtMasked, {
@@ -932,6 +952,7 @@ function findTemporaryTableDropExemptions(sql) {
       exemptTemporaryDrops,
       allowExempt: true,
     });
+    settleImplicitTransaction();
   }
   return exemptTemporaryDrops;
 }
@@ -1125,12 +1146,13 @@ function splitArgumentSpans(sql, start, end) {
 // subquery) is scanned as its own execution scope so string literals inside it
 // are not silently dropped. A trailing `INTO`/`USING` clause or the `LOOP` that ends
 // `FOR ... IN EXECUTE` is not part of the command string.
-// Returns { code, map, end, unresolved, extraBodies, hasSqlPlaceholder }, where
-// map[i] is the source offset of code[i], `unresolved` is true when the
-// expression depends on a variable or other run-time value, extraBodies are
-// nested execution scopes discovered in skipped call arguments or scalar
-// subqueries, and hasSqlPlaceholder reports a `%s` substitution in a format
-// string.
+// Returns { code, map, end, unresolved, hasPlaceholder, extraBodies,
+// hasSqlPlaceholder }, where map[i] is the source offset of code[i],
+// `unresolved` is true when the expression depends on a variable or other
+// run-time value, `hasPlaceholder` is true when a run-time value or format
+// placeholder was flattened to `x`, extraBodies are nested execution scopes
+// discovered in skipped call arguments or scalar subqueries, and
+// hasSqlPlaceholder reports a `%s` substitution in a format string.
 function readExecuteExpression(
   sql,
   start,
@@ -1143,6 +1165,7 @@ function readExecuteExpression(
   const map = [];
   let pending = -1;
   let unresolved = false;
+  let hasPlaceholder = false;
   let hasSqlPlaceholder = false;
   const extraBodies = [];
 
@@ -1194,6 +1217,7 @@ function readExecuteExpression(
             continue;
           }
         }
+        hasPlaceholder = true;
         code += 'x';
         map.push(sourceOf(k));
         k += spec.length;
@@ -1209,12 +1233,14 @@ function readExecuteExpression(
     appendContent(decoded.code, (k) => base + decoded.map[k]);
   };
   const emitPlaceholder = (sourceIndex) => {
+    hasPlaceholder = true;
     for (const ch of [' ', 'x', ' ']) {
       code += ch;
       map.push(sourceIndex);
     }
   };
   const appendResult = (result) => {
+    if (result.hasPlaceholder) hasPlaceholder = true;
     for (let k = 0; k < result.code.length; k++) {
       code += result.code[k];
       map.push(result.map[k]);
@@ -1434,7 +1460,7 @@ function readExecuteExpression(
   }
 
   flush();
-  return { code, map, end: i, unresolved, extraBodies, hasSqlPlaceholder };
+  return { code, map, end: i, unresolved, hasPlaceholder, extraBodies, hasSqlPlaceholder };
 }
 
 // Mask comments and quoted literals for executable-code scanning (renames and
@@ -1481,12 +1507,15 @@ function maskForRenameScan(sql, inCodeBody = false) {
           // Handle the whole expression here so `format(...)`, concat() and
           // `||` concatenation are flattened before the literals are masked.
           const expression = readExecuteExpression(sql, i + word[0].length);
-          if (expression.code.trim()) {
+          if (expression.code.trim() || expression.unresolved || expression.hasPlaceholder) {
             bodies.push({
               synthetic: true,
               code: expression.code,
               map: expression.map,
               end: expression.end,
+              start: i,
+              unresolved: expression.unresolved,
+              hasPlaceholder: expression.hasPlaceholder,
             });
           }
           bodies.push(...expression.extraBodies);
