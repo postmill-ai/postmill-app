@@ -100,8 +100,16 @@ export const UI_TYPED_DRAFT_TOOL_IDS = new Set([
 
 type WrappedExecute = (inputData: any, context: any) => Promise<any>;
 
+export type ApprovalPreparation = {
+  args: unknown;
+  approvalPrepared: boolean;
+};
+
 type ApprovalPreparableTool = {
-  prepareApprovalArgs?: (inputData: any, context: any) => Promise<unknown>;
+  prepareApprovalArgs?: (
+    inputData: any,
+    context: any,
+  ) => Promise<ApprovalPreparation>;
 };
 
 /**
@@ -164,7 +172,10 @@ export class CommsConfirmationGate {
       id?: string;
       mcp?: any;
       execute?: (...args: any[]) => any;
-      prepareApprovalArgs?: (inputData: any, context: any) => Promise<unknown>;
+      prepareApprovalArgs?: (
+        inputData: any,
+        context: any,
+      ) => Promise<ApprovalPreparation>;
     },
   >(name: string, tool: T): T {
     if (!tool || typeof tool.execute !== 'function') return tool;
@@ -262,7 +273,16 @@ export class CommsConfirmationGate {
         return original(inputData, context);
       }
 
-      const prepared = await this._prepareArgsForApproval(tool, inputData, context);
+      let prepared: ApprovalPreparation;
+      try {
+        prepared = await this._prepareArgsForApproval(tool, inputData, context);
+      } catch (error) {
+        // A refused replacement must not leave an older parked action live: a
+        // later YES would execute the previous action instead of the one the
+        // user was told failed.
+        await this.clearPending(threadId);
+        throw error;
+      }
       const pending = await this.getPending(threadId);
 
       // Same tool + same args as the parked action (the model retried) keeps
@@ -331,13 +351,14 @@ export class CommsConfirmationGate {
     tool: ApprovalPreparableTool,
     inputData: any,
     context: any,
-  ): Promise<{ args: unknown; approvalPrepared: boolean }> {
+  ): Promise<ApprovalPreparation> {
     if (typeof tool.prepareApprovalArgs !== 'function') {
       return { args: inputData, approvalPrepared: false };
     }
+    const prepared = await tool.prepareApprovalArgs(inputData, context);
     return {
-      args: await tool.prepareApprovalArgs(inputData, context),
-      approvalPrepared: true,
+      args: prepared.args,
+      approvalPrepared: prepared.approvalPrepared === true,
     };
   }
 
