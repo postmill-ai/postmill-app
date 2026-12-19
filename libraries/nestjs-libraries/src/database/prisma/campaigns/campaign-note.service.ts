@@ -98,7 +98,7 @@ export class CampaignNoteService {
     note: NoteRow,
     profiles: Map<
       string,
-      { id: string; name: string; email: string; avatarUrl: string | null }
+      { id: string; name: string | null; avatarUrl: string | null }
     >,
     userId: string
   ): any {
@@ -215,14 +215,23 @@ export class CampaignNoteService {
     recipients.delete(params.userId); // never notify yourself
     if (recipients.size === 0) return;
 
-    await this._notifications.notify({
-      orgId: params.organizationId,
-      category: 'comments',
-      title: 'New campaign discussion note',
-      message: 'You were mentioned in a campaign discussion.',
-      link: `/campaigns/${params.campaignId}`,
-      targetUserIds: [...recipients],
-    });
+    for (const recipient of recipients) {
+      try {
+        await this._notifications.notify({
+          orgId: params.organizationId,
+          category: 'comments',
+          title: 'New campaign discussion note',
+          message: 'You were mentioned in a campaign discussion.',
+          link: `/campaigns/${params.campaignId}`,
+          targetUserIds: [recipient],
+          inAppTargetUserId: recipient,
+        });
+      } catch (err) {
+        this._logger.warn(
+          `campaign-note notify failed for recipient ${recipient}: ${(err as Error)?.message ?? String(err)}`
+        );
+      }
+    }
   }
 
   async edit(
@@ -244,7 +253,20 @@ export class CampaignNoteService {
     if (this._isEmpty(clean)) {
       throw new BadRequestException('Note content is empty');
     }
-    await this._notes.updateContent(note.id, organizationId, clean);
+    const previousMentions = new Set(
+      Array.isArray(note.mentions)
+        ? note.mentions.filter((id): id is string => typeof id === 'string')
+        : []
+    );
+    const memberIds = await this._orgMemberIds(organizationId);
+    const mentions = this._extractMentionIds(clean).filter((id) => memberIds.has(id));
+    await this._notes.updateContent(note.id, organizationId, clean, mentions);
+
+    const addedMentions = mentions.filter((id) => !previousMentions.has(id));
+    await this._notifyMentionsAndReply(
+      { campaignId, organizationId, userId },
+      addedMentions
+    ).catch((err) => this._logger.warn(`campaign-note notify failed: ${err?.message}`));
     return { success: true };
   }
 
@@ -305,6 +327,7 @@ export class CampaignNoteService {
     campaignId: string,
     organizationId: string
   ) {
+    await this._requireCampaign(campaignId, organizationId);
     const note = await this._notes.findById(noteId, organizationId);
     if (!note || note.campaignId !== campaignId) {
       throw new NotFoundException('Note not found');

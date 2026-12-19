@@ -8,6 +8,7 @@ import { useVariables } from '@postmill-ai/react/helpers/variable.context';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { DeveloperComponent } from '@postmill-ai/frontend/components/developer/developer.component';
 import { ApiKeysSection, CreatedKey } from '@postmill-ai/frontend/components/api-keys/api-keys.component';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
 import clsx from 'clsx';
 
 const mcpClients = [
@@ -610,12 +611,19 @@ const PublicApiContent = () => {
 
 export const PublicComponent = () => {
   const t = useT();
+  const permissions = usePermissions();
   const [subTab, setSubTab] = useState<'api' | 'developer'>('api');
+  // Access (API keys, MCP, CLI) is self-scoped and open to every member; only
+  // the Apps sub-tab manages org OAuth apps, which needs oauth_apps:manage.
+  const canManageApps =
+    !permissions.isResolved ||
+    permissions.hasPermission('oauth_apps', 'manage');
+  const tabs = canManageApps ? (['api', 'developer'] as const) : (['api'] as const);
 
   return (
     <div className="flex flex-col gap-[20px]">
       <div className="flex gap-[6px]">
-        {(['api', 'developer'] as const).map((tab) => (
+        {tabs.map((tab) => (
           <button
             key={tab}
             type="button"
@@ -649,7 +657,7 @@ export const PublicComponent = () => {
           <PublicApiContent />
         </div>
       )}
-      {subTab === 'developer' && (
+      {canManageApps && subTab === 'developer' && (
         <div className="flex flex-col gap-[16px]">
           <div className="flex flex-col gap-[4px]">
             <h3 className="text-[18px] font-semibold text-textColor">

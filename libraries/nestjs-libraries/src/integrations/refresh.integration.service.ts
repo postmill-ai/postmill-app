@@ -16,6 +16,7 @@ import {
   inngest,
   isInngestEnabled,
 } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 @Injectable()
 export class RefreshIntegrationService {
@@ -23,7 +24,8 @@ export class RefreshIntegrationService {
     @Inject(forwardRef(() => IntegrationManager))
     private _integrationManager: IntegrationManager,
     @Inject(forwardRef(() => IntegrationService))
-    private _integrationService: IntegrationService
+    private _integrationService: IntegrationService,
+    private _channelEgressService?: ChannelEgressService
   ) {}
   async refresh(
     integration: Integration,
@@ -63,11 +65,18 @@ export class RefreshIntegrationService {
       return false as const;
     }
 
-    const refresh = await this.refreshProcess(
-      integration,
-      socialProvider,
-      cause
-    );
+    // The provider's refreshToken() is an outbound API call. Scheduled refreshes
+    // and the refresh paths of analytics, comment sync and inbox replies run
+    // outside publish, so they must enter the channel's VPN dispatcher here —
+    // the single chokepoint every token refresh goes through. Resolution is
+    // non-fatal: undefined inherits an already-active dispatcher (a refresh
+    // nested inside a channel-scoped release deletion) and otherwise means
+    // direct egress.
+    const refresh = await (this._channelEgressService
+      ? this._channelEgressService.run(integration, () =>
+          this.refreshProcess(integration, socialProvider, cause)
+        )
+      : this.refreshProcess(integration, socialProvider, cause));
 
     if (!refresh) {
       return false as const;
@@ -77,7 +86,9 @@ export class RefreshIntegrationService {
       undefined,
       !!socialProvider.oneTimeToken,
       integration.organizationId,
-      integration.name,
+      integration.providerIdentifier === 'pinterest'
+        ? refresh.name || integration.name
+        : integration.name,
       integration.picture!,
       'social',
       integration.internalId,

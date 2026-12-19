@@ -24,7 +24,7 @@ function resolveRange(rangePreset?: string): { from: string; to: string } {
   const days =
     rangePreset === '7d' ? 7 : rangePreset === '90d' ? 90 : 30; // default 30d
   const to = dayjs().format('YYYY-MM-DD');
-  const from = dayjs().subtract(days, 'day').format('YYYY-MM-DD');
+  const from = dayjs().subtract(days - 1, 'day').format('YYYY-MM-DD');
   return { from, to };
 }
 
@@ -61,7 +61,10 @@ export class AnalyticsShareService {
   // sharing is disabled (rotated tokens no longer match → null → controller 404).
   async buildPublicReport(token: string) {
     const share = await this._analyticsRepository.getShareByToken(token);
-    if (!share || !share.enabled) {
+    // A deleted organization takes its share with it (FK cascade). The repository
+    // read includes `organization`, so an explicit null marks an already-orphaned
+    // row and makes its token behave as unknown rather than generating a report.
+    if (!share || !share.enabled || share.organization === null) {
       return null;
     }
 
@@ -78,7 +81,7 @@ export class AnalyticsShareService {
     );
 
     // EXPLICIT WHITELIST — the security boundary. Only KPIs, the trend series,
-    // per-channel display name + provider identifier + KPIs, and the window.
+    // per-channel display name + provider identifier/name + KPIs, and the window.
     // Never an id (integrationId), a picture, or any org metadata.
     return {
       range: overview.range,
@@ -87,6 +90,7 @@ export class AnalyticsShareService {
       byChannel: overview.byChannel.map((c) => ({
         name: c.name,
         identifier: c.identifier,
+        providerName: c.providerName,
         kpis: c.kpis,
       })),
     };

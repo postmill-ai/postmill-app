@@ -13,22 +13,23 @@ Prisma 6.5.0 + PostgreSQL. Migrations apply against the live production DB, so e
 - `agents/testing.md` — test commands for the nestjs-libraries package
 
 ## Procedure
-1. Edit `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (90 models — read it for ground truth).
+1. Edit `libraries/nestjs-libraries/src/database/prisma/schema.prisma` (read it for ground truth).
 2. `pnpm run prisma-migrate-dev` — authors `migrations/<timestamp>_<name>/migration.sql` and applies it to the local dev DB. It does **not** git-commit; commit the migration directory yourself, in the same commit as the schema edit.
 3. `pnpm run prisma-schema-diff` — eyeball the SQL production will run (detail: `agents/database.md` § Scripts).
-4. `pnpm run prisma-schema-check` — pipes the diff through `tools/db/schema-destructive-guard.mjs`. Flags `DROP TABLE`, `DROP COLUMN`, `DROP CONSTRAINT`, `ADD COLUMN ... NOT NULL` without `DEFAULT`.
+4. `pnpm run prisma-schema-check` — pipes the diff through `tools/db/schema-destructive-guard.mjs`. Flags `DROP TABLE`, `DROP COLUMN`, `DROP CONSTRAINT`, in-place renames (`RENAME COLUMN`, `RENAME CONSTRAINT`, `RENAME TO`), `ADD COLUMN ... NOT NULL` without `DEFAULT`, and `ALTER COLUMN ... SET NOT NULL`. The `COLUMN` keyword is optional in PostgreSQL, so the guard also flags the `DROP "y"`, `ADD "y" ...`, `ALTER "y" ...`, and `RENAME "y" TO "z"` spellings. Prisma's diff spells a rename as `DROP` + `ADD`, so the rename rules only catch hand-written SQL.
 5. `pnpm run prisma-generate` — sync the client (also runs on postinstall).
 6. Commit schema + migration together. **A schema edit without its migration fails CI**: `.github/workflows/test.yml` applies committed migrations to an empty Postgres and runs `prisma migrate diff --exit-code` against the schema; divergence = failure (detail: `agents/database.md` § CI gates).
 7. Other environments apply via `pnpm run prisma-migrate-deploy` (or the P3005-recovery wrapper `pnpm run prisma-migrate-deploy-safe`). `migrate deploy` is the **only** apply path for shared/production DBs; `pnpm run prisma-db-push` bakes in `--accept-data-loss` and is local-prototyping/reset only.
 
 Compatibility rules:
 - New columns on populated tables: **nullable or with a `DEFAULT`**. Required-without-default breaks the live apply and trips the guard.
+- Making an existing nullable column required (`ALTER COLUMN ... SET NOT NULL`) also breaks when rows contain `NULL`: backfill first, then require it in a later migration — the guard flags it.
 - Renames/drops: expand-contract — add new shape + dual-write, deploy readers of the new shape, drop the old shape in a **later** migration (separate release). Land a reviewed destructive change with `ALLOW_DESTRUCTIVE_SCHEMA=true` (CI: repo variable) to clear the guard.
 - Enum values can be added (`ALTER TYPE ... ADD VALUE`), never removed without destructive type recreation.
 
 Provider enum additions (detail: `agents/database.md` § Enum additions):
-- Storage providers: extend `enum StorageProviderType` (schema.prisma:815). Precedent: `migrations/20260714150606_add_medialocker_storage_type/migration.sql` — one line `ALTER TYPE "StorageProviderType" ADD VALUE 'MEDIALOCKER';`. See `agents/providers/storage.md`.
-- Login providers: extend `enum Provider` (schema.prisma:1621); follow the medialocker pattern. See `agents/providers/auth.md`.
+- Storage providers: extend `enum StorageProviderType` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values. Precedent: `migrations/20260714150606_add_medialocker_storage_type/migration.sql` — one line `ALTER TYPE "StorageProviderType" ADD VALUE 'MEDIALOCKER';`. See `agents/providers/storage.md`.
+- Login providers: extend `enum Provider` in `libraries/nestjs-libraries/src/database/prisma/schema.prisma` — read the enum for its current values. Precedent migrations: `migrations/20260830130000_add_facebook_x_linkedin_auth_providers/migration.sql` and `migrations/20260915120000_add_apple_auth_provider/migration.sql` — one `ALTER TYPE "Provider" ADD VALUE '<VALUE>';` line per new value. See `agents/providers/auth.md`.
 - AI/media/shortlink/VPN/content-pack/email key config rows on string ids — no enum change.
 
 New repository domain (detail: `agents/backend.md` § 4 Recipe: add a repository / domain):

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Param, Post, Query, UseFilters } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { ApiTags } from '@nestjs/swagger';
@@ -10,6 +10,7 @@ import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from
 import { Organization, User } from '@prisma/client';
 import { MediaStudioService } from '@postmill-ai/nestjs-libraries/media/studio/media-studio.service';
 import { MediaStudioGenerateDto } from '@postmill-ai/nestjs-libraries/dtos/media-studio/media-studio.generate.dto';
+import { MediaBudgetFilter } from '@postmill-ai/backend/api/routes/media-budget.filter';
 
 // Generic studio endpoint shared by every descriptor-driven provider studio (Runway,
 // Luma, MiniMax, Kling, …). No provider-specific code — the adapter + descriptor carry
@@ -59,9 +60,20 @@ export class MediaStudioController {
   }
 
   @Post('/:provider/generate')
-  @CheckPolicies([AuthorizationActions.Create, Sections.MEDIA])
+  // Every studio generate call persists its artifact, so the hosted storage
+  // meter is part of the billing gate: an org with no storage headroom must be
+  // refused here, before the provider is called (and billed). MEDIA itself is
+  // never paywalled, but stays documented as part of the entitlement.
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.STORAGE],
+    [AuthorizationActions.Create, Sections.MEDIA]
+  )
   @RequirePermission('media', 'create')
   @Throttle({ default: { limit: 15, ttl: 60000 } })
+  // Every descriptor studio is budget-gated by MediaStudioService (KAN-1633);
+  // map the refusal to the same 429 envelope as /media/replicate/run/* and the
+  // classic /media/* routes.
+  @UseFilters(MediaBudgetFilter)
   async generate(
     @Param('provider') provider: string,
     @Body() body: MediaStudioGenerateDto,

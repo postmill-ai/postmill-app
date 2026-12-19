@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DesignerExportError,
   EXPORT_REQUEST_TIMEOUT_MS,
-  MAX_UPLOAD_BYTES,
+  MAX_EXPORT_BYTES,
   RENDER_RETRY_BACKOFF_MS,
   getDefaultFormat,
+  isNoWorkspaceExportFailure,
   renderOutputWithFallback,
   renderPdfWithDiagnostics,
   renderWithFormatFallback,
@@ -48,9 +49,19 @@ afterEach(() => {
 });
 
 describe('renderWithFormatFallback', () => {
+  it('keeps the requested scale for a render between 10 and 50 MB', async () => {
+    const render = vi.fn().mockResolvedValue(blob(20 * 1024 * 1024));
+
+    const result = await renderWithFormatFallback('png', 0.92, 3, render);
+
+    expect(result).toMatchObject({ usedScale: 3, usedQuality: 0.92 });
+    expect(render).toHaveBeenCalledOnce();
+    expect(render).toHaveBeenCalledWith('png', 0.92, 3);
+  });
+
   it('keeps PNG selected while reducing scale', async () => {
     const render = vi.fn()
-      .mockResolvedValueOnce(blob(MAX_UPLOAD_BYTES + 1))
+      .mockResolvedValueOnce(blob(MAX_EXPORT_BYTES + 1))
       .mockResolvedValueOnce(blob(100));
 
     const result = await renderWithFormatFallback('png', 0.92, 3, render);
@@ -64,7 +75,7 @@ describe('renderWithFormatFallback', () => {
 
   it('reduces JPEG quality before reducing scale', async () => {
     const render = vi.fn()
-      .mockResolvedValueOnce(blob(MAX_UPLOAD_BYTES + 1))
+      .mockResolvedValueOnce(blob(MAX_EXPORT_BYTES + 1))
       .mockResolvedValueOnce(blob(100));
 
     const result = await renderWithFormatFallback('jpeg', 0.92, 3, render);
@@ -77,8 +88,8 @@ describe('renderWithFormatFallback', () => {
 
   it('keeps transparent PNG selected down to 1x', async () => {
     const render = vi.fn()
-      .mockResolvedValueOnce(blob(MAX_UPLOAD_BYTES + 1))
-      .mockResolvedValueOnce(blob(MAX_UPLOAD_BYTES + 1))
+      .mockResolvedValueOnce(blob(MAX_EXPORT_BYTES + 1))
+      .mockResolvedValueOnce(blob(MAX_EXPORT_BYTES + 1))
       .mockResolvedValueOnce(blob(100));
 
     const result = await renderWithFormatFallback('transparent', 0.92, 3, render);
@@ -93,10 +104,10 @@ describe('renderWithFormatFallback', () => {
   });
 
   it('fails with an actionable message instead of substituting JPEG', async () => {
-    const render = vi.fn().mockResolvedValue(blob(MAX_UPLOAD_BYTES + 1));
+    const render = vi.fn().mockResolvedValue(blob(MAX_EXPORT_BYTES + 1));
 
     await expect(renderWithFormatFallback('png', 0.92, 3, render)).rejects.toThrow(
-      'Could not reduce PNG under 10 MB. Choose a smaller scale or JPEG.'
+      'Could not reduce PNG under 50 MB. Choose a smaller scale or JPEG.'
     );
     expect(render).toHaveBeenCalledTimes(3);
     expect(render.mock.calls.every(([format]) => format === 'png')).toBe(true);
@@ -128,7 +139,7 @@ describe('renderOutputWithFallback', () => {
 
   it('preserves JPEG while reducing quality before scale', async () => {
     const fetchFn = vi.fn()
-      .mockResolvedValueOnce(responseBlob(MAX_UPLOAD_BYTES + 1))
+      .mockResolvedValueOnce(responseBlob(MAX_EXPORT_BYTES + 1))
       .mockResolvedValueOnce(responseBlob(100));
     const result = await renderOutputWithFallback(doc, output, 'jpeg', 0.92, 3, fetchFn);
     const qualities = fetchFn.mock.calls.map(([, init]) => JSON.parse(init.body).quality);
@@ -140,7 +151,7 @@ describe('renderOutputWithFallback', () => {
   });
 
   it('keeps JPEG at 3x when the actual blob is within the upload limit', async () => {
-    const fetchFn = vi.fn().mockResolvedValue(responseBlob(MAX_UPLOAD_BYTES));
+    const fetchFn = vi.fn().mockResolvedValue(responseBlob(MAX_EXPORT_BYTES));
 
     const result = await renderOutputWithFallback(doc, output, 'jpeg', 0.92, 3, fetchFn);
 
@@ -513,9 +524,11 @@ describe('upload and resumable static batches', () => {
     const upload = vi.fn().mockResolvedValue({ id: 'file', path: '/files/file.jpg' });
     const settled: string[] = [];
     await runStaticExportBatch([first, second], upload, undefined, {
-      onTaskSettled: (task) => settled.push(task.outputId),
+      onTaskSettled: (task, completedCount) => settled.push(`${task.outputId}:${completedCount}`),
     });
-    expect(settled).toEqual(['out-1', 'out-2']);
+    // The running completed count lets the export report the files already in
+    // the library even if the batch is interrupted before it returns.
+    expect(settled).toEqual(['out-1:1', 'out-2:2']);
 
     const abort = new DesignerExportError({
       stage: 'render', output: 1, page: 1, format: 'jpeg', scale: 3, kind: 'abort', status: 'abort',
@@ -526,5 +539,68 @@ describe('upload and resumable static batches', () => {
     expect(remaining.render).not.toHaveBeenCalled();
     expect(result.failures).toEqual([]);
     expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('lets the batch handle the NO_WORKSPACE redirect and records the refusal code', async () => {
+    const fetchFn = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      statusCode: 403,
+      error: 'NO_WORKSPACE',
+      message: 'Your account is not a member of an active workspace',
+    }), { status: 403 }));
+
+    await expect(uploadExportBlob('/files/upload-simple', new FormData(), fetchFn, {
+      outputIndex: 0, pageNumber: 0, format: 'jpeg', scale: 1,
+    })).rejects.toMatchObject({
+      diagnostic: { stage: 'upload', kind: 'http', status: 403 },
+      serverCode: 'NO_WORKSPACE',
+    });
+    // Without the marker the layout would unload the tab before the batch can
+    // report the outputs that already reached Files.
+    expect(fetchFn.mock.calls[0][1]).toMatchObject({ deferNoWorkspaceRedirect: true });
+  });
+
+  it('stops the queue on NO_WORKSPACE and keeps the outputs already uploaded', async () => {
+    const first = makeTask('out-1');
+    const second = makeTask('out-2');
+    const third = makeTask('out-3');
+    const refusal = new DesignerExportError({
+      stage: 'upload', output: 2, page: 1, format: 'jpeg', scale: 3, kind: 'http', status: 403,
+    }, undefined, true, 'Your account is not a member of an active workspace', 'NO_WORKSPACE');
+    const upload = vi.fn()
+      .mockResolvedValueOnce({ id: 'file-a', path: '/files/a.jpg' })
+      .mockRejectedValueOnce(refusal);
+    const settled: string[] = [];
+
+    const result = await runStaticExportBatch([first, second, third], upload, undefined, {
+      onTaskSettled: (task) => settled.push(task.outputId),
+      stopWhen: isNoWorkspaceExportFailure,
+    });
+
+    expect(result.completed.map((file) => file.id)).toEqual(['file-a']);
+    expect(result.failures).toHaveLength(1);
+    expect(isNoWorkspaceExportFailure(result.failures[0])).toBe(true);
+    // The workspace is gone for every request: do not render the rest.
+    expect(third.render).not.toHaveBeenCalled();
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(settled).toEqual(['out-1', 'out-2']);
+  });
+
+  it('does not stop on an ordinary 403 refusal', async () => {
+    const first = makeTask('out-1');
+    const second = makeTask('out-2');
+    const forbidden = new DesignerExportError({
+      stage: 'upload', output: 1, page: 1, format: 'jpeg', scale: 3, kind: 'http', status: 403,
+    }, 'Forbidden', true, 'Forbidden', 'Forbidden');
+    const upload = vi.fn()
+      .mockRejectedValueOnce(forbidden)
+      .mockResolvedValueOnce({ id: 'file-b', path: '/files/b.jpg' });
+
+    const result = await runStaticExportBatch([first, second], upload, undefined, {
+      stopWhen: isNoWorkspaceExportFailure,
+    });
+
+    expect(second.render).toHaveBeenCalledTimes(1);
+    expect(result.completed.map((file) => file.id)).toEqual(['file-b']);
+    expect(isNoWorkspaceExportFailure(result.failures[0])).toBe(false);
   });
 });

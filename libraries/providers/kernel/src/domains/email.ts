@@ -43,5 +43,11 @@ export interface EmailCapability {
   isConfigured(): boolean;
   send(params: EmailSendParams): Promise<EmailSendResult>;
   verifyWebhook?(rawBody: Buffer, headers: Record<string, string | undefined>): boolean | Promise<boolean>;
+  /**
+   * Release a replay-protection claim made by `verifyWebhook` when processing
+   * the parsed events throws, so the provider's retry of a failed delivery is
+   * not rejected as a replay. Only adapters that claim tokens implement this.
+   */
+  releaseWebhook?(rawBody: Buffer, headers: Record<string, string | undefined>): void | Promise<void>;
   parseWebhook?(rawBody: Buffer, headers: Record<string, string | undefined>): EmailWebhookEvent[];
 }

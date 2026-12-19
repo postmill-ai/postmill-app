@@ -7,13 +7,14 @@ import { inventory, safeClickByLabel, dismissModal } from './lib/crawl';
 /**
  * Settings CRUD / completeness audit.
  *
- * The /settings route renders <SettingsPopup/> directly. Its tabs are plain clickable
- * <div>s with visible text (NOT ARIA role=tab), so we open each by page.getByText(label).
- * We catalog every settings tab, flag near-empty / action-less tabs, then DEEP-DIVE Teams.
+ * Settings is route-based: /settings renders SETTINGS_NAV landing cards and each section
+ * lives on its own /settings/<section> route with a shared left rail. We discover the
+ * visible sections from the links on /settings, navigate each route to catalog it, flag
+ * near-empty / action-less sections, then DEEP-DIVE the Team section (/settings/team).
  *
  * HEADLINE: the user reports Teams is incomplete — "can't CRUD team members, can't invite,
  * can't view a member's profile." This spec detects exactly that class of incompleteness:
- * for Teams we assert the controls a working team manager needs (invite, email input, role
+ * for Team we assert the controls a working team manager needs (invite, email input, role
  * selector, member rows, per-member actions, clickable profile) and record present/missing,
  * then attempt a real invite and capture the POST + status.
  *
@@ -21,23 +22,27 @@ import { inventory, safeClickByLabel, dismissModal } from './lib/crawl';
  * Everything is wrapped in try/catch + timeouts; the test always PASSES and records findings.
  */
 
-// Candidate tab labels rendered by settings.component.tsx (visible text).
-// Admin tabs only appear for super-admins; we probe them too and simply record absence.
-const TAB_CANDIDATES = [
-  'Global Settings',
-  'Teams',
-  'Webhooks',
-  'Auto Post',
-  'Sets',
-  'Signatures',
-  'Brand & AI',
-  'Developers',
-  'Approved Apps',
-  // admin-only:
-  'AI Providers',
-  'Provider Capabilities',
-  'Channel Config',
-  'Error Log',
+// Current route-based settings sections from
+// apps/frontend/src/components/settings/settings-nav.config.tsx (SETTINGS_NAV).
+// Gated sections only appear for entitled users; we probe them too and record absence.
+const SETTINGS_SECTIONS = [
+  { label: 'Subscription', href: '/settings/subscription' },
+  { label: 'Team', href: '/settings/team' },
+  { label: 'Organization export', href: '/settings/data' },
+  { label: 'Broadcast', href: '/settings/broadcast' },
+  { label: 'Channels', href: '/settings/channels' },
+  { label: 'Template Store', href: '/settings/templates' },
+  { label: 'Comms', href: '/settings/comms' },
+  { label: 'AI', href: '/settings/ai' },
+  { label: 'Shortlinks', href: '/settings/shortlinks' },
+  { label: 'Content', href: '/settings/content' },
+  { label: 'VPN', href: '/settings/vpn' },
+  { label: 'File Storage', href: '/settings/storage' },
+  { label: 'Campaigns', href: '/campaigns' },
+  { label: 'Webhooks', href: '/settings/webhooks' },
+  { label: 'Auto Post', href: '/settings/autopost' },
+  { label: 'Developers', href: '/settings/developers' },
+  { label: 'Approved Apps', href: '/settings/approved-apps' },
 ];
 
 const NEAR_EMPTY_TEXT = 40;
@@ -126,20 +131,24 @@ test('settings CRUD completeness + Teams deep-dive', async ({ page }) => {
     }
   };
 
-  // Open a tab by its visible text (tabs are clickable divs). Returns whether it was found.
+  const sectionFor = (label: string) => SETTINGS_SECTIONS.find((s) => s.label === label);
+
+  // Open a settings section by navigating to its route. Returns whether the section
+  // actually rendered there (a gated section redirects to the default settings route).
   const openTab = async (label: string): Promise<boolean> => {
+    const section = sectionFor(label);
+    if (!section) return false;
     try {
-      const el = page.getByText(label, { exact: true }).first();
-      if (!(await el.isVisible({ timeout: 2500 }).catch(() => false))) return false;
-      await el.click({ timeout: 5000 }).catch(() => {});
+      await page.goto(section.href, { timeout: 25000 });
       await page.waitForTimeout(1200);
-      return true;
+      const pathname = new URL(page.url()).pathname;
+      return pathname === section.href || pathname.startsWith(section.href + '/');
     } catch {
       return false;
     }
   };
 
-  // ---- 1. goto /settings, catalog tabs --------------------------------------
+  // ---- 1. goto /settings, catalog sections ----------------------------------
 
   try {
     await page.goto('/settings', { timeout: 25000 });
@@ -149,22 +158,22 @@ test('settings CRUD completeness + Teams deep-dive', async ({ page }) => {
     results.headlineGaps.push('FATAL: could not load /settings: ' + String(e?.message).slice(0, 80));
   }
 
-  for (const label of TAB_CANDIDATES) {
+  for (const section of SETTINGS_SECTIONS) {
     let visible = false;
     try {
       visible = await page
-        .getByText(label, { exact: true })
+        .locator(`a[href="${section.href}"]`)
         .first()
         .isVisible({ timeout: 1500 })
         .catch(() => false);
     } catch {
       visible = false;
     }
-    if (visible) results.tabsFound.push(label);
-    else results.tabsMissing.push(label);
+    if (visible) results.tabsFound.push(section.label);
+    else results.tabsMissing.push(section.label);
   }
 
-  // ---- 2. per-tab catalog ----------------------------------------------------
+  // ---- 2. per-section catalog ------------------------------------------------
 
   for (const label of results.tabsFound) {
     const entry: PerTab = {
@@ -206,20 +215,20 @@ test('settings CRUD completeness + Teams deep-dive', async ({ page }) => {
 
   // ---- 3. TEAMS DEEP-DIVE (headline) ----------------------------------------
 
-  if (results.tabsFound.includes('Teams')) {
+  if (results.tabsFound.includes('Team')) {
     auditor.reset();
     const t = results.teams;
     try {
-      t.reached = await openTab('Teams');
+      t.reached = await openTab('Team');
       await page.waitForTimeout(1200);
     } catch (e: any) {
       t.reached = false;
     }
 
     if (!t.reached) {
-      results.headlineGaps.push('TEAMS: tab present but failed to open');
+      results.headlineGaps.push('TEAMS: section present but failed to open');
     } else {
-      // (a) invite control — real label is "Add another member". Accept a broad set.
+      // (a) invite control — real label is "Invite Member". Accept a broad set.
       const inviteControl = page
         .getByRole('button', { name: /invite|add member|add team|add another member/i })
         .first();
@@ -294,13 +303,13 @@ test('settings CRUD completeness + Teams deep-dive', async ({ page }) => {
       });
       if (editViewCount === 0) results.headlineGaps.push('TEAMS GAP: no edit / view-profile action on members');
 
-      // (d) clickable profile: try clicking the first member name/row, record any reaction.
+      // (d) clickable profile: try clicking the first member row, record any reaction.
       try {
         const beforeUrl = page.url();
-        // The name cell is plain text; click the first member-ish text node.
-        const memberName = page
-          .getByText(/@|\badmin\b|\buser\b|\bmember\b|super admin/i)
-          .first();
+        // Target an actual member cell (the row subtitle is the member email). Matching
+        // generic "member" text would hit the page-level "Invite Member" button and open
+        // the invite dialog instead of a profile.
+        const memberName = page.getByText(/@/).first();
         if (await memberName.isVisible({ timeout: 1500 }).catch(() => false)) {
           await memberName.click({ timeout: 3000 }).catch(() => {});
           await page.waitForTimeout(900);
@@ -342,29 +351,35 @@ test('settings CRUD completeness + Teams deep-dive', async ({ page }) => {
         const onReq = (req: any) => {
           const u: string = req.url();
           const m: string = req.method();
-          if (m !== 'GET' && /\/api\/(settings\/team|user|teams)/i.test(u)) {
+          // Accept both root-relative local backends (/settings/team) and the
+          // production reverse-proxy prefix (/api/settings/team).
+          if (m !== 'GET' && /\/settings\/(team|user|teams)(?:\/|\?|$)/i.test(u)) {
             inviteReq = { method: m, url: u.split('?')[0].replace('https://app.postmill.ai', '') };
           }
         };
         let inviteResStatus: number | null = null;
         const onRes = (res: any) => {
-          const u: string = res.url();
-          if (/\/api\/(settings\/team|teams)/i.test(u) && res.request().method() !== 'GET') {
+          const u = res.url();
+          if (/\/settings\/team(?:\/|\?|$)/i.test(u) && res.request().method() !== 'GET') {
             inviteResStatus = res.status();
           }
         };
         page.on('request', onReq);
         page.on('response', onRes);
         try {
-          // Open the Add Member modal.
+          // Open the Invite Member modal.
           await inviteControl.click({ timeout: 5000 }).catch(() => {});
           await page.waitForTimeout(900);
 
+          // Scope the invite form to the dialog — the page behind it also has
+          // an "Invite Member" button and filter/sort comboboxes.
+          const dialog = page.getByRole('dialog').first();
+
           // Email input — modal uses label "Email" / placeholder "Enter email".
-          const emailBox = page
+          const emailBox = dialog
             .getByRole('textbox', { name: /email/i })
             .first();
-          const emailByPlaceholder = page.getByPlaceholder(/email/i).first();
+          const emailByPlaceholder = dialog.getByPlaceholder(/email/i).first();
           const dummy = `e2e-invite-${Date.now()}@example.com`;
           let filled = false;
           if (await emailBox.isVisible({ timeout: 1500 }).catch(() => false)) {
@@ -382,7 +397,7 @@ test('settings CRUD completeness + Teams deep-dive', async ({ page }) => {
           });
 
           // Role selector — a native <select> exposes role=combobox.
-          const roleSelect = page.getByRole('combobox').first();
+          const roleSelect = dialog.getByRole('combobox').first();
           let rolePresent = false;
           if (await roleSelect.isVisible({ timeout: 1500 }).catch(() => false)) {
             rolePresent = true;
@@ -398,7 +413,7 @@ test('settings CRUD completeness + Teams deep-dive', async ({ page }) => {
           });
 
           // Submit — button label is "Send Invitation Link" (or "Copy Link").
-          const submitBtn = page
+          const submitBtn = dialog
             .getByRole('button', { name: /send invitation|invite|copy link|add/i })
             .last();
           if (await submitBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
@@ -442,7 +457,7 @@ test('settings CRUD completeness + Teams deep-dive', async ({ page }) => {
       results.apiErrors.push(`[teams] ${c.status} ${c.method} ${c.url}`);
     }
   } else {
-    results.headlineGaps.push('TEAMS: tab not present for this user (tier may lack team_members)');
+    results.headlineGaps.push('TEAMS: section not present for this user (tier may lack team_members)');
   }
 
   // ---- 4. WEBHOOKS -----------------------------------------------------------
@@ -523,8 +538,8 @@ test('settings CRUD completeness + Teams deep-dive', async ({ page }) => {
 
   console.log('\n***** TEAMS DEEP-DIVE (headline) *****');
   const tm = results.teams;
-  if (!results.tabsFound.includes('Teams')) {
-    console.log('  Teams tab NOT present for this user.');
+  if (!results.tabsFound.includes('Team')) {
+    console.log('  Teams section NOT present for this user.');
   } else {
     console.log(`  reached=${tm.reached} memberRows=${tm.memberRows} perMemberActions=${tm.perMemberActions}`);
     console.log(`  profileClickable=${tm.profileClickable} (${tm.profileNote})`);

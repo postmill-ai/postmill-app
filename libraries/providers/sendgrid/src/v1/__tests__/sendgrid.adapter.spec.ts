@@ -179,15 +179,15 @@ describe('SendGridAdapter', () => {
 
   // --- verifyWebhook ---
 
-  it('verifies webhook using ECDSA public key and verification key', async () => {
+  it('verifies webhook using lowercase Node request headers', async () => {
     process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test';
     mockConvertPublicKeyToECDSA.mockReturnValue('pubkey');
     mockVerifySignature.mockReturnValue(true);
 
     const rawBody = Buffer.from('[{"event":"delivered"}]');
     const headers = {
-      'X-Twilio-Email-Event-Webhook-Signature': 'sig123',
-      'X-Twilio-Email-Event-Webhook-Timestamp': '1234567890',
+      'x-twilio-email-event-webhook-signature': 'sig123',
+      'x-twilio-email-event-webhook-timestamp': '1234567890',
     };
 
     const result = await adapter.verifyWebhook!(rawBody, headers);
@@ -200,6 +200,56 @@ describe('SendGridAdapter', () => {
       '1234567890',
     );
     expect(result).toBe(true);
+  });
+
+  it('verifies webhook using canonical mixed-case SendGrid headers', async () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test';
+    mockConvertPublicKeyToECDSA.mockReturnValue('pubkey');
+    mockVerifySignature.mockReturnValue(true);
+
+    const result = await adapter.verifyWebhook!(Buffer.from('[]'), {
+      'X-Twilio-Email-Event-Webhook-Signature': 'sig123',
+      'X-Twilio-Email-Event-Webhook-Timestamp': '1234567890',
+    });
+
+    expect(result).toBe(true);
+  });
+
+  it('verifies webhook using uppercase headers', async () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test';
+    mockConvertPublicKeyToECDSA.mockReturnValue('pubkey');
+    mockVerifySignature.mockReturnValue(true);
+
+    const result = await adapter.verifyWebhook!(Buffer.from('[]'), {
+      'X-TWILIO-EMAIL-EVENT-WEBHOOK-SIGNATURE': 'sig123',
+      'X-TWILIO-EMAIL-EVENT-WEBHOOK-TIMESTAMP': '1234567890',
+    });
+
+    expect(result).toBe(true);
+  });
+
+  it('returns false without verifying when the signature header is missing', async () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test';
+    mockConvertPublicKeyToECDSA.mockReturnValue('pubkey');
+
+    const result = await adapter.verifyWebhook!(Buffer.from('[]'), {
+      'x-twilio-email-event-webhook-timestamp': '1234567890',
+    });
+
+    expect(result).toBe(false);
+    expect(mockVerifySignature).not.toHaveBeenCalled();
+  });
+
+  it('returns false without verifying when the timestamp header is missing', async () => {
+    process.env.EMAIL_WEBHOOK_SECRET = 'whsec-test';
+    mockConvertPublicKeyToECDSA.mockReturnValue('pubkey');
+
+    const result = await adapter.verifyWebhook!(Buffer.from('[]'), {
+      'x-twilio-email-event-webhook-signature': 'sig123',
+    });
+
+    expect(result).toBe(false);
+    expect(mockVerifySignature).not.toHaveBeenCalled();
   });
 
   it('returns false when verification fails', async () => {
@@ -258,11 +308,12 @@ describe('SendGridAdapter', () => {
     ]);
   });
 
-  it('maps bounce event to bounced', () => {
+  it('maps a hard bounce event to bounced', () => {
     const rawBody = Buffer.from(
       JSON.stringify([
         {
           event: 'bounce',
+          type: 'bounce',
           sg_message_id: 'msg-bad.filter-1',
           email: 'bounce@example.com',
           timestamp: 1700000000,
@@ -272,6 +323,23 @@ describe('SendGridAdapter', () => {
 
     const events = adapter.parseWebhook!(rawBody, {});
     expect(events[0].status).toBe('bounced');
+  });
+
+  it('ignores blocked (temporary) bounce events', () => {
+    const rawBody = Buffer.from(
+      JSON.stringify([
+        {
+          event: 'bounce',
+          type: 'blocked',
+          sg_message_id: 'msg-blocked.filter-1',
+          email: 'blocked@example.com',
+          timestamp: 1700000000,
+        },
+      ]),
+    );
+
+    const events = adapter.parseWebhook!(rawBody, {});
+    expect(events).toEqual([]);
   });
 
   it('maps dropped event to failed', () => {
@@ -417,11 +485,18 @@ describe('SendGridAdapter', () => {
     expect(events[0].providerMessageId).toBe('simple-id');
   });
 
-  it('defaults unknown event to delivered', () => {
+  it.each([
+    ['processed'],
+    ['deferred'],
+    ['unsubscribe'],
+    ['group_unsubscribe'],
+    ['group_resubscribe'],
+    ['something-unknown'],
+  ])('does not report %s as a delivery', (eventName) => {
     const rawBody = Buffer.from(
       JSON.stringify([
         {
-          event: 'something-unknown',
+          event: eventName,
           sg_message_id: 'msg-1.filter-1',
           email: 'user@example.com',
           timestamp: 1700000000,
@@ -430,6 +505,49 @@ describe('SendGridAdapter', () => {
     );
 
     const events = adapter.parseWebhook!(rawBody, {});
-    expect(events[0].status).toBe('delivered');
+
+    expect(events).toEqual([]);
+  });
+
+  it('keeps recognized events and drops unsupported events in a mixed batch', () => {
+    const rawBody = Buffer.from(
+      JSON.stringify([
+        {
+          event: 'processed',
+          sg_message_id: 'msg-1.filter-1',
+          email: 'user@example.com',
+          timestamp: 1700000000,
+        },
+        {
+          event: 'delivered',
+          sg_message_id: 'msg-1.filter-1',
+          email: 'user@example.com',
+          timestamp: 1700000100,
+        },
+        {
+          event: 'deferred',
+          sg_message_id: 'msg-1.filter-1',
+          email: 'user@example.com',
+          timestamp: 1700000200,
+        },
+        {
+          event: 'unsubscribe',
+          sg_message_id: 'msg-1.filter-1',
+          email: 'user@example.com',
+          timestamp: 1700000300,
+        },
+      ]),
+    );
+
+    const events = adapter.parseWebhook!(rawBody, {});
+
+    expect(events).toEqual([
+      {
+        providerMessageId: 'msg-1',
+        recipient: 'user@example.com',
+        status: 'delivered',
+        occurredAt: new Date(1700000100 * 1000),
+      },
+    ]);
   });
 });

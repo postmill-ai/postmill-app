@@ -4,9 +4,11 @@ import { FC, useState, useCallback } from 'react';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import i18next from 'i18next';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
+import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import { SafeContent } from '@postmill-ai/frontend/components/shared/safe-content';
 import { KebabMenu } from '@postmill-ai/frontend/components/ui/kebab-menu';
 import { DiscussionEditor } from '@postmill-ai/frontend/components/campaigns/dashboard/discussion-editor';
@@ -22,9 +24,10 @@ interface NoteCardProps {
   isReply?: boolean;
   loadList: (query: string) => Promise<{ id: string; label: string; image: string }[]>;
   onMutate: () => void;
+  canUpdate?: boolean;
 }
 
-const UserAvatar: FC<{ url?: string | null; name?: string; size?: number }> = ({
+const UserAvatar: FC<{ url?: string | null; name?: string | null; size?: number }> = ({
   url,
   name,
   size = 32,
@@ -46,6 +49,7 @@ export const NoteCard: FC<NoteCardProps> = ({
   isReply,
   loadList,
   onMutate,
+  canUpdate = true,
 }) => {
   const fetch = useFetch();
   const toaster = useToaster();
@@ -55,6 +59,7 @@ export const NoteCard: FC<NoteCardProps> = ({
   const [busy, setBusy] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const resolved = !!note.resolvedAt;
+  const authorName = note.author?.name || t('team_member_fallback', 'Team member');
 
   const call = useCallback(
     async (url: string, method: string, body?: any) => {
@@ -70,6 +75,9 @@ export const NoteCard: FC<NoteCardProps> = ({
         }
         onMutate();
         return true;
+      } catch {
+        toaster.show(t('action_failed', 'Something went wrong'), 'warning');
+        return false;
       } finally {
         setBusy(false);
       }
@@ -84,6 +92,7 @@ export const NoteCard: FC<NoteCardProps> = ({
         parentId: note.id,
       });
       if (ok) setReplying(false);
+      return ok;
     },
     [call, campaignId, note.id]
   );
@@ -94,6 +103,7 @@ export const NoteCard: FC<NoteCardProps> = ({
         content,
       });
       if (ok) setEditing(false);
+      return ok;
     },
     [call, campaignId, note.id]
   );
@@ -143,14 +153,14 @@ export const NoteCard: FC<NoteCardProps> = ({
       )}
     >
       <div className="flex items-start gap-[10px]">
-        <UserAvatar url={note.author?.avatarUrl} name={note.author?.name} />
+        <UserAvatar url={note.author?.avatarUrl} name={authorName} />
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-[8px] flex-wrap">
             <span className="text-[13px] font-semibold text-textColor">
-              {note.author?.name || t('unknown', 'Unknown')}
+              {authorName}
             </span>
             <span className="text-[11px] text-newTableText">
-              {dayjs(note.createdAt).fromNow()}
+              {dayjsForLanguage(note.createdAt, i18next.resolvedLanguage).fromNow()}
             </span>
             {note.editedAt && (
               <span className="text-[11px] text-newTableText">({t('edited', 'edited')})</span>
@@ -163,10 +173,12 @@ export const NoteCard: FC<NoteCardProps> = ({
             )}
           </div>
         </div>
-        <KebabMenu ariaLabel={t('note_actions', 'Note actions')} align="right" items={kebabItems} />
+        {canUpdate && (
+          <KebabMenu ariaLabel={t('note_actions', 'Note actions')} align="right" items={kebabItems} />
+        )}
       </div>
 
-      {editing ? (
+      {canUpdate && editing ? (
         <DiscussionEditor
           initialContent={note.content}
           onSubmit={submitEdit}
@@ -189,7 +201,7 @@ export const NoteCard: FC<NoteCardProps> = ({
           <button
             key={r.emoji}
             type="button"
-            disabled={busy}
+            disabled={busy || !canUpdate}
             onClick={() => toggleReaction(r.emoji)}
             className={clsx(
               'flex items-center gap-[4px] h-[24px] px-[8px] rounded-full border text-[12px] transition-colors',
@@ -202,39 +214,43 @@ export const NoteCard: FC<NoteCardProps> = ({
             <span>{r.count}</span>
           </button>
         ))}
-        <button
-          type="button"
-          onClick={() => setEmojiOpen((v) => !v)}
-          className="h-[24px] px-[8px] rounded-full border border-newTableBorder text-[12px] text-newTableText hover:text-textColor"
-        >
-          ＋
-        </button>
-        {emojiOpen && (
-          <div className="absolute z-50 top-[28px] left-0 flex items-center gap-[4px] p-[6px] rounded-[8px] border border-newTableBorder bg-newBgColorInner shadow-lg">
-            {QUICK_EMOJI.map((e) => (
+        {canUpdate && (
+          <>
+            <button
+              type="button"
+              onClick={() => setEmojiOpen((v) => !v)}
+              className="h-[24px] px-[8px] rounded-full border border-newTableBorder text-[12px] text-newTableText hover:text-textColor"
+            >
+              ＋
+            </button>
+            {emojiOpen && (
+              <div className="absolute z-50 top-[28px] left-0 flex items-center gap-[4px] p-[6px] rounded-[8px] border border-newTableBorder bg-newBgColorInner shadow-lg">
+                {QUICK_EMOJI.map((e) => (
+                  <button
+                    key={e}
+                    type="button"
+                    onClick={() => toggleReaction(e)}
+                    className="w-[28px] h-[28px] rounded-[6px] hover:bg-boxHover text-[16px]"
+                  >
+                    {e}
+                  </button>
+                ))}
+              </div>
+            )}
+            {!isReply && (
               <button
-                key={e}
                 type="button"
-                onClick={() => toggleReaction(e)}
-                className="w-[28px] h-[28px] rounded-[6px] hover:bg-boxHover text-[16px]"
+                onClick={() => setReplying((v) => !v)}
+                className="h-[24px] px-[8px] text-[12px] text-newTableText hover:text-textColor ms-[4px]"
               >
-                {e}
+                {t('reply', 'Reply')}
               </button>
-            ))}
-          </div>
-        )}
-        {!isReply && (
-          <button
-            type="button"
-            onClick={() => setReplying((v) => !v)}
-            className="h-[24px] px-[8px] text-[12px] text-newTableText hover:text-textColor ms-[4px]"
-          >
-            {t('reply', 'Reply')}
-          </button>
+            )}
+          </>
         )}
       </div>
 
-      {replying && (
+      {canUpdate && replying && (
         <DiscussionEditor
           placeholder={t('write_a_reply_placeholder', 'Write a reply…')}
           onSubmit={submitReply}
@@ -257,6 +273,7 @@ export const NoteCard: FC<NoteCardProps> = ({
               isReply
               loadList={loadList}
               onMutate={onMutate}
+              canUpdate={canUpdate}
             />
           ))}
         </div>

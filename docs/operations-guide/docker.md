@@ -34,8 +34,8 @@ environment.
 | Docker Hub | `postmillai/postmill-app` | The same image, copied over manually at release time — it may lag GHCR briefly. Anonymous pulls are subject to Docker Hub's rate limits |
 
 ```bash
-docker pull ghcr.io/postmill-ai/postmill-app:v1.6.0   # GitHub Container Registry
-docker pull postmillai/postmill-app:v1.6.0            # Docker Hub
+docker pull ghcr.io/postmill-ai/postmill-app:v2.0.0   # GitHub Container Registry
+docker pull postmillai/postmill-app:v2.0.0            # Docker Hub
 ```
 
 Each release is available on both as `:vX.Y.Z` and `:latest`, built for `linux/amd64` only.
@@ -89,7 +89,7 @@ API_LIMIT: 600
 | `postmill-uploads`   | `/uploads/`               | Uploaded media in local platform mode (the default). With `STORAGE_PROVIDER=s3`, it remains the migration source and rollback target, and nginx still serves legacy `/uploads/...` URLs from it, passing files no longer on disk to the frontend's S3 redirect |
 
 The `:latest` tag shown above is suitable for quick-start only. In production, pin a specific
-version tag (for example, `ghcr.io/postmill-ai/postmill-app:v1.6.0`, or `postmillai/postmill-app:v1.6.0`
+version tag (for example, `ghcr.io/postmill-ai/postmill-app:v2.0.0`, or `postmillai/postmill-app:v2.0.0`
 on Docker Hub) to get a known rollback target.
 
 ### Organization archive spool
@@ -182,18 +182,39 @@ with TLS termination (nginx, Caddy, Traefik, or your cloud load balancer).
 
 ```nginx
 # Example nginx
+# Add this map to the http {} block of your nginx.conf.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
 server {
     listen 443 ssl;
     server_name postmill.example.com;
 
     location / {
         proxy_pass http://127.0.0.1:4007;
+        proxy_http_version 1.1;
+        # Media uploads and .pdesign/setup imports pass through this proxy.
+        client_max_body_size 2G;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
+        # Forward WebSocket upgrades for designer collaboration.
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        # Idle collaboration sockets outlive nginx's 60-second default.
+        proxy_read_timeout 3600s;
     }
 }
 ```
+
+**WebSocket requirements.** Designer collaboration uses a WebSocket at `/api/collaboration`. Other
+real-time features, such as the AI Designer, also use WebSockets. Your reverse proxy must speak
+HTTP/1.1 and forward the `Upgrade` and `Connection` headers as shown above, and it must not close
+idle connections before the user's next edit. Collaboration has no polling fallback, so a proxy
+that strips the upgrade headers (or uses a short read timeout) leaves it unable to connect. Caddy
+and Traefik forward WebSocket upgrades by default; for nginx, use the configuration above.
 
 ### Secrets management
 
@@ -219,23 +240,31 @@ services:
           memory: 2G
 ```
 
-### Migrations on first boot
+### Migrations on boot
 
-The container does **not** apply migrations (or run `prisma-generate`) on boot — the Prisma client is
-generated at image build time and migrations are applied explicitly. Apply migrations after deploy
-using the canonical path described in [Database](../developer-docs/database.md). `pnpm` is not
-installed in the runtime image, but the pinned Prisma CLI (6.5.0) is, so no download is needed:
+The container applies committed migrations **before it starts the backend, frontend or nginx** (it
+does not run `prisma-generate`; the Prisma client is generated at image build time from the schema
+baked into the image). `docker/entrypoint.sh` calls `tools/db/migrate-deploy-safe.mjs`, which runs the
+canonical `prisma migrate deploy` and exits non-zero on failure so the container never serves traffic
+against an older schema. `pnpm` is not installed in the runtime image, but the pinned Prisma CLI
+(6.5.0) is, so no download is needed.
+
+Check the migration status after a deploy:
 
 ```bash
 # Run inside the container once the image is up
-docker exec -w /app postmill node_modules/.bin/prisma migrate deploy \
+docker exec -w /app postmill node_modules/.bin/prisma migrate status \
   --schema ./libraries/nestjs-libraries/src/database/prisma/schema.prisma
 
-# Or, from a source checkout, the helper that runs the same command for you
+# Or, from a source checkout, the helper that applies pending migrations for you
 ./tools/db/postmill-migrate.sh
 ```
+
+The helper and `docker exec` only work on a running container. If it is crash-looping after a failed
+migration, use the one-off `docker compose run` form in
+[Upgrading → Verify migrations](./upgrading.md#_5-verify-migrations).
 
 For local prototyping or reset only, `pnpm run prisma-db-push` is available; never use it against a
 shared or production database.
 
-> Verified against v1.6.0
+> Verified against v2.0.0

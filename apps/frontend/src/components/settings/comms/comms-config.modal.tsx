@@ -26,6 +26,29 @@ const CODE_INSTRUCTIONS: Record<string, [string, string]> = {
   line: ['comms_code_instructions_line', 'Add the bot as a friend on LINE and send: link {code}'],
 };
 
+// Stable backend conflict codes → translation keys. The backend message is an
+// English fallback; the dialog shows the localized copy for the current locale.
+const COMMS_ERROR_TRANSLATIONS: Record<string, [string, string]> = {
+  telegram_bot_in_use_by_channel: [
+    'telegram_bot_in_use_by_channel',
+    'This bot is already connected as a posting channel in another workspace or deployment. Chat needs its own bot. Create a separate bot with @BotFather for chat.',
+  ],
+};
+
+function commsErrorText(
+  body: { code?: string; message?: unknown } | null,
+  t: (key: string, fallback: string) => string,
+  fallback: string,
+): string {
+  if (body?.code && COMMS_ERROR_TRANSLATIONS[body.code]) {
+    const [key, text] = COMMS_ERROR_TRANSLATIONS[body.code];
+    return t(key, text);
+  }
+  const raw = body?.message;
+  if (Array.isArray(raw)) return raw.join(', ');
+  return typeof raw === 'string' && raw ? raw : fallback;
+}
+
 // Loader shell: resolves the provider/links/members from the shared SWR cache
 // and mounts the stateful form only once the provider is known, so the form's
 // initial state (e.g. the enabled switch) is derived from real data.
@@ -160,8 +183,11 @@ const CommsConfigFormInner: FC<{
         }),
       });
       if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        toaster.show(text || t('request_failed', 'Request failed'), 'warning');
+        const body = await res.json().catch(() => null);
+        toaster.show(
+          commsErrorText(body, t, t('request_failed', 'Request failed')),
+          'warning'
+        );
         return;
       }
       toaster.show(t('comms_provider_saved', 'Provider saved'), 'success');
@@ -313,13 +339,16 @@ const CommsConfigFormInner: FC<{
         body: JSON.stringify({}),
       });
       if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        // The backend's reason is the useful part — show it verbatim.
-        // ValidationPipe 400s return message as a string ARRAY.
-        const raw = body.message;
+        const body = await res.json().catch(() => null);
+        // The backend's reason is the useful part — show it verbatim unless a
+        // stable code has a translated message. ValidationPipe 400s return
+        // message as a string ARRAY.
         setConnectError(
-          (Array.isArray(raw) ? raw.join(', ') : raw) ||
+          commsErrorText(
+            body,
+            t,
             t('could_not_connect_to_platform', 'Could not connect to the platform')
+          )
         );
         return;
       }
@@ -352,6 +381,9 @@ const CommsConfigFormInner: FC<{
   const handleRemove = useCallback(async () => {
     const approved = await decision.open({
       description: t('comms_remove_confirm', 'Remove this provider and its user links?'),
+      approveLabel: t('remove', 'Remove'),
+      cancelLabel: t('cancel', 'Cancel'),
+      approveDanger: true,
     });
     if (!approved) return;
     setBusy(true);
@@ -465,6 +497,9 @@ const CommsConfigFormInner: FC<{
     async (link: CommsLink) => {
       const approved = await decision.open({
         description: t('comms_link_delete_confirm', 'Remove this link?'),
+        approveLabel: t('remove', 'Remove'),
+        cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
       if (!approved) return;
       return linkAction(`/settings/comms/links/${link.id}`, { method: 'DELETE' });
@@ -558,6 +593,7 @@ const CommsConfigFormInner: FC<{
         type="button"
         role="switch"
         aria-checked={enabled}
+        aria-label={t('enabled', 'Enabled')}
         onClick={() => setEnabled((v) => !v)}
         className="flex items-center gap-[8px]"
       >
@@ -689,7 +725,7 @@ const CommsConfigFormInner: FC<{
               CODE_INSTRUCTIONS[identifier]?.[1] ?? 'Send the bot: link {code}'
             ).replace('{code}', issuedCode.code)}
           </div>
-          <div className="text-[12px] text-textColor/50">
+          <div className="text-[12px] text-newTableText">
             {t('comms_code_expiry', 'The code is shown once and expires in 15 minutes.')}
           </div>
         </div>
@@ -740,7 +776,7 @@ const CommsConfigFormInner: FC<{
               <span className="text-[13px] text-textColor truncate">
                 {link.userName || link.userEmail}
                 {link.externalDisplayName && (
-                  <span className="text-textColor/50"> · {link.externalDisplayName}</span>
+                  <span className="text-newTableText"> · {link.externalDisplayName}</span>
                 )}
               </span>
               <span

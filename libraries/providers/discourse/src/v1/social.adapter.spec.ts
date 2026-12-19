@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { DiscourseProvider } from './social.adapter';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import { PROVIDER_CAPABILITIES, setSocialFetchPorts } from '@postmill-ai/provider-kernel';
 
 vi.mock('@postmill-ai/helpers/auth/auth.service', () => ({
   AuthService: {
@@ -13,7 +13,18 @@ const safeFetchMock = vi.fn();
 const undiciFetchMock = vi.fn();
 
 class RefreshTokenError extends Error {}
-class BadBodyError extends Error {}
+class BadBodyError extends Error {
+  constructor(
+    _identifier: string,
+    _json: string,
+    _body: unknown,
+    message = '',
+    public status?: number
+  ) {
+    super(message);
+    this.name = 'BadBodyError';
+  }
+}
 
 setSocialFetchPorts({
   safeFetch: safeFetchMock,
@@ -213,6 +224,81 @@ describe('DiscourseProvider', () => {
     });
   });
 
+  it('replies to the previous post for later thread follow-ups', async () => {
+    undiciFetchMock
+      .mockResolvedValueOnce(jsonResponse({ id: 60, post_number: 2 }))
+      .mockResolvedValueOnce(
+        jsonResponse({ id: 61, topic_id: 42, topic_slug: 'hello-world-this-is-a-topic', post_number: 3 })
+      );
+
+    const responses = await provider.comment(
+      '1',
+      '42',
+      '60',
+      '',
+      [{ id: 'comment-2', message: 'nested reply', settings: {} }],
+      integration
+    );
+
+    const [lookupUrl, lookupInit] = undiciFetchMock.mock.calls[0];
+    expect(lookupUrl).toBe('https://forum.example.com/posts/60.json');
+    expect(lookupInit.headers['Api-Key']).toBe('discourse-api-key');
+
+    const [createUrl, createInit] = undiciFetchMock.mock.calls[1];
+    expect(createUrl).toBe('https://forum.example.com/posts.json');
+    expect(JSON.parse(createInit.body)).toEqual({
+      topic_id: 42,
+      raw: 'nested reply',
+      reply_to_post_number: 2,
+    });
+    expect(responses[0]).toMatchObject({
+      id: 'comment-2',
+      postId: '61',
+      releaseURL: 'https://forum.example.com/t/hello-world-this-is-a-topic/42/3',
+    });
+  });
+
+  it('does not create the reply when the previous post lookup fails', async () => {
+    undiciFetchMock.mockResolvedValueOnce(
+      jsonResponse({ errors: ['The requested URL or resource could not be found.'] }, 404)
+    );
+
+    await expect(
+      provider.comment(
+        '1',
+        '42',
+        '60',
+        '',
+        [{ id: 'comment-2', message: 'nested reply', settings: {} }],
+        integration
+      )
+    ).rejects.toBeInstanceOf(BadBodyError);
+
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+    expect(undiciFetchMock.mock.calls[0][0]).toBe('https://forum.example.com/posts/60.json');
+  });
+
+  it('fails non-retriably when Discourse holds a reply for approval', async () => {
+    undiciFetchMock.mockResolvedValue(
+      jsonResponse({ action: 'enqueued', pending_post: { id: 62 } })
+    );
+
+    const error = await provider
+      .comment(
+        '1',
+        '42',
+        undefined,
+        '',
+        [{ id: 'comment-2', message: 'held reply', settings: {} }],
+        integration
+      )
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(BadBodyError);
+    expect(error.message).toContain('moderator approval');
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('maps a 403 response to a refresh-token (reconnect) error', async () => {
     undiciFetchMock.mockResolvedValue(
       jsonResponse({ errors: ['You are not permitted to view the requested resource.'] }, 403)
@@ -226,5 +312,37 @@ describe('DiscourseProvider', () => {
         integration
       )
     ).rejects.toBeInstanceOf(RefreshTokenError);
+  });
+
+  it('fails non-retriably when Discourse holds the topic for approval', async () => {
+    undiciFetchMock.mockResolvedValue(
+      jsonResponse({ id: 61, post: { id: 61, topic_id: null } })
+    );
+
+    const error = await provider
+      .post(
+        '1',
+        '',
+        [{ id: 'post-4', message: 'held for approval', settings: {} }],
+        integration
+      )
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(BadBodyError);
+    expect(error.message).toContain('moderator approval');
+    expect(undiciFetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('DiscourseProvider capability matrix', () => {
+  it('keeps the comments flag consistent with the adapter comment surface', () => {
+    // Discourse posts replies into a topic via comment(), but never implements
+    // fetchComments/replyToComment, so the comments inbox is not supported.
+    const provider = new DiscourseProvider();
+    expect(provider.commentsCapabilities.read).toBe(false);
+    expect(PROVIDER_CAPABILITIES['discourse'].comments).toBe(false);
+    expect(PROVIDER_CAPABILITIES['discourse'].comments).toBe(
+      provider.commentsCapabilities.read
+    );
   });
 });

@@ -8,6 +8,20 @@ const push = vi.fn();
 const mockRetry = vi.fn();
 const mockDismiss = vi.fn();
 const mockShow = vi.fn();
+const permissionState = vi.hoisted(() => ({
+  resolved: true,
+  canUpdatePosts: true,
+}));
+
+vi.mock('@postmill-ai/frontend/components/layout/use-permissions', () => ({
+  usePermissions: () => ({
+    isResolved: permissionState.resolved,
+    hasPermission: (resource: string, action: string) =>
+      resource === 'posts' && action === 'update'
+        ? permissionState.canUpdatePosts
+        : false,
+  }),
+}));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -36,6 +50,12 @@ vi.mock('@postmill-ai/frontend/components/analytics/kit/states', () => ({
     <div data-testid="tab-skeleton" data-variant={variant} />
   ),
   EmptyState: ({ title }: { title?: string }) => <div data-testid="empty-state">{title}</div>,
+  ErrorState: ({ title, onRetry }: { title?: string; onRetry?: () => void }) => (
+    <div data-testid="error-state">
+      <span>{title}</span>
+      <button type="button" onClick={onRetry}>Try again</button>
+    </div>
+  ),
 }));
 
 vi.mock('@postmill-ai/react/form/button', () => ({
@@ -67,6 +87,8 @@ function makeItem(overrides: Partial<AttentionItemDto> = {}): AttentionItemDto {
 describe('AttentionFeed', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    permissionState.resolved = true;
+    permissionState.canUpdatePosts = true;
     mockHook.mockReturnValue({ data: undefined, isLoading: true, retryPost: mockRetry, dismissAnomaly: mockDismiss });
   });
 
@@ -81,6 +103,23 @@ describe('AttentionFeed', () => {
 
     expect(screen.getByText('All clear')).toBeTruthy();
     expect(screen.getByText('Nothing needs your attention right now.')).toBeTruthy();
+  });
+
+  it('shows a retryable error instead of All clear after an initial failure', () => {
+    const mutate = vi.fn();
+    mockHook.mockReturnValue({
+      data: undefined,
+      error: new Error('Failed to load attention'),
+      isLoading: false,
+      mutate,
+      retryPost: mockRetry,
+      dismissAnomaly: mockDismiss,
+    });
+    render(<AttentionFeed />);
+
+    expect(screen.queryByText('All clear')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 
   it('renders items sorted by severity', () => {
@@ -241,6 +280,35 @@ describe('AttentionFeed', () => {
     await waitFor(() => {
       expect(mockRetry).toHaveBeenCalledWith('post-a');
     });
+  });
+
+  it('hides Retry without posts:update while keeping failed-post details readable', async () => {
+    permissionState.canUpdatePosts = false;
+    const items = [
+      makeItem({
+        id: 'failed-1',
+        kind: 'failed-posts',
+        severity: 'critical',
+        title: 'Failed post',
+        count: 1,
+        action: {
+          label: 'Retry',
+          type: 'retry-post' as const,
+          payload: {
+            posts: [{ id: 'post-a', channelName: 'X / @acct', error: 'Rate limited' }],
+          },
+        },
+      }),
+    ];
+    mockHook.mockReturnValue({ data: { items }, isLoading: false, retryPost: mockRetry, dismissAnomaly: mockDismiss });
+
+    render(<AttentionFeed />);
+    fireEvent.click(await screen.findByText(/Show 1 failed post/));
+
+    expect(screen.getByText('X / @acct')).toBeTruthy();
+    expect(screen.getByText('Rate limited')).toBeTruthy();
+    expect(screen.queryByText('Retry')).toBeNull();
+    expect(mockRetry).not.toHaveBeenCalled();
   });
 
   it('dismisses anomaly items and calls dismissAnomaly', async () => {

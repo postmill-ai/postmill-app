@@ -15,12 +15,30 @@ function hasAuthHeader(options: RequestInit): boolean {
   return 'auth' in (options.headers as Record<string, string>);
 }
 
+export interface FetchRequestInit extends RequestInit {
+  suppressPaymentDialog?: boolean;
+  suppressRateLimitToast?: boolean;
+}
+
 export interface Params {
   baseUrl: string;
-  beforeRequest?: (url: string, options: RequestInit) => Promise<RequestInit>;
+  beforeRequest?: (
+    url: string,
+    options: FetchRequestInit
+  ) => Promise<FetchRequestInit>;
+  /**
+   * Post-response hook for cross-cutting handling (auth redirects, billing
+   * dialogs). Its boolean return value is legacy: the wrapper always settles
+   * with the response, so a handled refusal still reaches the caller, which
+   * must check `response.ok`. Returning `false` must never strand a caller.
+   *
+   * For failure responses the handler receives a clone, so it may read the body
+   * (the payment dialog shows the server's message) without consuming it for
+   * the caller. Success responses are left untouched for streamed downloads.
+   */
   afterRequest?: (
     url: string,
-    options: RequestInit,
+    options: FetchRequestInit,
     response: Response
   ) => Promise<boolean>;
 }
@@ -30,7 +48,7 @@ export const customFetch = (
   showorg?: string,
   secured: boolean = true
 ) => {
-  return async function newFetch(url: string, options: RequestInit = {}) {
+  return async function newFetch(url: string, options: FetchRequestInit = {}) {
     const loggedAuth =
       typeof window === 'undefined'
         ? undefined
@@ -62,15 +80,32 @@ export const customFetch = (
         : {}),
     });
 
-    if (
-      !params?.afterRequest ||
-      (await params?.afterRequest?.(url, options, fetchRequest))
-    ) {
-      return fetchRequest;
+    // `afterRequest` may already have acted on the response (402 payment
+    // dialog, 406 finish-trial dialog, workspace redirect) and returns false to
+    // mean "handled". The caller still needs a settled promise so it can clear
+    // its in-progress UI; returning a never-settling promise left composer
+    // locks, "Merging…" states and the Designer's generating spinner stuck
+    // until the user cancelled or reloaded the original tab. Hand back the
+    // response instead.
+    if (params?.afterRequest) {
+      // Hand the handler a copy for failures: it may read the body (the billing
+      // dialog shows the server's message) and the caller must still be able to
+      // read the same body to explain the refusal after the dialog closes.
+      // Success responses are left alone — cloning a streamed download would
+      // buffer it in memory.
+      let observed = fetchRequest;
+      if (!fetchRequest.ok) {
+        try {
+          observed = fetchRequest.clone();
+        } catch {
+          // A body that cannot be cloned (already consumed) is still usable by
+          // the handler alone; never let observation break the caller's fetch.
+        }
+      }
+      await params.afterRequest(url, options, observed);
     }
 
-    // @ts-ignore
-    return new Promise((res) => {}) as Response;
+    return fetchRequest;
   };
 };
 

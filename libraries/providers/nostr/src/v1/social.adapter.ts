@@ -27,6 +27,10 @@ const list = [
   'wss://vault.iris.to',
 ];
 
+// Matches the per-relay publish acknowledgement window in nostr-tools
+// (publishTimeout = 4400ms) so a stalled handshake can never outlive a publish.
+const CONNECT_TIMEOUT_MS = 4000;
+
 export class NostrProvider extends SocialAbstract implements SocialProvider {
   private _pool: SimplePool | undefined;
   private get pool(): SimplePool {
@@ -117,37 +121,62 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
     return {};
   }
 
-  private async publish(pubkey: string, event: any) {
-    let id = '';
-    for (const relay of list) {
-      try {
-        const relayInstance = await Relay.connect(relay);
-        const value = new Promise<any>((resolve) => {
-          relayInstance.subscribe([{ kinds: [1], authors: [pubkey] }], {
-            eoseTimeout: 6000,
-            onevent: (event) => {
-              resolve(event);
-            },
-            oneose: () => {
-              resolve({});
-            },
-            onclose: () => {
-              resolve({});
-            },
-          });
-        });
+  // nostr-tools rejects the connect promise when its timeout fires, but leaves
+  // the underlying WebSocket in CONNECTING; Relay.close() only closes a socket
+  // that is already OPEN. Close the pending handshake directly so a relay that
+  // completes it just after we stopped waiting cannot leak a live connection.
+  private closePendingSocket(relayInstance?: Relay) {
+    const socket = (
+      relayInstance as unknown as {
+        ws?: { readyState: number; close: () => void };
+      }
+    )?.ws;
+    if (socket?.readyState === WebSocket.CONNECTING) {
+      socket.close();
+    }
+  }
 
+  private async publish(event: any): Promise<string> {
+    if (!event?.id) {
+      throw new Error('Nostr publish failed: the signed event has no id');
+    }
+
+    let accepted = false;
+    const failures: string[] = [];
+
+    for (const relay of list) {
+      let relayInstance: Relay | undefined;
+      try {
+        // nostr-tools' static Relay.connect() forwards options to the relay
+        // constructor but not to .connect() (2.23.5), so the timeout must be
+        // passed on the instance call. Without it a relay that accepts the
+        // socket but never completes the WebSocket/TLS handshake hangs until
+        // the OS socket timeout.
+        relayInstance = new Relay(relay);
+        await relayInstance.connect({ timeout: CONNECT_TIMEOUT_MS });
+        // Relay.publish resolves only after the relay acknowledges the event
+        // with an OK message (and rejects on rejection or timeout), so a
+        // resolved publish is evidence that this relay accepted it.
         await relayInstance.publish(event);
-        const all = await value;
-        relayInstance.close();
-        // relayInstance.close();
-        id = id || all?.id;
+        accepted = true;
       } catch (err) {
-        /**empty**/
+        failures.push(`${relay}: ${(err as Error)?.message || 'unknown error'}`);
+      } finally {
+        this.closePendingSocket(relayInstance);
+        relayInstance?.close();
       }
     }
 
-    return id;
+    if (!accepted) {
+      // Never report a publication that no relay accepted — callers persist the
+      // returned post id and notify the user, so an empty id would masquerade
+      // as a successful publish with a broken release URL.
+      throw new Error(
+        `Nostr publish failed: no relay accepted the event (${failures.join('; ')})`
+      );
+    }
+
+    return event.id;
   }
 
   async authenticate(params: {
@@ -193,6 +222,19 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
       : post.message;
   }
 
+  // A Nostr event id is the hash of its content, tags, author, and created_at.
+  // Using the post's stable intended publication time (rather than the current
+  // clock) keeps that id identical when Inngest retries the publish step, so
+  // relays that already accepted the first attempt dedupe the retry.
+  private eventCreatedAt(post: PostDetails): number {
+    const publishedAt = post.publishedAt
+      ? Date.parse(post.publishedAt)
+      : Number.NaN;
+    return Number.isFinite(publishedAt)
+      ? Math.floor(publishedAt / 1000)
+      : Math.floor(Date.now() / 1000);
+  }
+
   async post(
     id: string,
     accessToken: string,
@@ -206,17 +248,17 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
         kind: 1, // Text note
         content: this.buildContent(firstPost),
         tags: [],
-        created_at: Math.floor(Date.now() / 1000),
+        created_at: this.eventCreatedAt(firstPost),
       },
       password
     );
 
-    const eventId = await this.publish(id, textEvent);
+    const eventId = await this.publish(textEvent);
 
     return [
       {
         id: firstPost.id,
-        postId: String(eventId),
+        postId: eventId,
         releaseURL: `https://primal.net/e/${eventId}`,
         status: 'completed',
       },
@@ -243,17 +285,17 @@ export class NostrProvider extends SocialAbstract implements SocialProvider {
           ['e', replyToId, '', 'reply'],
           ['p', id],
         ],
-        created_at: Math.floor(Date.now() / 1000),
+        created_at: this.eventCreatedAt(commentPost),
       },
       password
     );
 
-    const eventId = await this.publish(id, textEvent);
+    const eventId = await this.publish(textEvent);
 
     return [
       {
         id: commentPost.id,
-        postId: String(eventId),
+        postId: eventId,
         releaseURL: `https://primal.net/e/${eventId}`,
         status: 'completed',
       },

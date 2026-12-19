@@ -25,6 +25,7 @@ import { SkoolDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-set
 import { WhopDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/whop.dto';
 import { MeweDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/mewe.dto';
 import { ThreadsSettingsDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/threads.settings.dto';
+import { BlueskyDto } from '@postmill-ai/nestjs-libraries/dtos/posts/providers-settings/bluesky.settings.dto';
 
 export type ProviderExtension<T extends string, M> = { __type: T } & M;
 export type AllProvidersSettings =
@@ -62,7 +63,7 @@ export type AllProvidersSettings =
   | ProviderExtension<'line', None>
   | ProviderExtension<'matrix', None>
   | ProviderExtension<'discourse', None>
-  | ProviderExtension<'bluesky', None>
+  | ProviderExtension<'bluesky', BlueskyDto>
   | ProviderExtension<'telegram', None>
   | ProviderExtension<'nostr', None>
   | ProviderExtension<'moltbook', MoltbookDto>
@@ -112,7 +113,7 @@ export const allProviders = (setEmpty?: any) => {
     { value: setEmpty, name: 'line' },
     { value: setEmpty, name: 'matrix' },
     { value: setEmpty, name: 'discourse' },
-    { value: setEmpty, name: 'bluesky' },
+    { value: BlueskyDto, name: 'bluesky' },
     { value: setEmpty, name: 'telegram' },
     { value: setEmpty, name: 'nostr' },
     { value: setEmpty, name: 'vk' },

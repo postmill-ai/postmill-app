@@ -84,6 +84,21 @@ describe('replaceStaticImage', () => {
     });
   });
 
+  it('rejects a frozen output without pushing history or reporting success', async () => {
+    const store = setup();
+    store.getState().setOutputFrozen(0, true);
+    const history = store.getState().history.length;
+
+    await expect(replaceStaticImage({
+      store,
+      elementId: 'image',
+      item: { url: '/new.png', fileId: 'new-file', width: 1600, height: 900 },
+    })).resolves.toBe(false);
+
+    expect(image(store).src).toBe('/old.png');
+    expect(store.getState().history).toHaveLength(history);
+  });
+
   it('clears an incompatible crop when replacement dimensions are not measurable', () => {
     const store = setup();
     const patch = staticImageReplacementPatch(image(store), {

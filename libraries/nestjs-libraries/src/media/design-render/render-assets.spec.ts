@@ -53,21 +53,68 @@ const realFs = await vi.importActual<typeof import('fs')>('fs');
 const jobId = 'clzrenderassetspec0000001';
 const orgId = 'org-1';
 
+const CHUNK_SIZE = 16 * 1024 * 1024;
+
+interface MockBodyStream {
+  body: AsyncIterable<Buffer>;
+  bytesRead: () => number;
+}
+
+function streamOf(chunks: Buffer[]): MockBodyStream {
+  let bytes = 0;
+  return {
+    body: {
+      async *[Symbol.asyncIterator]() {
+        for (const chunk of chunks) {
+          bytes += chunk.length;
+          yield chunk;
+        }
+      },
+    },
+    bytesRead: () => bytes,
+  };
+}
+
+// Lazily emits `totalBytes` without ever holding the whole body in memory, so
+// the cap tests exercise real mid-stream cancellation rather than an already
+// allocated Buffer.
+function lazyStream(totalBytes: number, chunkSize = CHUNK_SIZE): MockBodyStream {
+  let bytes = 0;
+  return {
+    body: {
+      async *[Symbol.asyncIterator]() {
+        while (bytes < totalBytes) {
+          const n = Math.min(chunkSize, totalBytes - bytes);
+          bytes += n;
+          yield Buffer.alloc(n, 1);
+        }
+      },
+    },
+    bytesRead: () => bytes,
+  };
+}
+
 function mockFetchOk(
-  body: Buffer,
+  body: Buffer | MockBodyStream,
   contentType = 'video/mp4',
   headers: Record<string, string> = {},
 ) {
+  const stream = Buffer.isBuffer(body) ? streamOf([body]) : body;
   const map: Record<string, string> = {
     'content-type': contentType,
-    'content-length': String(body.byteLength),
+    ...(Buffer.isBuffer(body) ? { 'content-length': String(body.byteLength) } : {}),
     ...headers,
   };
+  const arrayBuffer = vi.fn(async () => {
+    throw new Error('arrayBuffer must not be used for capped downloads');
+  });
   return {
     ok: true,
     status: 200,
     headers: { get: (n: string) => map[n.toLowerCase()] ?? null },
-    arrayBuffer: async () => body,
+    body: stream.body,
+    arrayBuffer,
+    bytesRead: stream.bytesRead,
   };
 }
 
@@ -327,8 +374,10 @@ describe('preloadRenderMedia', () => {
     expect(mockFs.writeFileSync).not.toHaveBeenCalled();
   });
 
-  it('fails the job fast on a download error instead of rendering black', async () => {
-    const comp = compositionWith({ video: 'https://cdn.example.com/gone.mp4' });
+  it('fails the job fast on a download error and redacts signed URL secrets', async () => {
+    const comp = compositionWith({
+      video: 'https://user:pass@cdn.example.com/gone.mp4?X-Amz-Signature=secret&X-Amz-Credential=key#frag',
+    });
     mockSafeFetch.mockResolvedValue({
       ok: false,
       status: 503,
@@ -336,14 +385,24 @@ describe('preloadRenderMedia', () => {
       arrayBuffer: async () => Buffer.alloc(0),
     });
 
-    await expect(
-      preloadRenderMedia({ jobId, composition: comp, token }),
-    ).rejects.toThrow('Render media download failed (503): https://cdn.example.com/gone.mp4');
+    const error = await preloadRenderMedia({ jobId, composition: comp, token }).catch(
+      (err) => err as Error,
+    );
+
+    expect(error.message).toBe(
+      'Render media download failed (503) for asset-0 from https://cdn.example.com',
+    );
+    expect(error.message).not.toContain('secret');
+    expect(error.message).not.toContain('X-Amz-Credential');
+    expect(error.message).not.toContain('user:pass');
+    expect(error.message).not.toContain('/gone.mp4');
     expect(mockFs.writeFileSync).not.toHaveBeenCalled();
   });
 
   it('rejects a clip whose declared content-length exceeds the 500 MB cap before reading the body', async () => {
-    const comp = compositionWith({ video: 'https://cdn.example.com/huge.mp4' });
+    const comp = compositionWith({
+      video: 'https://user:pass@cdn.example.com/huge.mp4?X-Amz-Signature=secret',
+    });
     const arrayBuffer = vi.fn();
     mockSafeFetch.mockResolvedValue({
       ok: true,
@@ -357,28 +416,46 @@ describe('preloadRenderMedia', () => {
       arrayBuffer,
     });
 
-    await expect(
-      preloadRenderMedia({ jobId, composition: comp, token }),
-    ).rejects.toThrow(/500 MB per-clip limit/);
+    const error = await preloadRenderMedia({ jobId, composition: comp, token }).catch(
+      (err) => err as Error,
+    );
+
+    expect(error.message).toContain('500 MB per-clip limit');
+    expect(error.message).toContain('for asset-0 from https://cdn.example.com');
+    expect(error.message).not.toContain('secret');
+    expect(error.message).not.toContain('user:pass');
     expect(arrayBuffer).not.toHaveBeenCalled();
     expect(mockFs.writeFileSync).not.toHaveBeenCalled();
   });
 
   it('rejects a clip whose downloaded bytes exceed the 500 MB cap (lying content-length)', async () => {
-    const comp = compositionWith({ video: 'https://cdn.example.com/huge.mp4' });
-    mockSafeFetch.mockResolvedValue(
-      mockFetchOk(Buffer.alloc(RENDER_ASSET_MAX_BYTES + 1), 'video/mp4', {
-        'content-length': '1024',
-      }),
+    const comp = compositionWith({
+      video: 'https://cdn.example.com/huge.mp4?X-Amz-Signature=secret',
+    });
+    const stream = lazyStream(RENDER_ASSET_MAX_BYTES * 2);
+    const response = mockFetchOk(stream, 'video/mp4', {
+      'content-length': '1024',
+    });
+    mockSafeFetch.mockResolvedValue(response);
+
+    const error = await preloadRenderMedia({ jobId, composition: comp, token }).catch(
+      (err) => err as Error,
     );
 
-    await expect(
-      preloadRenderMedia({ jobId, composition: comp, token }),
-    ).rejects.toThrow(/500 MB per-clip limit/);
+    expect(error.message).toContain('500 MB per-clip limit');
+    expect(error.message).toContain('for asset-0 from https://cdn.example.com');
+    expect(error.message).not.toContain('secret');
+    // Stopped at the ceiling — the rest of the 1 GB body was never read and
+    // arrayBuffer() was never called.
+    expect(response.arrayBuffer).not.toHaveBeenCalled();
+    expect(stream.bytesRead()).toBeLessThanOrEqual(
+      RENDER_ASSET_MAX_BYTES + CHUNK_SIZE,
+    );
+    expect(stream.bytesRead()).toBeLessThan(RENDER_ASSET_MAX_BYTES * 2);
     expect(mockFs.writeFileSync).not.toHaveBeenCalled();
   });
 
-  it('enforces the 1 GB total cap across clips', async () => {
+  it('enforces the 1 GB total cap mid-download', async () => {
     const comp: any = {
       width: 1080,
       height: 1920,
@@ -395,7 +472,10 @@ describe('preloadRenderMedia', () => {
         },
       ],
     };
-    mockSafeFetch.mockResolvedValue(mockFetchOk(Buffer.alloc(400 * 1024 * 1024)));
+    // Fresh stream per request: each body must be consumable independently.
+    mockSafeFetch.mockImplementation(async () =>
+      mockFetchOk(lazyStream(400 * 1024 * 1024)),
+    );
 
     await expect(
       preloadRenderMedia({ jobId, composition: comp, token }),

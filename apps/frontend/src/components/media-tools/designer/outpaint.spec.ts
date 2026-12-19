@@ -244,6 +244,7 @@ describe('image expansion', () => {
     const store = createDesignerStore();
     store.getState().addElement(imageElement());
     vi.mocked(commitCanvas).mockImplementationOnce(async () => {
+      store.getState().updateElement('image-1', { x: 25 });
       store.getState().pushHistory('Concurrent edit');
       return { src: '/uploads/org/preserved.png', fileId: 'preserved-file' };
     });

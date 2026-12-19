@@ -228,16 +228,11 @@ export const Menu: FC<{
     (integration: Integrations) => async () => {
       setShow(false);
 
-      const { date } = await (
-        await fetch(`/posts/find-slot/${integration.id}`)
-      ).json();
-
       const params = new URLSearchParams();
-      params.set('date', dayjs.utc(date).local().format('YYYY-MM-DDTHH:mm:ss'));
       params.set('channel', integration.id);
       router.push(`/posts/post?${params.toString()}`);
     },
-    [router, fetch]
+    [router]
   );
 
   const changeBotPicture = useCallback(() => {
@@ -246,7 +241,8 @@ export const Menu: FC<{
     );
     modal.openModal({
       classNames: {
-        modal: 'w-[100%] max-w-[600px] bg-transparent text-textColor',
+        modal:
+          'w-[100%] max-w-[min(600px,calc(100vw-24px))] bg-transparent text-textColor',
       },
       size: '100%',
       withCloseButton: false,

@@ -6,15 +6,18 @@ import {
   IsDefined,
   IsOptional,
   IsString,
+  Validate,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IntegrationRequiredUnlessDraft } from './create.post.dto';
 
 /**
  * Lenient DTO for `POST /posts/valid` and `POST /posts/preflight`.
  *
- * These two endpoints only run content/media/settings checks and consume nothing
- * but `body.posts` (see `PostsService.validatePosts` / `preflightCheck`). The strict
+ * These two endpoints only run content/media/settings checks and consume `body.posts`
+ * plus the outer `body.type` for channelless drafts (see `PostsService.validatePosts` /
+ * `preflightCheck`). The strict
  * `CreatePostDto` — which `@IsDefined()`s `shortLink`/`date`/`tags` and types per-post
  * `settings` as a `__type`-discriminated union — rejected the composer's partial
  * pre-check payload with a 400, so no post could be saved/scheduled through the UI (#7).
@@ -38,10 +41,10 @@ export class ValidatePost {
   @IsString()
   type?: string;
 
-  @IsDefined()
+  @IsOptional()
   @Type(() => ValidateIntegration)
   @ValidateNested()
-  integration: ValidateIntegration;
+  integration?: ValidateIntegration;
 
   // Content/media are validated per-provider inside the service, not here.
   // Kept loose (no nested @Type) so item keys (id/content/delay/image/alt) survive whitelisting.
@@ -97,11 +100,12 @@ export class ValidatePostsDto {
   @Allow()
   tags?: any[];
 
-  // The only field actually consumed by /valid and /preflight.
+  // Nested posts validated by /valid and /preflight.
   @IsDefined()
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(50)
+  @Validate(IntegrationRequiredUnlessDraft)
   @Type(() => ValidatePost)
   @ValidateNested({ each: true })
   posts: ValidatePost[];

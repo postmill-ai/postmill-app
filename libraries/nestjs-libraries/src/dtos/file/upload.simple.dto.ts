@@ -1,4 +1,4 @@
-import { IsBoolean, IsIn, IsObject, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 import { Transform } from 'class-transformer';
 
 export class UploadSimpleBodyDto {
@@ -23,6 +23,20 @@ export class UploadSimpleBodyDto {
   })
   preventSave?: boolean;
 
+  // Microphone voiceover recordings need a persistent Files notice: the
+  // Designer can unmount (or switch designs) before the upload finishes, which
+  // suppresses its toasts. The server records the uploader-addressed notice at
+  // save time, matching the synchronous TTS path.
+  @IsOptional()
+  @IsBoolean()
+  @Transform(({ value }) => {
+    if (value === undefined || value === null || value === '') {
+      return false;
+    }
+    return value === true || value === 'true';
+  })
+  voiceoverRecording?: boolean;
+
   @IsOptional()
   @IsIn(['design-preview', 'design-asset'])
   // System-artifact stamp. Preview thumbnails and composed design assets must
@@ -40,6 +54,11 @@ export class UploadSimpleBodyDto {
   source?: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  sourceDesignName?: string;
+
+  @IsOptional()
   @IsObject()
   // Multipart bodies carry strings only, so the client sends attribution as a
   // JSON string; parse it here and let @IsObject reject a malformed payload.
@@ -52,6 +71,27 @@ export class UploadSimpleBodyDto {
     }
   })
   attribution?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  designId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  outputId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  formatId?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => value === '' || value == null ? undefined : Number(value))
+  @IsInt()
+  @Min(0)
+  pageNumber?: number;
 
   @IsOptional()
   @IsIn(['reference'])

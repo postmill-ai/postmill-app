@@ -2,13 +2,19 @@ import {
   AnalyticsData,
   AuthTokenDetails,
   ClientInformation,
+  DeletePostDetails,
   PostDetails,
   PostResponse,
   SocialProvider,
 } from '../social-provider';
-import { SocialCommentDTO } from '../social';
+import { SocialCommentDTO, SocialPublishedPost } from '../social';
 import { makeId, makeOauthState } from '../social-make-id';
-import { SocialAbstract } from '../social-base';
+import {
+  BadBody,
+  isRefreshTokenError,
+  SocialAbstract,
+  SocialRateLimitError,
+} from '../social-base';
 import { normalizeExternalInstanceUrl } from '../social-external-url';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
@@ -17,6 +23,7 @@ import { htmlToText } from '@postmill-ai/helpers/utils/html.to.text';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { Logger } from '@nestjs/common';
 import { safeFetch } from '../social-base';
+import { runSocialDelete } from '../social-delete';
 
 export class MastodonProvider extends SocialAbstract implements SocialProvider {
   private readonly logger = new Logger(MastodonProvider.name);
@@ -293,6 +300,26 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
     ];
   }
 
+  async deletePost(
+    _id: string,
+    accessToken: string,
+    postDetails: DeletePostDetails,
+    integration?: Integration,
+    clientInformation?: ClientInformation
+  ) {
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    return runSocialDelete(() =>
+      this.fetch(
+        `${instanceUrl}/api/v1/statuses/${encodeURIComponent(postDetails.releaseId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${accessToken}` },
+        },
+        this.identifier
+      )
+    );
+  }
+
   async dynamicComment(
     id: string,
     postId: string,
@@ -391,11 +418,28 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
         await this.fetch(`${instanceUrl}/api/v1/statuses/${postId}/context`, {
           headers: { Authorization: `Bearer ${accessToken}` },
         })
-      ).json() as { ancestors: any[]; descendants: any[] };
+      ).json() as { ancestors: any[]; descendants: any[]; error?: unknown };
 
-      const comments: SocialCommentDTO[] = (context.descendants || []).map((s: any) => ({
+      // An empty list is authoritative for comment reconciliation, so only a
+      // real descendants array may produce one. A 2xx error envelope or a body
+      // without `descendants` must throw, otherwise the sync treats it as proof
+      // that every stored comment was deleted (agents/providers/social.md §7).
+      if (!Array.isArray(context?.descendants)) {
+        const detail = typeof context?.error === 'string' && context.error.trim();
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify(context),
+          '{}',
+          detail || 'Mastodon comment fetch returned a malformed response'
+        );
+      }
+
+      const comments: SocialCommentDTO[] = context.descendants.map((s: any) => ({
         platformCommentId: s.id,
-        parentPlatformCommentId: s.in_reply_to_id || undefined,
+        // A direct reply to the post carries the post's id as in_reply_to_id;
+        // that is top-level, not a child of a comment.
+        parentPlatformCommentId:
+          s.in_reply_to_id && s.in_reply_to_id !== postId ? s.in_reply_to_id : undefined,
         author: {
           id: s.account?.id || '',
           name: s.account?.display_name || s.account?.acct || '',
@@ -426,48 +470,67 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
     integration: Integration,
     clientInformation?: ClientInformation
   ) {
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    const providerName = this.name || 'Mastodon';
+    const ambiguousMessage =
+      `${providerName} did not confirm whether the reply was posted. Check the post on ${providerName} before trying again to avoid posting a duplicate.`;
+
+    const form = new FormData();
+    form.append('status', message);
+    form.append('in_reply_to_id', parentCommentId);
+
+    let response: Response;
     try {
-      const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
-
-      const form = new FormData();
-      form.append('status', message);
-      form.append('in_reply_to_id', parentCommentId);
-
-      const response = await (
-        await this.fetch(`${instanceUrl}/api/v1/statuses`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${accessToken}` },
-          body: form,
-        })
-      ).json() as any;
-
-      return {
-        platformCommentId: response.id,
-        parentPlatformCommentId: response.in_reply_to_id || undefined,
-        author: {
-          id: response.account?.id || '',
-          name: response.account?.display_name || response.account?.acct || '',
-          username: response.account?.acct || response.account?.username,
-          picture: response.account?.avatar,
-          profileUrl: response.account?.url,
-        },
-        content: htmlToText(response.content) || message,
-        createdAt: response.created_at,
-      };
+      response = await this.fetch(`${instanceUrl}/api/v1/statuses`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        body: form,
+      });
     } catch (err) {
-      this.logger.error(`Mastodon replyToComment error: ${(err as Error)?.message || String(err)}`);
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: '',
-          name: '',
-          username: '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      this.logger.error(`${this.name || 'Mastodon'} replyToComment error: ${(err as Error)?.message || String(err)}`);
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage, status);
+        }
+        // A definite rejection (4xx) or a pre-dispatch failure did not create
+        // the status, so keep the provider's own failure intact.
+        throw err;
+      }
+      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
     }
+
+    let payload: any;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+    }
+
+    const replyId = typeof payload?.id === 'string' ? payload.id.trim() : '';
+    if (!replyId) {
+      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+    }
+
+    return {
+      platformCommentId: replyId,
+      parentPlatformCommentId: payload.in_reply_to_id || undefined,
+      author: {
+        id: payload.account?.id || '',
+        name: payload.account?.display_name || payload.account?.acct || '',
+        username: payload.account?.acct || payload.account?.username,
+        picture: payload.account?.avatar,
+        profileUrl: payload.account?.url,
+      },
+      content: htmlToText(payload.content) || message,
+      createdAt: payload.created_at,
+    };
   }
 
   async likeComment(
@@ -497,6 +560,68 @@ export class MastodonProvider extends SocialAbstract implements SocialProvider {
       this.logger.error(`Mastodon likeComment error: ${err?.message || String(err)}`);
       throw err;
     }
+  }
+
+  async listPublishedPosts(
+    id: string,
+    accessToken: string,
+    since: Date,
+    limit: number,
+    integration: Integration,
+    clientInformation?: ClientInformation
+  ): Promise<SocialPublishedPost[]> {
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    const statuses: any[] = [];
+    let maxId: string | undefined;
+
+    while (statuses.length < limit) {
+      const pageLimit = Math.min(40, limit - statuses.length);
+      const params = new URLSearchParams({
+        limit: String(pageLimit),
+        exclude_replies: 'true',
+        exclude_reblogs: 'true',
+        ...(maxId ? { max_id: maxId } : {}),
+      });
+      const page = await (
+        await this.fetch(`${instanceUrl}/api/v1/accounts/${encodeURIComponent(id)}/statuses?${params}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        })
+      ).json() as any[];
+      if (!Array.isArray(page) || page.length === 0) break;
+      statuses.push(...page);
+      maxId = page[page.length - 1]?.id;
+      if (page.length < pageLimit || !maxId) break;
+      if (dayjs(page[page.length - 1]?.created_at).isBefore(dayjs(since))) break;
+    }
+
+    return statuses
+      .filter((status) => {
+        const publishedAt = dayjs(status.created_at);
+        return (
+          status.id &&
+          status.url &&
+          !status.reblog &&
+          !status.in_reply_to_id &&
+          publishedAt.isValid() &&
+          !publishedAt.isBefore(dayjs(since))
+        );
+      })
+      .slice(0, limit)
+      .map((status) => ({
+        id: status.id,
+        url: status.url,
+        text: htmlToText(status.content || ''),
+        publishedAt: dayjs(status.created_at).toISOString(),
+        media: (status.media_attachments || [])
+          .filter((item: any) => ['image', 'video', 'gifv'].includes(item.type))
+          .map((item: any) => ({
+            type: item.type === 'image' ? ('image' as const) : ('video' as const),
+            path: item.remote_url || item.url,
+            alt: item.description || undefined,
+            thumbnail: item.type === 'image' ? undefined : item.preview_url || undefined,
+          }))
+          .filter((item: any) => item.path),
+      }));
   }
 
   async analytics(

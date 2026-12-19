@@ -4,14 +4,18 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/prisma.service', () => ({
   PrismaRepository: vi.fn(function () {
     return { model: {} };
   }),
+  PrismaTransaction: vi.fn(function () {
+    return { model: {} };
+  }),
 }));
 
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { PrismaRepository, PrismaTransaction } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { OrgAiSettingsRepository } from './org-ai-settings.repository';
 
 describe('OrgAiSettingsRepository', () => {
   let repository: OrgAiSettingsRepository;
   let providerConfig: Record<string, ReturnType<typeof vi.fn>>;
+  let queryRaw: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -26,7 +30,14 @@ describe('OrgAiSettingsRepository', () => {
     };
     const pc = new (PrismaRepository as any)();
     pc.model = { aIOrgProviderConfig: providerConfig };
-    repository = new OrgAiSettingsRepository(pc);
+    queryRaw = vi.fn().mockResolvedValue([]);
+    const transaction = new (PrismaTransaction as any)();
+    transaction.model = {
+      $transaction: vi.fn(async (cb: any) =>
+        cb({ aIOrgProviderConfig: providerConfig, $queryRaw: queryRaw }),
+      ),
+    };
+    repository = new OrgAiSettingsRepository(pc, transaction);
   });
 
   it('getByOrg scopes by organization', () => {
@@ -50,8 +61,15 @@ describe('OrgAiSettingsRepository', () => {
     });
   });
 
-  it('getActive filters on isActive', () => {
+  it('getActive requires both isActive and enabled', () => {
     repository.getActive('org1');
+    expect(providerConfig.findFirst).toHaveBeenCalledWith({
+      where: { organizationId: 'org1', isActive: true, enabled: true },
+    });
+  });
+
+  it('getStoredPrimary reads the stored primary regardless of enabled', () => {
+    repository.getStoredPrimary('org1');
     expect(providerConfig.findFirst).toHaveBeenCalledWith({
       where: { organizationId: 'org1', isActive: true },
     });
@@ -102,8 +120,11 @@ describe('OrgAiSettingsRepository', () => {
     });
   });
 
-  it('setActive clears prior actives then activates the target', async () => {
+  it('setActive clears prior actives then activates the target in one locked transaction', async () => {
     await repository.setActive('org1', 'openai', 'v2');
+    // The org row is locked before the clear/set pair so concurrent activations
+    // serialize instead of racing.
+    expect(queryRaw).toHaveBeenCalledTimes(1);
     expect(providerConfig.updateMany).toHaveBeenCalledWith({
       where: { organizationId: 'org1', isActive: true },
       data: { isActive: false },

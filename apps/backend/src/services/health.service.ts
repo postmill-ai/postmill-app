@@ -5,6 +5,7 @@ import { HealthRepository } from '@postmill-ai/nestjs-libraries/database/prisma/
 import { RedisService } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 import { safeFetch } from '@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch';
 import { isInngestEnabled } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
+import { REQUIRED_INNGEST_FUNCTION_IDS } from '@postmill-ai/nestjs-libraries/inngest/function-ids';
 
 const EVENT_API_TIMEOUT_MS = 5_000;
 const INNGEST_CLOUD_EVENT_API = 'https://inn.gs/';
@@ -96,15 +97,20 @@ export class HealthService {
     const signingKeyPresent = !!signingKey && signingKey.length > 0;
     const fallbackKeyPresent = !!fallbackKey && fallbackKey.length > 0;
 
-    // Lightweight local reachability: ensure the serve handler has functions registered.
+    // Verify the local serve manifest, including handlers required by user-facing workflows.
     // This avoids an external network call that could fail spuriously.
     let functionsRegistered = 0;
+    let missingRequiredFunctions: string[] = [...REQUIRED_INNGEST_FUNCTION_IDS];
     try {
-      functionsRegistered = this.inngestService.getFunctions().length;
+      const functions = this.inngestService.getFunctions();
+      functionsRegistered = functions.length;
+      const functionIds = new Set(functions.map((fn) => fn.id()));
+      missingRequiredFunctions = REQUIRED_INNGEST_FUNCTION_IDS.filter((id) => !functionIds.has(id));
     } catch {
       functionsRegistered = 0;
     }
     const serveHandlerRegistered = functionsRegistered > 0;
+    const requiredFunctionsRegistered = missingRequiredFunctions.length === 0;
 
     const signingKeyRequired = !devMode;
     const signingKeyValid = signingKeyRequired ? signingKeyPresent : true;
@@ -116,6 +122,7 @@ export class HealthService {
 
     const healthy =
       serveHandlerRegistered &&
+      requiredFunctionsRegistered &&
       (!useInngest || devMode || (eventKeyPresent && signingKeyValid));
 
     return {
@@ -127,6 +134,7 @@ export class HealthService {
       fallbackKeyPresent,
       serveHandlerRegistered,
       functionsRegistered,
+      missingRequiredFunctions,
       eventApiReachable,
       eventApiLatencyMs,
       lastRuns,

@@ -1,6 +1,8 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { validate } from 'class-validator';
+import { AnalyticsShareDto } from '@postmill-ai/nestjs-libraries/dtos/analytics/alert-rule.dto';
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
@@ -9,10 +11,9 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
       vars ? d.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : d,
 }));
 
-// ChannelAvatar pulls in provider-icon assets; stub to keep rows lean.
-vi.mock('../kit/channel-avatar', () => ({
-  ChannelAvatar: ({ name }: { name: string }) => (
-    <div data-testid="channel-avatar">{name}</div>
+vi.mock('@postmill-ai/frontend/components/shared/channel-identity', () => ({
+  ChannelIdentity: ({ accountName }: { accountName: string }) => (
+    <div data-testid="channel-identity">{accountName}</div>
   ),
 }));
 
@@ -38,8 +39,8 @@ vi.mock('../hooks/useAnalyticsShare', () => ({
 import { AnalyticsShareModal } from './analytics-share.modal';
 
 const INTEGRATIONS = [
-  { id: 'i1', name: 'Insta', identifier: 'instagram', picture: null },
-  { id: 'i2', name: 'My X', identifier: 'x', picture: null },
+  { id: 'i1', name: 'Insta', identifier: 'instagram', providerName: 'Instagram', picture: null },
+  { id: 'i2', name: 'My X', identifier: 'x', providerName: 'X', picture: null },
 ];
 
 function stub(over: any = {}) {
@@ -76,25 +77,35 @@ describe('AnalyticsShareModal', () => {
     expect(screen.getByText('Last 7 days')).toBeTruthy();
     expect(screen.getByText('Last 30 days')).toBeTruthy();
     expect(screen.getByText('Last 90 days')).toBeTruthy();
-    // one avatar per integration
-    expect(screen.getAllByTestId('channel-avatar')).toHaveLength(2);
+    expect(screen.getAllByTestId('channel-identity')).toHaveLength(2);
     expect(screen.getAllByText('Insta').length).toBeGreaterThan(0);
   });
 
-  it('defaults the range select to last_30d and updates on change', () => {
+  it('defaults the range select to 30d and updates on change', () => {
     stub();
     const { container } = render(<AnalyticsShareModal />);
     const select = container.querySelector('select') as HTMLSelectElement;
-    expect(select.value).toBe('last_30d');
-    fireEvent.change(select, { target: { value: 'last_7d' } });
-    expect(select.value).toBe('last_7d');
+    expect(select.value).toBe('30d');
+    fireEvent.change(select, { target: { value: '7d' } });
+    expect(select.value).toBe('7d');
   });
 
   it('honours the loaded config range preset', () => {
-    stub({ data: { token: null, enabled: false, config: { rangePreset: 'last_90d' } } });
+    stub({ data: { token: null, enabled: false, config: { rangePreset: '90d' } } });
     const { container } = render(<AnalyticsShareModal />);
     const select = container.querySelector('select') as HTMLSelectElement;
-    expect(select.value).toBe('last_90d');
+    expect(select.value).toBe('90d');
+  });
+
+  it('normalises an unsupported stored preset to 30d when saving', async () => {
+    stub({ data: { token: null, enabled: false, config: { rangePreset: 'last30' } } });
+    mockSave.mockResolvedValue({});
+    const { container } = render(<AnalyticsShareModal />);
+    const select = container.querySelector('select') as HTMLSelectElement;
+    expect(select.value).toBe('30d');
+    fireEvent.click(screen.getByText('Create link'));
+    await waitFor(() => expect(mockSave).toHaveBeenCalled());
+    expect(mockSave).toHaveBeenCalledWith({ integrations: undefined, rangePreset: '30d' });
   });
 
   it('toggles a channel checkbox on and off', () => {
@@ -134,7 +145,9 @@ describe('AnalyticsShareModal', () => {
     fireEvent.click(screen.getByText('Create link'));
     await waitFor(() => expect(mockSave).toHaveBeenCalled());
     // no channels selected -> integrations undefined, range default
-    expect(mockSave).toHaveBeenCalledWith({ integrations: undefined, rangePreset: 'last_30d' });
+    expect(mockSave).toHaveBeenCalledWith({ integrations: undefined, rangePreset: '30d' });
+    const payload = Object.assign(new AnalyticsShareDto(), mockSave.mock.calls[0][0]);
+    await expect(validate(payload)).resolves.toEqual([]);
     expect(mockToasterShow).toHaveBeenCalledWith('Public share link created', 'success');
   });
 
@@ -145,7 +158,7 @@ describe('AnalyticsShareModal', () => {
     fireEvent.click(container.querySelectorAll('input[type="checkbox"]')[0]);
     fireEvent.click(screen.getByText('Create link'));
     await waitFor(() => expect(mockSave).toHaveBeenCalled());
-    expect(mockSave).toHaveBeenCalledWith({ integrations: ['i1'], rangePreset: 'last_30d' });
+    expect(mockSave).toHaveBeenCalledWith({ integrations: ['i1'], rangePreset: '30d' });
   });
 
   it('toasts a warning when save fails', async () => {

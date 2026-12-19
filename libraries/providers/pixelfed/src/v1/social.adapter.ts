@@ -1,12 +1,13 @@
 import {
-  AuthTokenDetails, ChannelSetupDescriptor, PostDetails, PostResponse, SocialProvider,
+  AuthTokenDetails, ChannelSetupDescriptor, DeletePostDetails, PostDetails, PostResponse, SocialProvider,
 } from '@postmill-ai/provider-kernel';
 import { SocialAbstract, ValidityMedia } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
+import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { Integration } from '@prisma/client';
 import dayjs from 'dayjs';
-import { safeFetch } from '@postmill-ai/provider-kernel';
+import { safeFetch, runSocialDelete } from '@postmill-ai/provider-kernel';
 
 import { metadata as providerMetadata } from './metadata';
 export class PixelfedProvider extends SocialAbstract implements SocialProvider {
@@ -58,7 +59,7 @@ export class PixelfedProvider extends SocialAbstract implements SocialProvider {
   ): Promise<string | true> {
     if (!firstPost?.length) return 'Pixelfed requires at least one image';
     if (firstPost.length > 10) return 'Pixelfed supports up to 10 images';
-    if (firstPost.some((m) => m.path.endsWith('.mp4')))
+    if (firstPost.some((m) => hasExtension(m.path, 'mp4')))
       return 'Pixelfed supports images only';
     return true;
   }
@@ -118,6 +119,21 @@ export class PixelfedProvider extends SocialAbstract implements SocialProvider {
       })
     ).json();
     return media.id as string;
+  }
+
+  async deletePost(
+    _id: string,
+    _accessToken: string,
+    postDetails: DeletePostDetails,
+    integration: Integration
+  ) {
+    const { base, token } = this.creds(integration);
+    return runSocialDelete(() =>
+      this.fetch(`${base}/api/v1/statuses/${encodeURIComponent(postDetails.releaseId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    );
   }
 
   async post(

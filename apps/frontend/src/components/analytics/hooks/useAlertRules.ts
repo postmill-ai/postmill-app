@@ -23,6 +23,34 @@ export interface AlertRule {
 // Payload for create/update (id/lastFiredAt are server-owned).
 export type AlertRuleInput = Omit<AlertRule, 'id' | 'lastFiredAt'>;
 
+// Validation failures (400) carry the actionable reason in the response body;
+// keep it on the error so the modal can show it instead of a generic toast.
+export type AlertRuleError = ReturnType<typeof createFetchError> & {
+  detail?: string;
+};
+
+async function fail(
+  res: Response,
+  messageKey: string,
+  fallback: string
+): Promise<never> {
+  let detail: string | undefined;
+  try {
+    const body = await res.json();
+    const message = body?.message;
+    if (Array.isArray(message)) {
+      detail = message.filter(Boolean).join(' ');
+    } else if (typeof message === 'string' && message.trim()) {
+      detail = message;
+    }
+  } catch {
+    // Non-JSON error body — fall back to the generic message.
+  }
+  const err = createFetchError(messageKey, fallback) as AlertRuleError;
+  if (detail) err.detail = detail;
+  throw err;
+}
+
 /**
  * User-defined alert rules CRUD (7.3). One SWR resource
  * (`GET /public/v1/analytics/alert-rules`) plus create/update/remove mutations that
@@ -56,7 +84,9 @@ export const useAlertRules = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
       });
-      if (!res.ok) throw createFetchError('alert_rule_create_failed', 'Failed to create alert rule');
+      if (!res.ok) {
+        await fail(res, 'alert_rule_create_failed', 'Failed to create alert rule');
+      }
       await mutate();
     },
     [fetch, mutate]
@@ -69,7 +99,9 @@ export const useAlertRules = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
       });
-      if (!res.ok) throw createFetchError('alert_rule_update_failed', 'Failed to update alert rule');
+      if (!res.ok) {
+        await fail(res, 'alert_rule_update_failed', 'Failed to update alert rule');
+      }
       await mutate();
     },
     [fetch, mutate]

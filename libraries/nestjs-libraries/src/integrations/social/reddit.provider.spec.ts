@@ -59,7 +59,7 @@ describe('Reddit - comment capabilities', () => {
   describe('fetchComments', () => {
     it('returns comments when API responds successfully', async () => {
       globalThis.fetch = vi.fn()
-        .mockResolvedValueOnce(resp({ data: { children: [{ data: { subreddit: 'testsub' } }] } }))
+        .mockResolvedValueOnce(resp({ data: { children: [{ data: { id: 'post-1', subreddit: 'testsub' } }] } }))
         .mockResolvedValueOnce(resp([
           {},
           {
@@ -71,6 +71,7 @@ describe('Reddit - comment capabilities', () => {
                     id: 'comment-1',
                     parent_id: 't3_post-1',
                     author: 'reddituser',
+                    author_fullname: 't2_reddituser',
                     body: 'Nice post!',
                     created_utc: 1704067200,
                     score: 5,
@@ -86,6 +87,7 @@ describe('Reddit - comment capabilities', () => {
       const result = await provider.fetchComments('user-123', 'tok', 'post-1', undefined, mockIntegration);
       expect(result.comments).toHaveLength(1);
       expect(result.comments[0].platformCommentId).toBe('comment-1');
+      expect(result.comments[0].author.id).toBe('t2_reddituser');
       expect(result.comments[0].author.name).toBe('reddituser');
       expect(result.comments[0].content).toBe('Nice post!');
     });
@@ -99,7 +101,7 @@ describe('Reddit - comment capabilities', () => {
 
     it('throws when the comment listing response is malformed', async () => {
       globalThis.fetch = vi.fn()
-        .mockResolvedValueOnce(resp({ data: { children: [{ data: { subreddit: 'testsub' } }] } }))
+        .mockResolvedValueOnce(resp({ data: { children: [{ data: { id: 'post-1', subreddit: 'testsub' } }] } }))
         .mockResolvedValueOnce(resp([{}, {}]));
       await expect(
         provider.fetchComments('user-123', 'tok', 'post-1', undefined, mockIntegration),
@@ -115,7 +117,7 @@ describe('Reddit - comment capabilities', () => {
 
     it('strips t3_ prefix from postId for API calls', async () => {
       globalThis.fetch = vi.fn()
-        .mockResolvedValueOnce(resp({ data: { children: [{ data: { subreddit: 'testsub' } }] } }))
+        .mockResolvedValueOnce(resp({ data: { children: [{ data: { id: 'post-1', subreddit: 'testsub' } }] } }))
         .mockResolvedValueOnce(resp([{}, { data: { children: [] } }]));
       await provider.fetchComments('user-123', 'tok', 't3_post-1', undefined, mockIntegration);
       expect(globalThis.fetch).toHaveBeenCalledWith(

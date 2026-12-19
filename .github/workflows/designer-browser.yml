@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
     paths:
+      - '.github/actions/install-apt-packages/**'
       - 'apps/frontend/src/components/media-tools/designer/**'
       - 'apps/frontend/src/components/settings/brand/**'
       - 'apps/backend/src/api/routes/design.controller*'
@@ -19,6 +20,7 @@ on:
   merge_group:
   pull_request:
     paths:
+      - '.github/actions/install-apt-packages/**'
       - 'apps/frontend/src/components/media-tools/designer/**'
       - 'apps/frontend/src/components/settings/brand/**'
       - 'apps/backend/src/api/routes/design.controller*'
@@ -61,26 +63,7 @@ jobs:
           restore-keys: ${{ runner.os }}-pnpm-
 
       - name: Install native dependencies for node-canvas
-        run: |
-          ok=0
-          for i in 1 2; do
-            if [ "$i" = "2" ]; then
-              echo "::warning::default mirror failed; switching apt sources to archive.ubuntu.com"
-              echo 'http://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt
-              sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g' \
-                /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
-            fi
-            if timeout 300 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 update \
-              && timeout 900 sudo apt-get -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 -o Acquire::Retries=1 install -y \
-                libcairo2-dev libjpeg-dev libpango1.0-dev libgif-dev build-essential g++ libpixman-1-dev; then
-              ok=1; break
-            fi
-            echo "::warning::apt attempt $i failed or stalled"
-          done
-          if [ "$ok" != 1 ]; then
-            echo "::error::apt-get failed on both mirrors"
-            exit 1
-          fi
+        uses: ./.github/actions/install-apt-packages
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -144,6 +127,9 @@ jobs:
       - name: Install Playwright dependencies
         run: pnpm --dir e2e install --ignore-workspace --frozen-lockfile
 
+      - name: Install native dependencies for node-canvas
+        uses: ./.github/actions/install-apt-packages
+
       - name: Install Chromium
         run: pnpm --dir e2e exec playwright install --with-deps chromium
 
@@ -203,6 +189,9 @@ jobs:
       - name: Install E2E dependencies
         working-directory: e2e
         run: pnpm install --ignore-workspace --frozen-lockfile
+
+      - name: Install native dependencies for node-canvas
+        uses: ./.github/actions/install-apt-packages
 
       - name: Install Chromium
         working-directory: e2e
@@ -270,6 +259,9 @@ jobs:
       - name: Install E2E dependencies
         working-directory: e2e
         run: pnpm install --ignore-workspace --frozen-lockfile
+
+      - name: Install native dependencies for node-canvas
+        uses: ./.github/actions/install-apt-packages
 
       - name: Install Chromium
         working-directory: e2e

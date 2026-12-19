@@ -6,14 +6,22 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useIntegrationList } from '@postmill-ai/frontend/components/launches/helpers/use.integration.list';
 import { Integrations } from '@postmill-ai/frontend/components/launches/calendar.context';
 import { useAnalyticsShare } from '../hooks/useAnalyticsShare';
-import { ChannelAvatar } from '../kit/channel-avatar';
+import { ChannelIdentity } from '@postmill-ai/frontend/components/shared/channel-identity';
 import { TabSkeleton } from '../kit/states';
 
 const RANGE_PRESETS: { value: string; labelKey: string; fallback: string }[] = [
-  { value: 'last_7d', labelKey: 'share_range_7d', fallback: 'Last 7 days' },
-  { value: 'last_30d', labelKey: 'share_range_30d', fallback: 'Last 30 days' },
-  { value: 'last_90d', labelKey: 'share_range_90d', fallback: 'Last 90 days' },
+  { value: '7d', labelKey: 'share_range_7d', fallback: 'Last 7 days' },
+  { value: '30d', labelKey: 'share_range_30d', fallback: 'Last 30 days' },
+  { value: '90d', labelKey: 'share_range_90d', fallback: 'Last 90 days' },
 ];
+
+const DEFAULT_RANGE_PRESET = '30d';
+
+// A share config stored before #1149 can hold a preset the backend no longer
+// accepts (e.g. `last30`); normalise it to the default so both the select and
+// the save payload stay valid.
+const isSupportedRange = (preset?: string | null): preset is string =>
+  RANGE_PRESETS.some((r) => r.value === preset);
 
 // Org-level public share dashboard modal (7.6). Mint/rotate/disable a public
 // token + pick channels and a rolling range; copy the read-only public link.
@@ -31,9 +39,13 @@ export const AnalyticsShareModal: FC = () => {
   const [rangePreset, setRangePreset] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Fall back to the loaded config until the user edits.
+  // Fall back to the loaded config until the user edits. An unsupported stored
+  // preset (pre-#1149 dev DBs) is normalised to the default before saving.
   const selectedChannels = selected ?? data?.config?.integrations ?? [];
-  const range = rangePreset ?? data?.config?.rangePreset ?? 'last_30d';
+  const storedRange = rangePreset ?? data?.config?.rangePreset;
+  const range = isSupportedRange(storedRange)
+    ? storedRange
+    : DEFAULT_RANGE_PRESET;
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const publicUrl =
@@ -157,8 +169,12 @@ export const AnalyticsShareModal: FC = () => {
                 onChange={() => toggleChannel(i.id)}
                 className="w-[15px] h-[15px] accent-btnPrimary"
               />
-              <ChannelAvatar src={i.picture} name={i.name} identifier={i.identifier} size={22} />
-              <span className="text-[13px] truncate">{i.name}</span>
+              <ChannelIdentity
+                identifier={i.identifier}
+                providerName={i.providerName}
+                accountName={i.name}
+                size={22}
+              />
             </label>
           ))}
         </div>

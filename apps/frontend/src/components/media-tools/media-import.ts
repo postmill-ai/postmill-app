@@ -3,7 +3,36 @@
 import { useCallback } from 'react';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import type { MediaSelectorItem } from '@postmill-ai/frontend/components/media-tools/media-selector-modal';
+import { isContentPackSource } from './content-pack-sources';
 import { rasterizeSvgUrlToPngBlob } from './media-svg';
+
+type StockImportItem = Pick<
+  MediaSelectorItem,
+  'id' | 'stockSource' | 'stockType' | 'type' | 'downloadLocation'
+>;
+
+/**
+ * Resolve the `/files/import` fields that identify the asset to store.
+ *
+ * Content packs (Vecteezy, Adobe Stock, …) return preview URLs from search and
+ * mint the licensed download server-side from the provider asset id, so the
+ * id (and the stock browser kind, which selects the pack capability) must be
+ * forwarded. Free providers keep forwarding their own `downloadLocation`
+ * (e.g. Unsplash's required download-tracking URL) when present.
+ */
+export const stockImportFields = (
+  item: StockImportItem
+): { type: string; downloadLocation?: string } => {
+  if (isContentPackSource(item.stockSource)) {
+    if (!item.id) {
+      throw new Error(
+        'This content-pack item is missing its asset id; reload the search and try again.'
+      );
+    }
+    return { type: item.stockType ?? item.type, downloadLocation: item.id };
+  }
+  return { type: item.type, downloadLocation: item.downloadLocation ?? undefined };
+};
 
 /**
  * Import a stock-sourced media item into the org's `/files` library so it has a
@@ -14,6 +43,11 @@ import { rasterizeSvgUrlToPngBlob } from './media-svg';
  * settings/brand/developer avatar flows that each used to hand-roll it. Stock
  * attribution (`stockSource`, `downloadLocation`, `attribution`) must be
  * forwarded — Unsplash's API terms require the download ping.
+ *
+ * Content-pack previews are never stored: for those sources the item id is sent
+ * and the backend resolves the licensed download (mint-then-ingest). This also
+ * means an SVG content-pack preview must NOT be rasterized locally — that would
+ * save the low-res comp instead of the licensed asset.
  */
 export const useImportStockMedia = () => {
   const fetch = useFetch();
@@ -23,8 +57,9 @@ export const useImportStockMedia = () => {
       opts: { folderId?: string | null; name?: string; aiDesigner?: 'reference' } = {}
     ): Promise<MediaSelectorItem> => {
       if (item.source === 'file' && item.fileId) return item;
+      const isContentPack = isContentPackSource(item.stockSource);
       let res: Response;
-      if (/\.svg(?:$|[?#])/i.test(item.url)) {
+      if (!isContentPack && /\.svg(?:$|[?#])/i.test(item.url)) {
         const blob = await rasterizeSvgUrlToPngBlob(item.url, item.stockSource === 'pixabay' ? 2048 : 512);
         const name = `${(opts.name || item.name || 'Reference').replace(/\.[^.]+$/, '')}.png`;
         const form = new FormData();
@@ -35,13 +70,14 @@ export const useImportStockMedia = () => {
         if (opts.aiDesigner) form.append('aiDesigner', opts.aiDesigner);
         res = await fetch('/files/upload-simple', { method: 'POST', body: form });
       } else {
+        const { type, downloadLocation } = stockImportFields(item);
         const body: Record<string, unknown> = {
           url: item.url,
           name: opts.name || item.name || 'Reference',
-          type: item.type,
+          type,
         };
         if (item.stockSource) body.source = item.stockSource;
-        if (item.downloadLocation) body.downloadLocation = item.downloadLocation;
+        if (downloadLocation) body.downloadLocation = downloadLocation;
         if (item.attribution) body.attribution = item.attribution;
         if (opts.folderId) body.folderId = opts.folderId;
         if (opts.aiDesigner) body.aiDesigner = opts.aiDesigner;

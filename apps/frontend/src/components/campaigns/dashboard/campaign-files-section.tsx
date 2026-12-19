@@ -10,7 +10,6 @@ import { useMediaDirectory } from '@postmill-ai/react/helpers/use.media.director
 import { hasExtension } from '@postmill-ai/helpers/utils/has.extension';
 import { useModals, areYouSure } from '@postmill-ai/frontend/components/layout/new-modal';
 import { Button } from '@postmill-ai/react/form/button';
-import { newDayjs } from '@postmill-ai/frontend/components/layout/set.timezone';
 import dayjs from 'dayjs';
 import { Composer } from '@postmill-ai/frontend/components/composer/composer';
 import { useLaunchStore } from '@postmill-ai/frontend/components/composer/store';
@@ -22,6 +21,8 @@ import {
 import type { FileItem } from '@postmill-ai/frontend/components/files/file-manager';
 import { useCampaignFiles } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { useMediaPicker } from '@postmill-ai/frontend/components/media-tools/use-media-picker';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { ErrorState } from '@postmill-ai/frontend/components/analytics/kit/states';
 
 const formatDate = (d: string, format: string) => {
   try {
@@ -44,8 +45,9 @@ const FileTile: FC<{
   onOpen: () => void;
   onRemove: () => void;
   removing: boolean;
+  canRemove?: boolean;
   t: (key: string, fallback: string) => string;
-}> = ({ file, onOpen, onRemove, removing, t }) => {
+}> = ({ file, onOpen, onRemove, removing, canRemove = true, t }) => {
   const mediaDirectory = useMediaDirectory();
   const [broken, setBroken] = useState(false);
   const isVideo = hasExtension(file.path, 'mp4', 'mov', 'webm');
@@ -71,7 +73,7 @@ const FileTile: FC<{
       <button
         type="button"
         onClick={onOpen}
-        className="block w-full text-left"
+        className="block w-full text-start"
         aria-label={file.originalName || file.name}
       >
         <div className="w-full aspect-square overflow-hidden bg-newBgColor flex items-center justify-center text-newTableText">
@@ -120,16 +122,39 @@ const FileTile: FC<{
           </div>
         </div>
       </button>
-      <button
-        type="button"
-        disabled={removing}
-        onClick={onRemove}
-        aria-label={t('remove_from_campaign', 'Remove from campaign')}
-        className="absolute top-[6px] inset-e-[6px] w-[22px] h-[22px] rounded-full bg-black/60 text-white text-[13px] flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-red-500 transition-all disabled:opacity-40"
-      >
-        ×
-      </button>
+      {canRemove && (
+        <button
+          type="button"
+          disabled={removing}
+          onClick={onRemove}
+          aria-label={t('remove_from_campaign', 'Remove from campaign')}
+          className="absolute top-[6px] inset-e-[6px] w-[22px] h-[22px] rounded-full bg-black/60 text-white text-[13px] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black hover:bg-red-500 transition-all disabled:opacity-40"
+        >
+          ×
+        </button>
+      )}
     </div>
+  );
+};
+
+// The preview is stored in the modal store, so it must read permissions live
+// rather than snapshotting the callbacks/props at open time. This keeps an
+// optimistically opened preview read-only once GET /settings/roles/me resolves
+// to a role without create/update access.
+const CampaignFilePreview: FC<{
+  file: FileItem;
+  onNewPostDraft: (file: FileItem) => void;
+  onRemoveFromCampaign: (file: FileItem) => void;
+}> = ({ file, onNewPostDraft, onRemoveFromCampaign }) => {
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  return (
+    <FilePreviewModal
+      file={file}
+      onNewPostDraft={canCreate ? onNewPostDraft : undefined}
+      onRemoveFromCampaign={canUpdate ? onRemoveFromCampaign : undefined}
+    />
   );
 };
 
@@ -144,8 +169,17 @@ export const CampaignFilesSection: FC<{
   const fetch = useFetch();
   const toaster = useToaster();
   const modal = useModals();
+  const permissions = usePermissions();
+  const canCreate = !permissions.isResolved || permissions.hasPermission('posts', 'create');
+  const canUpdate = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  const canCreateRef = useRef(canCreate);
+  const canUpdateRef = useRef(canUpdate);
+  useEffect(() => {
+    canCreateRef.current = canCreate;
+    canUpdateRef.current = canUpdate;
+  }, [canCreate, canUpdate]);
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const { data: files, isLoading, mutate: mutateFiles } = useCampaignFiles(campaignId);
+  const { data: files, error, isLoading, mutate: mutateFiles } = useCampaignFiles(campaignId);
 
   const { data: integrations } = useSWR<Integrations[]>(
     '/integrations/list',
@@ -164,12 +198,18 @@ export const CampaignFilesSection: FC<{
 
   const remove = useCallback(
     async (fileId: string) => {
-      if (removingId) return;
+      if (!canUpdateRef.current || removingId) return;
       setRemovingId(fileId);
       try {
         const r = await fetch(`/campaigns/${campaignId}/items/file/${fileId}`, {
           method: 'DELETE',
         });
+        // 404 means the tag is already gone; refresh to drop the stale row.
+        if (r.status === 404) {
+          refresh();
+          toaster.show(t('failed_to_untag_item', 'Failed to remove file'), 'warning');
+          return;
+        }
         if (!r.ok) throw new Error();
         toaster.show(t('item_untagged', 'File removed'), 'success');
         refresh();
@@ -186,6 +226,7 @@ export const CampaignFilesSection: FC<{
   // `remove` refreshes the grid (and dashboard count) on success.
   const confirmRemoveFromCampaign = useCallback(
     async (file: FileItem) => {
+      if (!canUpdateRef.current) return;
       const ok = await areYouSure({
         title: t('remove_from_campaign', 'Remove from campaign'),
         description: t(
@@ -194,8 +235,9 @@ export const CampaignFilesSection: FC<{
         ),
         approveLabel: t('remove', 'Remove'),
         cancelLabel: t('cancel', 'Cancel'),
+        approveDanger: true,
       });
-      if (!ok) return;
+      if (!ok || !canUpdateRef.current) return;
       modal.closeAll(); // close the preview
       await remove(file.id);
     },
@@ -206,6 +248,7 @@ export const CampaignFilesSection: FC<{
   // campaign (mirrors tagged-items-panels' openTemplate handoff).
   const openNewPostDraft = useCallback(
     (file: FileItem) => {
+      if (!canCreateRef.current) return;
       useLaunchStore.getState().setCampaignId(campaignId);
       const close = () => {
         useLaunchStore.getState().setCampaignId(null);
@@ -221,7 +264,6 @@ export const CampaignFilesSection: FC<{
           <div className="relative w-full h-full">
             <CloseModalButton onClick={close} />
             <Composer
-              date={newDayjs()}
               integrations={integrations || []}
               allIntegrations={integrations || []}
               onlyValues={[
@@ -251,7 +293,7 @@ export const CampaignFilesSection: FC<{
         size: 'min(760px, calc(100vw - 24px))',
         height: 'auto',
         children: (
-          <FilePreviewModal
+          <CampaignFilePreview
             file={file}
             onNewPostDraft={openNewPostDraft}
             onRemoveFromCampaign={confirmRemoveFromCampaign}
@@ -269,10 +311,18 @@ export const CampaignFilesSection: FC<{
     title: t('add_files_to_campaign', 'Add files to campaign'),
     multiple: true,
     requireFile: true,
+    getConfirmLabel: (count) => count === 0
+      ? t('add_to_campaign', 'Add to campaign')
+      : t('add_to_campaign_count', 'Add {{count}} to campaign', { count }),
     onConfirm: async (items) => {
+      if (!canUpdateRef.current) return;
       const ids = items.map((i) => i.fileId).filter(Boolean) as string[];
       if (ids.length === 0) return;
-      const results = await Promise.all(
+      // A network failure in one request must not abort the batch: other
+      // attachments may already have succeeded, so settle every request,
+      // refresh the grid, surface the partial failure, and report only the
+      // confirmed ids for usage tracking.
+      const results = await Promise.allSettled(
         ids.map(async (entityId) => {
           const r = await fetch(`/campaigns/${campaignId}/items`, {
             method: 'POST',
@@ -282,7 +332,11 @@ export const CampaignFilesSection: FC<{
           return r.ok;
         })
       );
-      const failed = results.filter((ok) => !ok).length;
+      const succeededIds = ids.filter((_, index) => {
+        const result = results[index];
+        return result.status === 'fulfilled' && result.value;
+      });
+      const failed = ids.length - succeededIds.length;
       if (failed > 0) {
         // Partial success must not read as success — the old modal showed a
         // per-file Attached/Failed list, so silence here would be a regression.
@@ -295,8 +349,16 @@ export const CampaignFilesSection: FC<{
         );
       }
       refresh();
+      return succeededIds;
     },
   });
+
+  const { isOpen: pickerIsOpen, close: closePicker } = filesPicker;
+  useEffect(() => {
+    if (!canUpdate && pickerIsOpen) {
+      closePicker();
+    }
+  }, [canUpdate, pickerIsOpen, closePicker]);
 
   const count = files?.length ?? 0;
 
@@ -309,9 +371,11 @@ export const CampaignFilesSection: FC<{
             <span className="text-[12px] text-newTableText">({count})</span>
           )}
         </div>
-        <Button onClick={filesPicker.open} className="h-[32px]! px-[12px]! text-[13px]">
-          {t('add_files', 'Add files')}
-        </Button>
+        {canUpdate && (
+          <Button onClick={filesPicker.open} className="h-[32px]! px-[12px]! text-[13px]">
+            {t('add_files', 'Add files')}
+          </Button>
+        )}
         {filesPicker.element}
       </div>
 
@@ -319,9 +383,16 @@ export const CampaignFilesSection: FC<{
         <div className="text-[13px] text-newTableText text-center py-[24px]">
           {t('loading', 'Loading')}
         </div>
+      ) : error && !files ? (
+        <ErrorState
+          title={t('failed_to_load_campaign_files', 'Failed to load campaign files')}
+          onRetry={() => mutateFiles()}
+        />
       ) : count === 0 ? (
         <div className="text-[13px] text-newTableText text-center py-[24px]">
-          {t('no_tagged_files', 'No files yet. Click Add files to attach files to this campaign.')}
+          {canUpdate
+            ? t('no_tagged_files', 'No files yet. Click Add files to attach files to this campaign.')
+            : t('no_files_found', 'No files found')}
         </div>
       ) : (
         <div
@@ -336,6 +407,7 @@ export const CampaignFilesSection: FC<{
               file={file}
               onOpen={() => openPreview(file)}
               onRemove={() => remove(file.id)}
+              canRemove={canUpdate}
               removing={removingId === file.id}
               t={t}
             />

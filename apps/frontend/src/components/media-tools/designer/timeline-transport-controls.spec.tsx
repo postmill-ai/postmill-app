@@ -4,6 +4,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDesignerStore, type VideoOutput } from './designer.store';
 import { TimelineTransportControls } from './timeline-transport-controls';
 
+// The real translation hook initializes i18next lazily and suspends the first
+// render until its resources load. Whether that resolves before the test body
+// runs depends on how much of the module graph Vite has already cached, so the
+// suite passes alone but flakes when the video-timeline specs warm the cache
+// first. The sibling video-timeline specs mock the hook for the same reason.
+vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
+  useT: () => (_key: string, fallback: string) => fallback,
+}));
+
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
   useToaster: () => ({ show: vi.fn() }),
 }));

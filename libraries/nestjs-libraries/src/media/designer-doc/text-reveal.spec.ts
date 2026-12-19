@@ -15,6 +15,16 @@ describe('textRevealProgress', () => {
     expect(textRevealProgress(reveal, 4999, 5000)).toBe(1);
   });
 
+  it('continues from the elapsed offset on a split clip', () => {
+    const original = { mode: 'chars' as const, durationMs: 1000 };
+    const continuation = { ...original, offsetMs: 400 };
+    for (const ms of [0, 100, 300, 600, 1000]) {
+      expect(textRevealProgress(continuation, ms, 600)).toBe(
+        textRevealProgress(original, ms + 400, 1000)
+      );
+    }
+  });
+
   it('spans the whole clip when durationMs is absent or non-positive', () => {
     expect(textRevealProgress({ mode: 'chars' }, 1000, 2000)).toBe(0.5);
     expect(textRevealProgress({ mode: 'chars', durationMs: 0 }, 1000, 2000)).toBe(0.5);
@@ -72,7 +82,7 @@ describe('textRevealSource (frame-renderer parity)', () => {
 
   it('evaluates standalone and matches the module char-for-char', () => {
     const { applyTextReveal: injApply, textRevealProgress: injProgress } = injected();
-    const reveal = { mode: 'chars' as const, durationMs: 800 };
+    const reveal = { mode: 'chars' as const, durationMs: 800, offsetMs: 200 };
     for (const ms of [-10, 0, 100, 333, 799, 800, 5000]) {
       expect(injProgress(reveal, ms, 2000)).toBe(textRevealProgress(reveal, ms, 2000));
       expect(injApply('some headline text', reveal, ms, 2000)).toBe(

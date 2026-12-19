@@ -42,6 +42,11 @@ export class FireworksMediaAdapter extends BearerTokenMediaAdapter {
   };
 
   async generateImage(prompt: string, options?: MediaGenerateOptions): Promise<MediaGenerationResult> {
+    // The text_to_image workflow has no source-image input. Reject before the
+    // paid request instead of silently returning an unconditioned image.
+    if (options?.sourceUrl) {
+      throw new Error('Fireworks does not support image-to-image generation');
+    }
     const model = validateModelId(options?.model || 'flux-1-schnell-fp8');
     const res = await this._fetch(`${BASE}/${model}/text_to_image`, {
       method: 'POST',

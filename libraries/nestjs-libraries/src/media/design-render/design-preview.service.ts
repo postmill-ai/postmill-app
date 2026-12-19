@@ -4,6 +4,7 @@ import { DesignRenderService } from '@postmill-ai/nestjs-libraries/media/design-
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { FileService } from '@postmill-ai/nestjs-libraries/database/prisma/file/file.service';
 import type { DesignerDoc } from '@postmill-ai/nestjs-libraries/media/designer-doc/designer-doc.schema';
+import type { RenderOptions } from './design-render.types';
 import {
   docWithVideoPosters,
   VideoPosterMap,
@@ -187,7 +188,7 @@ export class DesignPreviewService {
    */
   async renderPreviewBuffer(
     doc: DesignerDoc,
-    opts?: { orgId?: string; outputIndex?: number; pageNumber?: number }
+    opts?: RenderOptions & { outputIndex?: number; pageNumber?: number }
   ): Promise<Buffer> {
     const outputIndex = opts?.outputIndex ?? 0;
     const pageNumber = opts?.pageNumber ?? 0;
@@ -213,10 +214,15 @@ export class DesignPreviewService {
 
   /**
    * Persist a rendered preview buffer as an internal `design-preview` File row
-   * (kept out of the media-library listing) and return its id. Mirrors the
-   * upload path the AI Designer saver and `/files/upload-simple` use.
+   * (kept out of the media-library listing) and return its id and storage path.
+   * Mirrors the upload path the AI Designer saver and `/files/upload-simple`
+   * use.
    */
-  async uploadPreview(orgId: string, buffer: Buffer): Promise<string> {
+  async savePreview(
+    orgId: string,
+    buffer: Buffer
+  ): Promise<{ id: string; path: string }> {
+    await this._storageService.assertWithinQuota(orgId, buffer.length);
     const adapter = await this._storageService.getLocalAdapterForOrg(orgId, true);
     const path = await adapter.writeBuffer(buffer, 'image/png');
     const fileName = `design-preview-${Date.now()}.png`;
@@ -230,7 +236,7 @@ export class DesignPreviewService {
         buffer.length,
         { internal: 'design-preview' }
       );
-      return file.id;
+      return { id: file.id, path: file.path };
     } catch (err) {
       // The stored object must not leak when the post-write save fails — same
       // delete-on-failure as files.controller's uploadSimple.
@@ -243,5 +249,10 @@ export class DesignPreviewService {
       }
       throw err;
     }
+  }
+
+  /** Persist a preview and return only its File id (most callers' need). */
+  async uploadPreview(orgId: string, buffer: Buffer): Promise<string> {
+    return (await this.savePreview(orgId, buffer)).id;
   }
 }

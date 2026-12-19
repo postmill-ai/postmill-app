@@ -1,4 +1,10 @@
-import { IsOptional, IsString, MaxLength } from 'class-validator';
+import {
+  IsIn,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 
 /**
  * Validated query parameters for GET /auth/oauth/:provider.
@@ -37,4 +43,20 @@ export class OAuthLinkQueryDto {
   @IsOptional()
   @MaxLength(2048)
   callback?: string;
+
+  /**
+   * Native/mobile PKCE binding: the client supplies an S256 challenge when it
+   * requests the authorize link, then proves possession of the verifier at the
+   * versioned native exchange endpoint.
+   */
+  @IsString()
+  @IsOptional()
+  @MaxLength(128)
+  @Matches(/^[A-Za-z0-9_-]{43,128}$/)
+  code_challenge?: string;
+
+  @IsString()
+  @IsOptional()
+  @IsIn(['S256'])
+  code_challenge_method?: string;
 }

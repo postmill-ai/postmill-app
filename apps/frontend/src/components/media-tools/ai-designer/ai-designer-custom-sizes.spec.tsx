@@ -42,6 +42,22 @@ describe('AI Designer custom sizes', () => {
     if (toggle.getAttribute('aria-expanded') === 'false') fireEvent.click(toggle);
   };
 
+  it('references the custom-size panel only while it is expanded', () => {
+    render(<AiDesignerStart onStart={vi.fn()} isConnected />);
+
+    const toggle = screen.getByRole('button', { name: /Custom sizes/i });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('aria-controls')).toBeNull();
+
+    fireEvent.click(toggle);
+
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.getAttribute('aria-controls')).toBe(
+      'ai-designer-custom-sizes',
+    );
+    expect(document.getElementById('ai-designer-custom-sizes')).not.toBeNull();
+  });
+
   const addSize = (width: string, height: string) => {
     openCustomSizes();
     fireEvent.change(screen.getByLabelText('Custom width'), {

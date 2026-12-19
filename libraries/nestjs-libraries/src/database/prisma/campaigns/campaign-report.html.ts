@@ -28,15 +28,15 @@ export function campaignReportHtml(report: CampaignReport): string {
   `
   ).join('');
 
-  const channels = Object.entries(channelBreakdown)
+  const channels = channelBreakdown
     .map(
-      ([name, stats]) => `
+      (channel) => `
     <tr>
-      <td>${escapeHtml(name)}</td>
-      <td>${stats.posts}</td>
-      <td>${stats.views}</td>
-      <td>${stats.likes}</td>
-      <td>${stats.comments}</td>
+      <td>${escapeHtml(channel.name)}</td>
+      <td>${channel.posts}</td>
+      <td>${channel.views}</td>
+      <td>${channel.likes}</td>
+      <td>${channel.comments}</td>
     </tr>
   `
     )

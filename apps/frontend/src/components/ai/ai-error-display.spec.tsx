@@ -1,15 +1,27 @@
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import de from '@postmill-ai/react/translation/locales/de/translation.json';
+
+const translation = vi.hoisted(() => ({
+  catalog: undefined as Record<string, string> | undefined,
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, fallback?: string, params?: Record<string, unknown>) =>
-      (fallback || key).replace(/\{\{(\w+)\}\}/g, (_m, k) => String(params?.[k] ?? `{{${k}}}`)),
+      (translation.catalog?.[key] || fallback || key).replace(
+        /\{\{(\w+)\}\}/g,
+        (_m, k) => String(params?.[k] ?? `{{${k}}}`)
+      ),
   }),
 }));
 
 import { AiErrorDisplay } from './ai-error-display';
+
+afterEach(() => {
+  translation.catalog = undefined;
+});
 
 describe('AiErrorDisplay', () => {
   it('renders friendly mapped copy for BudgetExceeded', () => {
@@ -137,5 +149,17 @@ describe('AiErrorDisplay', () => {
       />
     );
     expect(screen.getByText('The API key was rejected. Check the key in Settings.')).toBeTruthy();
+  });
+
+  // KAN-994: these keys were absent from every catalog, so a German user saw
+  // the English fallback. Resolve through the real German catalog.
+  it.each([
+    ['BudgetExceeded', 'ai_budget_exceeded_message'],
+    ['GuardrailViolation', 'ai_guardrail_violation_message'],
+    ['CapabilityNotAvailable', 'ai_capability_not_available_message'],
+  ] as const)('renders the German %s message', (errorType, key) => {
+    translation.catalog = de as Record<string, string>;
+    render(<AiErrorDisplay error={{ error: errorType, message: 'raw' }} />);
+    expect(screen.getByText(de[key])).toBeTruthy();
   });
 });

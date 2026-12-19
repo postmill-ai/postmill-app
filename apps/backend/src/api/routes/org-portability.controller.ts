@@ -36,6 +36,10 @@ export class OrgPortabilityController {
   }
 
   @Get('/jobs')
+  // The export tab polls this every 2s while a job is pending/processing, which is
+  // 1,800 requests/hour — above the global 600/hour backstop. Raise the per-(handler,
+  // org) bucket so a long-running export never throttles its own status feed.
+  @Throttle({ default: { limit: 3600, ttl: 3_600_000 } })
   listJobs(
     @GetUserFromRequest() user: User,
     @GetOrgFromRequest() organization: Organization,

@@ -5,6 +5,7 @@ import {
   MediaGenerationResult,
   MediaGenerateOptions,
   MediaCredentialOptions,
+  MediaPollOptions,
   MediaJobSubmission,
   MediaPollResult,
   OutpaintMode,
@@ -60,6 +61,40 @@ interface ReplicatePredictionResponse {
   status?: string;
   output?: ReplicateOutput;
   error?: string;
+}
+
+// STT outputs vary across models: plain text (openai/whisper) or structured
+// objects with `text`/`transcription`/`segments` (whisperx variants). Normalize
+// all of them into { text, segments } for polled sync-timeout STT jobs.
+function normalizeSttOutput(output: ReplicateOutput): {
+  text: string;
+  segments?: { text: string; start?: number; end?: number }[];
+} {
+  if (typeof output === 'string') return { text: output };
+  if (output && typeof output === 'object' && !Array.isArray(output)) {
+    const obj = output as Record<string, unknown>;
+    if (typeof obj.text === 'string') {
+      return {
+        text: obj.text,
+        ...(Array.isArray(obj.segments)
+          ? { segments: obj.segments as { text: string; start?: number; end?: number }[] }
+          : {}),
+      };
+    }
+    if (typeof obj.transcription === 'string') {
+      return {
+        text: obj.transcription,
+        ...(Array.isArray(obj.segments)
+          ? { segments: obj.segments as { text: string; start?: number; end?: number }[] }
+          : {}),
+      };
+    }
+    if (Array.isArray(obj.segments)) {
+      const segments = obj.segments as { text: string; start?: number; end?: number }[];
+      return { text: segments.map((seg) => seg.text).join(' '), segments };
+    }
+  }
+  return { text: output == null ? '' : JSON.stringify(output) };
 }
 
 // Outputs are usually a URL string or string[], but some models return an
@@ -268,6 +303,53 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
       }
     }
     return next ?? input;
+  }
+
+  // Video orientation is operation-specific on Replicate: a model can declare
+  // `aspect_ratio` for text-to-video while its image-to-video entry omits it or
+  // explicitly says the field is ignored once a source image is supplied. The
+  // generic declared-field lookup above intentionally unions every media
+  // category (it only filters org tunables), so decide applicability against
+  // the category that actually runs.
+  private static _videoCategory(
+    sourceKind?: 'image' | 'video',
+  ): 'text-to-video' | 'image-to-video' | 'video-to-video' {
+    if (sourceKind === 'video') return 'video-to-video';
+    if (sourceKind === 'image') return 'image-to-video';
+    return 'text-to-video';
+  }
+
+  private static _videoAspectRatioField(
+    model: string,
+    sourceKind?: 'image' | 'video',
+  ): { help?: string } | undefined {
+    if (isVersionHash(model)) return undefined;
+    const mediaModels = providerMetadata.mediaModels as
+      | Record<string, { id: string; fields?: { name: string; help?: string }[] }[]>
+      | undefined;
+    const category = ReplicateMediaAdapter._videoCategory(sourceKind);
+    const entry = (mediaModels?.[category] ?? []).find((m) => m.id === model);
+    return entry?.fields?.find((field) => field.name === 'aspect_ratio');
+  }
+
+  private static _videoOrientationAcceptsAspectRatio(
+    model: string,
+    sourceKind?: 'image' | 'video',
+  ): boolean {
+    const field = ReplicateMediaAdapter._videoAspectRatioField(model, sourceKind);
+    if (!field) return false;
+    // Some entries declare the field but document that a source image wins:
+    // "Ignored if start_image is provided" / "Ignored if an image is used".
+    // Reporting those as applied is the silent ignore KAN-1207 rules out.
+    if (
+      sourceKind === 'image' &&
+      /ignored\b[^.]*\b(?:image|start_image|first_frame_image|source)\b/i.test(
+        field.help ?? '',
+      )
+    ) {
+      return false;
+    }
+    return true;
   }
 
   private static _declaredInputFields(model: string): Set<string> | null {
@@ -584,6 +666,28 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
       }
     }
 
+    // Map a requested orientation onto `aspect_ratio` only for the category that
+    // actually runs and only when the model honours it (Replicate 422s unknown
+    // inputs and some source-driven models ignore the field). The request wins
+    // over a stored org default.
+    if (modelId && options?.aspectRatio) {
+      const source = sourceUrl
+        ? ReplicateMediaAdapter._videoSourceInputField(modelId)
+        : null;
+      if (
+        ReplicateMediaAdapter._videoOrientationAcceptsAspectRatio(
+          modelId,
+          source?.kind,
+        )
+      ) {
+        input.aspect_ratio = options.aspectRatio;
+        if (passthroughInput && 'aspect_ratio' in passthroughInput) {
+          passthroughInput = { ...passthroughInput };
+          delete passthroughInput.aspect_ratio;
+        }
+      }
+    }
+
     if (modelId) validateVideoInput(modelId, { ...input, ...passthroughInput });
     if (
       modelId === 'google/veo-3.1' &&
@@ -601,6 +705,26 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
     return { jobId: data.id };
   }
 
+  // Only the operation that actually runs can honour the orientation. A model
+  // may declare aspect_ratio for text-to-video while its image-to-video entry
+  // omits it or documents that a supplied source image wins; those requests
+  // must report false instead of silently ignoring the requested frame.
+  videoOrientationApplies(options: MediaGenerateOptions): boolean {
+    const modelId = options?.version || options?.model;
+    if (!modelId) return false;
+    const hasSource =
+      Boolean(options?.sourceUrl) ||
+      typeof options?.input?.video_url === 'string';
+    if (!hasSource) {
+      return ReplicateMediaAdapter._videoOrientationAcceptsAspectRatio(modelId);
+    }
+    const source = ReplicateMediaAdapter._videoSourceInputField(modelId);
+    return ReplicateMediaAdapter._videoOrientationAcceptsAspectRatio(
+      modelId,
+      source?.kind ?? 'image',
+    );
+  }
+
   generateAudio(prompt: string, options?: MediaGenerateOptions): Promise<MediaJobSubmission> {
     return this.generateVideo(prompt, options);
   }
@@ -609,7 +733,7 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
     return this.generateVideo(prompt, options);
   }
 
-  async pollJob(jobId: string, options?: MediaCredentialOptions): Promise<MediaPollResult> {
+  async pollJob(jobId: string, options?: MediaPollOptions): Promise<MediaPollResult> {
     // Missing key is a permanent config error → terminal failed, not a thrown error the
     // lifecycle would retry to the 24h timeout.
     if (!resolveApiKey(options)) return { status: 'failed', error: 'Replicate API key is required' };
@@ -631,6 +755,18 @@ export class ReplicateMediaAdapter implements MediaProviderAdapter {
 
     switch (data.status) {
       case 'succeeded': {
+        if (options?.operation === 'stt') {
+          if (data.output == null) {
+            return { status: 'failed', error: 'Replicate transcription succeeded without transcript' };
+          }
+          const { text, segments } = normalizeSttOutput(data.output);
+          return {
+            status: 'completed',
+            text,
+            ...(segments ? { segments } : {}),
+            metadata: { provider: this.identifier },
+          };
+        }
         const url = firstOutputUrl(data.output);
         if (!url) return { status: 'failed', error: 'Replicate prediction succeeded without output' };
         return { status: 'completed', artifactUrl: url, metadata: { provider: this.identifier } };

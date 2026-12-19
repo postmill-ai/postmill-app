@@ -23,8 +23,21 @@ export const useNarrate = () => {
   const fetch = useFetch();
 
   return useCallback(
-    async (from: string, to: string): Promise<string> => {
+    async (
+      from: string,
+      to: string,
+      integrations: string[] = [],
+      campaigns: string[] = []
+    ): Promise<string> => {
       const params = new URLSearchParams({ from, to });
+      // Send the same channel/campaign scope as the Overview so the narration
+      // cannot describe activity outside what the user is looking at.
+      if (integrations.length > 0) {
+        params.set('integrations', integrations.join(','));
+      }
+      if (campaigns.length > 0) {
+        params.set('campaigns', campaigns.join(','));
+      }
       const res = await fetch(`/public/v1/analytics/narrate?${params.toString()}`, {
         method: 'POST',
       });
@@ -32,10 +45,13 @@ export const useNarrate = () => {
         const apiError = await readApiError(res, 'Failed to generate narration');
         throw new NarrateError(apiError.message, res.status, apiError.providerError);
       }
-      // The endpoint may return a raw string or `{ text }` / `{ narration }`.
+      // The backend returns `{ narrative }` (see AnalyticsInsightsService.narrate).
+      // Keep tolerating legacy `{ text }` / `{ narration }` shapes for callers
+      // that have not been migrated yet.
       const body = await res.json().catch(() => null);
       if (typeof body === 'string') return body;
-      return body?.text ?? body?.narration ?? '';
+      if (!body || typeof body !== 'object') return '';
+      return body.narrative ?? body.text ?? body.narration ?? '';
     },
     [fetch]
   );

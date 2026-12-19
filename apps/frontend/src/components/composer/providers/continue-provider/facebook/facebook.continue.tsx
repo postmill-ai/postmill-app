@@ -15,7 +15,6 @@ interface FacebookItem {
 
 export const FacebookContinue = withContinueProvider<FacebookItem, string>({
   endpoint: 'pages',
-  swrKey: 'load-facebook-pages',
   titleKey: 'select_page',
   titleDefault: 'Select Page:',
   emptyStateMessages: [

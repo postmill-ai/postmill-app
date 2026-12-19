@@ -1,9 +1,8 @@
 import { Allow, IsBoolean, IsOptional, IsString, MaxLength } from 'class-validator';
 
 // Threads used to be a `None` provider (no settings keys allowed); the composer
-// renders the ThreadFinisher UI for it, and these settings are persisted for
-// upcoming publish support — nothing on the publish path reads them yet, so
-// they are declared here only so forbidNonWhitelisted does not 400.
+// renders the ThreadFinisher UI for it, and the publish workflow appends the
+// configured finisher as a standalone reply.
 export class ThreadsSettingsDto {
   // Discriminator property kept by keepDiscriminatorProperty:true on the post settings
   // union; the service reads settings.__type. Allow it so forbidNonWhitelisted does not 400.

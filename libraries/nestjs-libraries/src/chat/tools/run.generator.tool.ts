@@ -1,24 +1,37 @@
 import { AgentToolInterface } from '@postmill-ai/nestjs-libraries/chat/agent.tool.interface';
 import { createTool } from '@mastra/core/tools';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { z } from 'zod';
 import { AgentGraphService } from '@postmill-ai/nestjs-libraries/agent/agent.graph.service';
 import { GeneratorDto } from '@postmill-ai/nestjs-libraries/dtos/generator/generator.dto';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
+import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import {
   parseOrg,
-  requireRead,
-  requireWrite,
+  parseUser,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
 export class RunGeneratorTool implements AgentToolInterface {
+  private readonly _logger = new Logger(RunGeneratorTool.name);
+
   constructor(
     private _agentGraphService: AgentGraphService,
     private _ragService: RagService,
+    @Optional() private _notificationService?: NotificationService,
   ) {}
   name = 'runGenerator';
+
+  private _requestingUserId(context: any): string | undefined {
+    try {
+      return parseUser(context).id;
+    } catch {
+      // Some callers (e.g. an unauthenticated headless run) have no user.
+      return undefined;
+    }
+  }
 
   private async _groundResearch(orgId: string, research: string): Promise<string> {
     try {
@@ -63,6 +76,12 @@ export class RunGeneratorTool implements AgentToolInterface {
           .array(z.string())
           .optional()
           .describe('File ids of generated pictures, when requested'),
+        filesUrl: z
+          .string()
+          .optional()
+          .describe(
+            'Direct link that opens the saved generated pictures in the Files library'
+          ),
       }),
       mcp: {
         annotations: {
@@ -75,10 +94,7 @@ export class RunGeneratorTool implements AgentToolInterface {
       },
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
-        requireRead(context as any);
-        // Image generation drives real provider spend + org file writes — a
-        // headless/mcp:read run must not be able to spend media money.
-        if (inputData.isPicture) requireWrite(context as any);
+        requireToolPermission(context as any, 'runGenerator', inputData);
         const org = parseOrg(context as any);
 
         const groundedResearch = await this._groundResearch(org.id, inputData.research);
@@ -116,11 +132,42 @@ export class RunGeneratorTool implements AgentToolInterface {
           return { content: [] };
         }
 
+        const savedPictures = items
+          .map((item: any) => item?.image)
+          .filter(
+            (image: any): image is { id: string; name?: string; path?: string } =>
+              !!image &&
+              typeof image === 'object' &&
+              typeof image.id === 'string'
+          );
+        const pictureFileIds = savedPictures.map((image) => image.id);
+        const filesUrl = pictureFileIds.length
+          ? `/files?highlight=${encodeURIComponent(pictureFileIds[0])}`
+          : undefined;
+
+        // The generator's paid pictures are written to Files; leave the
+        // requesting user a persistent in-app notice (and return a direct link
+        // in the tool result for MCP/card fallback). Best-effort: a failed
+        // notice must never discard the generated content or picture ids.
+        const userId = this._requestingUserId(context as any);
+        if (savedPictures.length && userId) {
+          try {
+            await this._notificationService?.notifyGeneratedPicturesSaved(
+              org.id,
+              userId,
+              savedPictures
+            );
+          } catch (err) {
+            this._logger.warn(
+              `Generated picture notification failed: ${(err as Error)?.message}`
+            );
+          }
+        }
+
         return {
           content: items.map((item: any) => item.content),
-          pictureFileIds: items
-            .map((item: any) => item.image?.id)
-            .filter(Boolean),
+          pictureFileIds,
+          ...(filesUrl ? { filesUrl } : {}),
         };
       },
     });

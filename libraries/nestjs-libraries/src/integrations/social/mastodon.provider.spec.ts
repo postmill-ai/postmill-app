@@ -119,15 +119,21 @@ describe('Mastodon - comment capabilities', () => {
       expect(result.author.name).toBe('Test User');
     });
 
-    it('handles API error gracefully', async () => {
+    it('rejects with check-before-retrying guidance on an API error', async () => {
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('API error'));
-      const result = await provider.replyToComment('user-123', 'tok', 'status-1', 'parent-1', 'Thanks!', mockIntegration);
-      expect(result.platformCommentId).toBe('');
-      expect(result.content).toBe('Thanks!');
+      await expect(
+        provider.replyToComment('user-123', 'tok', 'status-1', 'parent-1', 'Thanks!', mockIntegration),
+      ).rejects.toMatchObject({
+        name: 'BadBodyError',
+        message: expect.stringContaining('Check the post on Mastodon before trying again'),
+      });
     });
 
     it('sends POST to statuses endpoint with in_reply_to_id', async () => {
-      globalThis.fetch = vi.fn().mockResolvedValue(resp({ id: 'reply-456' }));
+      globalThis.fetch = vi.fn().mockResolvedValue(resp({
+        id: 'reply-456',
+        content: '<p>Nice!</p>',
+      }));
       await provider.replyToComment('user-123', 'tok', 'status-1', 'parent-1', 'Nice!', mockIntegration);
       const [, init] = (globalThis.fetch as any).mock.calls[0];
       expect((globalThis.fetch as any).mock.calls[0][0]).toBe(

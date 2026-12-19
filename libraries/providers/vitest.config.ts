@@ -41,9 +41,17 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: [
+      // From the providers root (`vitest run --root libraries/providers`): one
+      // directory per package.
       '*/src/**/*.spec.ts',
       '*/src/**/*.test.ts',
       '*/src/**/*.int-spec.ts',
+      // From a single package (`pnpm --filter @postmill-ai/provider-<id> test`
+      // or `vitest run --root libraries/providers/<id>`): specs sit under `src/`
+      // with no package-directory segment.
+      'src/**/*.spec.ts',
+      'src/**/*.test.ts',
+      'src/**/*.int-spec.ts',
     ],
     exclude: ['node_modules', 'dist'],
     coverage: {

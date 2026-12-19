@@ -6,11 +6,21 @@ import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import { formatDateForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import clsx from 'clsx';
 import { LineChart } from '@postmill-ai/frontend/components/analytics/charts/line.chart';
 import { BarChart } from '@postmill-ai/frontend/components/analytics/charts/bar.chart';
 import { metricLabelT } from '@postmill-ai/frontend/components/campaigns/metric-labels';
+import {
+  campaignGoalLabel,
+  formatGoalValue,
+} from '@postmill-ai/frontend/components/campaigns/goal-metrics';
+import { useCampaignReportDownload } from '@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks';
 import { readableTextColor } from '@postmill-ai/frontend/components/shared/readable-text-color';
+import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+
+dayjs.extend(utc);
 
 const stripHtml = (html?: string | null): string =>
   (html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -61,11 +71,18 @@ interface ReportPost {
 }
 
 interface ReportChannelStats {
+  name?: string;
+  integrationId?: string | null;
   views: number;
   likes: number;
   comments: number;
   posts: number;
 }
+
+// Current payload is an array so same-named channels stay distinct; accept the
+// legacy name-keyed map too so a frontend can outlive a stale backend during a
+// rolling deploy.
+type ReportChannelBreakdown = ReportChannelStats[] | Record<string, ReportChannelStats>;
 
 interface ReportItem {
   id: string;
@@ -109,7 +126,7 @@ interface CampaignReport {
   campaign: ReportCampaign;
   engagement: ReportEngagement;
   posts: ReportPost[];
-  channelBreakdown: Record<string, ReportChannelStats>;
+  channelBreakdown: ReportChannelBreakdown;
   itemInventory: Record<string, ReportItem[]>;
   goals: ReportGoal[];
   analytics?: ReportAnalytics;
@@ -124,7 +141,15 @@ const formatNumber = (value: number | null | undefined): string => {
 
 const formatDate = (value: string | Date | null | undefined, format: string): string => {
   if (!value) return '—';
-  return dayjs(value).format(format);
+  return formatDateForLanguage(value, format);
+};
+
+const formatCampaignDate = (
+  value: string | Date | null | undefined,
+  format: string
+): string => {
+  if (!value) return '—';
+  return dayjs.utc(value).format(format);
 };
 
 const DownloadIcon: FC<{ className?: string }> = ({ className }) => (
@@ -152,23 +177,29 @@ const CopyIcon: FC<{ className?: string }> = ({ className }) => (
   </svg>
 );
 
-export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boolean; token?: string }> = ({
-  report,
-  publicMode,
-}) => {
+const CampaignReportViewContent: FC<{
+  report: CampaignReport;
+  publicMode?: boolean;
+  token?: string;
+  canShare?: boolean;
+}> = ({ report, publicMode, canShare = true }) => {
   const t = useT();
   const fetch = useFetch();
   const toast = useToaster();
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [creatingShare, setCreatingShare] = useState(false);
-  const [exporting, setExporting] = useState<'csv' | 'pdf' | null>(null);
 
   const campaign = report.campaign;
+  const { download: downloadBlob, exporting } = useCampaignReportDownload(campaign);
   const engagement = report.engagement;
   const color = campaign.color || '#2B5CD3';
 
   const sortedChannels = useMemo(() => {
-    return Object.entries(report.channelBreakdown || {}).sort((a, b) => b[1].views - a[1].views);
+    const raw = report.channelBreakdown || [];
+    const channels = Array.isArray(raw)
+      ? raw
+      : Object.entries(raw).map(([name, stats]) => ({ ...stats, name }));
+    return [...channels].sort((a, b) => b.views - a.views);
   }, [report.channelBreakdown]);
 
   const sortedPosts = useMemo(() => {
@@ -201,56 +232,10 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
     };
   }, [report.analytics]);
 
-  const downloadBlob = useCallback(
-    async (format: 'csv' | 'pdf') => {
-      setExporting(format);
-      try {
-        const res = await fetch(`/campaigns/${campaign.id}/report?format=${format}`);
-        if (!res.ok) throw new Error(`Failed to download ${format.toUpperCase()}`);
-        const blob = await res.blob();
-        const ext = format === 'csv' ? 'csv' : 'pdf';
-        const filename = `${campaign.name.replace(/\s+/g, '_')}-report.${ext}`;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        toast.show(t('report_downloaded', 'Report downloaded'), 'success');
-      } catch {
-        toast.show(t('report_download_failed', 'Download failed'), 'warning');
-      } finally {
-        setExporting(null);
-      }
-    },
-    [campaign.id, campaign.name, fetch, toast, t]
-  );
-
-  const createShare = useCallback(async () => {
-    if (publicMode) return;
-    setCreatingShare(true);
-    try {
-      const res = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
-      if (!res.ok) throw new Error(t('failed_to_create_share_link', 'Failed to create share link'));
-      const data = await res.json();
-      const token = data.shareToken || data.token || data.id;
-      if (!token) throw new Error('No share token returned');
-      const url = `${window.location.origin}/share/campaign/${token}`;
-      setShareUrl(url);
-      await navigator.clipboard.writeText(url);
-      toast.show(t('share_link_copied', 'Share link copied'), 'success');
-    } catch {
-      toast.show(t('share_link_failed', 'Could not create share link'), 'warning');
-    } finally {
-      setCreatingShare(false);
-    }
-  }, [campaign.id, fetch, publicMode, toast, t]);
-
   const copyToClipboard = useCallback(
     async (text: string) => {
       try {
+        if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
         await navigator.clipboard.writeText(text);
         toast.show(t('copied_to_clipboard', 'Copied to clipboard'), 'success');
       } catch {
@@ -259,6 +244,39 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
     },
     [toast, t]
   );
+
+  const createShare = useCallback(async () => {
+    if (publicMode || !canShare) return;
+    setCreatingShare(true);
+    let url: string | null = null;
+    try {
+      const res = await fetch(`/campaigns/${campaign.id}/share`, { method: 'POST' });
+      if (!res.ok) throw new Error(t('failed_to_create_share_link', 'Failed to create share link'));
+      const data = await res.json();
+      const token = data.shareToken || data.token || data.id;
+      if (!token) throw new Error('No share token returned');
+      url = `${window.location.origin}/share/campaign/${token}`;
+      setShareUrl(url);
+    } catch {
+      toast.show(t('share_link_failed', 'Could not create share link'), 'warning');
+    } finally {
+      setCreatingShare(false);
+    }
+    if (!url) return;
+    // The share exists by now, so a clipboard failure must never be reported
+    // as a failed creation — keep the generated link visible and offer the
+    // manual-copy path instead.
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(url);
+      toast.show(t('share_link_copied', 'Share link copied'), 'success');
+    } catch {
+      toast.show(
+        t('link_copy_manual', 'Could not copy automatically — select the link and copy it manually'),
+        'warning'
+      );
+    }
+  }, [campaign.id, canShare, fetch, publicMode, toast, t]);
 
   const kpiItems = useMemo(
     () => [
@@ -299,14 +317,14 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
       >
         <h1 className="text-[28px] font-[600]">{campaign.name}</h1>
         <p className="text-[14px]">
-          {t('campaign_report', 'Campaign Report')} &bull; {dayjs().format(t('campaign_report_header_date_format', 'MMM D, YYYY'))}
+          {t('campaign_report', 'Campaign Report')} &bull; {formatDateForLanguage(new Date(), t('campaign_report_header_date_format', 'MMM D, YYYY'))}
         </p>
         {campaign.description && <p className="text-[13px] max-w-[720px]">{campaign.description}</p>}
         {(campaign.startDate || campaign.endDate) && (
           <p className="text-[13px]">
-            {campaign.startDate ? formatDate(campaign.startDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
+            {campaign.startDate ? formatCampaignDate(campaign.startDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
             {campaign.startDate && campaign.endDate ? ' — ' : ''}
-            {campaign.endDate ? formatDate(campaign.endDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
+            {campaign.endDate ? formatCampaignDate(campaign.endDate, t('campaign_report_date_format', 'MMM D, YYYY')) : ''}
           </p>
         )}
       </div>
@@ -361,12 +379,14 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
               {t('download_pdf', 'Download PDF')}
             </span>
           </Button>
-          <Button secondary onClick={createShare} loading={creatingShare}>
-            <span className="flex items-center gap-[8px]">
-              <ShareIcon className="shrink-0" />
-              {t('share_report', 'Share Report')}
-            </span>
-          </Button>
+          {canShare && (
+            <Button secondary onClick={createShare} loading={creatingShare}>
+              <span className="flex items-center gap-[8px]">
+                <ShareIcon className="shrink-0" />
+                {t('share_report', 'Share Report')}
+              </span>
+            </Button>
+          )}
         </div>
       )}
 
@@ -396,9 +416,9 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
             {report.goals.map((goal, idx) => (
               <div key={`${goal.metric}-${goal.target}-${idx}`} className="flex flex-col gap-[6px]">
                 <div className="flex items-center justify-between text-[13px]">
-                  <span className="text-textColor capitalize">{metricLabelT(goal.metric, t)}</span>
+                  <span className="text-textColor">{campaignGoalLabel(goal.metric, t)}</span>
                   <span className="text-newTableText">
-                    {formatNumber(goal.current)} / {formatNumber(goal.target)} ({goal.pct}%)
+                    {formatGoalValue(goal.metric, goal.current)} / {formatGoalValue(goal.metric, goal.target)} ({goal.pct}%)
                   </span>
                 </div>
                 <div className="h-[8px] bg-newBgColor border border-newTableBorder rounded-[4px] overflow-hidden">
@@ -422,13 +442,13 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
             <table className="w-full border-collapse">
               <thead>
                 <tr className="bg-newTableHeader">
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('title', 'Title')}</th>
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('state', 'State')}</th>
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('date', 'Date')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('title', 'Title')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('state', 'State')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('date', 'Date')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -444,9 +464,9 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
                       </span>
                     </td>
                     <td className="py-[12px] px-[16px] text-[13px] text-newTableText">{formatDate(post.publishDate, t('campaign_report_date_format', 'MMM D, YYYY'))}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(post.lastViews)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(post.lastLikes)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(post.lastComments)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(post.lastViews)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(post.lastLikes)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(post.lastComments)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -464,21 +484,21 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
             <table className="w-full border-collapse">
               <thead>
                 <tr className="bg-newTableHeader">
-                  <th className="text-left py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('posts', 'Posts')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
-                  <th className="text-right py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
+                  <th className="text-start py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('channel', 'Channel')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('posts', 'Posts')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('views', 'Views')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('likes', 'Likes')}</th>
+                  <th className="text-end py-[12px] px-[16px] text-[12px] font-medium text-newTableText uppercase tracking-wide">{t('replies', 'Replies')}</th>
                 </tr>
               </thead>
               <tbody>
-                {sortedChannels.map(([name, stats]) => (
-                  <tr key={name} className="border-b border-newTableBorder/60 last:border-b-0 hover:bg-boxHover transition-colors">
-                    <td className="py-[12px] px-[16px] text-[13px] text-textColor">{name}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.posts)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.views)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.likes)}</td>
-                    <td className="py-[12px] px-[16px] text-[13px] text-right tabular-nums text-textColor">{formatNumber(stats.comments)}</td>
+                {sortedChannels.map((channel, index) => (
+                  <tr key={`${channel.integrationId ?? channel.name ?? 'channel'}-${index}`} className="border-b border-newTableBorder/60 last:border-b-0 hover:bg-boxHover transition-colors">
+                    <td className="py-[12px] px-[16px] text-[13px] text-textColor">{channel.name}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.posts)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.views)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.likes)}</td>
+                    <td className="py-[12px] px-[16px] text-[13px] text-end tabular-nums text-textColor">{formatNumber(channel.comments)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -518,6 +538,33 @@ export const CampaignReportView: FC<{ report: CampaignReport; publicMode?: boole
       </div>
     </div>
   );
+};
+
+const AuthenticatedCampaignReportView: FC<{ report: CampaignReport; token?: string }> = ({
+  report,
+  token,
+}) => {
+  const permissions = usePermissions();
+  const canShare = !permissions.isResolved || permissions.hasPermission('posts', 'update');
+  return <CampaignReportViewContent report={report} token={token} canShare={canShare} />;
+};
+
+export const CampaignReportView: FC<{
+  report: CampaignReport;
+  publicMode?: boolean;
+  token?: string;
+}> = ({ report, publicMode, token }) => {
+  if (publicMode) {
+    return (
+      <CampaignReportViewContent
+        report={report}
+        publicMode
+        token={token}
+        canShare={false}
+      />
+    );
+  }
+  return <AuthenticatedCampaignReportView report={report} token={token} />;
 };
 
 function statePillClass(state: string): string {

@@ -104,7 +104,16 @@ const stubRedis = () => {
   return {
     get: async (k: string) => store.get(k) ?? null,
     set: async (k: string, v: string) => void store.set(k, v),
+    setIfAbsent: async (k: string, v: string) => {
+      if (store.has(k)) return false;
+      store.set(k, v);
+      return true;
+    },
     del: async (k: string) => void store.delete(k),
+    compareAndDelete: async (k: string, expected: string) => {
+      if (store.get(k) !== expected) return false;
+      return store.delete(k);
+    },
   };
 };
 
@@ -344,8 +353,9 @@ describe('LoadToolsService', () => {
 
       const instructions = await agent.instructions({ requestContext: mockRequestContext });
 
-      expect(instructions).toContain('When ui mode is true, ask for explicit user confirmation before outward actions');
-      expect(instructions).toContain('If the user confirms scheduling, ask whether they want a populated modal first or to schedule immediately.');
+      expect(instructions).toContain('gated by the server on the web surface');
+      expect(instructions).toContain('If a tool returns needsConfirmation: true, the user sees an approval card');
+      expect(instructions).toContain('call manualPosting to open the prefilled composer');
     });
 
     it('instructions function appends current view preamble when ag-ui context is present', async () => {

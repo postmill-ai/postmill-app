@@ -8,9 +8,14 @@ import { RefreshToken } from '@postmill-ai/nestjs-libraries/integrations/social.
 import { timer } from '@postmill-ai/helpers/utils/timer';
 import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { RefreshIntegrationService } from '@postmill-ai/nestjs-libraries/integrations/refresh.integration.service';
+import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
+import {
+  getVpnDispatcher,
+  runWithVpnDispatcher,
+} from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import {
   parseOrg,
-  requireRead,
+  requireToolPermission,
 } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
 @Injectable()
@@ -18,7 +23,8 @@ export class IntegrationTriggerTool implements AgentToolInterface {
   constructor(
     private _integrationManager: IntegrationManager,
     private _integrationService: IntegrationService,
-    private _refreshIntegrationService: RefreshIntegrationService
+    private _refreshIntegrationService: RefreshIntegrationService,
+    private _channelEgressService: ChannelEgressService
   ) {}
   private readonly _logger = new Logger(IntegrationTriggerTool.name);
   private static readonly MAX_REFRESH_ATTEMPTS = 2;
@@ -64,7 +70,7 @@ export class IntegrationTriggerTool implements AgentToolInterface {
       execute: async (inputData, context) => {
         checkAuth(inputData, context);
         const ctx = context as any;
-        requireRead(ctx);
+        requireToolPermission(ctx, 'triggerTool', inputData);
         this._logger.debug(`triggerTool ${JSON.stringify(inputData)}`);
         const organizationId = parseOrg(ctx).id;
 
@@ -104,24 +110,50 @@ export class IntegrationTriggerTool implements AgentToolInterface {
           return { output: 'tool not found' };
         }
 
+        // The provider call (and its refresh retry) is an outbound channel call
+        // made outside publish. Resolve the channel's VPN dispatcher and enter it
+        // for each provider invocation; `undefined` means direct egress, and an
+        // already-active ambient dispatcher is preserved when no selection resolves.
+        const vpnDispatcher = await this._channelEgressService.resolve(
+          getIntegration
+        );
+
+        // Resolve credentials from the channel's bound OrgProviderConfiguration
+        // — the same funnel posting uses — so tools such as Discord's channel
+        // list authenticate as the bot bound to this channel, not the org's
+        // primary app. A missing credential must not abort the tool call.
+        const clientInformation = await this._integrationManager
+          .requireClientInformation(
+            getIntegration.providerIdentifier,
+            organizationId,
+            getIntegration.providerConfigId
+          )
+          .catch(() => undefined);
+
         for (
           let attempt = 1;
           attempt <= IntegrationTriggerTool.MAX_REFRESH_ATTEMPTS;
           attempt++
         ) {
           try {
-            // @ts-ignore
-            const load = await integrationProvider[inputData.methodName](
-              getIntegration.token,
-              inputData.dataSchema.reduce(
-                (all: Record<string, string>, current: { key: string; value: string }) => ({
-                  ...all,
-                  [current.key]: current.value,
-                }),
-                {} as Record<string, string>
-              ),
-              getIntegration.internalId,
-              getIntegration
+            const load = await runWithVpnDispatcher(
+              vpnDispatcher ?? getVpnDispatcher(),
+              () => {
+                // @ts-ignore
+                return integrationProvider[inputData.methodName](
+                  getIntegration.token,
+                  inputData.dataSchema.reduce(
+                    (all: Record<string, string>, current: { key: string; value: string }) => ({
+                      ...all,
+                      [current.key]: current.value,
+                    }),
+                    {} as Record<string, string>
+                  ),
+                  getIntegration.internalId,
+                  getIntegration,
+                  clientInformation
+                );
+              }
             );
 
             // Cap uncapped provider payloads: only oversized ones get serialized +
@@ -152,8 +184,9 @@ export class IntegrationTriggerTool implements AgentToolInterface {
                 };
               }
 
-              const data = await this._refreshIntegrationService.refresh(
-                getIntegration
+              const data = await runWithVpnDispatcher(
+                vpnDispatcher ?? getVpnDispatcher(),
+                () => this._refreshIntegrationService.refresh(getIntegration)
               );
 
               if (!data) {

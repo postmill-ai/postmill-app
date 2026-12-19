@@ -1,10 +1,15 @@
-import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { lockProviderActivation } from '@postmill-ai/nestjs-libraries/database/prisma/provider-activation.lock';
 import { Injectable } from '@nestjs/common';
 
 @Injectable()
 export class OrgMediaProviderSettingsRepository {
   constructor(
     private _mediaProviderConfig: PrismaRepository<'mediaProviderConfig'>,
+    private _transaction: PrismaTransaction,
   ) {}
 
   getByOrg(orgId: string) {
@@ -46,8 +51,8 @@ export class OrgMediaProviderSettingsRepository {
     data: {
       enabled?: boolean;
       credentials?: string;
-      storageProviderId?: string;
-      storageRootFolderId?: string;
+      storageProviderId?: string | null;
+      storageRootFolderId?: string | null;
       accountFingerprint?: string;
       extraConfig?: string;
       version?: string;
@@ -67,19 +72,39 @@ export class OrgMediaProviderSettingsRepository {
    * (enable-many + one Primary, plan §1.4). Mirrors the AI repo pattern.
    */
   async setActive(orgId: string, identifier: string, version = 'v1') {
-    await this._mediaProviderConfig.model.mediaProviderConfig.updateMany({
-      where: { organizationId: orgId, isActive: true },
-      data: { isActive: false },
-    });
-    return this._mediaProviderConfig.model.mediaProviderConfig.update({
-      where: { organizationId_identifier_version: { organizationId: orgId, identifier, version } },
-      data: { isActive: true, enabled: true },
+    return this._transaction.model.$transaction(async (tx) => {
+      // Serialize per-org activations (see lockProviderActivation) so the
+      // clear-then-set pair is atomic and concurrent activations cannot leave
+      // zero or multiple active rows.
+      await lockProviderActivation(tx, orgId);
+      await tx.mediaProviderConfig.updateMany({
+        where: { organizationId: orgId, isActive: true },
+        data: { isActive: false },
+      });
+      return tx.mediaProviderConfig.update({
+        where: { organizationId_identifier_version: { organizationId: orgId, identifier, version } },
+        data: { isActive: true, enabled: true },
+      });
     });
   }
 
   delete(orgId: string, identifier: string, version = 'v1') {
     return this._mediaProviderConfig.model.mediaProviderConfig.delete({
       where: { organizationId_identifier_version: { organizationId: orgId, identifier, version } },
+    });
+  }
+
+  /**
+   * Clear every media provider binding to a storage config. Called when the
+   * config is unmounted so later generations fall back to the org's base
+   * storage instead of writing to a bucket the org has detached. Clearing the
+   * root folder too prevents the next write from resolving a folder that still
+   * belongs to the unmounted provider.
+   */
+  clearStorageBindings(orgId: string, storageProviderId: string) {
+    return this._mediaProviderConfig.model.mediaProviderConfig.updateMany({
+      where: { organizationId: orgId, storageProviderId },
+      data: { storageProviderId: null, storageRootFolderId: null },
     });
   }
 }

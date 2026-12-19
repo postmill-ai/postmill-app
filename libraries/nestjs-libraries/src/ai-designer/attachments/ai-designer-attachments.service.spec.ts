@@ -18,8 +18,9 @@ const makeService = (files: Record<string, any>) => {
     getFileById: vi.fn(async (_orgId: string, id: string) => files[id]?.row ?? null),
   };
   const storageService = {
-    resolveAdapterForFolder: vi.fn(async () => ({
-      readFile: vi.fn(async (path: string) => files[path]?.bytes),
+    resolveAdapterForFile: vi.fn(async () => ({
+      adapter: { readFile: vi.fn(async (path: string) => files[path]?.bytes) },
+      configId: null,
     })),
   };
   return {
@@ -78,14 +79,14 @@ describe('AiDesignerAttachmentsService', () => {
     await expect(service.contextsFor('org-1', ['doc-1'])).rejects.toThrow(
       'An attachment could not be found.'
     );
-    expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(storageService.resolveAdapterForFile).not.toHaveBeenCalled();
   });
 
   it('returns a safe validation reason for storage read failures', async () => {
     const { service, storageService } = makeService({
       'doc-1': textFile('doc-1', 'Launch'),
     });
-    storageService.resolveAdapterForFolder.mockRejectedValueOnce(
+    storageService.resolveAdapterForFile.mockRejectedValueOnce(
       new Error('upstream storage secret')
     );
 
@@ -99,7 +100,7 @@ describe('AiDesignerAttachmentsService', () => {
     await expect(service.contextsFor('org-1', Array.from({ length: 11 }, (_, i) => `doc-${i}`))).rejects.toThrow(
       'limited to 10 attachments'
     );
-    expect(storageService.resolveAdapterForFolder).not.toHaveBeenCalled();
+    expect(storageService.resolveAdapterForFile).not.toHaveBeenCalled();
   });
 
   it('rejects unsupported content and malformed PDFs', async () => {

@@ -14,6 +14,7 @@ import {
   checkUploadLimit,
   UPLOAD_ALLOWED_MIME_TYPES,
 } from './upload-limits';
+import { convertTiffToPng } from './tiff-conversion';
 
 const ALLOWED_MIME_TYPES = UPLOAD_ALLOWED_MIME_TYPES;
 
@@ -61,26 +62,53 @@ export class CustomFileValidationPipe implements PipeTransform {
         throw new BadRequestException(`Unsupported file type (${detected.mime}).`);
       }
 
-      if (!value.size && value.path) {
-        const safePath = resolveInsideTmp(value.path);
-        if (safePath) {
-          try { value.size = statSync(safePath).size; } catch {}
-        }
-      }
-
-      const limitCheck = checkUploadLimit(
-        { size: value.size, mimetype: detected.mime },
-      );
-      if (!limitCheck.ok) {
-        throw new BadRequestException(limitCheck.reason);
-      }
-
-      value.mimetype = detected.mime;
       const safeBase = (value.originalname || 'upload')
         .replace(/\.[^./\\]*$/, '')
         .replace(/[\\/]/g, '_')
         .slice(0, 100) || 'upload';
-      value.originalname = `${safeBase}.${detected.ext}`;
+
+      if (detected.mime === 'image/tiff') {
+        // Store TIFF as PNG: Chrome/Edge/Firefox cannot draw TIFF, and keeping
+        // the raw bytes would leak an undrawable image into the Designer and
+        // every picker. Convert before the size check/quota so they meter PNG.
+        const path = value.path ? resolveInsideTmp(value.path) : null;
+        if (value.path && !path) {
+          throw new BadRequestException('Unsupported file type (image/tiff).');
+        }
+        let input: Buffer;
+        try {
+          input = value.buffer && Buffer.isBuffer(value.buffer)
+            ? value.buffer
+            : await fs.readFile(path!);
+          const png = await convertTiffToPng(input);
+          value.buffer = png.data;
+          value.size = png.data.length;
+          value.mimetype = 'image/png';
+          value.originalname = `${safeBase}.png`;
+          if (path) {
+            await fs.writeFile(path, png.data);
+          }
+        } catch (err) {
+          if (err instanceof BadRequestException) throw err;
+          throw new BadRequestException('Unsupported file type (image/tiff).');
+        }
+      } else {
+        if (!value.size && value.path) {
+          const safePath = resolveInsideTmp(value.path);
+          if (safePath) {
+            try { value.size = statSync(safePath).size; } catch {}
+          }
+        }
+        value.mimetype = detected.mime;
+        value.originalname = `${safeBase}.${detected.ext}`;
+      }
+
+      const limitCheck = checkUploadLimit(
+        { size: value.size, mimetype: value.mimetype },
+      );
+      if (!limitCheck.ok) {
+        throw new BadRequestException(limitCheck.reason);
+      }
 
       return value;
     } catch (e) {

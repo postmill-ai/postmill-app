@@ -46,6 +46,20 @@ describe('CommsOauthController', () => {
     );
   });
 
+  it('rejects repeated state query parameters (array type confusion)', async () => {
+    const res = makeRes();
+    await controller.slackCallback(
+      'code-1',
+      ['a', 'b'] as any,
+      undefined as any,
+      res,
+    );
+    expect(configService.handleSlackOAuthCallback).not.toHaveBeenCalled();
+    expect(res.redirectedTo).toBe(
+      'https://app.example/settings/comms?error=missing_code',
+    );
+  });
+
   it('redirects with the service error message when the exchange fails', async () => {
     configService.handleSlackOAuthCallback.mockRejectedValue(
       new Error('Invalid or expired state'),
@@ -66,4 +80,21 @@ describe('CommsOauthController', () => {
     expect(res.redirectedTo).toBe('https://app.example/settings/comms?connected=slack');
     expect(res.send).not.toHaveBeenCalled();
   });
+});
+
+describe('CommsOauthController OpenAPI query contract', () => {
+  const parameters: Array<{ name: string; required?: boolean }> =
+    Reflect.getMetadata(
+      'swagger/apiParameters',
+      CommsOauthController.prototype.slackCallback,
+    ) ?? [];
+
+  it.each(['code', 'error'])(
+    'declares %s as an optional query parameter',
+    (name) => {
+      const parameter = parameters.find((entry) => entry.name === name);
+      expect(parameter).toBeDefined();
+      expect(parameter?.required).toBe(false);
+    },
+  );
 });

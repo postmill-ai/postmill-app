@@ -5,7 +5,7 @@ import {
   registerInProcessAgent,
   type InProcessHandler,
 } from '@reaatech/agent-mesh-router';
-import type { AgentResponse, ContextPacket } from '@reaatech/agent-mesh';
+import type { AgentConfig, AgentResponse, ContextPacket } from '@reaatech/agent-mesh';
 import {
   CHANNEL_PRESETS,
   type ChannelPreset,
@@ -107,11 +107,16 @@ export class AiDesignerArtDirectorService implements OnModuleInit {
   }
 
   private _handler: InProcessHandler = async (
-    context: ContextPacket
+    context: ContextPacket,
+    _agent: AgentConfig,
+    dispatchSignal?: AbortSignal
   ): Promise<AgentResponse> => {
-    // The session signal rides in metadata from the conductor — a cancelled
-    // or timed-out session must not start billable plan generation.
-    const signal = context.metadata?.signal as AbortSignal | undefined;
+    // The conductor's per-dispatch AbortSignal arrives as the third handler
+    // argument (with the legacy metadata carrier kept for direct callers) — a
+    // cancelled or timed-out session must not start billable plan generation.
+    const signal =
+      dispatchSignal ??
+      (context.metadata?.signal as AbortSignal | undefined);
     throwIfAborted(signal);
     const request = parseAgentInput<PlanRequest>(context.raw_input);
     if (isAgentInputError(request)) {

@@ -31,6 +31,19 @@ describe('xai media adapter (synchronous OpenAI-compatible image)', () => {
     expect(out.images).toEqual(['https://cdn.xai/out.png']);
   });
 
+  it('rejects a generic image-to-image sourceUrl before any paid request', async () => {
+    const { recs, ctx } = makeCtx(() => res({ data: [{ url: 'https://cdn.xai/out.png' }] }));
+    const adapter: any = xaiMediaModule.create(ctx as any);
+    await expect(
+      adapter.generateImage('make it blue', {
+        apiKey: 'xai-key',
+        model: 'grok-2-image-1212',
+        sourceUrl: 'https://cdn.example/source.png',
+      }),
+    ).rejects.toThrow('xAI does not support image-to-image generation');
+    expect(recs).toHaveLength(0);
+  });
+
   it('rejects a missing key and unsupported operations', async () => {
     const { ctx } = makeCtx(() => res({}));
     const adapter: any = xaiMediaModule.create(ctx as any);

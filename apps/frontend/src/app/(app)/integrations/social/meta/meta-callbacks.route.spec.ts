@@ -90,6 +90,22 @@ describe('Meta callback route handlers (app domain → backend)', () => {
     expect(html).toContain('support@postmill.ai');
   });
 
+  it('data-deletion GET ?code=: renders a retry message for a failed request', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ code: 'ABCDEFGH2345', status: 'failed', notes: ['Some data could not be deleted.'] }), {
+        status: 200,
+      }),
+    );
+    const res = await deletionGet(new Request('https://app.example/integrations/social/meta/data-deletion?code=abcdefgh2345'));
+
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('Not completed');
+    expect(html).toContain('Retry the data deletion request from Meta');
+    expect(html).toContain('Some data could not be deleted.');
+    expect(html).not.toContain('No deletion request was found');
+  });
+
   it('data-deletion GET: unknown code renders the not-found copy', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ code: 'ZZZZZZZZ2345', status: 'unknown' }), { status: 200 }));
     const res = await deletionGet(new Request('https://app.example/integrations/social/meta/data-deletion?code=ZZZZZZZZ2345'));
