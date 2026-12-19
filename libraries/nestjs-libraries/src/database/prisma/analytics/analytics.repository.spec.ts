@@ -1,6 +1,31 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AnalyticsRepository } from './analytics.repository';
 
+const rawRepo = () => {
+  const queryRaw = vi.fn().mockResolvedValue([]);
+  const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+  (repo as any)._prisma = { $queryRaw: queryRaw };
+  return { repo, queryRaw };
+};
+
+const containsRawValue = (value: any, needle: any): boolean => {
+  if (Array.isArray(value)) return value.some((v) => containsRawValue(v, needle));
+  if (value && typeof value === 'object' && 'values' in value) {
+    return containsRawValue(value.values, needle);
+  }
+  return value === needle;
+};
+
+const containsRawText = (value: any, needle: string): boolean => {
+  if (Array.isArray(value)) return value.some((v) => containsRawText(v, needle));
+  if (typeof value === 'string') return value.includes(needle);
+  if (value && typeof value === 'object') {
+    if ('strings' in value && containsRawText(value.strings, needle)) return true;
+    if ('values' in value) return containsRawText(value.values, needle);
+  }
+  return false;
+};
+
 describe('AnalyticsRepository — campaign scope (1.1)', () => {
   // Two campaigns (A/B) share one integration (i1). Seeded post snapshots are
   // tagged with the campaign of the post they belong to; the mock findMany
@@ -272,12 +297,9 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
     expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
   });
 
+
   it('getMetricDetailTopPosts restricts campaign-scoped rows to the selected campaigns', async () => {
-    const findMany = vi.fn().mockResolvedValue([]);
-    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
-    (repo as any)._postAnalyticsSnapshot = {
-      model: { postAnalyticsSnapshot: { findMany } },
-    };
+    const { repo, queryRaw } = rawRepo();
 
     await repo.getMetricDetailTopPosts(
       'org1',
@@ -288,24 +310,20 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
       ['A'],
     );
 
-    const args = findMany.mock.calls[0][0];
-    expect(args.where.organizationId).toBe('org1');
-    expect(args.where.integrationId).toEqual({ in: ['i1'] });
-    expect(args.where.metric).toBe('likes');
+    const [strings, ...values] = queryRaw.mock.calls[0] as any[];
+    const sql = strings.join(' ');
+    expect(sql).toContain('p."deletedAt" IS NULL');
+    expect(containsRawText([strings, ...values], 'p."campaignId" IN')).toBe(true);
+    expect(containsRawValue(values, 'org1')).toBe(true);
+    expect(containsRawValue(values, 'i1')).toBe(true);
+    expect(containsRawValue(values, 'likes')).toBe(true);
     // Sibling-campaign posts on a shared channel must not appear in campaign
     // metric drill-down top posts.
-    expect(args.where.post).toEqual({
-      campaignId: { in: ['A'] },
-      deletedAt: null,
-    });
+    expect(containsRawValue(values, 'A')).toBe(true);
   });
 
-  it('getMetricDetailTopPosts reads the full window in date order for contribution ranking', async () => {
-    const findMany = vi.fn().mockResolvedValue([]);
-    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
-    (repo as any)._postAnalyticsSnapshot = {
-      model: { postAnalyticsSnapshot: { findMany } },
-    };
+  it('getMetricDetailTopPosts ranks and limits in SQL before reading post content', async () => {
+    const { repo, queryRaw } = rawRepo();
 
     await repo.getMetricDetailTopPosts(
       'org1',
@@ -315,19 +333,43 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
       new Date('2024-01-31'),
     );
 
-    const args = findMany.mock.calls[0][0];
-    expect(args.orderBy).toEqual({ date: 'asc' });
-    expect(args.take).toBeUndefined();
+    const [strings, ...values] = queryRaw.mock.calls[0] as any[];
+    const sql = strings.join(' ');
+    expect(sql).toContain('LIMIT 10');
+    expect(sql).toContain('ORDER BY contribution DESC');
+    expect(
+      containsRawText(
+        [strings, ...values],
+        'GREATEST(0, l."value" - COALESCE(b."value", 0))'
+      )
+    ).toBe(true);
+    // The content join sits after the winners LIMIT, so non-winners never
+    // have their post content selected.
+    expect(sql.indexOf('LIMIT 10')).toBeLessThan(
+      sql.indexOf('p."content" AS "postContent"')
+    );
+    expect(sql).not.toContain('"campaignId"');
   });
 
-  it('getMetricDetailTopPosts leaves the post filter unscoped when no campaigns are given', async () => {
-    const findMany = vi.fn().mockResolvedValue([]);
-    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
-    (repo as any)._postAnalyticsSnapshot = {
-      model: { postAnalyticsSnapshot: { findMany } },
-    };
+  it('getMetricDetailTopPosts maps winning rows with their post content', async () => {
+    const { repo, queryRaw } = rawRepo();
+    const date = new Date('2024-01-02T00:00:00.000Z');
+    queryRaw.mockResolvedValue([
+      {
+        id: 's1',
+        organizationId: 'org1',
+        postId: 'p1',
+        integrationId: 'i1',
+        metric: 'likes',
+        value: 50,
+        date,
+        createdAt: date,
+        postContent: 'Winner',
+        postPublishDate: date,
+      },
+    ]);
 
-    await repo.getMetricDetailTopPosts(
+    const rows = await repo.getMetricDetailTopPosts(
       'org1',
       ['i1'],
       'likes',
@@ -335,7 +377,34 @@ describe('AnalyticsRepository — campaign scope (1.1)', () => {
       new Date('2024-01-31'),
     );
 
-    expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
+    expect(rows).toEqual([
+      {
+        id: 's1',
+        organizationId: 'org1',
+        postId: 'p1',
+        integrationId: 'i1',
+        metric: 'likes',
+        value: 50,
+        date,
+        createdAt: date,
+        post: { content: 'Winner', publishDate: date },
+      },
+    ]);
+  });
+
+  it('getMetricDetailTopPosts short-circuits when no integration is selected', async () => {
+    const { repo, queryRaw } = rawRepo();
+
+    await expect(
+      repo.getMetricDetailTopPosts(
+        'org1',
+        [],
+        'likes',
+        new Date('2024-01-01'),
+        new Date('2024-01-31'),
+      ),
+    ).resolves.toEqual([]);
+    expect(queryRaw).not.toHaveBeenCalled();
   });
 
   it('countPostsByCampaigns uses the same published-post window', async () => {
@@ -834,9 +903,11 @@ describe('AnalyticsRepository — soft-deleted post exclusion', () => {
   };
 
   it('getMetricDetailTopPosts excludes a soft-deleted post with snapshots', async () => {
-    const { repo, findMany } = makeRepo();
+    const queryRaw = vi.fn().mockResolvedValue([]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._prisma = { $queryRaw: queryRaw };
 
-    const result = await repo.getMetricDetailTopPosts(
+    await repo.getMetricDetailTopPosts(
       'org1',
       ['i1'],
       'impressions',
@@ -844,8 +915,8 @@ describe('AnalyticsRepository — soft-deleted post exclusion', () => {
       new Date('2026-01-07')
     );
 
-    expect(result.map((r) => r.postId)).toEqual(['p-live']);
-    expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
+    const [strings] = queryRaw.mock.calls[0] as any[];
+    expect(strings.join(' ')).toContain('p."deletedAt" IS NULL');
   });
 
   it('getDayPostSnapshots excludes a soft-deleted post with snapshots', async () => {
@@ -879,59 +950,10 @@ describe('AnalyticsRepository — soft-deleted post exclusion', () => {
 });
 
 describe('AnalyticsRepository — channel metric top posts', () => {
-  it('getChannelPostSnapshots excludes a soft-deleted post with snapshots', async () => {
-    const date = new Date('2026-01-02');
-    const rows = [
-      {
-        id: 'live',
-        postId: 'p-live',
-        integrationId: 'i1',
-        metric: 'impressions',
-        value: 10,
-        date,
-        deletedAt: null,
-        post: { content: 'live', publishDate: date },
-      },
-      {
-        id: 'gone',
-        postId: 'p-gone',
-        integrationId: 'i1',
-        metric: 'impressions',
-        value: 999,
-        date,
-        deletedAt: new Date('2026-01-03'),
-        post: { content: 'soft-deleted', publishDate: date },
-      },
-    ];
-    const findMany = vi.fn(async (args: any) => {
-      const postFilter = args.where.post as { deletedAt?: null } | undefined;
-      return rows
-        .filter((row) => postFilter?.deletedAt !== null || row.deletedAt === null)
-        .map(({ deletedAt, ...row }) => row);
-    });
+  it('getChannelPostSnapshots filters deleted posts, ranks/limits in SQL, and reads content only for winners', async () => {
+    const queryRaw = vi.fn().mockResolvedValue([]);
     const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
-    (repo as any)._postAnalyticsSnapshot = {
-      model: { postAnalyticsSnapshot: { findMany } },
-    };
-
-    const result = await repo.getChannelPostSnapshots(
-      'org1',
-      'i1',
-      'impressions',
-      new Date('2026-01-01'),
-      new Date('2026-01-07')
-    );
-
-    expect(result.map((r) => r.postId)).toEqual(['p-live']);
-    expect(findMany.mock.calls[0][0].where.post).toEqual({ deletedAt: null });
-  });
-
-  it('getChannelPostSnapshots reads the full window in date order for contribution ranking', async () => {
-    const findMany = vi.fn().mockResolvedValue([]);
-    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
-    (repo as any)._postAnalyticsSnapshot = {
-      model: { postAnalyticsSnapshot: { findMany } },
-    };
+    (repo as any)._prisma = { $queryRaw: queryRaw };
 
     await repo.getChannelPostSnapshots(
       'org1',
@@ -941,9 +963,56 @@ describe('AnalyticsRepository — channel metric top posts', () => {
       new Date('2026-01-07')
     );
 
-    const args = findMany.mock.calls[0][0];
-    expect(args.orderBy).toEqual({ date: 'asc' });
-    expect(args.take).toBeUndefined();
+    const [strings, ...values] = queryRaw.mock.calls[0] as any[];
+    const sql = strings.join(' ');
+    expect(sql).toContain('p."deletedAt" IS NULL');
+    expect(sql).toContain('LIMIT 10');
+    expect(
+      containsRawText(
+        [strings, ...values],
+        'GREATEST(0, l."value" - COALESCE(b."value", 0))'
+      )
+    ).toBe(true);
+    expect(sql.indexOf('LIMIT 10')).toBeLessThan(
+      sql.indexOf('p."content" AS "postContent"')
+    );
+    expect(containsRawValue(values, 'i1')).toBe(true);
+  });
+
+  it('getChannelPostSnapshots maps winning rows with their post content', async () => {
+    const queryRaw = vi.fn().mockResolvedValue([
+      {
+        id: 's1',
+        organizationId: 'org1',
+        postId: 'p1',
+        integrationId: 'i1',
+        metric: 'impressions',
+        value: 10,
+        date: new Date('2026-01-02T00:00:00.000Z'),
+        createdAt: new Date('2026-01-02T00:00:00.000Z'),
+        postContent: 'Channel winner',
+        postPublishDate: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+    const repo = Object.create(AnalyticsRepository.prototype) as AnalyticsRepository;
+    (repo as any)._prisma = { $queryRaw: queryRaw };
+
+    const result = await repo.getChannelPostSnapshots(
+      'org1',
+      'i1',
+      'impressions',
+      new Date('2026-01-01'),
+      new Date('2026-01-07')
+    );
+
+    expect(result[0]).toMatchObject({
+      postId: 'p1',
+      value: 10,
+      post: {
+        content: 'Channel winner',
+        publishDate: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    });
   });
 });
 

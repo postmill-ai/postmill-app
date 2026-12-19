@@ -84,8 +84,8 @@ name so stale local tags can't fire a workflow.
 
 Run these checks on the host as the user that runs the backend (the `systemd --user` unit's user),
 from the deployed checkout. They are the checks that unit tests cannot cover: the render image is
-present for the deploying user, the running backend reports a Sentry release, and the import-chunk
-validator works on the production Node runtime.
+present for the deploying user, the backend unit is running the freshly restarted release and
+reports a Sentry release, and the import-chunk validator works on the production Node runtime.
 
 1. **Build the render image before restarting the backend.**
 
@@ -95,8 +95,10 @@ validator works on the production Node runtime.
 
    This builds `docker/Containerfile.render` even when `localhost/postmill-render:latest` already
    exists, so a stale image cannot survive a release, then verifies the image is visible to the
-   backend user. Do this before the restart in the next step: until the image is rebuilt, the new
-   backend renders with the previous release's image, and those renders can fail.
+   backend user. It resolves the configured `VIDEO_RENDER_IMAGE` from the checked-out backend
+   environment before the restart, so the previous backend process may still be running. Do this
+   before the restart in the next step: until the image is rebuilt, the new backend renders with
+   the previous release's image, and those renders can fail.
 
 2. **Tag backend Sentry events with the deployed revision.** In the backend unit's environment set
    `SENTRY_RELEASE` to `$(git rev-parse HEAD)` (or the release tag, for example `v2.0.0`). The value
@@ -108,9 +110,11 @@ validator works on the production Node runtime.
    systemctl --user restart postmill-backend
    ```
 
-3. **Verify the running backend's release.** This checks the running backend's `SENTRY_RELEASE`
-   against the deployed revision; the render image and import checks already ran in step 1. It is
-   read-only:
+3. **Verify the running backend's release.** This checks that the backend unit is active (running)
+   and that its process started after the repo `.env` and backend `dist` were last written, then
+   checks the running backend's `SENTRY_RELEASE` against the deployed revision; the render image
+   and import checks already ran in step 1. A skipped or failed restart fails even if `.env` already
+   has the new value. It is read-only:
 
    ```bash
    node tools/release/verify-deploy.mjs \
@@ -131,9 +135,11 @@ validator works on the production Node runtime.
    import finishes, delete the throwaway organization, and record the Node version, chunk size, and
    result in the release ticket.
 
-> The script does not start a render, send a Sentry event, or touch the database. It reads the repo
-> `.env` and `/proc/<pid>/environ` for the backend unit; pass `--backend-pid` or `--env-file` when
-> the backend does not run under a `systemd --user` unit.
+> The script does not start a render, send a Sentry event, or touch the database. It checks the
+> `systemd --user` unit state and reads the repo `.env`, `/proc/<pid>/environ`, `/proc/<pid>/stat`,
+> and `/proc/uptime` for the backend unit; pass `--backend-pid` or `--env-file` when the backend
+> does not run under a `systemd --user` unit (`--env-file` skips the process freshness check).
+> Process freshness is part of the Sentry release verification, so `--skip-sentry` also skips it.
 
 **SDK release** (`@postmill-ai/postmill-sdk`, versioned independently):
 

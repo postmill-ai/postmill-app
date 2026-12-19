@@ -890,11 +890,22 @@ export class PostActivity {
     orgId: string,
     integrationName: string,
     postId: string,
-    errMessage?: string
+    errMessage?: string,
+    releaseURL?: string
   ) {
     const safeErrMessage = errMessage
       ? redactError(errMessage, 500)
       : errMessage;
+    if (releaseURL) {
+      await this._notificationService.notifyPostPublishOutcomeUnknown(
+        orgId,
+        integrationName,
+        postId,
+        safeErrMessage,
+        releaseURL
+      );
+      return;
+    }
     await this._notificationService.notifyPostPublishOutcomeUnknown(
       orgId,
       integrationName,

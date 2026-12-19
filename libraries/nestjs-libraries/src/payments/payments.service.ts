@@ -88,6 +88,13 @@ interface Binding {
   customerRef: string | null;
 }
 
+export interface OrganizationDeletionCancellationPlan {
+  organizationId: string;
+  providerId: string;
+  customerRef: string;
+  capability: PaymentsCapability;
+}
+
 interface AddonLease {
   /** Renew and verify ownership before a side effect; throws if the lease was lost. */
   assertHeld(): Promise<void>;
@@ -739,6 +746,183 @@ export class PaymentsService {
     await this._require(binding, 'cancelNow')(customerRef);
     await this._subscriptionService.deleteSubscription(customerRef, binding.providerId);
     return { cancelled: true };
+  }
+
+  /**
+   * Resolve what an organization erasure must cancel at the payment vendor
+   * before any rows are removed. This is a read-only preflight: it resolves the
+   * provider, customer reference and live vendor state, and throws a clear
+   * error when the subscription cannot be safely cancelled. Call it for every
+   * organization in a multi-organization account deletion before issuing the
+   * first vendor write, then execute each returned plan with
+   * `cancelPreparedOrganizationDeletion`.
+   *
+   * Manual grants and lifetime codes have no vendor subscription and need no
+   * call. A cancelled/none live vendor state (with the same row-based dunning
+   * fallback the grant path uses) is also a no-op, so a stale local store row
+   * never blocks deletion forever. `recordedCancellation` is a previously
+   * confirmed cancellation recorded on the durable deletion intent; it is used
+   * as proof when the provider configuration disappeared between attempts.
+   */
+  async prepareOrganizationDeletion(
+    organizationId: string,
+    recordedCancellation?: { provider: string; customerRef: string } | null
+  ): Promise<OrganizationDeletionCancellationPlan | null> {
+    const subscription = await this._subscriptionService.getSubscription(organizationId);
+    if (
+      !subscription ||
+      subscription.deletedAt ||
+      subscription.isLifetime ||
+      subscription.provider === MANUAL_PROVIDER
+    ) {
+      return null;
+    }
+
+    const providerId = subscription.provider;
+    const capability = this._config.tryResolve(providerId);
+    if (!capability) {
+      if (recordedCancellation?.provider === providerId) {
+        this._logger.warn(
+          `Provider ${providerId} is no longer configured for org ${organizationId}; using the recorded vendor cancellation ${recordedCancellation.customerRef} on the deletion intent`
+        );
+        return null;
+      }
+      throw new BadRequestException(
+        `The organization has a ${providerId} subscription that cannot be cancelled because the provider is no longer configured. Cancel it at ${providerId} before deleting the organization.`
+      );
+    }
+
+    const org = await this._org(organizationId);
+    // A paymentId belongs to the provider in Organization.paymentProvider.
+    // Older rows may have no paymentProvider recorded, in which case the
+    // subscription's provider is the only billing vendor it can belong to.
+    const boundToProvider =
+      !org.paymentProvider ||
+      (org.paymentProvider !== MANUAL_PROVIDER && org.paymentProvider === providerId);
+    const customerRef =
+      (boundToProvider ? org.paymentId : null) ??
+      (recordedCancellation?.provider === providerId
+        ? recordedCancellation.customerRef
+        : null);
+    if (!customerRef) {
+      throw new BadRequestException(
+        `The organization has a ${providerId} subscription but no ${providerId} customer reference is stored. Cancel it at ${providerId} before deleting the organization.`
+      );
+    }
+
+    const liveState = await this._vendorSubscriptionStateForDeletion(
+      subscription,
+      providerId,
+      customerRef,
+      capability
+    );
+    if (liveState !== 'live') {
+      if (liveState === 'canceled') {
+        this._logger.warn(
+          `Vendor ${providerId} reports no live subscription for org ${organizationId}; the stale local row can be erased without a vendor cancellation`
+        );
+      }
+      return null;
+    }
+
+    if (!capability.cancelNow) {
+      // Store subscriptions are billed by the store; only the customer can turn
+      // them off, and auto-renew off still reads as live until expiry.
+      throw new BadRequestException(
+        `The organization has a live ${providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${providerId} subscription settings before deleting the organization.`
+      );
+    }
+
+    return { organizationId, providerId, customerRef, capability };
+  }
+
+  /**
+   * Execute a vendor cancellation preflighted by `prepareOrganizationDeletion`.
+   * `cancelNow` tears down the base plan and every add-on subscription; local
+   * rows are left for the teardown transaction to remove.
+   */
+  async cancelPreparedOrganizationDeletion(
+    plan: OrganizationDeletionCancellationPlan
+  ): Promise<void> {
+    const cancelNow = plan.capability.cancelNow;
+    if (!cancelNow) {
+      throw new BadRequestException(
+        `The organization has a live ${plan.providerId} subscription that Postmill cannot cancel. The customer must cancel it in their ${plan.providerId} subscription settings before deleting the organization.`
+      );
+    }
+
+    let result: Awaited<ReturnType<NonNullable<PaymentsCapability['cancelNow']>>>;
+    try {
+      result = await cancelNow.call(plan.capability, plan.customerRef);
+    } catch (err) {
+      throw new BadRequestException(
+        `Failed to cancel the organization's ${plan.providerId} subscription: ${
+          (err as Error)?.message ?? String(err)
+        }. Cancel it at ${plan.providerId} before deleting the organization.`
+      );
+    }
+    if (result && result.canceled === false) {
+      this._logger.warn(
+        `Vendor ${plan.providerId} reports no live subscription to cancel for org ${plan.organizationId}`
+      );
+      return;
+    }
+
+    this._logger.log(
+      `Cancelled ${plan.providerId} subscription ${plan.customerRef} before deleting organization ${plan.organizationId}`
+    );
+  }
+
+  /**
+   * Cancel any vendor-billed subscription an organization still has before an
+   * account/organization erasure deletes its local rows. Convenience wrapper
+   * around the preflight + execute pair for single-organization callers.
+   */
+  async cancelForOrganizationDeletion(organizationId: string): Promise<void> {
+    const plan = await this.prepareOrganizationDeletion(organizationId);
+    if (plan) {
+      await this.cancelPreparedOrganizationDeletion(plan);
+    }
+  }
+
+  /**
+   * The vendor's view of a subscription an organization is about to erase.
+   * Mirrors the grant-path live-state precheck: an explicit canceled state, or
+   * an absent live state that our local row cannot still bill (dunning grace
+   * included), is safe to erase without a vendor write. A lookup failure is
+   * indeterminate and refuses deletion rather than risk deleting a live
+   * subscription.
+   */
+  private async _vendorSubscriptionStateForDeletion(
+    subscription: NonNullable<
+      Awaited<ReturnType<SubscriptionService['getSubscription']>>
+    >,
+    providerId: string,
+    customerRef: string,
+    capability: PaymentsCapability
+  ): Promise<'live' | 'canceled' | 'none'> {
+    if (!capability.fetchSubscriptionState) {
+      return this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none';
+    }
+    let state: NormalizedSubscriptionState | null;
+    try {
+      state = await capability.fetchSubscriptionState({ customerRef });
+    } catch (err) {
+      this._logger.warn(
+        `Could not read ${providerId} subscription state before deleting an organization: ${
+          (err as Error)?.message ?? String(err)
+        }`
+      );
+      throw new BadRequestException(
+        `Could not verify the organization's ${providerId} subscription state before deleting the organization: ${
+          (err as Error)?.message ?? String(err)
+        }. Try again, or cancel it at ${providerId} before deleting the organization.`
+      );
+    }
+    if (state) {
+      return state.status === 'canceled' ? 'canceled' : 'live';
+    }
+    return this._rowCanStillBeBilled(subscription, providerId) ? 'live' : 'none';
   }
 
   /**
