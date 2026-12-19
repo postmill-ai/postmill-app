@@ -841,9 +841,17 @@ describe('IntegrationRepository', () => {
       deletedAt: null,
     });
 
+    const recordNotFound = () =>
+      Object.assign(new Error('Record to update not found'), {
+        code: 'P2025',
+      });
+
     beforeEach(() => {
       process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
       mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+      // By default the conditional live-row fast path finds no live row, so
+      // synchronous tests exercise the locked admission/upsert path.
+      mockIntegration.update.mockRejectedValue(recordNotFound());
     });
 
     it('lets a new connect take the last free channel slot under the lock', async () => {
@@ -872,15 +880,70 @@ describe('IntegrationRepository', () => {
       );
     });
 
-    it('skips the channel lock and count when refreshing an existing live channel', async () => {
-      mockIntegration.findUnique.mockResolvedValue({ deletedAt: null });
+    it('conditionally updates a live counted channel without taking the lock or counting', async () => {
+      mockIntegration.update.mockResolvedValue({ id: 'int-existing' });
 
-      await connect('existing-channel');
+      await expect(connect('existing-channel')).resolves.toEqual({
+        id: 'int-existing',
+      });
 
+      expect(mockIntegration.update).toHaveBeenCalledTimes(1);
+      const updateArgs = mockIntegration.update.mock.calls[0][0];
+      expect(updateArgs.where).toEqual({
+        organizationId_internalId: {
+          organizationId: 'org-1',
+          internalId: 'existing-channel',
+        },
+        deletedAt: null,
+        refreshNeeded: false,
+      });
+      // The fast path must not revive a deleted row or repoint/uncount it.
+      expect(updateArgs.data).not.toHaveProperty('deletedAt');
+      expect(updateArgs.data).not.toHaveProperty('internalId');
+      expect(updateArgs.data).not.toHaveProperty('organizationId');
+      expect(updateArgs.data).not.toHaveProperty('refreshNeeded');
       expect(mockQueryRaw).not.toHaveBeenCalled();
       expect(mockIntegration.count).not.toHaveBeenCalled();
       expect(mockSubscription.findFirst).not.toHaveBeenCalled();
+      expect(mockIntegration.upsert).not.toHaveBeenCalled();
+    });
+
+    it('falls back to locked admission and re-reads when the live-row update misses', async () => {
+      mockIntegration.findUnique.mockResolvedValue({
+        deletedAt: new Date(),
+        refreshNeeded: false,
+      });
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+      mockIntegration.count
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(2);
+
+      await expect(connect('revived-channel')).resolves.toEqual({ id: 'int-1' });
+
+      expect(mockIntegration.update).toHaveBeenCalledTimes(1);
+      expect(mockQueryRaw).toHaveBeenCalledTimes(1);
+      expect(mockIntegration.findUnique).toHaveBeenCalledWith({
+        where: {
+          organizationId_internalId: {
+            organizationId: 'org-1',
+            internalId: 'revived-channel',
+          },
+        },
+        select: { deletedAt: true },
+      });
+      expect(mockQueryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        mockIntegration.findUnique.mock.invocationCallOrder[0]
+      );
       expect(mockIntegration.upsert).toHaveBeenCalled();
+    });
+
+    it('propagates unexpected errors from the conditional live-row update', async () => {
+      mockIntegration.update.mockRejectedValueOnce(new Error('write failed'));
+
+      await expect(connect('existing-channel')).rejects.toThrow('write failed');
+
+      expect(mockIntegration.upsert).not.toHaveBeenCalled();
+      expect(mockQueryRaw).not.toHaveBeenCalled();
     });
 
     it('refuses a connect that would exceed the effective channel cap', async () => {
@@ -904,7 +967,10 @@ describe('IntegrationRepository', () => {
     });
 
     it('lets a refreshNeeded channel reconnect while the org is at its cap', async () => {
-      mockIntegration.findUnique.mockResolvedValue({ deletedAt: null });
+      mockIntegration.findUnique.mockResolvedValue({
+        deletedAt: null,
+        refreshNeeded: true,
+      });
       mockSubscription.findFirst.mockResolvedValue(subscription(2));
       mockIntegration.count
         .mockResolvedValueOnce(2)
@@ -912,6 +978,9 @@ describe('IntegrationRepository', () => {
 
       await connect('expired-channel');
 
+      // A refreshNeeded row is not already counted, so it takes the locked
+      // admission path (the unlocked fast path refuses refreshNeeded rows).
+      expect(mockQueryRaw).toHaveBeenCalledTimes(1);
       expect(mockIntegration.upsert).toHaveBeenCalled();
       expect(mockSubscription.findFirst).not.toHaveBeenCalled();
     });
@@ -931,6 +1000,7 @@ describe('IntegrationRepository', () => {
     });
 
     it('refuses a page save that revives a deleted channel past the cap', async () => {
+      mockIntegration.update.mockResolvedValue({ id: 'int-1' });
       mockSubscription.findFirst.mockResolvedValue(subscription(2));
       mockIntegration.count
         .mockResolvedValueOnce(2)
@@ -946,6 +1016,7 @@ describe('IntegrationRepository', () => {
     });
 
     it('allows a page save of an already-counted channel at the cap', async () => {
+      mockIntegration.update.mockResolvedValue({ id: 'int-1' });
       mockSubscription.findFirst.mockResolvedValue(subscription(2));
       mockIntegration.count.mockResolvedValue(2);
 

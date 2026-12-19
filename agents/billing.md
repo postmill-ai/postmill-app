@@ -142,12 +142,18 @@ slot:
 - `POST /integrations/enable` takes the **channels** lock and recounts enabled, non-deleted
   channels before flipping `disabled` (`integration.repository.ts` `enableChannel`).
 - Connecting a channel — the OAuth callback upsert (`createOrUpdateIntegration`) and the
-  page-selection save (`updateIntegration`, which can revive a deleted row) — takes the same
-  **channels** lock. It counts live, non-`refreshNeeded` rows before and after the write and rolls
-  back with 402 if the write increases the count past the effective cap. Reconnecting a live row —
-  including one flagged `refreshNeeded` — is not a new channel and is not admission-checked; only a
-  fresh insert or a soft-deleted revival is (KAN-1396). The effective cap follows
-  `isSubscriptionLive`, so a `cancelAt` past its slack also falls back to STARTER.
+  page-selection save (`updateIntegration`, which can revive a deleted row) — keeps admission
+  atomic under the same **channels** lock. Fresh inserts, soft-deleted revivals and reconnects of
+  `refreshNeeded` rows acquire the lock, count live, non-`refreshNeeded` rows before and after the
+  write, and roll back with 402 if the write increases the count past the effective cap.
+  Reconnecting a `refreshNeeded` row is not admission-checked (KAN-1396); only a fresh insert or a
+  soft-deleted revival is. A token rotation / re-auth of an already-live, already-counted row skips
+  the lock via a conditional update restricted to that still-live, non-`refreshNeeded` row; it
+  never clears `deletedAt` or changes `internalId` / `refreshNeeded`. If that conditional update
+  misses (concurrent delete or rename, soft-deleted or `refreshNeeded` row), it falls back to the
+  locked admission path and re-reads the row under the lock before upserting (KAN-2758). The
+  effective cap follows `isSubscriptionLive`, so a `cancelAt` past its slack also falls back to
+  STARTER.
 - Charged video renders take the **video_exports** lock (`ai-settings.repository.ts`
   `createMediaJobWithinVideoExportLimit`) and recount recorded credits + in-flight jobs
   before inserting the pending `AIMediaJob`. That pending row is the reservation. An

@@ -451,6 +451,48 @@ export class IntegrationRepository {
       ? AuthService.fixedEncryption(refreshToken)
       : '';
 
+    // Fields shared by the live-row fast path and the full upsert update.
+    // The fast path deliberately omits `internalId`, `organizationId`,
+    // `deletedAt` and `refreshNeeded`: it only writes credentials/settings for
+    // an already-live, already-counted row and must never revive a deleted row
+    // or repoint a renamed one.
+    const updateData = {
+      ...(provider === 'pinterest' && name.trim()
+        ? { name: name.trim() }
+        : {}),
+      ...(additionalSettings
+        ? { additionalSettings: JSON.stringify(additionalSettings) }
+        : {}),
+      // Backfill the platform-level id on reconnect for rows created before
+      // the provider reported it (rootInternalId defaulted to internalId).
+      ...(rootInternalId ? { rootInternalId } : {}),
+      ...(customInstanceDetails ? { customInstanceDetails } : {}),
+      ...(providerConfigId ? { providerConfigId } : {}),
+      type: type as any,
+      ...(!refresh
+        ? {
+            inBetweenSteps: isBetweenSteps,
+          }
+        : {}),
+      ...(picture ? { picture } : {}),
+      profile: username,
+      providerIdentifier: provider,
+      token: encryptedToken,
+      refreshToken: encryptedRefreshToken,
+      ...(expiresIn
+        ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
+        : {}),
+      // Only an explicit version (a connect or an explicit upgrade) may
+      // change the pin. Refresh/re-auth callers omit it, so the stored
+      // version survives — see AGENTS.md: rows keep their version until an
+      // explicit upgrade.
+      ...(providerVersion ? { providerVersion } : {}),
+      // A user-initiated reconnect re-authorizes the channel and may have
+      // granted the scopes comment sync was waiting for. Token refreshes
+      // (no username) must leave the comment pause in place.
+      ...(username ? { commentsRefreshNeeded: false } : {}),
+    };
+
     // Token rotation writes the provider's single-use refresh token and must
     // not be starved by Prisma's 2s/5s interactive-transaction defaults under
     // pool pressure: a P2028 here drops the rotated credentials and strands the
@@ -461,154 +503,146 @@ export class IntegrationRepository {
       // `@CheckPolicies` guard counted channels before this request reached the
       // repository, so a concurrent connect for the last free slot could both
       // pass. Take the same per-org channel lock as `enableChannel`, then verify
-      // that this write did not push the org past its effective cap. A token
-      // rotation or re-auth of an already-live row never changes the counted
-      // channel population, so it skips the lock and count entirely — waiting
-      // on another connect's lock is what risks losing a rotated single-use
-      // refresh token.
+      // that this write did not push the org past its effective cap.
+      //
+      // A token rotation or re-auth of an already-live, already-counted row
+      // (deletedAt null, refreshNeeded false) never changes the counted channel
+      // population, so try a conditional update first without taking the
+      // channels lock: waiting on another connect's lock is what risks losing a
+      // rotated single-use refresh token. The update is restricted to that live
+      // counted row and never clears deletedAt or changes internalId /
+      // refreshNeeded. A miss (new row, soft-deleted row, refreshNeeded row, or
+      // a row deleted/renamed concurrently) falls back to the locked admission
+      // path, which re-reads the target before the full upsert/insert.
       const enforceCap = billingEnabled();
-      const target = {
-        where: {
-          organizationId_internalId: {
-            organizationId: org,
-            internalId,
-          },
-        },
-        select: { deletedAt: true },
-      };
-      const existing = enforceCap
-        ? await tx.integration.findUnique(target)
-        : null;
-      const liveRefresh = !!existing && !existing.deletedAt;
-
-      let prior = existing;
+      let upsert: Integration | undefined;
+      let prior: { deletedAt: Date | null } | null = null;
       let occupiedBefore = 0;
-      if (enforceCap && !liveRefresh) {
-        await acquireQuotaLock(tx, org, 'channels');
-        occupiedBefore = await this._channelSlotsInUse(tx, org);
-        // Re-read under the lock so the cap decision sees rows committed while
-        // we waited for the lock.
-        prior = await tx.integration.findUnique(target);
+
+      if (enforceCap) {
+        try {
+          upsert = await tx.integration.update({
+            where: {
+              organizationId_internalId: {
+                organizationId: org,
+                internalId,
+              },
+              deletedAt: null,
+              refreshNeeded: false,
+            },
+            data: updateData,
+          });
+        } catch (error) {
+          if ((error as { code?: string })?.code !== 'P2025') {
+            throw error;
+          }
+        }
       }
 
-      const upsert = await tx.integration.upsert({
-      where: {
-        organizationId_internalId: {
-          internalId,
-          organizationId: org,
-        },
-      },
-      create: {
-        type: type as any,
-        name,
-        providerIdentifier: provider,
-        token: encryptedToken,
-        profile: username,
-        ...(picture ? { picture } : {}),
-        inBetweenSteps: isBetweenSteps,
-        refreshToken: encryptedRefreshToken,
-        ...(expiresIn
-          ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
-          : {}),
-        internalId,
-        ...postTimes,
-        organizationId: org,
-        refreshNeeded: false,
-        commentsRefreshNeeded: false,
-        rootInternalId: rootInternalId || internalId,
-        ...(customInstanceDetails ? { customInstanceDetails } : {}),
-        ...(providerConfigId ? { providerConfigId } : {}),
-        // A brand-new row starts on the version the caller connected with
-        // (default v1); an existing row keeps its pin until an explicit
-        // upgrade, so a token/cookie refresh must not reset it.
-        providerVersion: providerVersion ?? 'v1',
-        additionalSettings: additionalSettings
-          ? JSON.stringify(additionalSettings)
-          : '[]',
-      },
-      update: {
-        ...(provider === 'pinterest' && name.trim()
-          ? { name: name.trim() }
-          : {}),
-        ...(additionalSettings
-          ? { additionalSettings: JSON.stringify(additionalSettings) }
-          : {}),
-        // Backfill the platform-level id on reconnect for rows created before
-        // the provider reported it (rootInternalId defaulted to internalId).
-        ...(rootInternalId ? { rootInternalId } : {}),
-        ...(customInstanceDetails ? { customInstanceDetails } : {}),
-        ...(providerConfigId ? { providerConfigId } : {}),
-        type: type as any,
-        ...(!refresh
-          ? {
-              inBetweenSteps: isBetweenSteps,
-            }
-          : {}),
-        ...(picture ? { picture } : {}),
-        profile: username,
-        providerIdentifier: provider,
-        token: encryptedToken,
-        refreshToken: encryptedRefreshToken,
-        ...(expiresIn
-          ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
-          : {}),
-        internalId,
-        organizationId: org,
-        deletedAt: null,
-        refreshNeeded: false,
-        // Only an explicit version (a connect or an explicit upgrade) may
-        // change the pin. Refresh/re-auth callers omit it, so the stored
-        // version survives — see AGENTS.md: rows keep their version until an
-        // explicit upgrade.
-        ...(providerVersion ? { providerVersion } : {}),
-        // A user-initiated reconnect re-authorizes the channel and may have
-        // granted the scopes comment sync was waiting for. Token refreshes
-        // (no username) must leave the comment pause in place.
-        ...(username ? { commentsRefreshNeeded: false } : {}),
-      },
-      });
+      if (!upsert) {
+        if (enforceCap) {
+          await acquireQuotaLock(tx, org, 'channels');
+          occupiedBefore = await this._channelSlotsInUse(tx, org);
+          // Re-read under the lock so the admission decision sees the row as it
+          // exists now, not as the unlocked fast path last saw it.
+          prior = await tx.integration.findUnique({
+            where: {
+              organizationId_internalId: {
+                organizationId: org,
+                internalId,
+              },
+            },
+            select: { deletedAt: true },
+          });
+        }
 
-      // Check right after the target row's upsert: the shared one-time-token
-      // propagation below can clear `refreshNeeded` on sibling rows during a
-      // background refresh, which is not a connect creating a new channel.
-      if (enforceCap && !liveRefresh && (!prior || prior.deletedAt)) {
-        await this._assertNoChannelOvershoot(tx, org, occupiedBefore);
+        upsert = await tx.integration.upsert({
+          where: {
+            organizationId_internalId: {
+              internalId,
+              organizationId: org,
+            },
+          },
+          create: {
+            type: type as any,
+            name,
+            providerIdentifier: provider,
+            token: encryptedToken,
+            profile: username,
+            ...(picture ? { picture } : {}),
+            inBetweenSteps: isBetweenSteps,
+            refreshToken: encryptedRefreshToken,
+            ...(expiresIn
+              ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
+              : {}),
+            internalId,
+            ...postTimes,
+            organizationId: org,
+            refreshNeeded: false,
+            commentsRefreshNeeded: false,
+            rootInternalId: rootInternalId || internalId,
+            ...(customInstanceDetails ? { customInstanceDetails } : {}),
+            ...(providerConfigId ? { providerConfigId } : {}),
+            // A brand-new row starts on the version the caller connected with
+            // (default v1); an existing row keeps its pin until an explicit
+            // upgrade, so a token/cookie refresh must not reset it.
+            providerVersion: providerVersion ?? 'v1',
+            additionalSettings: additionalSettings
+              ? JSON.stringify(additionalSettings)
+              : '[]',
+          },
+          update: {
+            ...updateData,
+            internalId,
+            organizationId: org,
+            deletedAt: null,
+            refreshNeeded: false,
+          },
+        });
+
+        // Check right after the target row's upsert: the shared one-time-token
+        // propagation below can clear `refreshNeeded` on sibling rows during a
+        // background refresh, which is not a connect creating a new channel.
+        if (enforceCap && (!prior || prior.deletedAt)) {
+          await this._assertNoChannelOvershoot(tx, org, occupiedBefore);
+        }
       }
 
       if (oneTimeToken) {
         const rootId =
-        (
-          await tx.integration.findFirst({
-            where: {
-              organizationId: org,
-              internalId: internalId,
-            },
-          })
-        )?.rootInternalId || internalId;
+          (
+            await tx.integration.findFirst({
+              where: {
+                organizationId: org,
+                internalId: internalId,
+              },
+            })
+          )?.rootInternalId || internalId;
 
-      await tx.integration.updateMany({
-        where: {
-          id: {
-            not: upsert.id,
+        await tx.integration.updateMany({
+          where: {
+            id: {
+              not: upsert.id,
+            },
+            organizationId: org,
+            providerIdentifier: provider,
+            rootInternalId: rootId,
           },
-          organizationId: org,
-          providerIdentifier: provider,
-          rootInternalId: rootId,
-        },
-        data: {
-          token: encryptedToken,
-          refreshToken: encryptedRefreshToken,
-          refreshNeeded: false,
-          ...(expiresIn
-            ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
-            : {}),
-        },
-      });
-    }
+          data: {
+            token: encryptedToken,
+            refreshToken: encryptedRefreshToken,
+            refreshNeeded: false,
+            ...(expiresIn
+              ? { tokenExpiration: new Date(Date.now() + expiresIn * 1000) }
+              : {}),
+          },
+        });
+      }
 
       return upsert;
     }, { timeout: 30000, maxWait: 10000 });
   }
+
   needsToBeRefreshed() {
     return this._integration.model.integration.findMany({
       where: {
