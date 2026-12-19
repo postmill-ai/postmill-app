@@ -3339,6 +3339,10 @@ export const VideoTimeline: FC<VideoTimelineProps> = ({ store, sendTimelineAware
       const ext = mimeType.includes('mp4') ? 'mp4' : mimeType.includes('ogg') ? 'ogg' : 'webm';
       const form = new FormData();
       form.append('file', blob, `voiceover-${Date.now()}.${ext}`);
+      // The upload can finish after this timeline unmounts or switches designs,
+      // suppressing its toast; the server records a persistent Files notice for
+      // the uploader, matching the synchronous TTS voiceover path.
+      form.append('voiceoverRecording', 'true');
       const uploadRes = await fetch('/files/upload-simple', { method: 'POST', body: form });
       if (!uploadRes.ok) {
         throw new Error(await readErrorMessage(uploadRes, failure));
