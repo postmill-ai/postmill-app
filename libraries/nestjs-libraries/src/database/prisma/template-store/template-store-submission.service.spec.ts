@@ -1951,6 +1951,29 @@ describe('TemplateStoreSubmissionService terminal outcome notices', () => {
     expect(f.notifications.notify.mock.calls[0][0].message).not.toMatch(/re-sync/);
   });
 
+  it('directs a stalled legacy unbound submission to start a new submission instead of resuming it', async () => {
+    inngestState.enabled = true;
+    const f = fixture({
+      status: 'queued',
+      storeOrigin: null,
+      storeAccountId: null,
+      archivePath: null,
+      updatedAt: new Date(Date.now() - TEMPLATE_STORE_QUEUED_TIMEOUT_MS - 60_000),
+    });
+    f.repository.stalledSubmissions.mockResolvedValue([f.submission]);
+    f.repository.pendingSubmissions.mockResolvedValue([]);
+
+    await f.service.processPending();
+
+    expect(f.submission.errorCode).toBe('handler_unavailable');
+    expect(f.notifications.notify).toHaveBeenCalledOnce();
+    expect(f.notifications.notify).toHaveBeenCalledWith(notifyOptions('Your Sell Design submission failed'));
+    const message = f.notifications.notify.mock.calls[0][0].message;
+    expect(message).toMatch(/did not start in time/);
+    expect(message).toMatch(/Open Sell Design and start a new submission/);
+    expect(message).not.toMatch(/resume/i);
+  });
+
   it('notifies the submitter when an expired submission needs reconciliation', async () => {
     const f = fixture({ status: 'ready' });
     f.repository.expiredSubmissions.mockResolvedValue([f.submission]);

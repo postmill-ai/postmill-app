@@ -79,6 +79,13 @@ const FAILURE_COPY: Record<string, string> = {
   upload_outcome_unknown: 'The store never confirmed the upload outcome. Check the selling dashboard for a duplicate before starting another submission.',
 };
 
+// Legacy unbound rows cannot be resumed from Sell Design, so their failure
+// notices must only point at actions the UI actually offers.
+const LEGACY_UNBOUND_FAILURE_COPY: Record<string, string> = {
+  handler_unavailable:
+    'The submission did not start in time. Open Sell Design and start a new submission; if this keeps happening, ask an administrator to check the background job system.',
+};
+
 const escapeNotificationHtml = (value: string) =>
   value
     .replace(/&/g, '&amp;')
@@ -292,7 +299,9 @@ export class TemplateStoreSubmissionService {
     const fallback = detail
       ? `The submission could not be completed: ${escapeNotificationHtml(detail)}`
       : 'The submission could not be completed. Reopen Sell Design to start a new attempt.';
-    const message = FAILURE_COPY[code] || fallback;
+    const message = (this.destinationUnbound(submission) ? LEGACY_UNBOUND_FAILURE_COPY[code] : undefined)
+      || FAILURE_COPY[code]
+      || fallback;
     return this.notifyOutcome(submission, {
       kind: 'failed',
       status,
