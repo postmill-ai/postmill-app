@@ -135,11 +135,11 @@ export class OrgPortabilityRepository {
         status: 'processing',
         archiveKeyCiphertext: { not: null },
         updatedAt: { lt: staleBefore },
+        ...(cursor ? { id: { gt: cursor } } : {}),
       },
       select: { id: true, updatedAt: true, expiresAt: true, claimToken: true },
       orderBy: { id: 'asc' },
       take: ORG_PORTABILITY_BATCH_SIZE,
-      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
     });
   }
 
@@ -192,10 +192,9 @@ export class OrgPortabilityRepository {
     let cursor: string | undefined;
     for (;;) {
       const jobs = await this._prisma.orgPortabilityJob.findMany({
-        where,
+        where: cursor ? { ...where, id: { gt: cursor } } : where,
         orderBy: { id: 'asc' },
         take: ORG_PORTABILITY_BATCH_SIZE,
-        ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       });
       for (const job of jobs) {
         const result = await this._prisma.orgPortabilityJob.updateMany({
@@ -214,10 +213,13 @@ export class OrgPortabilityRepository {
   // retry still leaves a durable pointer for the next sweep to act on.
   expiredArchives(cursor?: string) {
     return this._prisma.orgPortabilityJob.findMany({
-      where: { status: 'expired', spoolPath: { not: null } },
+      where: {
+        status: 'expired',
+        spoolPath: { not: null },
+        ...(cursor ? { id: { gt: cursor } } : {}),
+      },
       orderBy: { id: 'asc' },
       take: ORG_PORTABILITY_BATCH_SIZE,
-      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
     });
   }
 

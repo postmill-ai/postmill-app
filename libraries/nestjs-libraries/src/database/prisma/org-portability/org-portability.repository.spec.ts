@@ -62,7 +62,7 @@ describe('OrgPortabilityRepository export claims', () => {
     });
   });
 
-  it('pages stale exports with a cursor', async () => {
+  it('pages stale exports by id greater than the cursor without skip', async () => {
     const findMany = vi.fn(async () => []);
     const repository = new OrgPortabilityRepository({
       orgPortabilityJob: { findMany },
@@ -71,11 +71,63 @@ describe('OrgPortabilityRepository export claims', () => {
 
     await repository.staleExportJobs(staleBefore, 'job-250');
 
-    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        kind: 'export',
+        status: 'processing',
+        archiveKeyCiphertext: { not: null },
+        updatedAt: { lt: staleBefore },
+        id: { gt: 'job-250' },
+      },
+      select: { id: true, updatedAt: true, expiresAt: true, claimToken: true },
+      orderBy: { id: 'asc' },
       take: ORG_PORTABILITY_BATCH_SIZE,
-      skip: 1,
-      cursor: { id: 'job-250' },
+    });
+    const call = findMany.mock.calls[0][0];
+    expect(call).not.toHaveProperty('cursor');
+    expect(call).not.toHaveProperty('skip');
+  });
+
+  it('does not skip the first stale export of the next page after the cursor row leaves the filter', async () => {
+    const staleBefore = new Date('2026-12-12T10:00:00.000Z');
+    const jobs = Array.from({ length: ORG_PORTABILITY_BATCH_SIZE + 2 }, (_, index) => ({
+      id: `job-${String(index).padStart(4, '0')}`,
+      kind: 'export',
+      status: 'processing',
+      archiveKeyCiphertext: 'v2:key',
+      updatedAt: new Date('2026-12-12T08:00:00.000Z'),
+      expiresAt: new Date('2026-12-13T08:00:00.000Z'),
+      claimToken: null as string | null,
     }));
+    const matchesWhere = (job: any, where: any) => (
+      job.kind === where.kind
+      && job.status === where.status
+      && job.archiveKeyCiphertext !== null
+      && job.updatedAt < where.updatedAt.lt
+      && (!where.id?.gt || job.id > where.id.gt)
+    );
+    const findMany = vi.fn(async ({ where, cursor, skip, take }: any) => {
+      const sorted = [...jobs].sort((a, b) => a.id.localeCompare(b.id));
+      let candidates = sorted;
+      if (cursor) {
+        const anchor = sorted.findIndex((job) => job.id === cursor.id);
+        candidates = sorted.slice(anchor + 1);
+      }
+      candidates = candidates.filter((job) => matchesWhere(job, where));
+      if (skip) candidates = candidates.slice(skip);
+      return candidates.slice(0, take);
+    });
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { findMany },
+    } as any);
+
+    const firstPage = await repository.staleExportJobs(staleBefore);
+    const last = firstPage[firstPage.length - 1];
+    last.status = 'failed';
+    const secondPage = await repository.staleExportJobs(staleBefore, last.id);
+
+    expect([...firstPage, ...secondPage].map((job) => job.id))
+      .toEqual(jobs.map((job) => job.id));
   });
 });
 
@@ -83,7 +135,8 @@ describe('OrgPortabilityRepository expiry', () => {
   const now = new Date('2026-11-11T12:00:00.000Z');
   const hoursAgo = (hours: number) => new Date(now.getTime() - hours * 3_600_000);
   const matches = (job: any, where: any): boolean => {
-    if (where.id && job.id !== where.id) return false;
+    if (typeof where.id === 'string' && job.id !== where.id) return false;
+    if (where.id && typeof where.id === 'object' && 'gt' in where.id && !(job.id > where.id.gt)) return false;
     if (!(job.expiresAt < where.expiresAt.lt)) return false;
     return where.OR.some((branch: any) =>
       branch.status.in.includes(job.status)
@@ -160,41 +213,95 @@ describe('OrgPortabilityRepository expiry', () => {
     await repository.expiredArchives('job-250');
 
     expect(findMany).toHaveBeenLastCalledWith({
-      where: { status: 'expired', spoolPath: { not: null } },
+      where: {
+        status: 'expired',
+        spoolPath: { not: null },
+        id: { gt: 'job-250' },
+      },
       orderBy: { id: 'asc' },
       take: ORG_PORTABILITY_BATCH_SIZE,
-      skip: 1,
-      cursor: { id: 'job-250' },
     });
+    const call = findMany.mock.calls[1][0];
+    expect(call).not.toHaveProperty('cursor');
+    expect(call).not.toHaveProperty('skip');
   });
 
-  it('expires large backlogs in cursor-paged batches', async () => {
-    const firstPage = Array.from({ length: ORG_PORTABILITY_BATCH_SIZE }, (_, index) => ({
+  it('does not skip the first expired archive of the next page after the cursor row drops its spool', async () => {
+    const jobs = Array.from({ length: ORG_PORTABILITY_BATCH_SIZE + 2 }, (_, index) => ({
+      id: `job-${String(index).padStart(4, '0')}`,
+      status: 'expired',
+      spoolPath: `/spool/job-${index}.zip` as string | null,
+    }));
+    const matchesWhere = (job: any, where: any) => (
+      job.status === where.status
+      && job.spoolPath !== null
+      && (!where.id?.gt || job.id > where.id.gt)
+    );
+    const findMany = vi.fn(async ({ where, cursor, skip, take }: any) => {
+      const sorted = [...jobs].sort((a, b) => a.id.localeCompare(b.id));
+      let candidates = sorted;
+      if (cursor) {
+        const anchor = sorted.findIndex((job) => job.id === cursor.id);
+        candidates = sorted.slice(anchor + 1);
+      }
+      candidates = candidates.filter((job) => matchesWhere(job, where));
+      if (skip) candidates = candidates.slice(skip);
+      return candidates.slice(0, take);
+    });
+    const repository = new OrgPortabilityRepository({
+      orgPortabilityJob: { findMany },
+    } as any);
+
+    const firstPage = await repository.expiredArchives();
+    const last = firstPage[firstPage.length - 1];
+    last.spoolPath = null;
+    const secondPage = await repository.expiredArchives(last.id);
+
+    expect([...firstPage, ...secondPage].map((job) => job.id))
+      .toEqual(jobs.map((job) => job.id));
+  });
+
+  it('expires large backlogs in id-paged batches without skipping rows the sweep rewrites', async () => {
+    const jobs = Array.from({ length: ORG_PORTABILITY_BATCH_SIZE + 2 }, (_, index) => ({
       id: `job-${String(index).padStart(4, '0')}`,
       status: 'completed',
       expiresAt: hoursAgo(1),
       updatedAt: hoursAgo(1),
+      spoolPath: null as string | null,
     }));
-    const last = { id: 'job-last', status: 'completed', expiresAt: hoursAgo(1), updatedAt: hoursAgo(1) };
-    const findMany = vi.fn(async ({ cursor }: any) => (
-      cursor ? [last] : firstPage
-    ));
-    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const findMany = vi.fn(async ({ where, cursor, skip, take }: any) => {
+      const sorted = [...jobs].sort((a, b) => a.id.localeCompare(b.id));
+      let candidates = sorted;
+      if (cursor) {
+        const anchor = sorted.findIndex((job) => job.id === cursor.id);
+        candidates = sorted.slice(anchor + 1);
+      }
+      candidates = candidates.filter((job) => matches(job, where));
+      if (skip) candidates = candidates.slice(skip);
+      return candidates.slice(0, take);
+    });
+    const updateMany = vi.fn(async ({ where, data }: any) => {
+      const hits = jobs.filter((job) => matches(job, where));
+      hits.forEach((job) => Object.assign(job, data));
+      return { count: hits.length };
+    });
     const repository = new OrgPortabilityRepository({
       orgPortabilityJob: { findMany, updateMany },
     } as any);
 
     const expired = await repository.expireJobs(now);
 
-    expect(expired).toHaveLength(ORG_PORTABILITY_BATCH_SIZE + 1);
+    expect(expired.map((job) => job.id)).toEqual(jobs.map((job) => job.id));
+    expect(findMany).toHaveBeenCalledTimes(2);
     expect(findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
       take: ORG_PORTABILITY_BATCH_SIZE,
     }));
     expect(findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      where: expect.objectContaining({ id: { gt: jobs[ORG_PORTABILITY_BATCH_SIZE - 1].id } }),
       take: ORG_PORTABILITY_BATCH_SIZE,
-      skip: 1,
-      cursor: { id: firstPage[firstPage.length - 1].id },
     }));
+    expect(findMany.mock.calls[1][0]).not.toHaveProperty('cursor');
+    expect(findMany.mock.calls[1][0]).not.toHaveProperty('skip');
   });
 
   it('clears the archive pointer only after its file was removed', async () => {
