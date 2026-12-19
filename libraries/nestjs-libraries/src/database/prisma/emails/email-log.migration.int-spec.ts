@@ -42,7 +42,11 @@ async function applyMigration(prisma: PrismaClient) {
     .filter(Boolean);
   await prisma.$transaction(async (tx: any) => {
     for (const statement of statements) {
-      await tx.$executeRawUnsafe(statement);
+      if (/^select\b/i.test(statement)) {
+        await tx.$queryRawUnsafe(statement);
+      } else {
+        await tx.$executeRawUnsafe(statement);
+      }
     }
   });
   // The index migrations are single-statement CONCURRENTLY operations; they
@@ -138,6 +142,81 @@ describe('EmailLog delivery identity migration (integration)', () => {
         }),
       ).rejects.toMatchObject({ code: 'P2002' });
     } finally {
+      await prisma.$disconnect();
+      await drop();
+    }
+  }, 60_000);
+
+  it('reflects a concurrent duplicate-loser update that commits while the cleanup waits for its row lock', async () => {
+    const { url, drop } = await createTestDatabase('_email_log_migration_concurrent');
+    const prisma = getTestPrisma(url);
+    const concurrent = getTestPrisma(url);
+
+    try {
+      await restorePreMigrationIndexes(prisma);
+      const toAddress = 'concurrent-migration@example.com';
+      const messageId = 'concurrent-migration-message-1';
+      const delivered = await prisma.emailLog.create({
+        data: {
+          provider: 'resend',
+          toAddress,
+          fromAddress: 'sender@example.com',
+          subject: 'Delivered duplicate',
+          providerMessageId: messageId,
+          status: 'delivered',
+          sentAt: new Date('2026-01-01T00:00:00Z'),
+        },
+      });
+      const loser = await prisma.emailLog.create({
+        data: {
+          provider: 'resend',
+          toAddress,
+          fromAddress: 'sender@example.com',
+          subject: 'Pending duplicate',
+          providerMessageId: messageId,
+          status: 'sent',
+          sentAt: new Date('2026-01-01T00:00:01Z'),
+        },
+      });
+
+      let updated!: () => void;
+      const updateApplied = new Promise<void>((resolve) => {
+        updated = resolve;
+      });
+      let release!: () => void;
+      const releaseUpdate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+
+      const concurrentTx = concurrent.$transaction(async (tx: any) => {
+        await tx.emailLog.update({
+          where: { id: loser.id },
+          data: { status: 'bounced' },
+        });
+        updated();
+        await releaseUpdate;
+      });
+      await updateApplied;
+
+      let migrationSettled = false;
+      const migration = applyMigration(prisma).finally(() => {
+        migrationSettled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(migrationSettled).toBe(false);
+
+      release();
+      await concurrentTx;
+      await migration;
+
+      const rows = await prisma.emailLog.findMany({
+        where: { provider: 'resend', providerMessageId: messageId, toAddress },
+      });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ id: loser.id, status: 'bounced' });
+      expect(rows[0].id).not.toBe(delivered.id);
+    } finally {
+      await concurrent.$disconnect();
       await prisma.$disconnect();
       await drop();
     }

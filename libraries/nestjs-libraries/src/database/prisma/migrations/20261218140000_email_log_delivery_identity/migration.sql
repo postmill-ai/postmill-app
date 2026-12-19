@@ -22,6 +22,23 @@ UPDATE "EmailLog"
 SET "providerMessageId" = NULL
 WHERE "providerMessageId" IN ('no-id', 'Queued. Thank you.');
 
+-- Lock every row that belongs to a duplicate delivery identity before taking
+-- the ranking snapshot. This statement waits for any in-flight webhook update
+-- to commit; the following statement then sees that update instead of deleting
+-- the row from a stale snapshot. Updates arriving after the lock wait for the
+-- migration transaction to finish.
+SELECT "id"
+FROM "EmailLog"
+WHERE "providerMessageId" IS NOT NULL
+  AND ("provider", "providerMessageId", "toAddress") IN (
+    SELECT "provider", "providerMessageId", "toAddress"
+    FROM "EmailLog"
+    WHERE "providerMessageId" IS NOT NULL
+    GROUP BY "provider", "providerMessageId", "toAddress"
+    HAVING COUNT(*) > 1
+  )
+FOR UPDATE;
+
 -- Rank only rows whose delivery identity actually occurs more than once. A
 -- previous form ranked every identified row in a temp table and then ran the
 -- metadata merge over the whole table, holding the lock for ~35 s on 1M rows.
