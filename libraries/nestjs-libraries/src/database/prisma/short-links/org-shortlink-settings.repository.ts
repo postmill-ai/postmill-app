@@ -42,7 +42,7 @@ export class OrgShortLinkSettingsRepository {
 
   getActive(orgId: string) {
     return this._orgShortLinkConfig.model.orgShortLinkConfig.findFirst({
-      where: { organizationId: orgId, isActive: true },
+      where: { organizationId: orgId, isActive: true, enabled: true },
     });
   }
 

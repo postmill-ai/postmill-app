@@ -48,6 +48,7 @@ model Organization {
   sets                Sets[]
   signatures          Signatures[]
   subscription        Subscription?
+  subscriptionGrantIntent SubscriptionGrantIntent?
   cancellationFeedback SubscriptionCancellationFeedback[]
   tags                Tags[]
   usedCodes           UsedCodes[]
@@ -193,13 +194,23 @@ model User {
   @@index([lastOnline])
 }
 
+/// Legacy-visible lifetime-code receipt. v1.7.0 replicas check only this table
+/// during a rolling upgrade, so organization deletion detaches the row
+/// (`orgId` becomes NULL) instead of removing it: DeletionService updates
+/// `orgId` in its teardown and the database triggers added in
+/// 20261218130000_lifetime_code_legacy_receipt turn any direct or cascaded
+/// delete while `orgId` is non-null into the same detach, and mirror every
+/// insert into `RedeemedLifetimeCode` so legacy-written receipts also get a
+/// permanent tombstone. Detached rows may be cleaned up only after all v1.7.0
+/// replicas are drained; `RedeemedLifetimeCode` remains the permanent
+/// tombstone.
 model UsedCodes {
-  id           String       @id @default(uuid())
+  id           String        @id @default(uuid())
   code         String
-  orgId        String
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
-  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  orgId        String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  organization Organization? @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@unique([code])
 }
@@ -378,6 +389,31 @@ model Subscription {
   @@index([expiryCheckedAt])
 }
 
+// Durable recovery intent for an operator plan grant. Persisted before the
+// vendor subscription is cancelled so a failed local write (or a crash
+// mid-request) still leaves an exact record of the previous binding and the
+// vendor cancellation outcome for the retry to reconcile.
+model SubscriptionGrantIntent {
+  id                      String           @id @default(cuid())
+  organizationId          String           @unique
+  userId                  String
+  tier                    SubscriptionTier
+  status                  String           @default("pending")
+  previousPaymentId       String?
+  previousPaymentProvider String?
+  previousTier            String?
+  previousProvider        String?
+  vendorProvider          String?
+  vendorCustomerRef       String?
+  vendorCanceledAt        DateTime?
+  lastError               String?
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
+  organization            Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}
+
 model SubscriptionCancellationFeedback {
   id             String           @id @default(uuid())
   organizationId String
@@ -404,8 +440,30 @@ model PaymentEvent {
   // claim, or an expiry-sweep row). A future timestamp marks an in-flight apply
   // that a duplicate must not replay; an expired lease may be taken over.
   leaseUntil  DateTime?
+  // Set once the event's apply has committed. A redelivery that finds this
+  // marker skips the apply and only retries completion, so a completion failure
+  // can never replay tracking, notifications, pruning or vendor transitions.
+  appliedAt   DateTime?
 
   @@map("StripeEvent")
+}
+
+// Durable per-event side-effect ledger for payment webhooks. An intent row is
+// claimed before a repeatable external effect (purchase tracking, notifications,
+// vendor transitions) runs, then marked completed with `completedAt` and its
+// encoded result. A pending row left by a crash or a post-effect marker-write
+// failure is skipped on redelivery, so a committed effect is never repeated; a
+// transient effect failure discards its pending row so redelivery can retry it.
+// Rows are removed when the event completes; there is deliberately no FK because
+// a failed apply releases the PaymentEvent row while retaining effect markers.
+model PaymentEventEffect {
+  paymentEventId String
+  effectKey      String
+  result         String?
+  completedAt    DateTime?
+  createdAt      DateTime @default(now())
+
+  @@id([paymentEventId, effectKey])
 }
 
 model Integration {
@@ -2018,6 +2076,10 @@ model AIMediaJob {
   // so the sweep never scans the much larger set of completed jobs.
   extraArtifactsJson String?
   extraBatchPending  Boolean      @default(false)
+  // Durable post-completion reconciliation state for a completed async job that still owes
+  // its ready notice and/or video-thumbnail setup (or is finalizing them). Nullable so legacy
+  // rows never carry work; cleared only after the side effects are delivered.
+  postCompletionState String?
   idempotencyKey String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
@@ -2033,6 +2095,7 @@ model AIMediaJob {
   // createdAt (no org filter), which the org-prefixed index above can't serve.
   @@index([status, createdAt])
   @@index([extraBatchPending, updatedAt])
+  @@index([postCompletionState, updatedAt])
   @@index([status, creditDueAt])
   @@index([userId, createdAt])
   @@index([provider, createdAt])
@@ -2617,7 +2680,7 @@ model EmailLog {
   updatedAt         DateTime  @updatedAt
 
   @@unique([campaignId, toAddress])
-  @@index([provider, providerMessageId])
+  @@unique([provider, providerMessageId, toAddress])
   @@index([sentAt])
   @@index([status])
   @@index([campaignId, status])

@@ -41,6 +41,8 @@ const withCookies = (...cookies: string[]) => {
   return headers;
 };
 
+const sameOrigin = { 'sec-fetch-site': 'same-origin' };
+
 describe('native registration route handler', () => {
   it('creates the account through the auth API, relays cookies and lands in the app', async () => {
     fetchMock.mockResolvedValue(
@@ -57,6 +59,7 @@ describe('native registration route handler', () => {
       nativeRegisterPost(registration, {
         cookie:
           'i18next=fr-CA; datafast_visitor_id=visitor-123; org=invite-token',
+        ...sameOrigin,
       }),
     );
 
@@ -97,7 +100,7 @@ describe('native registration route handler', () => {
       }),
     );
 
-    const res = await POST(nativeRegisterPost(registration));
+    const res = await POST(nativeRegisterPost(registration, sameOrigin));
 
     expect(res.status).toBe(303);
     expect(new URL(res.headers.get('location')!).pathname).toBe(
@@ -112,7 +115,7 @@ describe('native registration route handler', () => {
       }),
     );
 
-    const res = await POST(nativeRegisterPost(registration));
+    const res = await POST(nativeRegisterPost(registration, sameOrigin));
 
     expect(res.status).toBe(303);
     const location = new URL(res.headers.get('location')!);
@@ -125,7 +128,7 @@ describe('native registration route handler', () => {
       new Response('ThrottlerException: Too Many Requests', { status: 429 }),
     );
 
-    const res = await POST(nativeRegisterPost(registration));
+    const res = await POST(nativeRegisterPost(registration, sameOrigin));
 
     const location = new URL(res.headers.get('location')!);
     expect(location.searchParams.get('error')).toBe('throttled');
@@ -134,7 +137,7 @@ describe('native registration route handler', () => {
   it('redirects back with the unavailable code when the auth API is unreachable', async () => {
     fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
 
-    const res = await POST(nativeRegisterPost(registration));
+    const res = await POST(nativeRegisterPost(registration, sameOrigin));
 
     expect(res.status).toBe(303);
     const location = new URL(res.headers.get('location')!);
@@ -146,6 +149,14 @@ describe('native registration route handler', () => {
     const res = await POST(
       nativeRegisterPost(registration, { 'sec-fetch-site': 'cross-site' }),
     );
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.headers.getSetCookie()).toEqual([]);
+  });
+
+  it('refuses a header-less submission without calling the API', async () => {
+    const res = await POST(nativeRegisterPost(registration));
 
     expect(res.status).toBe(403);
     expect(fetchMock).not.toHaveBeenCalled();

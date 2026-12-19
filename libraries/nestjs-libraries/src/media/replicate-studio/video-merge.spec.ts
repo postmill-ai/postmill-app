@@ -103,6 +103,19 @@ function lazyStream(totalBytes: number, chunkSize = CHUNK_SIZE): MockBodyStream 
   };
 }
 
+function lazyDestroyableStream(totalBytes: number, chunkSize = CHUNK_SIZE) {
+  const inner = lazyStream(totalBytes, chunkSize);
+  const destroy = vi.fn();
+  return {
+    body: {
+      [Symbol.asyncIterator]: () => inner.body[Symbol.asyncIterator](),
+      destroy,
+    },
+    bytesRead: inner.bytesRead,
+    destroy,
+  };
+}
+
 function setExecFileMock(
   durationMap: Record<string, number> = {},
   ffmpegSuccess = true,
@@ -532,6 +545,137 @@ describe('mergeClips', () => {
     );
     const { adapter } = await storage.resolveAdapterForFile.mock.results[0].value;
     expect(adapter.readFile).toHaveBeenCalledWith('/storage/file-123');
+  });
+
+  it('reads a stored clip through the adapter stream bounded by its metadata', async () => {
+    setExecFileMock();
+    const readFile = vi.fn();
+    const readFileStream = vi.fn().mockResolvedValue(streamOf([Buffer.alloc(1024)]).body);
+    const storage = {
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: { readFile, readFileStream },
+        configId: null,
+      }),
+    } as any;
+
+    await mergeClips(
+      [{ fileId: 'file-123' }],
+      [],
+      'org1',
+      storage,
+      async () => ({
+        path: '/storage/file-123',
+        folderId: null,
+        storageProviderId: null,
+        fileSize: 1024,
+      }),
+    );
+
+    expect(readFileStream).toHaveBeenCalledWith('/storage/file-123');
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stored clip whose metadata exceeds the per-clip cap before reading it', async () => {
+    const readFile = vi.fn();
+    const readFileStream = vi.fn();
+    const storage = {
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: { readFile, readFileStream },
+        configId: null,
+      }),
+    } as any;
+
+    await expect(
+      mergeClips(
+        [{ fileId: 'huge-file' }],
+        [],
+        'org1',
+        storage,
+        async () => ({
+          path: '/storage/huge.mp4',
+          folderId: null,
+          storageProviderId: null,
+          fileSize: MAX_CLIP_SIZE + 1,
+        }),
+      ),
+    ).rejects.toThrow('Clip 1 exceeds 500 MB limit');
+
+    expect(readFileStream).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
+    expect(storage.resolveAdapterForFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stored clip whose metadata exceeds the remaining aggregate budget', async () => {
+    let call = 0;
+    mockSafeFetch.mockImplementation(async () =>
+      buildUrlResponse(
+        lazyStream(call++ === 0 ? 400 * 1024 * 1024 : 200 * 1024 * 1024),
+      ),
+    );
+    const readFile = vi.fn();
+    const readFileStream = vi.fn();
+    const storage = {
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: { readFile, readFileStream },
+        configId: null,
+      }),
+    } as any;
+
+    await expect(
+      mergeClips(
+        [
+          { url: 'https://example.com/a.mp4' },
+          { url: 'https://example.com/b.mp4' },
+          { fileId: 'remaining-file' },
+        ],
+        [],
+        'org1',
+        storage,
+        async () => ({
+          path: '/storage/remaining.mp4',
+          folderId: null,
+          storageProviderId: null,
+          // Under the 500 MB per-clip cap but over the ~424 MB remaining.
+          fileSize: 450 * 1024 * 1024,
+        }),
+      ),
+    ).rejects.toThrow('Total clip size exceeds 1 GB limit');
+
+    expect(readFileStream).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
+    expect(storage.resolveAdapterForFile).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('bounds a stored clip read when fileSize metadata is stale', async () => {
+    const lazy = lazyDestroyableStream(MAX_CLIP_SIZE * 2);
+    const readFile = vi.fn();
+    const readFileStream = vi.fn().mockResolvedValue(lazy.body);
+    const storage = {
+      resolveAdapterForFile: vi.fn().mockResolvedValue({
+        adapter: { readFile, readFileStream },
+        configId: null,
+      }),
+    } as any;
+
+    await expect(
+      mergeClips(
+        [{ fileId: 'stale-file' }],
+        [],
+        'org1',
+        storage,
+        async () => ({
+          path: '/storage/stale.mp4',
+          folderId: null,
+          storageProviderId: null,
+          fileSize: 1024,
+        }),
+      ),
+    ).rejects.toThrow('Clip 1 exceeds 500 MB limit');
+
+    expect(readFile).not.toHaveBeenCalled();
+    expect(lazy.bytesRead()).toBeLessThanOrEqual(MAX_CLIP_SIZE + CHUNK_SIZE);
+    expect(lazy.bytesRead()).toBeLessThan(MAX_CLIP_SIZE * 2);
+    expect(lazy.destroy).toHaveBeenCalled();
   });
 
   it('falls back to base storage only for fileId clips with no provider', async () => {

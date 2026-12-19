@@ -9,7 +9,10 @@ vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
 }));
 
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
-import { createDigestEmailDaily } from './digest-email-daily';
+import {
+  createDigestEmailDaily,
+  createDigestSendOne,
+} from './digest-email-daily';
 import { captureFunctionHandler, createMockStep } from '../test/step.mock';
 
 const target = (suffix: string) => ({
@@ -115,5 +118,50 @@ describe('createDigestEmailDaily', () => {
 
     expect(step.sendEvent).not.toHaveBeenCalled();
     expect(result).toEqual({ fannedOut: 0 });
+  });
+});
+
+describe('createDigestSendOne', () => {
+  let digestActivity: ReturnType<typeof makeActivity> & {
+    sendOneDigest: ReturnType<typeof vi.fn>;
+  };
+  let getHandler: () => any;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    digestActivity = {
+      ...makeActivity(),
+      sendOneDigest: vi.fn().mockResolvedValue({ sent: true }),
+    };
+    getHandler = captureFunctionHandler(vi.mocked(inngest.createFunction));
+    createDigestSendOne(digestActivity as any);
+  });
+
+  it('registers the send-one handler with a bounded concurrency cap', () => {
+    expect(inngest.createFunction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'digest-send-one',
+        concurrency: 5,
+      }),
+      expect.any(Function),
+    );
+  });
+
+  it('sends one digest for the event target', async () => {
+    const step = createMockStep();
+    const event = {
+      data: {
+        userId: 'user-1',
+        email: 'a@b.com',
+        organizationId: 'org-1',
+        frequency: 'daily',
+      },
+    };
+
+    const result = await getHandler()({ step, event });
+
+    expect(step.run).toHaveBeenCalledWith('send-one-digest', expect.any(Function));
+    expect(digestActivity.sendOneDigest).toHaveBeenCalledWith(event.data);
+    expect(result).toEqual({ sent: true });
   });
 });

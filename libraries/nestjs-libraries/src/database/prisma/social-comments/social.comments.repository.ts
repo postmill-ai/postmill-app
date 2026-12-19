@@ -13,6 +13,29 @@ import {
 // close a circular require. InboxFilterOptions is only a type, so import it as such.
 import type { InboxFilterOptions } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
 
+interface UpsertCommentInput {
+  organizationId: string;
+  postId: string;
+  integrationId: string;
+  platformCommentId: string;
+  parentPlatformCommentId?: string;
+  authorId: string;
+  authorName: string;
+  authorUsername?: string;
+  authorPicture?: string;
+  content: string;
+  likeCount?: number;
+  replyCount?: number;
+  likedByMe?: boolean;
+  isOwn?: boolean;
+  // Optional on purpose: the provider may not return a usable timestamp ('' or
+  // missing). On update, an absent value must leave the stored one untouched so
+  // a provider that never returns a time isn't re-stamped with "now" on every
+  // sync. On create it still needs a value, so fall back to the current time.
+  platformCreatedAt?: Date;
+  raw?: string;
+}
+
 @Injectable()
 export class SocialCommentsRepository {
   constructor(
@@ -240,29 +263,19 @@ export class SocialCommentsRepository {
   // comment that disappeared and later reappears upstream may be un-pruned.
   // Action-driven upserts (e.g. a like toggle) must leave `deletedAt` untouched
   // so they can never resurrect a retention-pruned row.
+  private _commentCreateData(data: UpsertCommentInput) {
+    return {
+      ...data,
+      platformCreatedAt: data.platformCreatedAt ?? new Date(),
+      likeCount: data.likeCount ?? 0,
+      replyCount: data.replyCount ?? 0,
+      likedByMe: data.likedByMe ?? false,
+      isOwn: data.isOwn ?? false,
+    };
+  }
+
   async upsertComment(
-    data: {
-      organizationId: string;
-      postId: string;
-      integrationId: string;
-      platformCommentId: string;
-      parentPlatformCommentId?: string;
-      authorId: string;
-      authorName: string;
-      authorUsername?: string;
-      authorPicture?: string;
-      content: string;
-      likeCount?: number;
-      replyCount?: number;
-      likedByMe?: boolean;
-      isOwn?: boolean;
-      // Optional on purpose: the provider may not return a usable timestamp ('' or
-      // missing). On update, an absent value must leave the stored one untouched so
-      // a provider that never returns a time isn't re-stamped with "now" on every
-      // sync. On create it still needs a value, so fall back to the current time.
-      platformCreatedAt?: Date;
-      raw?: string;
-    },
+    data: UpsertCommentInput,
     options?: { restoreDeleted?: boolean },
   ) {
     const row = await this._socialComment.model.socialComment.upsert({
@@ -272,14 +285,7 @@ export class SocialCommentsRepository {
           platformCommentId: data.platformCommentId,
         },
       },
-      create: {
-        ...data,
-        platformCreatedAt: data.platformCreatedAt ?? new Date(),
-        likeCount: data.likeCount ?? 0,
-        replyCount: data.replyCount ?? 0,
-        likedByMe: data.likedByMe ?? false,
-        isOwn: data.isOwn ?? false,
-      },
+      create: this._commentCreateData(data),
       // Only overwrite fields the caller actually provided. A partial update
       // (e.g. a like toggle that passes only likeCount/likedByMe) must not reset
       // replyCount/isOwn/etc. to their defaults and clobber synced data.
@@ -327,6 +333,31 @@ export class SocialCommentsRepository {
     }
 
     return row;
+  }
+
+  /**
+   * Upsert a comment and report whether this call performed the insert. The
+   * unique `(integrationId, platformCommentId)` constraint is the arbiter:
+   * when two replicas race on the same platform comment, exactly one `create`
+   * wins and every loser falls back to the update path. Callers gate
+   * `comment.new` webhooks on `created` so a comment is announced only once.
+   */
+  async upsertCommentWithCreated(
+    data: UpsertCommentInput,
+    options?: { restoreDeleted?: boolean },
+  ): Promise<{ comment: any; created: boolean }> {
+    try {
+      const comment = await this._socialComment.model.socialComment.create({
+        data: this._commentCreateData(data),
+      });
+      return { comment, created: true };
+    } catch (err: any) {
+      if (err?.code !== 'P2002') {
+        throw err;
+      }
+      const comment = await this.upsertComment(data, options);
+      return { comment, created: false };
+    }
   }
 
   getKnownCommentIds(

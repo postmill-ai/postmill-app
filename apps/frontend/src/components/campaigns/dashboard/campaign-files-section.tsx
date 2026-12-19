@@ -318,7 +318,11 @@ export const CampaignFilesSection: FC<{
       if (!canUpdateRef.current) return;
       const ids = items.map((i) => i.fileId).filter(Boolean) as string[];
       if (ids.length === 0) return;
-      const results = await Promise.all(
+      // A network failure in one request must not abort the batch: other
+      // attachments may already have succeeded, so settle every request,
+      // refresh the grid, surface the partial failure, and report only the
+      // confirmed ids for usage tracking.
+      const results = await Promise.allSettled(
         ids.map(async (entityId) => {
           const r = await fetch(`/campaigns/${campaignId}/items`, {
             method: 'POST',
@@ -328,7 +332,11 @@ export const CampaignFilesSection: FC<{
           return r.ok;
         })
       );
-      const failed = results.filter((ok) => !ok).length;
+      const succeededIds = ids.filter((_, index) => {
+        const result = results[index];
+        return result.status === 'fulfilled' && result.value;
+      });
+      const failed = ids.length - succeededIds.length;
       if (failed > 0) {
         // Partial success must not read as success — the old modal showed a
         // per-file Attached/Failed list, so silence here would be a regression.
@@ -341,7 +349,7 @@ export const CampaignFilesSection: FC<{
         );
       }
       refresh();
-      return ids.filter((_, index) => results[index]);
+      return succeededIds;
     },
   });
 

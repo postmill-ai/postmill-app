@@ -1777,6 +1777,8 @@ export class AiMediaService {
               await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
             } catch (err) {
               if (err instanceof UnknownCompletionError) {
+                // The terminal state is ambiguous: do not fail/refund or fall back to a
+                // second provider. The row is parked for stale-landing reconciliation.
                 this._logger.warn(
                   `Media job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
                 );
@@ -2774,7 +2776,8 @@ export class AiMediaService {
                 this._logger.warn(
                   `Media job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
                 );
-                return job.id;
+                const finished = await lifecycle.getJob(job.id, orgId).catch(() => null);
+                return finished?.artifactUrl || job.id;
               }
               throw err;
             }
@@ -2903,7 +2906,8 @@ export class AiMediaService {
                 this._logger.warn(
                   `Media job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
                 );
-                return job.id;
+                const finished = await lifecycle.getJob(job.id, orgId).catch(() => null);
+                return finished?.artifactUrl || job.id;
               }
               throw err;
             }

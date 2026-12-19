@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { IntegrationService } from './integration.service';
 import { IntegrationRepository } from './integration.repository';
+import { incompleteAnalytics } from '@postmill-ai/provider-kernel';
 import {
   inngest,
   isInngestEnabled,
@@ -503,6 +504,25 @@ describe('IntegrationService.checkAnalytics', () => {
         { label: 'Likes', data: [{ date: '2026-01-02', total: 5 }] },
       ])
     );
+  });
+
+  it('treats an incomplete provider analytics result as a failure and does not cache it as success', async () => {
+    const analytics = vi.fn().mockResolvedValue(
+      incompleteAnalytics('X timeline still had another page', [
+        {
+          label: 'Impressions',
+          data: [{ date: '2026-01-02', total: '0' }],
+        },
+      ])
+    );
+    const { service } = build(analytics);
+    const org = { id: 'org-1' } as any;
+
+    await expect(service.checkAnalytics(org, 'i1', '30')).rejects.toThrow(
+      'Analytics result incomplete: X timeline still had another page'
+    );
+    expect(redis.store.has('integration:org-1:i1:30')).toBe(false);
+    expect(redis.store.get('integration-failed:org-1:i1:30')).toBe('1');
   });
 
   it('caches a missing token refresh response as a failure', async () => {

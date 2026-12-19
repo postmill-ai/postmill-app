@@ -15,6 +15,7 @@ import {
   ProviderKernel,
   ChannelSetupDescriptor,
   normalizeExternalInstanceUrl,
+  SocialCommentAmbiguousError,
 } from '@postmill-ai/provider-kernel';
 import { PROVIDER_KERNEL } from '@postmill-ai/nestjs-libraries/providers/providers.module';
 import { ProviderResolutionService } from '@postmill-ai/nestjs-libraries/providers/provider-resolution.service';
@@ -95,6 +96,15 @@ export function toToolCallError(
       'rate_limit',
       `${providerName} is rate-limiting requests. Try again in a moment.`,
       { provider: identifier, providerName, retryable: true, providerCode }
+    );
+  }
+
+  if (err instanceof SocialCommentAmbiguousError) {
+    return new ToolCallError(
+      'provider',
+      message ||
+        'The provider may have posted the comment, but the outcome could not be confirmed.',
+      { provider: identifier, providerName, retryable: false }
     );
   }
 

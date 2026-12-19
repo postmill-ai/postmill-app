@@ -262,6 +262,8 @@ describe('agent tool characterization', () => {
     };
     const notificationService = {
       notify: vi.fn().mockResolvedValue(undefined),
+      notifyGeneratedImageSaved: vi.fn().mockResolvedValue(undefined),
+      notifyGeneratedImageNotSaved: vi.fn().mockResolvedValue(undefined),
     };
     const tool = new GenerateImageTool(
       aiDefaults as any,
@@ -300,6 +302,8 @@ describe('agent tool characterization', () => {
     };
     const notificationService = {
       notify: vi.fn().mockResolvedValue(undefined),
+      notifyGeneratedImageSaved: vi.fn().mockResolvedValue(undefined),
+      notifyGeneratedImageNotSaved: vi.fn().mockResolvedValue(undefined),
     };
     const tool = new GenerateImageTool(
       aiDefaults as any,

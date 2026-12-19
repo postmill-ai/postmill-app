@@ -80,6 +80,20 @@ describe('UploadSimpleBodyDto preventSave', () => {
   });
 });
 
+describe('UploadSimpleBodyDto voiceoverRecording', () => {
+  it('coerces the multipart string "true"', () => {
+    const dto = plainToInstance(UploadSimpleBodyDto, { voiceoverRecording: 'true' });
+    expect(dto.voiceoverRecording).toBe(true);
+    expect(validateSync(dto as object)).toHaveLength(0);
+  });
+
+  it('coerces any other multipart string to false', () => {
+    const dto = plainToInstance(UploadSimpleBodyDto, { voiceoverRecording: 'no' });
+    expect(dto.voiceoverRecording).toBe(false);
+    expect(validateSync(dto as object)).toHaveLength(0);
+  });
+});
+
 
 describe('UploadDto URL import validation', () => {
   // Mirror the global ValidationPipe so this proves the legacy public

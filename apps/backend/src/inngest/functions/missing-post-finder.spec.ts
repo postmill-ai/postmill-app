@@ -8,7 +8,11 @@ vi.mock('@postmill-ai/nestjs-libraries/inngest/inngest.client', () => ({
 }));
 
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
-import { createMissingPostFinder } from './missing-post-finder';
+import { STALE_PUBLISHING_BATCH_SIZE } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
+import {
+  createMissingPostFinder,
+  STALE_PUBLISHING_NOTIFY_CONCURRENCY,
+} from './missing-post-finder';
 import { createMockStep, captureFunctionHandler } from '../test/step.mock';
 
 describe('createMissingPostFinder', () => {
@@ -165,5 +169,48 @@ describe('createMissingPostFinder', () => {
     expect(postActivity.searchForMissingThreeHoursPosts).toHaveBeenCalledTimes(1);
     expect(runRepo.recordFailed).toHaveBeenCalledTimes(1);
     expect(runRepo.recordComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds steps and provider work while draining a large backlog batch (KAN-2598)', async () => {
+    const rows = Array.from({ length: STALE_PUBLISHING_BATCH_SIZE }, (_, i) => ({
+      id: `post-${String(i).padStart(3, '0')}`,
+      organizationId: `org-${i % 3}`,
+      integrationName: 'X',
+    }));
+    postActivity.recoverStalePublishing.mockResolvedValueOnce(rows);
+
+    let notifiedCount = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const waiters: Array<() => void> = [];
+    postActivity.notifyStalePublishing.mockImplementation(async () => {
+      notifiedCount += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>((resolve) => waiters.push(resolve));
+      inFlight -= 1;
+    });
+
+    const step = createMockStep();
+    const run = getHandler()({ step });
+
+    // Let the pool fill, then drain it until every row in the batch ran.
+    while (notifiedCount < rows.length || inFlight > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      const current = waiters.splice(0);
+      for (const resolve of current) resolve();
+    }
+    await run;
+
+    expect(maxInFlight).toBe(STALE_PUBLISHING_NOTIFY_CONCURRENCY);
+    expect(notifiedCount).toBe(STALE_PUBLISHING_BATCH_SIZE);
+    const notifySteps = step.run.mock.calls.filter((call: any[]) =>
+      String(call[0]).startsWith('notify-stale-publishing-')
+    );
+    expect(notifySteps).toHaveLength(STALE_PUBLISHING_BATCH_SIZE);
+    expect(postActivity.notifyStalePublishing).toHaveBeenCalledTimes(
+      STALE_PUBLISHING_BATCH_SIZE
+    );
+    expect(postActivity.searchForMissingThreeHoursPosts).toHaveBeenCalledTimes(1);
   });
 });

@@ -9,7 +9,13 @@ import {
 } from '../social-provider';
 import { SocialCommentDTO } from '../social';
 import { makeId, makeOauthState } from '../social-make-id';
-import { BadBody, SocialAbstract, ValidityMedia } from '../social-base';
+import {
+  BadBody,
+  isRefreshTokenError,
+  SocialAbstract,
+  SocialRateLimitError,
+  ValidityMedia,
+} from '../social-base';
 import { normalizeExternalInstanceUrl } from '../social-external-url';
 import dayjs from 'dayjs';
 import crypto from 'crypto';
@@ -625,42 +631,58 @@ export class MisskeyProvider extends SocialAbstract implements SocialProvider {
     integration: Integration,
     clientInformation?: ClientInformation
   ) {
-    try {
-      const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    const instanceUrl = this.resolveInstanceUrl(integration, clientInformation);
+    const providerName = this.name || 'Misskey';
+    const ambiguousMessage =
+      `${providerName} did not confirm whether the reply was posted. Check the post on ${providerName} before trying again to avoid posting a duplicate.`;
 
-      const note = await this.createNote(instanceUrl, accessToken, {
+    let note: any;
+    try {
+      note = await this.createNote(instanceUrl, accessToken, {
         text: message,
         replyId: parentCommentId,
       });
-
-      return {
-        platformCommentId: note.id,
-        parentPlatformCommentId: note.replyId || parentCommentId,
-        author: {
-          id: note.user?.id || '',
-          name: note.user?.name || note.user?.username || '',
-          username: note.user?.username,
-          picture: note.user?.avatarUrl,
-        },
-        content: note.text || message,
-        createdAt: note.createdAt,
-      };
     } catch (err) {
       this.logger.error(
         `${this.name} replyToComment error: ${(err as Error)?.message || String(err)}`
       );
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: '',
-          name: '',
-          username: '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage, status);
+        }
+        // A definite rejection (4xx) or a pre-dispatch failure did not create
+        // the note, so keep the provider's own failure intact.
+        throw err;
+      }
+      // A lost response or malformed body may have happened after Misskey
+      // accepted the note, so retrying blindly could double-post.
+      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
     }
+
+    const noteId = typeof note?.id === 'string' ? note.id.trim() : '';
+    if (!noteId) {
+      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+    }
+
+    return {
+      platformCommentId: noteId,
+      parentPlatformCommentId: note.replyId || parentCommentId,
+      author: {
+        id: note.user?.id || '',
+        name: note.user?.name || note.user?.username || '',
+        username: note.user?.username,
+        picture: note.user?.avatarUrl,
+      },
+      content: note.text || message,
+      createdAt: note.createdAt,
+    };
   }
 
   async analytics(

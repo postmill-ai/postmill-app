@@ -247,6 +247,35 @@ describe('ShortLinkService', () => {
       expect(result).toEqual(messages);
     });
 
+    it('does not resolve or call an adapter for a disabled-but-isActive row', async () => {
+      const adapter = createMockAdapter('bitly', { domain: 'bit.ly' });
+      adapterMap.set(adapter.identifier, adapter);
+      const realSettings = new OrgShortLinkSettingsService(
+        {
+          getActive: vi.fn().mockResolvedValue({
+            organizationId: orgId,
+            identifier: 'bitly',
+            version: 'v1',
+            enabled: false,
+            isActive: true,
+            credentials: null,
+          }),
+        } as any,
+        { decrypt: vi.fn(), encrypt: vi.fn() } as any,
+        resolution,
+        { listManifests: vi.fn().mockReturnValue([]) } as any,
+      );
+      const shortLink = new ShortLinkService(realSettings, repository, resolution);
+      const messages = ['check https://example.com/long'];
+
+      const result = await shortLink.convertTextToShortLinks(orgId, messages);
+
+      expect(result).toEqual(messages);
+      expect(resolution.resolveShortLink).not.toHaveBeenCalled();
+      expect(adapter.createShortLink).not.toHaveBeenCalled();
+      expect(repository.recordLink).not.toHaveBeenCalled();
+    });
+
     it('returns original messages when adapter not in registry', async () => {
       (settingsService.getActiveProvider as any).mockResolvedValue(makeActiveProvider('missing'));
       const messages = ['check https://example.com/long'];

@@ -22,6 +22,7 @@ const mockModel = {
   file: {
     findMany: vi.fn(),
     findFirst: vi.fn(),
+    findUnique: vi.fn(),
     count: vi.fn(),
     aggregate: vi.fn(),
     groupBy: vi.fn(),
@@ -259,6 +260,21 @@ describe('StorageRepository', () => {
       expect(call.where).not.toHaveProperty('folder');
       // KAN-2276: trashed rows still hold bytes on the source and must migrate.
       expect(call.where).not.toHaveProperty('deletedAt');
+    });
+  });
+
+  describe('findMediaLocation', () => {
+    it('reads the current file path scoped to the org', async () => {
+      mockModel.file.findUnique.mockResolvedValue({ path: 'new-path' });
+      const repo = makeRepo();
+
+      const result = await repo.findMediaLocation('org-1', 'm1');
+
+      expect(result).toEqual({ path: 'new-path' });
+      expect(mockModel.file.findUnique).toHaveBeenCalledWith({
+        where: { id: 'm1', organizationId: 'org-1' },
+        select: { path: true },
+      });
     });
   });
 

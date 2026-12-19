@@ -315,11 +315,7 @@ describe('SubscriptionService', () => {
 
       await service.addSubscription(orgId, userId, 'TEAM');
 
-      expect(subscriptionRepository.setCustomerId).toHaveBeenCalledWith(
-        orgId,
-        `manual:${orgId}`,
-        'manual'
-      );
+      expect(subscriptionRepository.setCustomerId).not.toHaveBeenCalled();
       expect(subscriptionRepository.createOrUpdateSubscription).toHaveBeenCalledWith(
         false,
         expect.any(String),

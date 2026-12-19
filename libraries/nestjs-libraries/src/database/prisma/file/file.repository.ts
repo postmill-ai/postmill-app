@@ -816,6 +816,29 @@ export class FileRepository {
     });
   }
 
+  // Full File records for a set of ids (org-scoped, same row shape as
+  // getFileById — including storageProviderId and soft-deleted rows) so internal
+  // batch callers can resolve storage provenance and sizes in one query.
+  // Prisma does not preserve the input id order; callers must map back onto
+  // their requested order.
+  async getFileRecordsByIds(org: string, ids: string[]) {
+    if (!ids.length) return [];
+    return this._file.model.file.findMany({
+      where: {
+        id: { in: ids },
+        organizationId: org,
+      },
+      include: {
+        folder: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+      },
+    });
+  }
+
   findDesignExportFiles(org: string, designId: string) {
     return this._file.model.file.findMany({
       where: {

@@ -318,7 +318,12 @@ describe('OrgShortLinkSettingsService', () => {
       register(createMockAdapter('bitly', { name: 'Bitly' }));
       const creds = JSON.stringify({ accessToken: 'secret-token' });
       (repository.getActive as any).mockResolvedValue(
-        dbConfig('bitly', { credentials: `encrypted:${creds}`, customDomain: 'my.link' }),
+        dbConfig('bitly', {
+          enabled: true,
+          isActive: true,
+          credentials: `encrypted:${creds}`,
+          customDomain: 'my.link',
+        }),
       );
 
       const result = await service.getActiveProvider(orgId);
@@ -331,9 +336,22 @@ describe('OrgShortLinkSettingsService', () => {
       expect(result?.credentials).toEqual({ accessToken: 'secret-token' });
     });
 
+    it('returns null for a disabled-but-isActive row without resolving an adapter', async () => {
+      register(createMockAdapter('bitly', { name: 'Bitly' }));
+      (repository.getActive as any).mockResolvedValue(
+        dbConfig('bitly', { enabled: false, isActive: true }),
+      );
+
+      const result = await service.getActiveProvider(orgId);
+      expect(result).toBeNull();
+      expect(resolution.resolveShortLink).not.toHaveBeenCalled();
+    });
+
     it('returns empty credentials object when credentials is null', async () => {
       register(createMockAdapter('bitly', { name: 'Bitly' }));
-      (repository.getActive as any).mockResolvedValue(dbConfig('bitly', { credentials: null }));
+      (repository.getActive as any).mockResolvedValue(
+        dbConfig('bitly', { enabled: true, isActive: true, credentials: null }),
+      );
 
       const result = await service.getActiveProvider(orgId);
       expect(result?.credentials).toEqual({});
@@ -342,7 +360,9 @@ describe('OrgShortLinkSettingsService', () => {
     it('returns empty credentials on decrypt failure', async () => {
       register(createMockAdapter('bitly', { name: 'Bitly' }));
       (encryption.decrypt as any).mockImplementation(() => 'not-valid-json');
-      (repository.getActive as any).mockResolvedValue(dbConfig('bitly', { credentials: 'bad-data' }));
+      (repository.getActive as any).mockResolvedValue(
+        dbConfig('bitly', { enabled: true, isActive: true, credentials: 'bad-data' }),
+      );
 
       const result = await service.getActiveProvider(orgId);
       expect(result?.credentials).toEqual({});

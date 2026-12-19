@@ -26,6 +26,12 @@ const RETRY_DELAY_MS = 500;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+type CopyOptions = {
+  name: string;
+  shiftDates: boolean;
+  resetSchedule: boolean;
+};
+
 export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: () => void }> = ({
   campaignId,
   name,
@@ -41,32 +47,38 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
   const [shiftDates, setShiftDates] = useState(false);
   const [resetSchedule, setResetSchedule] = useState(false);
   const [loading, setLoading] = useState(false);
+  // Once a copy is unconfirmed, the server may already have committed it under
+  // this key and ignores any different options on replay. Freeze the submitted
+  // options so the only retry offered is an identical same-key request; editing
+  // them requires explicitly starting a new copy (fresh key).
+  const [frozenOptions, setFrozenOptions] = useState<CopyOptions | null>(null);
+  const isLocked = frozenOptions !== null;
   const copyNameInputRef = useRef<HTMLInputElement>(null);
   const inFlightRef = useRef(false);
-  // One key per modal mount. A retry after an ambiguous failure (the POST committed
-  // but the response was lost) re-sends the SAME key, so the server returns the
-  // campaign it already created instead of copying it again.
-  const idempotencyKey = useRef(makeIdempotencyKey()).current;
+  // One key per copy operation. A retry after an ambiguous failure (the POST
+  // committed but the response was lost) re-sends the SAME key, so the server
+  // returns the campaign it already created instead of copying it again.
+  const idempotencyKeyRef = useRef(makeIdempotencyKey());
 
   useEffect(() => {
     copyNameInputRef.current?.focus();
   }, []);
 
   const requestCopy = useCallback(
-    () =>
+    (options: CopyOptions) =>
       fetch(`/campaigns/${campaignId}/copy`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Idempotency-Key': idempotencyKey,
+          'X-Idempotency-Key': idempotencyKeyRef.current,
         },
         body: JSON.stringify({
-          name: copyName.trim() || undefined,
-          shiftDates,
-          resetSchedule,
+          name: options.name.trim() || undefined,
+          shiftDates: options.shiftDates,
+          resetSchedule: options.resetSchedule,
         }),
       }),
-    [campaignId, copyName, fetch, idempotencyKey, resetSchedule, shiftDates]
+    [campaignId, fetch]
   );
 
   // A rejected fetch (response lost after commit) or a 5xx may mean the copy
@@ -77,33 +89,36 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
   // A second ambiguous outcome (another rejected fetch or 5xx, or the 409 the
   // server returns for an interrupted same-key copy) is reported as unconfirmed:
   // the copy may exist and must not be presented as a definitive failure.
-  const requestCopyWithRetry = useCallback(async (): Promise<
-    { kind: 'response'; res: Response } | { kind: 'unconfirmed' }
-  > => {
-    const ambiguous = (res: Response) =>
-      !res.ok && (res.status >= 500 || res.status === 409);
+  const requestCopyWithRetry = useCallback(
+    async (
+      options: CopyOptions
+    ): Promise<{ kind: 'response'; res: Response } | { kind: 'unconfirmed' }> => {
+      const ambiguous = (res: Response) =>
+        !res.ok && (res.status >= 500 || res.status === 409);
 
-    let first: Response | undefined;
-    try {
-      first = await requestCopy();
-    } catch {
-      first = undefined;
-    }
+      let first: Response | undefined;
+      try {
+        first = await requestCopy(options);
+      } catch {
+        first = undefined;
+      }
 
-    if (first && (first.ok || first.status < 500)) {
-      return ambiguous(first) ? { kind: 'unconfirmed' } : { kind: 'response', res: first };
-    }
+      if (first && (first.ok || first.status < 500)) {
+        return ambiguous(first) ? { kind: 'unconfirmed' } : { kind: 'response', res: first };
+      }
 
-    await wait(RETRY_DELAY_MS);
-    try {
-      const second = await requestCopy();
-      return ambiguous(second)
-        ? { kind: 'unconfirmed' }
-        : { kind: 'response', res: second };
-    } catch {
-      return { kind: 'unconfirmed' };
-    }
-  }, [requestCopy]);
+      await wait(RETRY_DELAY_MS);
+      try {
+        const second = await requestCopy(options);
+        return ambiguous(second)
+          ? { kind: 'unconfirmed' }
+          : { kind: 'response', res: second };
+      } catch {
+        return { kind: 'unconfirmed' };
+      }
+    },
+    [requestCopy]
+  );
 
   const showUnconfirmed = useCallback(() => {
     toast.show(
@@ -119,14 +134,24 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
 
   const copy = useCallback(async () => {
     if (inFlightRef.current) return;
+    const submittedOptions: CopyOptions = frozenOptions ?? {
+      name: copyName,
+      shiftDates,
+      resetSchedule,
+    };
     inFlightRef.current = true;
     setLoading(true);
     try {
-      const outcome = await requestCopyWithRetry();
+      const outcome = await requestCopyWithRetry(submittedOptions);
       if (outcome.kind === 'unconfirmed') {
         // Still no confirmed result after a same-key retry: the copy may or may
         // not have committed, so point the user at the list rather than claim
-        // failure.
+        // failure. Restore and freeze exactly what was sent so a retry is an
+        // identical replay.
+        setCopyName(submittedOptions.name);
+        setShiftDates(submittedOptions.shiftDates);
+        setResetSchedule(submittedOptions.resetSchedule);
+        setFrozenOptions(submittedOptions);
         showUnconfirmed();
         return;
       }
@@ -182,7 +207,17 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
       inFlightRef.current = false;
       setLoading(false);
     }
-  }, [modals, onDone, requestCopyWithRetry, router, showUnconfirmed, t, toast]);
+  }, [frozenOptions, modals, onDone, requestCopyWithRetry, router, shiftDates, copyName, resetSchedule, showUnconfirmed, t, toast]);
+
+  const startNewCopy = useCallback(() => {
+    if (inFlightRef.current) return;
+    // Abandon the unconfirmed operation: unlock the form and rotate the key so
+    // different options are sent as a separate, fresh copy.
+    setFrozenOptions(null);
+    idempotencyKeyRef.current = makeIdempotencyKey();
+  }, []);
+
+  const fieldsDisabled = loading || isLocked;
 
   return (
     <div className="flex flex-col gap-[16px] p-[16px] min-w-[400px]">
@@ -194,8 +229,12 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
           ref={copyNameInputRef}
           type="text"
           value={copyName}
-          onChange={(e) => setCopyName(e.target.value)}
-          className="px-[12px] py-[8px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[14px] outline-hidden"
+          onChange={(e) => {
+            if (fieldsDisabled) return;
+            setCopyName(e.target.value);
+          }}
+          disabled={fieldsDisabled}
+          className="px-[12px] py-[8px] bg-newBgColor border border-newTableBorder rounded-[8px] text-[14px] outline-hidden disabled:opacity-60"
           placeholder={t('campaign_name_placeholder', 'Campaign name')}
         />
       </div>
@@ -204,7 +243,11 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
         <input
           type="checkbox"
           checked={shiftDates}
-          onChange={(e) => setShiftDates(e.target.checked)}
+          onChange={(e) => {
+            if (fieldsDisabled) return;
+            setShiftDates(e.target.checked);
+          }}
+          disabled={fieldsDisabled}
           className="w-[16px] h-[16px] rounded-[4px] accent-btnPrimary cursor-pointer"
         />
         {t('shift_dates', 'Shift dates by 1 month')}
@@ -214,23 +257,43 @@ export const CopyCampaignModal: FC<{ campaignId: string; name: string; onDone: (
         <input
           type="checkbox"
           checked={resetSchedule}
-          onChange={(e) => setResetSchedule(e.target.checked)}
+          onChange={(e) => {
+            if (fieldsDisabled) return;
+            setResetSchedule(e.target.checked);
+          }}
+          disabled={fieldsDisabled}
           className="w-[16px] h-[16px] rounded-[4px] accent-btnPrimary cursor-pointer"
         />
         {t('reset_schedule', 'Reset schedule to now')}
       </label>
 
+      {isLocked && (
+        <p role="status" className="text-[12px] text-newTableText">
+          {t(
+            'copy_campaign_unconfirmed_locked',
+            'This copy is waiting to be confirmed. Retry with the same details, or start a new copy before changing the options.'
+          )}
+        </p>
+      )}
+
       <div className="flex gap-[8px] justify-end mt-[8px]">
         <Button type="button" secondary onClick={onDone}>
           {t('cancel', 'Cancel')}
         </Button>
+        {isLocked && (
+          <Button type="button" secondary onClick={startNewCopy} disabled={loading}>
+            {t('copy_campaign_start_new', 'Start new copy')}
+          </Button>
+        )}
         <Button
           type="button"
           onClick={copy}
           loading={loading}
           disabled={!copyName.trim() || loading}
         >
-          {t('copy_campaign', 'Copy Campaign')}
+          {isLocked
+            ? t('copy_campaign_retry', 'Retry copy')
+            : t('copy_campaign', 'Copy Campaign')}
         </Button>
       </div>
     </div>

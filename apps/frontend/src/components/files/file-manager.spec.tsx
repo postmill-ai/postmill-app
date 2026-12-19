@@ -821,6 +821,105 @@ describe('FileManager file deep links', () => {
     expect(mockOpenModal).not.toHaveBeenCalled();
   });
 
+  it('keeps the deep link when the lookup returns a non-OK response', async () => {
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1');
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.resolve({ ok: false, status: 503, json: async () => null });
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: FILES, pages: 1 }) });
+    });
+
+    renderManager({ urlSync: true });
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=f1')
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(mockOpenModal).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?fileId=f1');
+  });
+
+  it('keeps the deep link when the lookup request rejects', async () => {
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1');
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        return Promise.reject(new Error('network down'));
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: FILES, pages: 1 }) });
+    });
+
+    renderManager({ urlSync: true });
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/files/by-ids?ids=f1')
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(mockOpenModal).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?fileId=f1');
+  });
+
+  it('retries the deep link after a transient lookup failure', async () => {
+    navigation.search = '?fileId=f1';
+    window.history.replaceState(null, '', '/files?fileId=f1');
+    let attempts = 0;
+    mockFetch.mockImplementation((url: string) => {
+      if (url.startsWith('/files/by-ids')) {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.resolve({ ok: false, status: 503, json: async () => null });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ results: FILES }) });
+      }
+      if (url.startsWith('/files/folders')) {
+        return Promise.resolve({ ok: true, json: async () => FOLDERS });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ results: FILES, pages: 1 }) });
+    });
+
+    const view = renderManager({ urlSync: true });
+
+    await waitFor(() => expect(attempts).toBe(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(window.location.search).toBe('?fileId=f1');
+    expect(mockOpenModal).not.toHaveBeenCalled();
+
+    // Simulate the deep link effect re-running while the param is still
+    // present (e.g. a retry/refresh) after the failed attempt reset its guard.
+    navigation.search = '';
+    view.rerender(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <FileManager standalone urlSync />
+      </SWRConfig>
+    );
+    navigation.search = '?fileId=f1';
+    view.rerender(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <FileManager standalone urlSync />
+      </SWRConfig>
+    );
+
+    await waitFor(() => expect(mockOpenModal).toHaveBeenCalledTimes(1));
+    expect(attempts).toBe(2);
+    expect(window.location.search).toBe('');
+  });
+
   it('ignores a deep link when the grid is not url-synced', async () => {
     navigation.search = '?fileId=f1';
     window.history.replaceState(null, '', '/files?fileId=f1');

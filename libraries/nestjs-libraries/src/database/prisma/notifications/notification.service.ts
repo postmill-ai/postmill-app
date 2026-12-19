@@ -963,6 +963,35 @@ export class NotificationService {
     });
   }
 
+  /**
+   * A microphone voiceover recording was uploaded to Files. The Designer may
+   * already be gone (navigated away or switched designs) before the upload
+   * completes, so its toast is suppressed; record an uploader-addressed,
+   * in-app-only notice mirroring the synchronous TTS voiceover notice.
+   */
+  async notifyRecordedVoiceoverSaved(
+    orgId: string,
+    userId: string,
+    file: { id: string; name?: string; path?: string }
+  ) {
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'Recorded voiceover saved to Files',
+      message: 'Your recorded voiceover is saved in Files.',
+      link: '/files',
+      metadata: {
+        fileId: file.id,
+        ...(file.name ? { name: file.name } : {}),
+        ...(file.path ? { path: file.path } : {}),
+        operation: 'voiceover-recording',
+      },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
   async notifyMediaProviderQuota(orgId: string, provider: string) {
     const team = await this._organizationRepository.getTeam(orgId);
     const ownerIds = (team?.users ?? [])

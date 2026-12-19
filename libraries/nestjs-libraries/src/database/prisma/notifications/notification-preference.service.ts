@@ -197,7 +197,24 @@ export class NotificationPreferenceService {
         skipDuplicates: true,
       });
 
+      // `skipDuplicates` discards inserted rows and silently skips any row a
+      // concurrent `updatePreferences` committed first. Re-read the set so
+      // callers (notification fan-out in particular) receive the persisted
+      // winners instead of falling back to defaults over a concurrent opt-out.
+      // The unique `userId` constraint waits for a competing insert transaction
+      // to finish, so its committed winner is visible to this read.
+      const persistedRows =
+        await this._preferences.model.notificationPreference.findMany({
+          where: { userId: { in: missingUserIds } },
+        });
+      const persistedIds = new Set<string>();
+      for (const row of persistedRows) {
+        result[row.userId] = this.toData(row);
+        persistedIds.add(row.userId);
+      }
+
       for (const userId of missingUserIds) {
+        if (persistedIds.has(userId)) continue;
         // Return a deep copy of the defaults so callers cannot mutate the shared
         // default object (or its nested category toggles) for other users.
         result[userId] = this.toData({});

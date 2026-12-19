@@ -3,7 +3,6 @@ import { checkAuth } from '@postmill-ai/nestjs-libraries/chat/auth.context';
 import { createTool } from '@mastra/core/tools';
 import { Injectable } from '@nestjs/common';
 import { MediaStudioService } from '@postmill-ai/nestjs-libraries/media/studio/media-studio.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { z } from 'zod';
 import { parseOrg, requireToolPermission } from '@postmill-ai/nestjs-libraries/chat/tools/tool.helpers';
 
@@ -17,10 +16,7 @@ const jobStatusSchema = z.object({
 
 @Injectable()
 export class MediaJobStatusTool implements AgentToolInterface {
-  constructor(
-    private _mediaStudio: MediaStudioService,
-    private _lifecycle: MediaJobLifecycleService,
-  ) {}
+  constructor(private _mediaStudio: MediaStudioService) {}
   name = 'mediaJobStatus';
 
   run() {
@@ -68,10 +64,10 @@ export class MediaJobStatusTool implements AgentToolInterface {
         }
 
         if (inputData.jobId) {
-          const job = await this._lifecycle.getJob(inputData.jobId, org.id);
-          // getJob does a findUnique with no org filter — enforce ownership
-          // here. Identical response for missing vs foreign (no existence oracle).
-          if (!job || job.organizationId !== org.id) {
+          // Org-scoped read: drives the job when active and resolves its File row.
+          // Identical response for missing vs foreign (no existence oracle).
+          const job = await this._mediaStudio.getJob(org.id, inputData.jobId);
+          if (!job) {
             return { error: `Job ${inputData.jobId} not found` };
           }
           return [
@@ -79,7 +75,7 @@ export class MediaJobStatusTool implements AgentToolInterface {
               id: job.id,
               operation: job.operation,
               status: job.status,
-              fileId: null,
+              fileId: job.fileId ?? null,
               error: job.error ?? null,
             },
           ];

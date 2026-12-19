@@ -635,10 +635,22 @@ export const usePromptModal = () => {
       cancelLabel = t('cancel', 'Cancel'),
     } = {}) => {
       return new Promise<string | null>((res) => {
+        // Every close route must settle the awaited prompt: Submit and Cancel
+        // resolve directly, while Escape, the header close button, and a
+        // backdrop click run onClose. A store-wide close or host teardown
+        // reaches us as onDismiss; both count as dismissal (null). Settle once
+        // so a later dismissal cannot overwrite an explicit submission.
+        let settled = false;
+        const settle = (value: string | null) => {
+          if (settled) return;
+          settled = true;
+          res(value);
+        };
         modals.openModal({
           title,
           askClose: false,
-          onClose: () => res(null),
+          onClose: () => settle(null),
+          onDismiss: () => settle(null),
           children: (
             <PromptModal
               label={label}
@@ -647,7 +659,7 @@ export const usePromptModal = () => {
               maxLength={maxLength}
               approveLabel={approveLabel}
               cancelLabel={cancelLabel}
-              resolution={res}
+              resolution={settle}
             />
           ),
         });

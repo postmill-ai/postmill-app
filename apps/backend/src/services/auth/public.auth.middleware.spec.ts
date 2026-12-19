@@ -21,7 +21,12 @@ vi.mock('@postmill-ai/nestjs-libraries/services/exception.filter', () => ({
   },
 }));
 
+vi.mock('@postmill-ai/helpers/subdomain/subdomain.management', () => ({
+  getCookieUrlFromDomain: () => 'localhost',
+}));
+
 import { PublicAuthMiddleware } from './public.auth.middleware';
+import { CsrfMiddleware } from './csrf.middleware';
 import { HttpForbiddenException } from '@postmill-ai/nestjs-libraries/services/exception.filter';
 
 const sha256 = (value: string) =>
@@ -830,6 +835,69 @@ describe('PublicAuthMiddleware', () => {
     );
     expect(next).not.toHaveBeenCalled();
   });
+  // Integration chain for the public API middleware order in
+  // PublicApiModule.configure: PublicAuthMiddleware first (selects the
+  // credential and stamps authSource), then CsrfMiddleware.
+  describe('CSRF chain with an ambient dashboard cookie', () => {
+    const runPublicChain = async (req: Request, res: MockResponse) => {
+      const csrf = new CsrfMiddleware();
+      const authNext = vi.fn();
+      await middleware.use(req, res, authNext);
+      const csrfNext = vi.fn();
+      if (authNext.mock.calls.length > 0) {
+        csrf.use(req, res, csrfNext);
+      }
+      return { authNext, csrfNext };
+    };
+
+    it('allows an OAuth Authorization header on POST despite an ambient auth cookie', async () => {
+      oauthService.getOrgByOAuthToken.mockResolvedValue(
+        makeOAuthGrant({ scope: 'mcp:posts:write' }),
+      );
+      const req = mockReq('Bearer pos_valid_grant', 'POST', { auth: 'session-jwt' });
+      const res = mockRes();
+
+      const { authNext, csrfNext } = await runPublicChain(req, res);
+
+      expect(authNext).toHaveBeenCalledTimes(1);
+      expect((req as any).authSource).toBe('oauth');
+      expect(csrfNext).toHaveBeenCalledTimes(1);
+      expect(res.status).not.toHaveBeenCalled();
+    });
+
+    it('allows an API-key Authorization header on POST despite an ambient auth cookie', async () => {
+      apiKeysService.findActiveByHash.mockResolvedValue(makeApiKey());
+      const req = mockReq('Bearer pm_live_goodkey', 'POST', { auth: 'session-jwt' });
+      const res = mockRes();
+
+      const { authNext, csrfNext } = await runPublicChain(req, res);
+
+      expect(authNext).toHaveBeenCalledTimes(1);
+      expect((req as any).authSource).toBe('api-key');
+      expect(csrfNext).toHaveBeenCalledTimes(1);
+      expect(res.status).not.toHaveBeenCalled();
+    });
+
+    it('still rejects a cookie-only POST without a CSRF token', async () => {
+      const user = { id: 'user-1', email: 'u@example.com' };
+      const org = { id: 'org-1', users: [{ roleRef: { key: 'owner' } }] };
+      authContextResolver.resolve.mockResolvedValue({
+        ok: true,
+        context: { user, actor: user, org, impersonated: false },
+      });
+      const req = mockReq(undefined, 'POST', { auth: 'session-jwt' });
+      const res = mockRes();
+
+      const { authNext, csrfNext } = await runPublicChain(req, res);
+
+      expect(authNext).toHaveBeenCalledTimes(1);
+      expect((req as any).authSource).toBe('cookie');
+      expect(csrfNext).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or missing CSRF token' });
+    });
+  });
+
   // A Postmill ID (`posf_`) token is an IDENTITY assertion for the template
   // store. It must never buy org API access. Today that holds for one reason
   // only: `'posf_'.startsWith('pos_')` is false, because index 3 is `f` and not

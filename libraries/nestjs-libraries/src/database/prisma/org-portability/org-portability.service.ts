@@ -630,6 +630,7 @@ export class OrgPortabilityService {
       const assetTemp = path.join(spoolRoot, `${job.id}.${claimToken}.asset`);
       let archiveKey: Buffer | undefined;
       let writer: OrgArchiveWriter | undefined;
+      let committed = false;
       try {
         archiveKey = Buffer.from(this._encryption.decrypt(job.archiveKeyCiphertext), 'base64');
         ensureOrgSpoolDir(spoolRoot);
@@ -726,18 +727,19 @@ export class OrgPortabilityService {
           throw new Error('Organization export exceeds the archive size limit');
         }
         const archiveSha256 = await sha256File(spoolPath);
-        const completed = await this._repository.completeExportJob(job.id, {
+        const completion = await this._repository.completeExportJob(job.id, {
           spoolPath,
           archiveSha256,
           progress: { counts, uniqueAssetBytes: uniqueAssetBytes.toString(), archiveBytes: statSync(spoolPath).size },
         }, claimToken);
-        if (completed.count !== 1) {
+        if (completion.count !== 1) {
           // The claim was lost (expired, failed, or reclaimed meanwhile): nothing references
           // this archive, and the live owner may be using a different claim-scoped path.
           rmSync(spoolPath, { force: true });
           this._logger.warn(`Organization export ${jobId} lost its claim before completion; archive discarded`);
           return;
         }
+        committed = true;
         await this._audit.record({
           orgId: job.organizationId,
           userId: job.ownerId,
@@ -745,13 +747,39 @@ export class OrgPortabilityService {
           resource: 'OrgPortabilityJob',
           resourceId: job.id,
           metadata: { counts, archiveSha256 },
+        }).catch((error) => {
+          this._logger.warn(`Organization export ${jobId} completion audit failed: ${sanitizedError(error)}`);
         });
       } catch (error) {
-        writer?.abort();
-        rmSync(spoolPath, { force: true });
         const message = sanitizedError(error);
-        this._logger.warn(`Organization export ${jobId} failed: ${message}`);
-        await this._repository.failExportJob(jobId, message, claimToken);
+        if (!committed) {
+          // The completion update may have committed even when its response was lost. Check
+          // the stored row before discarding the archive so a completed export never points
+          // at a deleted spool file.
+          let storedStatus: string | undefined;
+          let storedCompleted = false;
+          try {
+            const current = await this._repository.getJob(jobId);
+            storedStatus = current?.status;
+            storedCompleted = storedStatus === 'completed';
+            if (storedCompleted && current?.spoolPath !== spoolPath) {
+              rmSync(spoolPath, { force: true });
+            }
+          } catch (lookupError) {
+            this._logger.warn(`Organization export ${jobId} completion state could not be verified: ${sanitizedError(lookupError)}`);
+          }
+          if (storedCompleted) {
+            this._logger.warn(`Organization export ${jobId} completed before its failure was reported: ${message}`);
+          } else {
+            writer?.abort();
+            const failed = await this._repository.failExportJob(jobId, message, claimToken);
+            const terminalWithoutSpool = storedStatus === 'expired' || storedStatus === 'failed';
+            if (failed?.count === 1 || terminalWithoutSpool) rmSync(spoolPath, { force: true });
+            this._logger.warn(`Organization export ${jobId} failed: ${message}`);
+          }
+        } else {
+          this._logger.warn(`Organization export ${jobId} completed with a follow-up error: ${message}`);
+        }
       } finally {
         archiveKey?.fill(0);
         rmSync(assetTemp, { force: true });

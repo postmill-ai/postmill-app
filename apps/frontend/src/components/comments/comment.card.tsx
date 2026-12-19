@@ -171,31 +171,51 @@ export const CommentCard: FC<CommentCardProps> = ({
 
   const markHandled = useCallback(async () => {
     setBusy(true);
+    const failedMessage = t(
+      'comment_inbox.mark_handled_failed',
+      "Couldn't mark this comment as handled — please try again"
+    );
     try {
-      await fetch('/posts/inbox/bulk-read', {
+      const res = await fetch('/posts/inbox/bulk-read', {
         method: 'POST',
         body: JSON.stringify({ commentIds: [comment.id] }),
       });
+      if (!res.ok) {
+        showToast(failedMessage, 'warning');
+        return;
+      }
       onChanged();
+    } catch {
+      showToast(failedMessage, 'warning');
     } finally {
       setBusy(false);
     }
-  }, [fetch, comment.id, onChanged]);
+  }, [fetch, comment.id, onChanged, showToast, t]);
 
   const cycleStatus = useCallback(async () => {
     if (!postId) return;
     const next = STATUS_CYCLE[currentStatus] || 'needs_reply';
     setBusy(true);
+    const failedMessage = t(
+      'comment_inbox.status_update_failed',
+      "Couldn't update the comment status — please try again"
+    );
     try {
-      await fetch(`/posts/${postId}/social-comments/${comment.id}/status`, {
+      const res = await fetch(`/posts/${postId}/social-comments/${comment.id}/status`, {
         method: 'POST',
         body: JSON.stringify({ status: next }),
       });
+      if (!res.ok) {
+        showToast(failedMessage, 'warning');
+        return;
+      }
       onChanged();
+    } catch {
+      showToast(failedMessage, 'warning');
     } finally {
       setBusy(false);
     }
-  }, [fetch, postId, comment.id, currentStatus, onChanged]);
+  }, [fetch, postId, comment.id, currentStatus, onChanged, showToast, t]);
 
   const toggleLike = useCallback(async () => {
     if (!postId) return;
@@ -239,18 +259,28 @@ export const CommentCard: FC<CommentCardProps> = ({
     async (assigneeId: string | null) => {
       if (!postId) return;
       setBusy(true);
+      const failedMessage = t(
+        'comment_inbox.assign_failed',
+        "Couldn't update the comment assignment — please try again"
+      );
       try {
-        await fetch(`/posts/${postId}/social-comments/${comment.id}/assign`, {
+        const res = await fetch(`/posts/${postId}/social-comments/${comment.id}/assign`, {
           method: 'POST',
           body: JSON.stringify({ assigneeId }),
         });
+        if (!res.ok) {
+          showToast(failedMessage, 'warning');
+          return;
+        }
         setAssigning(false);
         onChanged();
+      } catch {
+        showToast(failedMessage, 'warning');
       } finally {
         setBusy(false);
       }
     },
-    [fetch, postId, comment.id, onChanged]
+    [fetch, postId, comment.id, onChanged, showToast, t]
   );
 
   return (

@@ -107,7 +107,10 @@ describe('CollaborationGateway socket auth', () => {
   let gateway: CollaborationGateway;
   let server: http.Server;
   let port: number;
-  let users: { getUserById: ReturnType<typeof vi.fn> };
+  let users: {
+    getUserById: ReturnType<typeof vi.fn>;
+    getSessionById: ReturnType<typeof vi.fn>;
+  };
   let orgs: {
     getUserOrg: ReturnType<typeof vi.fn>;
     getOrgsByUserId: ReturnType<typeof vi.fn>;
@@ -127,10 +130,17 @@ describe('CollaborationGateway socket auth', () => {
       if (userIds[token]) {
         return { id: userIds[token], exp: 1_000_000_000 } as any;
       }
+      if (token === 'session-token') {
+        return {
+          id: 'user-editor',
+          exp: 1_000_000_000,
+          sid: 'session-1',
+        } as any;
+      }
       throw new Error('invalid jwt');
     });
 
-    users = { getUserById: vi.fn() };
+    users = { getUserById: vi.fn(), getSessionById: vi.fn() };
     orgs = { getUserOrg: vi.fn(), getOrgsByUserId: vi.fn() };
     designs = {
       getDesign: vi.fn().mockImplementation((_orgId: string, id: string) =>
@@ -830,6 +840,105 @@ describe('CollaborationGateway socket auth', () => {
     socket.destroy();
   });
 
+  it('closes a design socket when its backing session is revoked after connect', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue({ id: 'design-1' });
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['media:read', 'media:update'],
+    });
+    const activeSession = {
+      id: 'session-1',
+      userId: 'user-editor',
+      revokedAt: null as Date | null,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    };
+    users.getSessionById.mockResolvedValue(activeSession);
+
+    const { socket, closed, firstMessage } = connect({
+      token: 'session-token',
+      room: 'design_design-1',
+    });
+    socket.on('error', (): void => {});
+    await firstMessage;
+    expect(gateway.getConnectedCount('org-1:design_design-1')).toBe(1);
+
+    users.getSessionById.mockResolvedValue({
+      ...activeSession,
+      revokedAt: new Date(),
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    await expect(closed).resolves.toMatchObject({ code: 4002 });
+  });
+
+  it('closes a design socket when the account is deactivated after connect', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue({ id: 'design-1' });
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['media:read', 'media:update'],
+    });
+
+    const { socket, closed, firstMessage } = connect({
+      token: 'editor-token',
+      room: 'design_design-1',
+    });
+    socket.on('error', (): void => {});
+    await firstMessage;
+
+    users.getUserById.mockResolvedValue(
+      makeUser({ id: 'user-editor', activated: false })
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    await expect(closed).resolves.toMatchObject({ code: 4002 });
+  });
+
+  it('drops updates sent by a session-revoked socket while its close handshake is in flight', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    mockDesignMembers();
+    designs.getDesign.mockResolvedValue({ id: 'design-1' });
+    roles.getEffectivePermissions.mockResolvedValue({
+      role: 'editor',
+      permissions: ['media:read', 'media:update'],
+    });
+    const activeSession = {
+      id: 'session-1',
+      userId: 'user-editor',
+      revokedAt: null as Date | null,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    };
+    users.getSessionById.mockResolvedValue(activeSession);
+
+    const socket = await rawWebSocketUpgrade(
+      port,
+      '/collaboration?token=session-token&room=design_design-1'
+    );
+    socket.on('error', (): void => {});
+    await vi.waitFor(() =>
+      expect(gateway.getConnectedCount('org-1:design_design-1')).toBe(1)
+    );
+
+    users.getSessionById.mockResolvedValue({
+      ...activeSession,
+      revokedAt: new Date(),
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const doc = new Y.Doc();
+    doc.getText('content').insert(0, 'revoked');
+    socket.write(maskedBinaryFrame(Buffer.from(Y.encodeStateAsUpdate(doc))));
+    doc.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const room = (gateway as any).rooms.get('org-1:design_design-1');
+    expect(room.ydoc.getText('content').toString()).toBe('');
+    socket.destroy();
+  });
+
   it('does not join a room when the client disconnects while authorization is pending', async () => {
     mockDesignMembers();
     roles.getEffectivePermissions.mockResolvedValue({
@@ -1046,7 +1155,13 @@ describe('CollaborationGateway socket auth', () => {
       closedSocket,
       new URL('http://localhost/collaboration?room=design'),
       { userId: 'user-1', orgId: 'org-1', isSuperAdmin: false },
-      true
+      true,
+      [],
+      {
+        token: 'valid-token',
+        req: { headers: {} } as unknown as http.IncomingMessage,
+        cookies: {},
+      }
     );
 
     expect((gateway as any).rooms.size).toBe(0);

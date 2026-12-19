@@ -712,16 +712,66 @@ describe('StorageCleanupService', () => {
       expect.arrayContaining(['f1', 'gone', 'f2', 'f4']),
       expect.anything()
     );
-    expect(result).toEqual({ queued: 2 });
+    expect(result).toEqual({ queued: 3 });
     const queuedPaths = vi
       .mocked(repository.createTasks)
       .mock.calls.flatMap(([tasks]: any[]) => tasks.map((row) => row.path));
     expect(queuedPaths).toEqual(
-      expect.arrayContaining(['archive.zip', 'cloud/kept.mp4'])
+      expect.arrayContaining(['archive.zip', 'cloud/kept.mp4', 'base/live.mp4'])
     );
-    expect(queuedPaths).not.toContain('base/live.mp4');
     expect(queuedPaths).not.toContain('cloud/deleted.mp4');
     expect(queuedPaths).not.toContain('cloud/stale.mp4');
+  });
+
+  it('queues the original platform render path when its live File row moved to BYO storage', async () => {
+    const repository = makeRepository({
+      findOrganizationFiles: vi.fn().mockResolvedValue([
+        {
+          id: 'f1',
+          path: 'https://byo.example.com/org-1/render.mp4',
+          storageProviderId: 'provider-1',
+          folderId: null,
+        },
+      ]),
+      findOrganizationSubmissions: vi.fn().mockResolvedValue([
+        {
+          id: 's1',
+          archivePath: null,
+          renders: [
+            {
+              fileId: 'f1',
+              status: 'completed',
+              storagePath: '/uploads/org-1/render.mp4',
+              storageProviderId: null,
+            },
+          ],
+        },
+      ]),
+      findExistingOrganizationFileIds: vi.fn().mockResolvedValue(['f1']),
+      createTasks: vi.fn(async (tasks: unknown[]) => tasks.length),
+    });
+    const storage = makeStorage();
+    const service = makeService(repository, storage);
+    const tx = { marker: 'transaction' } as any;
+
+    const result = await service.queueOrganizationObjects(tx, 'org-1');
+
+    expect(result).toEqual({ queued: 2 });
+    expect(repository.createTasks).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          path: 'https://byo.example.com/org-1/render.mp4',
+          baseStorage: false,
+          providerType: StorageProviderType.S3,
+        }),
+        expect.objectContaining({
+          path: '/uploads/org-1/render.mp4',
+          baseStorage: true,
+          providerType: StorageProviderType.LOCAL,
+        }),
+      ],
+      tx
+    );
   });
 
   it('pages more than one submission page with a keyset cursor', async () => {

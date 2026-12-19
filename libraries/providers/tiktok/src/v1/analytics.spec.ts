@@ -155,4 +155,109 @@ describe('TiktokProvider analytics daily attribution', () => {
       { total: '8', date: today.format('YYYY-MM-DD') },
     ]);
   });
+
+  it('returns an incomplete outcome when another page remains after the 50-page cap', async () => {
+    const provider = new TiktokProvider();
+    const today = dayjs().startOf('day');
+    const video = {
+      id: 'v1',
+      create_time: String(today.add(12, 'hour').unix()),
+      like_count: 5,
+      comment_count: 6,
+      share_count: 7,
+      view_count: 8,
+    };
+    let listCalls = 0;
+
+    const fetchMock = vi.fn(async (url: string, init?: any) => {
+      if (url.includes('/user/info/')) {
+        return {
+          json: async () => ({ data: { user: { follower_count: 100 } } }),
+        } as any;
+      }
+      if (url.includes('/video/list/')) {
+        listCalls++;
+        return {
+          json: async () => ({
+            data: {
+              videos: [{ id: video.id, create_time: video.create_time }],
+              cursor: `cursor-${listCalls}`,
+              has_more: true,
+            },
+          }),
+        } as any;
+      }
+      if (url.includes('/video/query/')) {
+        const body = JSON.parse(init.body);
+        return {
+          json: async () => ({
+            data: {
+              videos: body.filters.video_ids.map(() => video),
+            },
+          }),
+        } as any;
+      }
+      throw new Error(`unexpected URL ${url}`);
+    });
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.analytics('user-1', 'token', 1);
+
+    expect(listCalls).toBe(50);
+    expect(result.complete).toBe(false);
+    expect(result.incompleteReason).toContain('50');
+    expect(result).toHaveLength(0);
+  });
+
+  it('returns a complete window when the 50th page has no next page', async () => {
+    const provider = new TiktokProvider();
+    const today = dayjs().startOf('day');
+    const video = {
+      id: 'v1',
+      create_time: String(today.add(12, 'hour').unix()),
+      like_count: 5,
+      comment_count: 6,
+      share_count: 7,
+      view_count: 8,
+    };
+    let listCalls = 0;
+
+    const fetchMock = vi.fn(async (url: string, init?: any) => {
+      if (url.includes('/user/info/')) {
+        return {
+          json: async () => ({ data: { user: {} } }),
+        } as any;
+      }
+      if (url.includes('/video/list/')) {
+        listCalls++;
+        return {
+          json: async () => ({
+            data: {
+              videos: [{ id: video.id, create_time: video.create_time }],
+              cursor: listCalls < 50 ? `cursor-${listCalls}` : undefined,
+              has_more: listCalls < 50,
+            },
+          }),
+        } as any;
+      }
+      if (url.includes('/video/query/')) {
+        const body = JSON.parse(init.body);
+        return {
+          json: async () => ({
+            data: {
+              videos: body.filters.video_ids.map(() => video),
+            },
+          }),
+        } as any;
+      }
+      throw new Error(`unexpected URL ${url}`);
+    });
+    (provider as any).fetch = fetchMock;
+
+    const result = await provider.analytics('user-1', 'token', 1);
+
+    expect(listCalls).toBe(50);
+    expect(result.complete).not.toBe(false);
+    expect(result.find((metric) => metric.label === 'Views')).toBeDefined();
+  });
 });

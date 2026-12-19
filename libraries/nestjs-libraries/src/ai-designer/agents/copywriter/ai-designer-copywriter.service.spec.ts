@@ -34,14 +34,18 @@ describe('AiDesignerCopywriterService', () => {
 
   it('does no billable work when the dispatch signal is already aborted', async () => {
     await expect(
-      (service as any)._handler({
-        raw_input: JSON.stringify({
-          type: 'copy-request',
-          plan: makePlan(),
-          brand: null,
-        }),
-        metadata: { orgId: 'org1', signal: AbortSignal.abort() },
-      })
+      (service as any)._handler(
+        {
+          raw_input: JSON.stringify({
+            type: 'copy-request',
+            plan: makePlan(),
+            brand: null,
+          }),
+          metadata: { orgId: 'org1' },
+        },
+        undefined,
+        AbortSignal.abort()
+      )
     ).rejects.toThrow('Cancelled');
     expect(model.generateText).not.toHaveBeenCalled();
   });
@@ -50,14 +54,18 @@ describe('AiDesignerCopywriterService', () => {
     model.generateText.mockResolvedValue('{"headline":"Hi","cta":"Go"}');
     const controller = new AbortController();
 
-    await (service as any)._handler({
-      raw_input: JSON.stringify({
-        type: 'copy-request',
-        plan: makePlan(),
-        brand: null,
-      }),
-      metadata: { orgId: 'org1', signal: controller.signal },
-    });
+    await (service as any)._handler(
+      {
+        raw_input: JSON.stringify({
+          type: 'copy-request',
+          plan: makePlan(),
+          brand: null,
+        }),
+        metadata: { orgId: 'org1' },
+      },
+      undefined,
+      controller.signal
+    );
 
     expect(model.generateText.mock.calls[0][2].signal).toBe(controller.signal);
   });

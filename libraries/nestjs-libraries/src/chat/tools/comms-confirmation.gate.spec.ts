@@ -17,6 +17,11 @@ const makeRedis = () => {
       store.set(k, v);
       return 'OK';
     }),
+    setIfAbsent: vi.fn(async (k: string, v: string) => {
+      if (store.has(k)) return false;
+      store.set(k, v);
+      return true;
+    }),
     del: vi.fn(async (k: string) => (store.delete(k) ? 1 : 0)),
     compareAndDelete: vi.fn(async (k: string, expected: string) => {
       if (store.get(k) !== expected) return false;
@@ -388,6 +393,103 @@ describe('CommsConfirmationGate', () => {
     expect(result).toMatchObject({ output: ['post-1'] });
   });
 
+  it('claims a UI parked action into an executing outcome and replays it instead of 404ing', async () => {
+    const tool = outwardTool();
+    const wrapped = gate.wrap('integrationSchedulePostTool', tool);
+    const parked = await wrapped.execute(
+      { socialPost: [{ integrationId: 'a' }] },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+
+    const claim = await gate.claimUiPending(
+      parked.confirmationId,
+      'org-1',
+      'user-1',
+      'idem-key-1',
+    );
+    expect(claim.state).toBe('new');
+    await expect(gate.getUiPending(parked.confirmationId)).resolves.toBeNull();
+    const executing = JSON.parse(
+      redis.store.get(`ui:confirmation:${parked.confirmationId}`)!,
+    );
+    expect(executing).toMatchObject({
+      confirmationId: parked.confirmationId,
+      orgId: 'org-1',
+      userId: 'user-1',
+      toolId: 'schedulePostTool',
+      status: 'executing',
+      idempotencyKey: 'idem-key-1',
+    });
+
+    // A second click while the first approval runs sees in-progress, not 404.
+    const concurrent = await gate.claimUiPending(
+      parked.confirmationId,
+      'org-1',
+      'user-1',
+      'idem-key-1',
+    );
+    expect(concurrent).toEqual({ state: 'executing' });
+    expect(
+      await gate.claimUiPending(parked.confirmationId, 'org-2', 'user-1', 'idem-key-1'),
+    ).toEqual({ state: 'missing' });
+
+    const pending = (claim as any).pending;
+    const result = { designId: 'design-1', fileId: 'file-1' };
+    await gate.completeUiPending(pending, result, 'idem-key-1');
+
+    // A retry after an ambiguous lost response replays the original result.
+    expect(
+      await gate.claimUiPending(
+        parked.confirmationId,
+        'org-1',
+        'user-1',
+        'idem-key-1',
+      ),
+    ).toEqual({ state: 'completed', result });
+    expect(
+      await gate.claimUiPending(
+        parked.confirmationId,
+        'org-2',
+        'user-1',
+        'idem-key-1',
+      ),
+    ).toEqual({ state: 'missing' });
+    // A different key cannot replay someone else's operation result.
+    expect(
+      await gate.claimUiPending(
+        parked.confirmationId,
+        'org-1',
+        'user-1',
+        'idem-key-2',
+      ),
+    ).toEqual({ state: 'conflict' });
+    expect(tool.execute).not.toHaveBeenCalled();
+  });
+
+  it('persists a failed UI outcome and replays the same error on retry', async () => {
+    const wrapped = gate.wrap('integrationSchedulePostTool', outwardTool());
+    const parked = await wrapped.execute(
+      { socialPost: [{ integrationId: 'a' }] },
+      ctx({ access: JSON.stringify({ mode: 'user' }), ui: 'true' }),
+    );
+    const claim = await gate.claimUiPending(
+      parked.confirmationId,
+      'org-1',
+      'user-1',
+    );
+    expect(claim.state).toBe('new');
+    await gate.failUiPending(
+      (claim as any).pending,
+      { statusCode: 400, message: 'Monthly post limit reached' },
+    );
+    expect(
+      await gate.claimUiPending(parked.confirmationId, 'org-1', 'user-1'),
+    ).toEqual({
+      state: 'failed',
+      error: { statusCode: 400, message: 'Monthly post limit reached' },
+    });
+  });
+
   it('allows only one concurrent consume to win using the actual in-process Redis fallback', async () => {
     const savedRedisUrl = process.env.REDIS_URL;
     delete process.env.REDIS_URL;
@@ -694,13 +796,16 @@ describe('CommsConfirmationGate', () => {
 
   it('prepares comms approval args before summarizing and storing the parked action', async () => {
     const prepareApprovalArgs = vi.fn(async (input: any) => ({
-      ...input,
-      socialPost: [
-        {
-          ...input.socialPost[0],
-          postsAndComments: [{ content: '<p>SAFE comms body</p>', attachments: [] }],
-        },
-      ],
+      args: {
+        ...input,
+        socialPost: [
+          {
+            ...input.socialPost[0],
+            postsAndComments: [{ content: '<p>SAFE comms body</p>', attachments: [] }],
+          },
+        ],
+      },
+      approvalPrepared: true,
     }));
     const tool = { ...outwardTool(), prepareApprovalArgs };
     const wrapped = gate.wrap('integrationSchedulePostTool', tool);
@@ -715,6 +820,45 @@ describe('CommsConfirmationGate', () => {
       '<p>SAFE comms body</p>',
     );
     expect(stored.summary).toBe(result.summary);
+  });
+
+  it('does not mark approvalPrepared when preparation returns unprepared args', async () => {
+    const input = scheduleInput('<p>RAW comms body</p>');
+    const prepareApprovalArgs = vi.fn(async () => ({
+      args: input,
+      approvalPrepared: false,
+    }));
+    const wrapped = gate.wrap('integrationSchedulePostTool', {
+      ...outwardTool(),
+      prepareApprovalArgs,
+    });
+    const result = await wrapped.execute(input, ctx());
+
+    expect(result.summary).toContain('RAW comms body');
+    const stored = JSON.parse(redis.store.get('comms:pending:comms:link-1:D1')!);
+    expect(stored.approvalPrepared).toBe(false);
+    expect(stored.args).toEqual(input);
+  });
+
+  it('clears an older parked comms action when a replacement preparation rejects', async () => {
+    const first = gate.wrap('integrationSchedulePostTool', outwardTool());
+    await first.execute(scheduleInput('<p>RAW first body</p>'), ctx());
+    expect(await gate.getPending('comms:link-1:D1')).not.toBeNull();
+
+    const blockedTool = {
+      ...outwardTool(),
+      id: 'commentReply',
+      prepareApprovalArgs: vi.fn(async () => {
+        throw new Error('Content blocked');
+      }),
+    };
+    const blocked = gate.wrap('commentReply', blockedTool);
+    await expect(
+      blocked.execute({ postId: 'p1', message: 'blocked' }, ctx()),
+    ).rejects.toThrow('Content blocked');
+
+    expect(await gate.getPending('comms:link-1:D1')).toBeNull();
+    expect(redis.store.has('comms:pending:comms:link-1:D1')).toBe(false);
   });
 
   it('does not park a call when approval preparation rejects it', async () => {

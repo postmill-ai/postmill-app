@@ -472,6 +472,7 @@ export interface PostSnapshotLike {
   metric: string;
   value: number;
   date: Date;
+  post?: { content?: string | null; publishDate?: Date | null } | null;
 }
 
 // Windowed total for one metric across a set of post snapshots. Per post the

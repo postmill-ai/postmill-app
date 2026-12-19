@@ -844,7 +844,8 @@ export class VideoRenderService {
       return completionOwned;
     } catch (err) {
       if (err instanceof UnknownCompletionError) {
-        // Completion is ambiguous: the stored artifact is preserved for recovery.
+        // Completion is ambiguous: the row may already be completed or left in
+        // landing for stale-landing recovery. Never overwrite it with failed.
         this.logger.warn(
           `Render job ${jobId} completion state unknown; leaving it for reconciliation: ${err.message}`,
         );

@@ -12,6 +12,7 @@ import {
   AnalyticsData,
   AnalyticsWindowOptions,
   SocialProvider,
+  isAnalyticsIncomplete,
 } from '@postmill-ai/nestjs-libraries/integrations/social/social.integrations.interface';
 import { Integration, Organization } from '@prisma/client';
 import { randomUUID } from 'crypto';
@@ -777,6 +778,15 @@ export class IntegrationService {
                   clientInformation
                 )
         );
+        if (isAnalyticsIncomplete(loadAnalytics)) {
+          throw new Error(
+            `Analytics result incomplete${
+              loadAnalytics.incompleteReason
+                ? `: ${loadAnalytics.incompleteReason}`
+                : ''
+            }`
+          );
+        }
         await ioRedis.set(
           cacheKey,
           JSON.stringify(loadAnalytics),

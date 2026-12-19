@@ -77,13 +77,13 @@ Results are sorted by severity (`critical` > `warning` > `info`) then count desc
 
 - `dashboard:summary:{orgId}:{userId}` — TTL 60s, single-flight miss handling.
 - `dashboard:attention:{orgId}:{userId}:{permissionHash}:{timezone}` — TTL 60s. `permissionHash` is the SHA-256 of the viewer's sorted permitted attention kinds, so a role change never serves items the new role can't read. `timezone` scopes the schedule-gaps "today" (`UTC` when unset).
-- `dashboard:brief:{orgId}:{YYYY-MM-DD}:{permissionHash}` — TTL seconds until local midnight in the user's timezone; single-flight on generation. `permissionHash` is the SHA-256 of the viewer's sorted permitted attention kinds plus `posts:read` access.
+- `dashboard:brief:{orgId}:{YYYY-MM-DD}:{canonicalTimezone}:{permissionHash}` — TTL seconds until local midnight in the user's timezone; single-flight on generation. `canonicalTimezone` is the IANA zone resolved by `Intl.DateTimeFormat`, so equivalent spellings share an entry. `permissionHash` is the SHA-256 of the viewer's sorted permitted attention kinds plus `posts:read` access.
 
 Cache write failures are swallowed so Redis downtime does not break the dashboard.
 
 ## Daily Brief
 
-`DashboardBriefService` builds a prompt from the attention feed, the last 7 days of analytics, the next 7 days of scheduled posts, and plan usage. It is generated only on demand, gated by `BudgetService.checkBudget('utility', orgId)` (which also enforces the organization-wide AI budget) and `AIModelProvider.resolveConfigForScope('utility', orgId)`. If a budget is exhausted the service returns `429`; if the org has no active AI provider it returns `503`. Top posts and the 7-day schedule are included only when the viewer can read posts. The brief is cached per org, per calendar day, per permission set: viewers with the same effective permissions share one brief, and a viewer never receives a brief built from data their role can't read.
+`DashboardBriefService` builds a prompt from the attention feed, the last 7 days of analytics, the next 7 days of scheduled posts, and plan usage. It is generated only on demand, gated by `BudgetService.checkBudget('utility', orgId)` (which also enforces the organization-wide AI budget) and `AIModelProvider.resolveConfigForScope('utility', orgId)`. If a budget is exhausted the service returns `429`; if the org has no active AI provider it returns `503`. Top posts and the 7-day schedule are included only when the viewer can read posts. The brief is cached per org, per canonical timezone, per calendar day, per permission set: viewers with the same effective permissions and timezone share one brief, a viewer never receives a brief built from data their role can't read, and briefs whose timezone-dependent attention or schedule data differs are never shared.
 
 ## Frontend RBAC
 

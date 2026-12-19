@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import {
   BaseMessage,
@@ -378,6 +379,9 @@ export class AgentGraphService {
     for (const p of items) {
       if (p.image) {
         let upload: string | undefined;
+        // Durable identity for the File row this attempt may commit. If
+        // saveFile rejects after commit, reconcile the row before cleanup.
+        const saveAttemptKey = randomUUID();
         try {
           if (!adapter) {
             adapter = await this._storageService.getLocalAdapterForOrg(state.orgId, true);
@@ -394,13 +398,28 @@ export class AgentGraphService {
             upload,
             undefined,
             undefined,
-            bytes.length
+            bytes.length,
+            { saveAttemptKey }
           );
 
           all.push({ ...p, image: uploadWithId });
         } catch (err) {
           if (upload && adapter) {
-            await adapter.removeFile(upload).catch(() => undefined);
+            const reconciled = await this._reconcileSavedUpload(
+              state.orgId,
+              saveAttemptKey
+            );
+            // The row committed even though saveFile's response failed: keep
+            // both and treat the picture as saved.
+            if (reconciled.status === 'committed') {
+              all.push({ ...p, image: reconciled.file });
+              continue;
+            }
+            // Delete only when a successful lookup proved no row landed. A
+            // failed lookup is inconclusive, so preserve the object.
+            if (reconciled.status === 'absent') {
+              await adapter.removeFile(upload).catch(() => undefined);
+            }
           }
           // A storage-quota rejection must fail the run so the caller surfaces
           // 402 instead of silently dropping the picture.
@@ -431,6 +450,27 @@ export class AgentGraphService {
     }
 
     return { content: all };
+  }
+
+  /**
+   * Determine whether a rejected saveFile call committed its File row. Only a
+   * successful lookup returning null proves the uploaded object is orphaned; a
+   * lookup failure is inconclusive and the caller must preserve the object.
+   */
+  private async _reconcileSavedUpload(orgId: string, saveAttemptKey: string) {
+    try {
+      const file = await this._fileService.findBySaveAttemptKey(
+        orgId,
+        saveAttemptKey
+      );
+      if (file) return { status: 'committed' as const, file };
+      return { status: 'absent' as const };
+    } catch (err) {
+      this._logger.warn(
+        `Failed to reconcile uploaded picture save attempt: ${(err as Error)?.message}`
+      );
+      return { status: 'inconclusive' as const };
+    }
   }
 
   /**

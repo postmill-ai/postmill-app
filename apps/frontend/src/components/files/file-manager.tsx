@@ -523,20 +523,28 @@ export const FileManager: FC<{
       window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
     };
     fetch(`/files/by-ids?ids=${encodeURIComponent(requestedFileId)}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body) => {
-        const file = body?.results?.[0];
-        if (!cancelled && file) handleFileClickRef.current(file);
+      .then((res) => {
+        if (!res.ok) throw new Error(`File lookup failed: ${res.status}`);
+        return res.json();
       })
-      .catch(() => {
-        // A deleted file (or a transient read failure) leaves the grid as-is.
-      })
-      .finally(() => {
-        // Consume the one-shot param only after the lookup settles. Removing
-        // it earlier makes the router drop `fileId` mid-flight, and the
-        // resulting re-render would cancel the pending preview open.
-        if (!cancelled) clearRequestedFileId();
-      });
+      .then(
+        (body) => {
+          if (cancelled) return;
+          const file = body?.results?.[0];
+          if (file) handleFileClickRef.current(file);
+          // Consume the one-shot param only after a successful lookup
+          // (including a valid empty result). Removing it earlier makes the
+          // router drop `fileId` mid-flight, and the resulting re-render would
+          // cancel the pending preview open.
+          clearRequestedFileId();
+        },
+        () => {
+          // Transient HTTP/network failure: keep the param and allow the
+          // lookup to be retried (refresh or re-run) instead of losing the
+          // one-shot deep link.
+          if (!cancelled) handledFileId.current = null;
+        }
+      );
     return () => {
       cancelled = true;
     };

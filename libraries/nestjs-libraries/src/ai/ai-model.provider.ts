@@ -1482,6 +1482,19 @@ export class AIModelProvider {
     }
   }
 
+  private _normalizeEmbeddingUsage(usage: any): any {
+    if (!usage) return usage;
+    if (
+      usage.tokens !== undefined &&
+      usage.inputTokens === undefined &&
+      usage.promptTokens === undefined
+    ) {
+      // AI SDK embedding results report input-only usage as `{ tokens }`.
+      return { inputTokens: usage.tokens, outputTokens: 0 };
+    }
+    return usage;
+  }
+
   private _wrapEmbeddingModelWithBudget(
     raw: any,
     primaryConfig: ResolvedConfig,
@@ -1490,8 +1503,19 @@ export class AIModelProvider {
     orgId: string | undefined,
     embeddingOptions?: { modelId?: string; dimension?: number },
   ): any {
+    // The provider/model that actually served the most recent doEmbed call.
+    // Construction may select the capability fallback for a text-only active
+    // provider, and a deferred fallback may switch providers per call; callers
+    // that persist cost/provenance must attribute spend to this identity rather
+    // than re-resolving the active config.
+    const servedBy = {
+      providerId: primaryConfig.providerId,
+      modelId: primaryConfig.modelId,
+    };
     return new Proxy(raw as object, {
       get: (target, prop) => {
+        if (prop === 'providerId') return servedBy.providerId;
+        if (prop === 'modelId') return servedBy.modelId;
         if (prop === 'doEmbed') {
           return async (opts: any) =>
             this._withDeferredFallback(
@@ -1511,8 +1535,10 @@ export class AIModelProvider {
                     throw new CapabilityNotAvailable('Embedding model is not available on the current AI provider', 'embedding');
                   }
                   const result = await (model as any).doEmbed(opts);
+                  servedBy.providerId = config.providerId;
+                  servedBy.modelId = config.modelId;
                   const recorded = await this._recordUsage({
-                    usage: result?.usage,
+                    usage: this._normalizeEmbeddingUsage(result?.usage),
                     span,
                     orgId,
                     providerId: config.providerId,
@@ -2805,15 +2831,18 @@ export class AIModelProvider {
 
         let retainReservation = false;
         try {
-          const rawInput = this._extractInputText(args);
-          const checkedInput = await this._guardrails.checkInput(rawInput, { orgId });
-
           const model = adapter.createLanguageModel(creds, effectiveModel, {
             temperature: args.temperature,
           });
 
-          let promptPayload = args.messages;
+          let promptPayload = args.messages
+            ? await this._guardPrompt(args.messages, orgId)
+            : undefined;
           if (!promptPayload) {
+            const checkedInput = await this._guardrails.checkInput(
+              this._extractInputText(args),
+              { orgId },
+            );
             const content: any[] = [{ type: 'text', text: checkedInput }];
             // LanguageModelV2 file parts — the legacy {type:'image'} shape from
             // SDK v1 serializes into an invalid provider message
@@ -2939,9 +2968,6 @@ export class AIModelProvider {
 
         let retainReservation = false;
         try {
-          const rawInput = this._extractInputText(args);
-          const checkedInput = await this._guardrails.checkInput(rawInput, { orgId });
-
           const model = adapter.createLanguageModel(creds, effectiveModel, {
             temperature: args.temperature,
           });
@@ -2949,10 +2975,23 @@ export class AIModelProvider {
           // Same LanguageModelV2 shapes as generateTextWithModel: system is a
           // string, user content is a parts array (a bare string used to be
           // iterated character-by-character by the providers).
-          const promptPayload = args.messages || [
-            ...(args.system ? [{ role: 'system', content: args.system }] : []),
-            { role: 'user', content: [{ type: 'text', text: checkedInput }] },
-          ];
+          const promptPayload = args.messages
+            ? await this._guardPrompt(args.messages, orgId)
+            : [
+                ...(args.system ? [{ role: 'system', content: args.system }] : []),
+                {
+                  role: 'user',
+                  content: [
+                    {
+                      type: 'text',
+                      text: await this._guardrails.checkInput(
+                        this._extractInputText(args),
+                        { orgId },
+                      ),
+                    },
+                  ],
+                },
+              ];
           let result: any;
           try {
             result = await (model as any).doGenerate({

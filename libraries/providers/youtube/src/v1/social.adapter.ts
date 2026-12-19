@@ -17,6 +17,7 @@ import {
   isRefreshTokenError,
   redactError,
   safeFetch,
+  SocialCommentAmbiguousError,
   SocialRateLimitError,
   YoutubeSettingsDto,
   runSocialDelete,
@@ -47,9 +48,10 @@ type FetchImplementation = NonNullable<GaxiosOptions['fetchImplementation']>;
 // cursors must not hold the request open forever.
 const MAX_SELECTOR_PAGES = 100;
 
-// A commentThreads.insert call that may have reached YouTube but whose result
-// was lost cannot safely be retried automatically (or by an immediate manual
-// retry): a second insert would publish a duplicate public comment thread.
+// A commentThreads.insert or comments.insert call that may have reached
+// YouTube but whose result was lost cannot safely be retried automatically (or
+// by an immediate manual retry): a second insert would publish a duplicate
+// public comment.
 const YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE =
   'YouTube may have posted the comment, but the response could not be confirmed. Check YouTube before retrying to avoid posting a duplicate.';
 
@@ -1076,13 +1078,16 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       );
       // Preserve typed channel outcomes. A 4xx response is a definite
       // pre-write rejection, so translate it into a typed provider error:
-      // auth/revoked-credential outcomes become RefreshTokenError and other
-      // rejections become a sanitized BadBodyError. Without a response
-      // (timeout/connection failure) or with a 5xx, the thread may already
-      // exist on YouTube, so the outcome is ambiguous and non-retriable.
+      // 401 and bodies positively classified as auth/token failures become
+      // RefreshTokenError, while other rejections (including 403
+      // comments-disabled or insufficient-permission refusals) become a
+      // sanitized BadBodyError. Without a response (timeout/connection
+      // failure) or with a 5xx, the thread may already exist on YouTube, so the
+      // outcome is ambiguous and non-retriable.
       if (
         isRefreshTokenError(err) ||
         err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError ||
         (err instanceof Error &&
           (err.name === 'BadBodyError' || err.name === 'RefreshTokenError'))
       ) {
@@ -1090,11 +1095,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       }
       if (status !== undefined && status >= 400 && status < 500) {
         const handled = this.handleErrors(youtubeErrorBody(err));
-        if (
-          status === 401 ||
-          status === 403 ||
-          handled?.type === 'refresh-token'
-        ) {
+        if (status === 401 || handled?.type === 'refresh-token') {
           throw new RefreshToken(
             this.identifier,
             '{}',
@@ -1114,10 +1115,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           status
         );
       }
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
       );
     }
@@ -1132,10 +1131,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           240
         )}`
       );
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        '{}',
-        '{}',
         YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
       );
     }
@@ -1164,12 +1161,26 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     _integration: Integration,
     clientInformation?: ClientInformation
   ) {
+    let youtubeClient: ReturnType<typeof youtubeFor>;
     try {
-      const youtubeClient = youtubeFor(
+      youtubeClient = youtubeFor(
         this.channelClient(accessToken, clientInformation)
       );
+    } catch (err) {
+      this.logger.error(
+        `YouTube replyToComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
+      );
+      throw err;
+    }
 
-      const response = await youtubeClient.comments.insert({
+    let response:
+      | { data?: youtube_v3.Schema$Comment }
+      | undefined;
+    try {
+      response = await youtubeClient.comments.insert({
         part: ['snippet'],
         requestBody: {
           snippet: {
@@ -1178,25 +1189,89 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           },
         },
       });
-
-      return {
-        platformCommentId: response.data.id || '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: response.data.snippet?.authorChannelId?.value || '',
-          name: response.data.snippet?.authorDisplayName || '',
-          username: response.data.snippet?.authorChannelUrl || '',
-          picture: response.data.snippet?.authorProfileImageUrl || '',
-        },
-        content: response.data.snippet?.textOriginal || '',
-        createdAt: response.data.snippet?.publishedAt || '',
-      };
     } catch (err) {
+      const status = youtubeErrorStatus(err);
       this.logger.error(
-        `YouTube replyToComment error: ${(err as Error)?.message || 'unknown'}`
+        `YouTube replyToComment error: ${redactError(
+          (err as Error)?.message || String(err),
+          240
+        )}`
       );
-      throw err;
+      // Preserve typed channel outcomes. A 4xx response is a definite
+      // pre-write rejection, so translate it into a typed provider error:
+      // 401 and bodies positively classified as auth/token failures become
+      // RefreshTokenError, while other rejections (including 403
+      // comments-disabled or insufficient-permission refusals) become a
+      // sanitized BadBodyError. Without a response (timeout/connection
+      // failure) or with a 5xx, the reply may already exist on YouTube, so the
+      // outcome is ambiguous and non-retriable.
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError ||
+        (err instanceof Error &&
+          (err.name === 'BadBodyError' || err.name === 'RefreshTokenError'))
+      ) {
+        throw err;
+      }
+      if (status !== undefined && status >= 400 && status < 500) {
+        const handled = this.handleErrors(youtubeErrorBody(err));
+        if (status === 401 || handled?.type === 'refresh-token') {
+          throw new RefreshToken(
+            this.identifier,
+            '{}',
+            '{}',
+            handled?.type === 'refresh-token'
+              ? handled.value
+              : 'Token expired or invalid, please reconnect your YouTube account.'
+          );
+        }
+        throw new BadBody(
+          this.identifier,
+          '{}',
+          '{}',
+          handled?.type === 'bad-body'
+            ? handled.value
+            : youtubeCommentRejectedMessage(status),
+          status
+        );
+      }
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
+      );
     }
+
+    const rawCommentId = response?.data?.id;
+    const platformCommentId =
+      typeof rawCommentId === 'string' ? rawCommentId.trim() : '';
+    if (!platformCommentId) {
+      this.logger.error(
+        `YouTube replyToComment response missing comment id: ${redactError(
+          JSON.stringify(response?.data ?? {}),
+          240
+        )}`
+      );
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        YOUTUBE_COMMENT_AMBIGUOUS_MESSAGE
+      );
+    }
+
+    const snippet = response?.data?.snippet;
+
+    return {
+      platformCommentId,
+      parentPlatformCommentId: parentCommentId,
+      author: {
+        id: snippet?.authorChannelId?.value || '',
+        name: snippet?.authorDisplayName || '',
+        username: snippet?.authorChannelUrl || '',
+        picture: snippet?.authorProfileImageUrl || '',
+      },
+      content: snippet?.textOriginal || message,
+      createdAt: snippet?.publishedAt || new Date().toISOString(),
+    };
   }
 }
 

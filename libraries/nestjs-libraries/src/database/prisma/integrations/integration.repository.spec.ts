@@ -523,6 +523,45 @@ describe('IntegrationRepository', () => {
     });
   });
 
+  describe('createOrUpdateIntegration — oneTimeToken propagation', () => {
+    it('limits shared-token propagation to the same organization and provider', async () => {
+      mockIntegration.upsert = vi.fn().mockResolvedValue({ id: 'int-1' });
+      mockIntegration.findFirst.mockResolvedValue({
+        rootInternalId: 'linkedin-person',
+      });
+
+      await repository.createOrUpdateIntegration(
+        undefined,
+        true,
+        'org-1',
+        'LinkedIn',
+        undefined,
+        'social',
+        'linkedin-person',
+        'linkedin',
+        'new-access-token',
+        'new-refresh-token',
+        3600,
+        'user'
+      );
+
+      expect(mockIntegration.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: { not: 'int-1' },
+          organizationId: 'org-1',
+          providerIdentifier: 'linkedin',
+          rootInternalId: 'linkedin-person',
+        },
+        data: {
+          token: expect.stringMatching(/^v2:/),
+          refreshToken: expect.stringMatching(/^v2:/),
+          refreshNeeded: false,
+          tokenExpiration: expect.any(Date),
+        },
+      });
+    });
+  });
+
   describe('createOrUpdateIntegration — Pinterest display name', () => {
     const connect = (provider: string, name: string) =>
       repository.createOrUpdateIntegration(
@@ -625,6 +664,22 @@ describe('IntegrationRepository', () => {
         where: {
           providerIdentifier: { in: ['threads'] },
           OR: [{ rootInternalId: 'th-9' }, { internalId: 'th-9' }],
+        },
+      });
+    });
+
+    it('scopes tenant-owned app callbacks to the verified org and bound provider config', async () => {
+      await repository.findByMetaUser(['facebook', 'instagram'], 'fb-9', {
+        organizationId: 'org-1',
+        providerConfigId: 'cfg-1',
+      });
+      expect(mockIntegration.findMany).toHaveBeenCalledWith({
+        where: {
+          providerIdentifier: { in: ['facebook', 'instagram'] },
+          deletedAt: null,
+          organizationId: 'org-1',
+          providerConfigId: 'cfg-1',
+          OR: [{ rootInternalId: 'fb-9' }, { internalId: 'fb-9' }],
         },
       });
     });

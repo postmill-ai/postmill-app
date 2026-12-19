@@ -7,7 +7,8 @@ class TestBadBodyError extends Error {
     public identifier: string,
     public json: string,
     public body: unknown,
-    message = ''
+    message = '',
+    public status?: number
   ) {
     super(message);
     this.name = 'BadBodyError';
@@ -284,5 +285,124 @@ describe('MastodonProvider.post VPN redirect safety', () => {
       redirect: 'manual',
     });
     expect(isSafePublicHttpsUrl).toHaveBeenLastCalledWith(privateUrl);
+  });
+});
+
+
+describe('MastodonProvider.replyToComment outcomes', () => {
+  const integration = {} as any;
+  const clientInformation = {
+    client_id: '',
+    client_secret: '',
+    instanceUrl: 'https://mastodon.example',
+  };
+
+  beforeEach(() => {
+    setSocialFetchPorts({ BadBodyError: TestBadBodyError } as any);
+  });
+
+  afterEach(() => {
+    setSocialFetchPorts({} as any);
+  });
+
+  const reply = (provider: MastodonProvider) =>
+    provider.replyToComment(
+      'account-1',
+      'token',
+      'status-1',
+      'parent-1',
+      'Reply',
+      integration,
+      clientInformation
+    );
+
+  it('rejects with check-before-retrying guidance when the reply response is lost', async () => {
+    const provider = new MastodonProvider();
+    vi.spyOn(provider, 'fetch').mockRejectedValue(new Error('socket hang up'));
+
+    await expect(reply(provider)).rejects.toMatchObject({
+      name: 'BadBodyError',
+      message: expect.stringContaining(
+        'Check the post on Mastodon before trying again'
+      ),
+    });
+  });
+
+  it('rejects with check-before-retrying guidance when Mastodon omits the reply id', async () => {
+    const provider = new MastodonProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ content: '<p>Reply</p>' }), { status: 200 })
+    );
+
+    await expect(reply(provider)).rejects.toMatchObject({
+      name: 'BadBodyError',
+      message: expect.stringContaining(
+        'Check the post on Mastodon before trying again'
+      ),
+    });
+  });
+
+  it('rejects with check-before-retrying guidance when the reply body is malformed', async () => {
+    const provider = new MastodonProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      new Response('<html>not json</html>', { status: 200 })
+    );
+
+    await expect(reply(provider)).rejects.toMatchObject({
+      name: 'BadBodyError',
+      message: expect.stringContaining(
+        'Check the post on Mastodon before trying again'
+      ),
+    });
+  });
+
+  it('propagates a definite 4xx rejection unchanged', async () => {
+    const provider = new MastodonProvider();
+    const rejection = new TestBadBodyError(
+      'mastodon',
+      '{}',
+      '{}',
+      'Mastodon rejected the request',
+      422
+    );
+    vi.spyOn(provider, 'fetch').mockRejectedValue(rejection);
+
+    await expect(reply(provider)).rejects.toBe(rejection);
+  });
+
+  it('treats a 5xx response after the write as ambiguous', async () => {
+    const provider = new MastodonProvider();
+    const rejection = new TestBadBodyError(
+      'mastodon',
+      '{}',
+      '{}',
+      'Unknown Error',
+      503
+    );
+    vi.spyOn(provider, 'fetch').mockRejectedValue(rejection);
+
+    await expect(reply(provider)).rejects.toMatchObject({
+      name: 'BadBodyError',
+      status: 503,
+      message: expect.stringContaining(
+        'Check the post on Mastodon before trying again'
+      ),
+    });
+  });
+
+  it('names the connected Mastodon-family channel in the ambiguous guidance', async () => {
+    class AkkomaProvider extends MastodonProvider {
+      override identifier = 'akkoma';
+      override name = 'Akkoma';
+    }
+
+    const provider = new AkkomaProvider();
+    vi.spyOn(provider, 'fetch').mockRejectedValue(new Error('socket hang up'));
+
+    await expect(reply(provider)).rejects.toMatchObject({
+      name: 'BadBodyError',
+      message:
+        'Akkoma did not confirm whether the reply was posted. Check the post on Akkoma before trying again to avoid posting a duplicate.',
+    });
   });
 });

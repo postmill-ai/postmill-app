@@ -44,7 +44,7 @@ export const CampaignsPage: FC = () => {
   const [filters, setFilters] = useState<CampaignFilters>(DEFAULT_CAMPAIGN_FILTERS);
   const [page, setPage] = useState(0);
 
-  const { data: campaigns, error, isLoading } = useCampaigns();
+  const { data: campaigns, error, isLoading } = useCampaigns({ revalidateOnFocus: true });
 
   // Full filtered + sorted result set (pagination is applied after).
   const results = useMemo(() => {

@@ -16,6 +16,7 @@ import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/requi
 import { CommsConfigService } from '@postmill-ai/nestjs-libraries/comms/comms-config.service';
 import { CommsLinkService } from '@postmill-ai/nestjs-libraries/comms/comms-link.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
+import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
 import {
   CreateCommsLinkDto,
   UpdateCommsLinkDto,
@@ -29,40 +30,74 @@ export class CommsSettingsController {
     private _configService: CommsConfigService,
     private _linkService: CommsLinkService,
     private _organizationService: OrganizationService,
+    private _rolesService: RolesService,
   ) {}
 
   @Get('/config')
   @RequirePermission('settings', 'read')
-  async getConfig(@GetOrgFromRequest() org: Organization) {
+  async getConfig(
+    @GetOrgFromRequest() org: Organization,
+    @GetUserFromRequest() user: User,
+  ) {
+    const canReadMembers = await this._canReadMembers(org.id, user);
     const [providers, links, team] = await Promise.all([
       this._configService.getProviders(org.id),
       this._linkService.listForOrg(org.id),
-      // Member list for the link picker, read straight from OrganizationService.
-      this._organizationService.getTeam(org.id),
+      // The member picker exposes teammate email/profile/role metadata, so it
+      // follows the same members:read boundary as GET /settings/team.
+      canReadMembers
+        ? this._organizationService.getTeam(org.id)
+        : Promise.resolve(null),
     ]);
     return {
       providers,
       links,
-      members: (team?.users ?? []).map(
-        (member: {
-          disabled: boolean;
-          user: {
-            id: string;
-            email: string;
-            activated: boolean;
-            profile?: { name?: string | null; pictureId?: string | null } | null;
-          };
-          roleRef?: { key: string } | null;
-        }) => ({
-          id: member.user.id,
-          email: member.user.email,
-          name: member.user.profile?.name ?? undefined,
-          pictureId: member.user.profile?.pictureId ?? undefined,
-          roleKey: member.roleRef?.key,
-          disabled: member.disabled || !member.user.activated,
-        }),
-      ),
+      members: canReadMembers
+        ? (team?.users ?? []).map(
+            (member: {
+              disabled: boolean;
+              user: {
+                id: string;
+                email: string;
+                activated: boolean;
+                profile?: {
+                  name?: string | null;
+                  pictureId?: string | null;
+                } | null;
+              };
+              roleRef?: { key: string } | null;
+            }) => ({
+              id: member.user.id,
+              email: member.user.email,
+              name: member.user.profile?.name ?? undefined,
+              pictureId: member.user.profile?.pictureId ?? undefined,
+              roleKey: member.roleRef?.key,
+              disabled: member.disabled || !member.user.activated,
+            }),
+          )
+        : [],
     };
+  }
+
+  private async _canReadMembers(
+    orgId: string,
+    user: User | undefined,
+  ): Promise<boolean> {
+    if (user?.isSuperAdmin) {
+      return true;
+    }
+    if (!user?.id) {
+      return false;
+    }
+    const effective = await this._rolesService.getEffectivePermissions(
+      orgId,
+      user.id,
+    );
+    const permissions = effective?.permissions ?? [];
+    return (
+      permissions.includes('members:read') ||
+      permissions.includes('members:manage')
+    );
   }
 
   @Put('/config/:identifier')

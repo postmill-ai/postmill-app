@@ -12,6 +12,7 @@ export type {
   MediaInputValue,
   MediaCredentialField,
   MediaCredentialOptions,
+  MediaPollOptions,
   MediaGenerateOptions,
   MediaJobSubmission,
   MediaPollResult,

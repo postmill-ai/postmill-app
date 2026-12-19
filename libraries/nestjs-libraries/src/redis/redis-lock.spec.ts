@@ -15,7 +15,7 @@ vi.mock('./redis.service', () => ({
   },
 }));
 
-import { releaseLock } from './redis-lock';
+import { releaseLock, renewLock } from './redis-lock';
 
 describe('releaseLock', () => {
   let savedRedisUrl: string | undefined;
@@ -87,5 +87,68 @@ describe('releaseLock', () => {
       'lock:key',
       'owner',
     );
+  });
+});
+
+describe('renewLock', () => {
+  let savedRedisUrl: string | undefined;
+
+  beforeEach(() => {
+    savedRedisUrl = process.env.REDIS_URL;
+    process.env.REDIS_URL = 'redis://localhost:6379';
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (savedRedisUrl === undefined) delete process.env.REDIS_URL;
+    else process.env.REDIS_URL = savedRedisUrl;
+  });
+
+  it('extends the TTL only when the caller still owns the lock', async () => {
+    const state = new Map<string, { owner: string; ttl: number }>([
+      ['lock:key', { owner: 'owner', ttl: 10 }],
+    ]);
+    mockEval.mockImplementation(
+      async (script: string, _numKeys: number, key: string, token: string, ttl: number) => {
+        expect(script).toContain("redis.call('EXPIRE', KEYS[1], ARGV[2])");
+        const current = state.get(key);
+        if (current?.owner !== token) return 0;
+        current.ttl = ttl;
+        return 1;
+      },
+    );
+
+    expect(await renewLock('lock:key', 'owner', 120)).toBe(true);
+    expect(state.get('lock:key')?.ttl).toBe(120);
+    expect(mockEval).toHaveBeenCalledWith(
+      expect.stringContaining("redis.call('EXPIRE', KEYS[1], ARGV[2])"),
+      1,
+      'lock:key',
+      'owner',
+      120,
+    );
+  });
+
+  it('reports lost ownership without extending a lock re-acquired by another owner', async () => {
+    const state = new Map<string, { owner: string; ttl: number }>([
+      ['lock:key', { owner: 'new-owner', ttl: 5 }],
+    ]);
+    mockEval.mockImplementation(
+      async (_script: string, _numKeys: number, key: string, token: string, ttl: number) => {
+        const current = state.get(key);
+        if (current?.owner !== token) return 0;
+        current.ttl = ttl;
+        return 1;
+      },
+    );
+
+    expect(await renewLock('lock:key', 'old-owner', 120)).toBe(false);
+    expect(state.get('lock:key')).toEqual({ owner: 'new-owner', ttl: 5 });
+  });
+
+  it('always grants renewal in single-instance dev without REDIS_URL', async () => {
+    delete process.env.REDIS_URL;
+    expect(await renewLock('lock:key', 'owner', 120)).toBe(true);
+    expect(mockEval).not.toHaveBeenCalled();
   });
 });
