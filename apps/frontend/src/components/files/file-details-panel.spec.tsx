@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 
 let mediaBase = '';
 const mockFetch = vi.fn();
@@ -30,7 +30,7 @@ vi.mock('@postmill-ai/frontend/components/campaigns/selector/campaign-selector',
   CampaignSelector: () => null,
 }));
 
-import { FileDetailsPanel } from './file-details-panel';
+import { FileDetailsPanel, TAG_WRITE_TIMEOUT_MS } from './file-details-panel';
 import type { FileItem } from './file-manager';
 
 const file: FileItem = {
@@ -634,33 +634,167 @@ describe('FileDetailsPanel — refused mutations', () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
+  it('does not report a tag write that settles after 3 s as failed', async () => {
+    vi.useFakeTimers();
+    try {
+      const write = deferredResponse();
+      mockFetch.mockReturnValueOnce(write.promise);
+      const { onRefresh } = renderWithSpies();
+
+      addTag('slow');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+
+      expect(mockToast).not.toHaveBeenCalled();
+      expect(screen.getByText('slow')).toBeTruthy();
+      expect(onRefresh).not.toHaveBeenCalled();
+
+      write.resolve({ ok: true, status: 200, json: async () => ({}) });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(mockToast).not.toHaveBeenCalled();
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('slow')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reconciles a timed-out write whose tags were persisted', async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = new Promise<never>(() => {});
+      mockFetch.mockImplementation((url: string) => {
+        if (url.startsWith('/files/by-ids')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              results: [{ id: 'f1', tags: JSON.stringify(['keep', 'drop', 'late']) }],
+            }),
+          });
+        }
+        return stalled;
+      });
+      const { onRefresh } = renderWithSpies();
+
+      addTag('late');
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TAG_WRITE_TIMEOUT_MS);
+      });
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/files/by-ids?ids=f1',
+        expect.objectContaining({ signal: expect.anything() })
+      );
+      expect(mockToast).not.toHaveBeenCalled();
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('late')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a timed-out write as failed only after re-reading the file tags', async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = new Promise<never>(() => {});
+      mockFetch.mockImplementation((url: string) => {
+        if (url.startsWith('/files/by-ids')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              results: [{ id: 'f1', tags: JSON.stringify(['keep', 'drop']) }],
+            }),
+          });
+        }
+        return stalled;
+      });
+      const { onRefresh } = renderWithSpies();
+
+      addTag('late');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TAG_WRITE_TIMEOUT_MS);
+      });
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/files/by-ids?ids=f1',
+        expect.objectContaining({ signal: expect.anything() })
+      );
+      expect(mockToast).toHaveBeenCalledWith('Failed to add tag', 'warning');
+      expect(screen.queryByText('late')).toBeNull();
+      expect(screen.getByDisplayValue('late')).toBeTruthy();
+      expect(onRefresh).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not wedge the tag queue behind a write that never settles', async () => {
-    const stalled = new Promise<never>(() => {});
-    const second = deferredResponse();
-    mockFetch.mockReturnValueOnce(stalled).mockReturnValueOnce(second.promise);
-    const { onRefresh } = renderWithSpies();
+    vi.useFakeTimers();
+    try {
+      const stalled = new Promise<never>(() => {});
+      const second = deferredResponse();
+      let putCalls = 0;
+      mockFetch.mockImplementation((url: string) => {
+        if (url.startsWith('/files/by-ids')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              results: [{ id: 'f1', tags: JSON.stringify(['keep', 'drop', 'first']) }],
+            }),
+          });
+        }
+        putCalls += 1;
+        return putCalls === 1 ? stalled : second.promise;
+      });
+      const { onRefresh } = renderWithSpies();
 
-    addTag('first');
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
-    addTag('second');
-    expect(tagOrder()).toEqual(['keep', 'drop', 'first', 'second']);
+      addTag('first');
+      expect(putCalls).toBe(1);
+      addTag('second');
+      expect(tagOrder()).toEqual(['keep', 'drop', 'first', 'second']);
+      expect(putCalls).toBe(1);
 
-    // The first write never settles (a handled refusal can leave the shared
-    // fetch hanging). The queue must re-send the still-pending changes instead
-    // of waiting on that promise forever.
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2), { timeout: 3500 });
-    expect(JSON.parse((mockFetch.mock.calls[1][1] as RequestInit).body as string).tags).toEqual([
-      'keep',
-      'drop',
-      'first',
-      'second',
-    ]);
+      // The first write never settles (a handled refusal can leave the shared
+      // fetch hanging). Once the liveness bound expires the queue re-reads the
+      // file's tags, confirms the first write landed, and sends the remaining
+      // change with the confirmed array instead of waiting forever.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(TAG_WRITE_TIMEOUT_MS);
+      });
 
-    second.resolve({ ok: true, status: 200, json: async () => ({}) });
+      expect(putCalls).toBe(2);
+      const secondPut = mockFetch.mock.calls.find(
+        ([url, init]) => url === '/files/f1/tags' && (init as RequestInit)?.method === 'PUT'
+      );
+      expect(secondPut).toBeTruthy();
+      const putCallsBodies = mockFetch.mock.calls
+        .filter(([url]) => url === '/files/f1/tags')
+        .map(([, init]) => JSON.parse((init as RequestInit).body as string).tags);
+      expect(putCallsBodies[1]).toEqual(['keep', 'drop', 'first', 'second']);
 
-    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
-    expect(tagOrder()).toEqual(['keep', 'drop', 'first', 'second']);
-    expect(mockToast).not.toHaveBeenCalled();
+      second.resolve({ ok: true, status: 200, json: async () => ({}) });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(onRefresh).toHaveBeenCalledTimes(2);
+      expect(tagOrder()).toEqual(['keep', 'drop', 'first', 'second']);
+      expect(mockToast).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rolls back an optimistically added tag and restores the input', async () => {

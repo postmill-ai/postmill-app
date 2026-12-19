@@ -36,6 +36,9 @@ const mockRepo = {
   getPendingExtraArtifactBatches: vi.fn(),
   claimExtraArtifactBatchState: vi.fn(),
   clearExtraArtifactBatch: vi.fn(),
+  getPendingPostCompletionJobs: vi.fn(),
+  claimPostCompletionState: vi.fn(),
+  clearPostCompletionState: vi.fn(),
   // AIPromptLibraryItem
   getPromptLibraryItems: vi.fn(),
   createPromptLibraryItem: vi.fn(),
@@ -1077,6 +1080,25 @@ describe('AiSettingsService', () => {
 
       expect(service.clearExtraArtifactBatch('org-1', 'primary-1')).toBe(1);
       expect(mockRepo.clearExtraArtifactBatch).toHaveBeenCalledWith('org-1', 'primary-1');
+    });
+  });
+
+  describe('post-completion reconciliation state (KAN-2530)', () => {
+    it('delegates the pending lookup with the requested limit', () => {
+      mockRepo.getPendingPostCompletionJobs.mockReturnValue([{ id: 'mj1' }]);
+
+      expect(service.getPendingPostCompletionJobs(10)).toEqual([{ id: 'mj1' }]);
+      expect(mockRepo.getPendingPostCompletionJobs).toHaveBeenCalledWith(10);
+    });
+
+    it('delegates the compare-and-swap and clear', () => {
+      mockRepo.claimPostCompletionState.mockReturnValue(true);
+      mockRepo.clearPostCompletionState.mockReturnValue(1);
+
+      expect(service.claimPostCompletionState('org-1', 'mj1', 'old', 'next')).toBe(true);
+      expect(mockRepo.claimPostCompletionState).toHaveBeenCalledWith('org-1', 'mj1', 'old', 'next');
+      expect(service.clearPostCompletionState('org-1', 'mj1')).toBe(1);
+      expect(mockRepo.clearPostCompletionState).toHaveBeenCalledWith('org-1', 'mj1');
     });
   });
 

@@ -8024,7 +8024,8 @@ describe('AiDesignerComposerService subject knockouts', () => {
 
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ orgId: 'org-1' }),
-      'session-1'
+      'session-1',
+      undefined
     );
   });
 

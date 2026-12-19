@@ -104,7 +104,16 @@ const stubRedis = () => {
   return {
     get: async (k: string) => store.get(k) ?? null,
     set: async (k: string, v: string) => void store.set(k, v),
+    setIfAbsent: async (k: string, v: string) => {
+      if (store.has(k)) return false;
+      store.set(k, v);
+      return true;
+    },
     del: async (k: string) => void store.delete(k),
+    compareAndDelete: async (k: string, expected: string) => {
+      if (store.get(k) !== expected) return false;
+      return store.delete(k);
+    },
   };
 };
 

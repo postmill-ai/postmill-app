@@ -29,6 +29,7 @@ function makeController() {
     getByIds: vi.fn().mockResolvedValue([]),
     bulkMove: vi.fn().mockResolvedValue({ count: 0 }),
     importFromUrl: vi.fn().mockResolvedValue({ id: 'file-1' }),
+    assertImportFolderWritable: vi.fn().mockResolvedValue(undefined),
     saveFile: vi.fn().mockResolvedValue({ id: 'file-1' }),
     discardUntrackedStorageObject: vi.fn().mockResolvedValue(true),
     bulkSave: vi.fn().mockResolvedValue([{ id: 'file-1' }, { id: 'file-2' }]),

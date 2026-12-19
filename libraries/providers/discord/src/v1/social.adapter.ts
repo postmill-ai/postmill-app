@@ -447,11 +447,17 @@ export class DiscordProvider extends SocialAbstract implements SocialProvider {
       }
     );
 
-    // Discord returns 204 No Content on a successful nickname update. Parsing
-    // the empty body would throw and make a successful rename look like a
-    // failure, leaving the local integration name stale.
-    if (response.status !== 204) {
-      await response.json();
+    // Discord documents both 200 OK (updated guild member JSON) and 204 No
+    // Content as success. SocialAbstract.fetch already rejects non-2xx
+    // responses, but keep a defensive 2xx guard so a failed rename can never
+    // be reported as success. Consume the 200 body without parsing it.
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(
+        `Discord nickname update failed with HTTP ${response.status}`
+      );
+    }
+    if (response.status !== 204 && typeof response.text === 'function') {
+      await response.text().catch(() => undefined);
     }
 
     return {

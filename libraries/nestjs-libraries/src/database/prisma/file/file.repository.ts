@@ -636,31 +636,33 @@ export class FileRepository {
   // A live completion or sweep claims the marker before delivering the notice
   // (switching it to a `claimed:<timestamp>:<token>` lease), so two app
   // instances can never both notify/enqueue ancillary work for the same File.
+  //
+  // Deliberately raw SQL: the minutely sweep must match the partial index
+  // `File_readyNoticePending_createdAt_idx` predicate exactly (migration
+  // 20261219100000_file_ready_notice_pending_idx). The Prisma `findMany` JSON
+  // filter wraps the expression in extra casts/typeof clauses that prevent the
+  // planner from using the partial index.
   findGeneratedMediaPendingReadyNotice(limit = 100) {
-    return this._file.model.file.findMany({
-      where: {
-        deletedAt: null,
-        OR: [
-          { metadata: { path: ['readyNoticePending'], equals: true } },
-          {
-            metadata: {
-              path: ['readyNoticePending'],
-              string_starts_with: 'claimed:',
-            },
-          },
-        ],
-      },
-      orderBy: { createdAt: 'asc' },
-      take: limit,
-      select: {
-        id: true,
-        organizationId: true,
-        path: true,
-        type: true,
-        metadata: true,
-        createdAt: true,
-      },
-    });
+    return this._file.$queryRaw<
+      Array<{
+        id: string;
+        organizationId: string;
+        path: string;
+        type: string;
+        metadata: unknown;
+        createdAt: Date;
+      }>
+    >`
+      SELECT "id", "organizationId", "path", "type", "metadata", "createdAt"
+      FROM "File"
+      WHERE "deletedAt" IS NULL
+        AND (
+          "metadata" -> 'readyNoticePending' = 'true'::jsonb
+          OR "metadata" ->> 'readyNoticePending' LIKE 'claimed:%'
+        )
+      ORDER BY "createdAt" ASC
+      LIMIT ${limit}
+    `;
   }
 
   async claimGeneratedMediaReadyNoticePending(
@@ -803,6 +805,29 @@ export class FileRepository {
     return this._file.model.file.findUnique({
       where: {
         id,
+        organizationId: org,
+      },
+      include: {
+        folder: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+      },
+    });
+  }
+
+  // Full File records for a set of ids (org-scoped, same row shape as
+  // getFileById — including storageProviderId and soft-deleted rows) so internal
+  // batch callers can resolve storage provenance and sizes in one query.
+  // Prisma does not preserve the input id order; callers must map back onto
+  // their requested order.
+  async getFileRecordsByIds(org: string, ids: string[]) {
+    if (!ids.length) return [];
+    return this._file.model.file.findMany({
+      where: {
+        id: { in: ids },
         organizationId: org,
       },
       include: {
@@ -1074,11 +1099,15 @@ export class FileRepository {
    * storage-object identity keys (GIN-indexed; normalized at write time so
    * query/fragment/dot-segment/percent-encoded/alias/flat-key variants share
    * identities for path, thumbnail and generated poster) plus raw
-   * path/thumbnail equality (B-tree indexed). The exact
-   * metadata.generatedPosterUrl predicate keeps poster protection for legacy
-   * rows whose identity keys predate poster-identity persistence. Every arm of
-   * the main OR is indexed, so PostgreSQL can satisfy it with a BitmapOr
-   * instead of scanning the File table. No organization or deletedAt filter:
+   * path/thumbnail equality (B-tree indexed). Generated-poster protection is
+   * carried by the persisted `path:` identity for marker-bearing rows; a row
+   * without the current marker trips the stale-identity guard below instead of
+   * needing an unindexed `metadata.generatedPosterUrl` predicate. The lookup
+   * probes each indexed arm as a `UNION ALL ... LIMIT 1` (ordered path,
+   * thumbnail, identity keys): an OR over a GIN arm with LIMIT 1 lets the
+   * planner prefer a full Seq Scan because it assumes the LIMIT stops early,
+   * while the UNION ALL keeps every arm on its index. No organization or
+   * deletedAt filter:
    * custom storage can be shared across organizations and a trashed row still
    * owns its restore bytes. Callers removing a specific row pass
    * `excludeFileId` so that row neither blocks itself nor trips the legacy
@@ -1114,19 +1143,26 @@ export class FileRepository {
       });
     }
     if (rawPaths.length) {
+      // Only indexed equality arms belong here. The generated-poster path is
+      // already persisted as a `path:` identity key on marker-bearing rows;
+      // unmarked rows fail closed via the stale-identity guard below.
       or.push(
         { path: { in: rawPaths } },
-        { thumbnail: { in: rawPaths } },
-        ...rawPaths.map((path) => ({
-          metadata: { path: ['generatedPosterUrl'], equals: path },
-        }))
+        { thumbnail: { in: rawPaths } }
       );
     }
     if (or.length) {
-      const match = await this._file.model.file.findFirst({
-        where: { ...exclude, OR: or },
-        select: { id: true },
-      });
+      const match =
+        typeof this._file.$queryRaw === 'function'
+          ? await this.#findIndexedStorageReference(
+              identityKeys,
+              rawPaths,
+              excludeFileId
+            )
+          : await this._file.model.file.findFirst({
+              where: { ...exclude, OR: or },
+              select: { id: true },
+            });
       if (match) {
         return { id: match.id, matched: true };
       }
@@ -1176,6 +1212,36 @@ export class FileRepository {
     }
 
     return null;
+  }
+
+  async #findIndexedStorageReference(
+    identityKeys: string[],
+    rawPaths: string[],
+    excludeFileId?: string
+  ): Promise<{ id: string } | null> {
+    const exclude = excludeFileId
+      ? Prisma.sql`AND "id" <> ${excludeFileId}`
+      : Prisma.empty;
+    const arms: Prisma.Sql[] = [];
+    if (rawPaths.length) {
+      arms.push(
+        Prisma.sql`SELECT "id" FROM "File" WHERE "path" IN (${Prisma.join(rawPaths)}) ${exclude}`,
+        Prisma.sql`SELECT "id" FROM "File" WHERE "thumbnail" IN (${Prisma.join(rawPaths)}) ${exclude}`,
+      );
+    }
+    if (identityKeys.length) {
+      arms.push(
+        Prisma.sql`SELECT "id" FROM "File" WHERE "storageIdentityKeys" && ARRAY[${Prisma.join(identityKeys)}]::text[] ${exclude}`,
+      );
+    }
+    if (!arms.length) {
+      return null;
+    }
+    const rows = await this._file.$queryRaw<Array<{ id: string }>>(
+      Prisma.sql`${Prisma.join(arms, ' UNION ALL ')} LIMIT 1`,
+    );
+    const row = Array.isArray(rows) ? rows[0] : rows;
+    return row ? { id: row.id } : null;
   }
 
   findInlineAssetByHash(org: string, hash: string) {

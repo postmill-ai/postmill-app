@@ -105,6 +105,7 @@ import { AnalyticsService } from '@postmill-ai/nestjs-libraries/analytics/analyt
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 import { getVpnDispatcher } from '@postmill-ai/nestjs-libraries/vpn/vpn.context';
 import { AnalyticsDetailService } from '@postmill-ai/nestjs-libraries/analytics/analytics-detail.service';
+import { incompleteAnalytics } from '@postmill-ai/provider-kernel';
 
 type Mocked<T> = T & { [K in keyof T]: T[K] extends (...args: any[]) => any ? ReturnType<typeof vi.fn> : T[K] };
 
@@ -440,6 +441,35 @@ describe('AnalyticsActivity', () => {
       await activity.collectChannelSnapshots(orgId, daysBack);
 
       expect(analyticsRepository.upsertChannelSnapshots).not.toHaveBeenCalled();
+    });
+
+    it('skips upsert when the provider returns an incomplete analytics window', async () => {
+      const integrations = [
+        buildIntegration({ providerIdentifier: 'x', internalId: 'x-1' }),
+      ];
+      const provider = stubProvider({ identifier: 'x' });
+      (integrationService.getIntegrationsList as any).mockResolvedValue(integrations);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+      provider.analytics.mockResolvedValue(
+        incompleteAnalytics('X timeline still had another page', [
+          {
+            label: 'Impressions',
+            data: [{ date: '2024-01-15', total: '0' }],
+          },
+        ])
+      );
+
+      await activity.collectChannelSnapshots(orgId, daysBack);
+
+      expect(analyticsRepository.upsertChannelSnapshots).not.toHaveBeenCalled();
+      expect(Logger.prototype.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Skipping incomplete analytics snapshot'),
+        expect.objectContaining({
+          integrationId: 'int-1',
+          providerId: 'x',
+          reason: 'X timeline still had another page',
+        })
+      );
     });
 
     it('calls provider.analytics with correct arguments', async () => {
@@ -1541,6 +1571,44 @@ describe('AnalyticsActivity', () => {
       ).rejects.toThrow('Backfill API error');
 
       expect(analyticsRepository.upsertChannelSnapshots).not.toHaveBeenCalled();
+    });
+
+    it('does not upsert or return a next offset when a window is incomplete', async () => {
+      const integration = buildIntegration({
+        providerIdentifier: 'x',
+        internalId: 'x-1',
+      });
+      const provider = stubProvider({
+        identifier: 'x',
+        analyticsMaxWindowDays: 30,
+      });
+      provider.analytics.mockResolvedValue(
+        incompleteAnalytics('X timeline still had another page', [
+          {
+            label: 'Impressions',
+            data: [{ date: '2024-01-15', total: '0' }],
+          },
+        ])
+      );
+
+      (analyticsRepository.findIntegrationByIdRaw as any).mockResolvedValue(integration);
+      (integrationManager.getSocialIntegrationUnchecked as any).mockReturnValue(provider);
+
+      const result = await activity.backfillIntegration({
+        integrationId,
+        organizationId,
+      });
+
+      expect(result).toBeUndefined();
+      expect(analyticsRepository.upsertChannelSnapshots).not.toHaveBeenCalled();
+      expect(Logger.prototype.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Aborting incomplete analytics backfill'),
+        expect.objectContaining({
+          integrationId,
+          providerId: 'x',
+          reason: 'X timeline still had another page',
+        })
+      );
     });
 
     it('rethrows a failed snapshot upsert in a windowed batch instead of advancing', async () => {

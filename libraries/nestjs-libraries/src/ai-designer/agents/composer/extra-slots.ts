@@ -7,6 +7,10 @@ import {
   resolveIconifyIcon,
   type ResolvedIcon,
 } from '../../../media/designer-doc/icon-resolver';
+import {
+  raceWithAbort,
+  throwIfAborted,
+} from '../../util/throw-if-aborted';
 
 /**
  * Builders for the slot kinds the composer never learned to draw.
@@ -292,8 +296,10 @@ export const buildExtraSlots = (
  */
 export const resolveIconSlots = async (
   slots: DesignSlot[],
-  preResolved?: ReadonlyMap<string, ResolvedIcon>
+  preResolved?: ReadonlyMap<string, ResolvedIcon>,
+  signal?: AbortSignal
 ): Promise<ReadonlyMap<string, ResolvedIcon>> => {
+  throwIfAborted(signal);
   // Asset-agent-resolved icons (an assetNeed of kind 'icon', searched by
   // brief) win over the literal-Iconify-id role convention — a plan no longer
   // needs to guess a real `prefix:name` to place an icon.
@@ -303,11 +309,12 @@ export const resolveIconSlots = async (
       !preResolved?.has(s.id) &&
       /^[a-z0-9]+(?:-[a-z0-9]+)*:[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s.role ?? '')
   );
-  const entries = await Promise.all(
-    named.map(async (s) => [s.id, await resolveIconifyIcon(s.role!)] as const)
-  );
-  return new Map([
-    ...(preResolved ?? []),
-    ...entries.filter((e): e is readonly [string, ResolvedIcon] => e[1] !== null),
-  ]);
+  const entries: Array<readonly [string, ResolvedIcon]> = [];
+  for (const s of named) {
+    throwIfAborted(signal);
+    const icon = await raceWithAbort(resolveIconifyIcon(s.role!), signal);
+    throwIfAborted(signal);
+    if (icon) entries.push([s.id, icon] as const);
+  }
+  return new Map([...(preResolved ?? []), ...entries]);
 };

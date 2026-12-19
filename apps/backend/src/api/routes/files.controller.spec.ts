@@ -39,6 +39,7 @@ const mockGetFilesByFolder = vi.fn();
 const mockGetFiles = vi.fn();
 const mockRecordUsage = vi.fn();
 const mockImportFromUrl = vi.fn();
+const mockAssertImportFolderWritable = vi.fn();
 
 vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () => ({
   storagePathForLog: (filePath: string) => filePath,
@@ -72,6 +73,7 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/file/file.service', () =>
     getFiles = mockGetFiles;
     recordUsage = mockRecordUsage;
     importFromUrl = mockImportFromUrl;
+    assertImportFolderWritable = mockAssertImportFolderWritable;
   },
 }));
 
@@ -127,6 +129,7 @@ vi.mock('@postmill-ai/nestjs-libraries/media/video-thumbnail.service', () => ({
 
 const mockNotifyMediaSaveFailed = vi.fn();
 const mockNotifyMediaBulkSaveFailed = vi.fn();
+const mockNotifyRecordedVoiceoverSaved = vi.fn();
 
 vi.mock(
   '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service',
@@ -134,6 +137,7 @@ vi.mock(
     NotificationService: class {
       notifyMediaSaveFailed = mockNotifyMediaSaveFailed;
       notifyMediaBulkSaveFailed = mockNotifyMediaBulkSaveFailed;
+      notifyRecordedVoiceoverSaved = mockNotifyRecordedVoiceoverSaved;
     },
   })
 );
@@ -177,6 +181,7 @@ describe('FilesController', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockListManifests.mockReturnValue([]);
+    mockAssertImportFolderWritable.mockResolvedValue(undefined);
   });
 
   // ---------------------------------------------------------------------------
@@ -418,6 +423,94 @@ describe('FilesController', () => {
       expect(result).toEqual({ path: '/uploads/org-1/vid.mp4' });
       expect(mockSaveFile).not.toHaveBeenCalled();
       expect(mockEnqueueGenerate).not.toHaveBeenCalled();
+    });
+
+    it('records a persistent in-app notice for a recorded voiceover upload', async () => {
+      adapter.uploadFile.mockResolvedValue({
+        originalname: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+      mockSaveFile.mockResolvedValue({
+        id: 'file-rec',
+        name: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+      const controller = makeController();
+
+      const result = await controller.uploadSimple(
+        org,
+        { originalname: 'voiceover.webm', mimetype: 'audio/webm', size: 100 } as any,
+        { voiceoverRecording: true } as any,
+        user
+      );
+
+      expect(result).toEqual({
+        id: 'file-rec',
+        name: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+      expect(mockNotifyRecordedVoiceoverSaved).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        {
+          id: 'file-rec',
+          name: 'voiceover-123.webm',
+          path: '/uploads/org-1/voiceover-123.webm',
+        }
+      );
+    });
+
+    it('does not record a voiceover notice for ordinary upload-simple uploads', async () => {
+      const controller = makeController();
+
+      await controller.uploadSimple(
+        org,
+        { originalname: 'img.png', mimetype: 'image/png', size: 100 } as any,
+        {} as any,
+        user
+      );
+
+      expect(mockNotifyRecordedVoiceoverSaved).not.toHaveBeenCalled();
+    });
+
+    it('does not record a voiceover notice on the preventSave path', async () => {
+      const controller = makeController();
+
+      await controller.uploadSimple(
+        org,
+        { originalname: 'voiceover.webm', mimetype: 'audio/webm', size: 100 } as any,
+        { preventSave: true, voiceoverRecording: true } as any,
+        user
+      );
+
+      expect(mockNotifyRecordedVoiceoverSaved).not.toHaveBeenCalled();
+    });
+
+    it('still returns the saved recording when the voiceover notice fails', async () => {
+      adapter.uploadFile.mockResolvedValue({
+        originalname: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+      mockSaveFile.mockResolvedValue({
+        id: 'file-rec',
+        name: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
+      mockNotifyRecordedVoiceoverSaved.mockRejectedValueOnce(new Error('notification store down'));
+      const controller = makeController();
+
+      await expect(
+        controller.uploadSimple(
+          org,
+          { originalname: 'voiceover.webm', mimetype: 'audio/webm', size: 100 } as any,
+          { voiceoverRecording: true } as any,
+          user
+        )
+      ).resolves.toEqual({
+        id: 'file-rec',
+        name: 'voiceover-123.webm',
+        path: '/uploads/org-1/voiceover-123.webm',
+      });
     });
   });
 
@@ -1530,6 +1623,35 @@ describe('FilesController', () => {
   // POST /import
   // ---------------------------------------------------------------------------
   describe('POST /import', () => {
+    it('rejects a content-pack import into an unwritable folder before minting', async () => {
+      const controller = makeController();
+      mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);
+      mockAssertImportFolderWritable.mockRejectedValue(
+        new HttpException(
+          'This folder belongs to an unmounted storage provider. Remount it or move the files first.',
+          400,
+        ),
+      );
+
+      await expect(
+        controller.importFromUrl(org, {
+          url: 'https://original.example/photo.jpg',
+          name: 'photo.jpg',
+          source: 'magnific',
+          downloadLocation: 'asset-123',
+          type: 'photo',
+          folderId: 'root-1',
+        } as any),
+      ).rejects.toMatchObject({
+        status: 400,
+        message: expect.stringContaining('unmounted'),
+      });
+
+      expect(mockAssertImportFolderWritable).toHaveBeenCalledWith('org-1', 'root-1');
+      expect(mockImportContentPackAsset).not.toHaveBeenCalled();
+      expect(mockImportFromUrl).not.toHaveBeenCalled();
+    });
+
     it('imports a content-pack asset through StockMediaService', async () => {
       const controller = makeController();
       mockListManifests.mockReturnValue([{ providerId: 'magnific' }]);

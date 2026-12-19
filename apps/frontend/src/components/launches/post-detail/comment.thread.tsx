@@ -10,6 +10,7 @@ import i18next from 'i18next';
 import SafeImage from '@postmill-ai/react/helpers/safe.image';
 import { dayjsForLanguage } from '@postmill-ai/frontend/components/dashboard/dayjs-locale';
 import type { RecoverableChannel } from '@postmill-ai/frontend/components/launches/helpers/use.post.recovery';
+import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { CommentComposer } from './comment.composer';
 
 dayjs.extend(relativeTime);
@@ -108,6 +109,7 @@ const CommentItem: FC<{
   const t = useT();
   const language = i18next.resolvedLanguage;
   const fetch = useFetch();
+  const { show: showToast } = useToaster();
   const [replying, setReplying] = useState(false);
   const [assigning, setAssigning] = useState(false);
   const [assignInput, setAssignInput] = useState('');
@@ -121,23 +123,47 @@ const CommentItem: FC<{
 
   const cycleStatus = useCallback(async () => {
     const next = statusCycle[currentStatus];
-    await fetch(`/posts/${postId}/social-comments/${comment.id}/status`, {
-      method: 'POST',
-      body: JSON.stringify({ status: next }),
-    });
-    mutate();
-  }, [currentStatus, postId, comment.id, fetch, mutate]);
+    const failedMessage = t(
+      'comment_inbox.status_update_failed',
+      "Couldn't update the comment status — please try again"
+    );
+    try {
+      const res = await fetch(`/posts/${postId}/social-comments/${comment.id}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status: next }),
+      });
+      if (!res.ok) {
+        showToast(failedMessage, 'warning');
+        return;
+      }
+      mutate();
+    } catch {
+      showToast(failedMessage, 'warning');
+    }
+  }, [currentStatus, postId, comment.id, fetch, mutate, showToast, t]);
 
   const handleAssign = useCallback(async () => {
     if (!assignInput.trim()) return;
-    await fetch(`/posts/${postId}/social-comments/${comment.id}/assign`, {
-      method: 'POST',
-      body: JSON.stringify({ assigneeId: assignInput.trim() }),
-    });
-    setAssignInput('');
-    setAssigning(false);
-    mutate();
-  }, [assignInput, postId, comment.id, fetch, mutate]);
+    const failedMessage = t(
+      'comment_inbox.assign_failed',
+      "Couldn't update the comment assignment — please try again"
+    );
+    try {
+      const res = await fetch(`/posts/${postId}/social-comments/${comment.id}/assign`, {
+        method: 'POST',
+        body: JSON.stringify({ assigneeId: assignInput.trim() }),
+      });
+      if (!res.ok) {
+        showToast(failedMessage, 'warning');
+        return;
+      }
+      setAssignInput('');
+      setAssigning(false);
+      mutate();
+    } catch {
+      showToast(failedMessage, 'warning');
+    }
+  }, [assignInput, postId, comment.id, fetch, mutate, showToast, t]);
 
   const timeAgo = useMemo(() => {
     return dayjsForLanguage(comment.platformCreatedAt, language).fromNow();

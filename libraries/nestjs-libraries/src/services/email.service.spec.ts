@@ -278,13 +278,23 @@ describe('EmailService', () => {
     );
   });
 
-  it('marks log as sent with "no-id" when result has no providerMessageId', async () => {
+  it('stores a null providerMessageId when result has no providerMessageId', async () => {
     vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
     mockAdapter.send.mockResolvedValue({});
 
     await service.sendEmailSync('a@b.com', 'S', '<p>H</p>');
 
-    expect(mockMarkSent).toHaveBeenCalledWith('log-1', 'no-id', null);
+    expect(mockMarkSent).toHaveBeenCalledWith('log-1', null, null);
+  });
+
+  it('returns the reconciled survivor log id after markSent merges a duplicate', async () => {
+    vi.mocked(registry.getActiveAdapter).mockReturnValue(mockAdapter);
+    mockAdapter.send.mockResolvedValue({ providerMessageId: 'msg-reconciled' });
+    mockMarkSent.mockResolvedValueOnce({ id: 'survivor-log' });
+
+    await expect(
+      service.sendEmailSync('a@b.com', 'S', '<p>H</p>')
+    ).resolves.toEqual({ status: 'sent', logId: 'survivor-log' });
   });
 
   // --- sendEmailSync: idempotent delivery ---

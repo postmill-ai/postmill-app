@@ -1972,9 +1972,11 @@ describe('AuthController — F1 behavioural tests', () => {
       await expect(
         controller.oauthExists(
           req,
-          'code-1',
-          'https://app.example.com/integrations/social/youtube',
-          ['a', 'b'] as any,
+          {
+            code: 'code-1',
+            redirect_uri: 'https://app.example.com/integrations/social/youtube',
+            state: ['a', 'b'] as any,
+          },
           'GOOGLE',
           res,
           '1.2.3.4',
@@ -1999,9 +2001,11 @@ describe('AuthController — F1 behavioural tests', () => {
 
       await controller.oauthExists(
         req,
-        'code-1',
-        'https://app.example.com/integrations/social/x',
-        'login.nonce-123',
+        {
+          code: 'code-1',
+          redirect_uri: 'https://app.example.com/integrations/social/x',
+          state: 'login.nonce-123',
+        },
         'X',
         res,
         '1.2.3.4',
@@ -2043,9 +2047,11 @@ describe('AuthController — F1 behavioural tests', () => {
       await expect(
         controller.oauthExists(
           req,
-          'code-1',
-          'https://app.example.com/integrations/social/youtube',
-          'postmill:google:olderattempt-0000',
+          {
+            code: 'code-1',
+            redirect_uri: 'https://app.example.com/integrations/social/youtube',
+            state: 'postmill:google:olderattempt-0000',
+          },
           'GOOGLE',
           res,
           '1.2.3.4',
@@ -2120,9 +2126,11 @@ describe('AuthController — F1 behavioural tests', () => {
           },
           headers: { origin: 'https://app.example.com' },
         } as any,
-        'code-1',
-        '',
-        'postmill:google:abcdefghijklmnop',
+        {
+          code: 'code-1',
+          redirect_uri: '',
+          state: 'postmill:google:abcdefghijklmnop',
+        },
         'GOOGLE',
         res,
         '1.2.3.4',
@@ -2199,9 +2207,11 @@ describe('AuthController — F1 behavioural tests', () => {
           },
           headers: { origin: 'https://app.example.com' },
         } as any,
-        'code-1',
-        '',
-        'postmill:google:abcdefghijklmnop',
+        {
+          code: 'code-1',
+          redirect_uri: '',
+          state: 'postmill:google:abcdefghijklmnop',
+        },
         'GOOGLE',
         res,
         '1.2.3.4',
@@ -2249,9 +2259,10 @@ describe('AuthController — F1 behavioural tests', () => {
               'content-type': 'application/x-www-form-urlencoded',
             },
           } as any,
-          'attacker-oauth-code',
-          '',
-          undefined,
+          {
+            code: 'attacker-oauth-code',
+            redirect_uri: '',
+          },
           'GOOGLE',
           res,
           '1.2.3.4',
@@ -2314,9 +2325,11 @@ describe('AuthController — F1 behavioural tests', () => {
           },
           headers: { origin: 'https://app.example.com' },
         } as any,
-        'code-1',
-        '',
-        'postmill:google:abcdefghijklmnop',
+        {
+          code: 'code-1',
+          redirect_uri: '',
+          state: 'postmill:google:abcdefghijklmnop',
+        },
         'GOOGLE',
         res,
         '1.2.3.4',
@@ -2352,9 +2365,11 @@ describe('AuthController — F1 behavioural tests', () => {
 
       await controller.oauthExists(
         { cookies: {}, headers: {} } as any,
-        'code-1',
-        '',
-        state,
+        {
+          code: 'code-1',
+          redirect_uri: '',
+          state: state,
+        },
         'GOOGLE',
         res,
         '1.2.3.4',
@@ -2393,9 +2408,11 @@ describe('AuthController — F1 behavioural tests', () => {
             'content-type': 'application/json',
           },
         } as any,
-        'code-1',
-        '',
-        state,
+        {
+          code: 'code-1',
+          redirect_uri: '',
+          state: state,
+        },
         'GOOGLE',
         res,
         '1.2.3.4',
@@ -2429,9 +2446,10 @@ describe('AuthController — F1 behavioural tests', () => {
               'content-type': 'application/x-www-form-urlencoded',
             },
           } as any,
-          'attacker-code',
-          '',
-          undefined,
+          {
+            code: 'attacker-code',
+            redirect_uri: '',
+          },
           'GOOGLE',
           res,
           '1.2.3.4',
@@ -2457,9 +2475,10 @@ describe('AuthController — F1 behavioural tests', () => {
             'content-type': 'application/json',
           },
         } as any,
-        'code-1',
-        '',
-        undefined,
+        {
+          code: 'code-1',
+          redirect_uri: '',
+        },
         'GOOGLE',
         res,
         '1.2.3.4',
@@ -2509,9 +2528,10 @@ describe('AuthController — F1 behavioural tests', () => {
       await expect(
         controller.oauthExists(
           { cookies: {} } as any,
-          '%%%',
-          '',
-          undefined,
+          {
+            code: '%%%',
+            redirect_uri: '',
+          },
           'WALLET',
           res,
           '1.2.3.4',
@@ -2542,9 +2562,10 @@ describe('AuthController — F1 behavioural tests', () => {
       await expect(
         controller.oauthExists(
           { cookies: {} } as any,
-          'expired-code',
-          '',
-          undefined,
+          {
+            code: 'expired-code',
+            redirect_uri: '',
+          },
           'GOOGLE',
           res,
           '1.2.3.4',
@@ -2566,9 +2587,10 @@ describe('AuthController — F1 behavioural tests', () => {
       await expect(
         controller.oauthExists(
           { cookies: {} } as any,
-          'code-1',
-          '',
-          undefined,
+          {
+            code: 'code-1',
+            redirect_uri: '',
+          },
           'GITHUB',
           res,
           '1.2.3.4',

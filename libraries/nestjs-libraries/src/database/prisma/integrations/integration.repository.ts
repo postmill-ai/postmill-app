@@ -147,12 +147,18 @@ export class IntegrationRepository {
   findByMetaUser(
     identifiers: string[],
     userId: string,
-    options: { includeDeleted?: boolean } = {},
+    options: {
+      includeDeleted?: boolean;
+      organizationId?: string;
+      providerConfigId?: string;
+    } = {},
   ) {
     return this._integration.model.integration.findMany({
       where: {
         providerIdentifier: { in: identifiers },
         ...(options.includeDeleted ? {} : { deletedAt: null }),
+        ...(options.organizationId ? { organizationId: options.organizationId } : {}),
+        ...(options.providerConfigId ? { providerConfigId: options.providerConfigId } : {}),
         OR: [{ rootInternalId: userId }, { internalId: userId }],
       },
     });
@@ -576,6 +582,8 @@ export class IntegrationRepository {
           id: {
             not: upsert.id,
           },
+          organizationId: org,
+          providerIdentifier: provider,
           rootInternalId: rootId,
         },
         data: {

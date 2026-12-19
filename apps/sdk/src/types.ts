@@ -31,7 +31,8 @@ export interface GetPostsDto {
   startDate: string;
   endDate: string;
   limit?: number;
-  cursor?: number;
+  /** Opaque keyset cursor from a previous page; legacy numeric offsets still work. */
+  cursor?: string | number;
   display?: string;
 }
 
@@ -70,12 +71,12 @@ export interface GetNotificationsDto {
 
 /**
  * Paged response for `GET /public/v1/posts`. The route ALWAYS returns this
- * shape; `cursor` is the offset for the next page and is `null` on the last
- * page.
+ * shape; `cursor` is an opaque keyset cursor for the next page and is `null`
+ * on the last page.
  */
 export interface PostListResponse {
   posts: unknown[];
-  cursor: number | null;
+  cursor: string | null;
 }
 
 /**

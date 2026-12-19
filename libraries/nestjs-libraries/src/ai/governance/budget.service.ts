@@ -802,6 +802,9 @@ export class BudgetService {
 
   // Authoritative cost = caller-supplied costUsd when present; otherwise derive it from
   // tokens via the pricing engine (§6.1). Returns the input unchanged on any failure.
+  // 0.2.0's PricingEngine throws BudgetError (NotFound) for models missing from its table;
+  // catching here preserves the previous fallback to the caller-supplied cost instead of
+  // failing every request for an unlisted model.
   private async _resolveCost(data: {
     provider: string;
     model: string;
@@ -1043,13 +1046,23 @@ export class BudgetService {
     inputTokens: number;
     outputTokens: number;
     costUsd: number;
+    /**
+     * Caller estimate used only when `costUsd` is 0 and the pricing engine has
+     * no entry for the provider/model (e.g. a newly released or unpriced model).
+     */
+    fallbackCostUsd?: number;
     reservationId?: string;
   }): Promise<void> {
-    const { reservationId, ...unresolved } = data;
+    const { reservationId, fallbackCostUsd, ...unresolved } = data;
+    const resolvedCostUsd = await this._resolveCost(unresolved);
+    const costUsd =
+      resolvedCostUsd === 0 && fallbackCostUsd && fallbackCostUsd > 0
+        ? fallbackCostUsd
+        : resolvedCostUsd;
     const spend = {
       ...unresolved,
       reservationId,
-      costUsd: await this._resolveCost(unresolved),
+      costUsd,
     };
     await this._persistSpend(spend);
     data = spend;

@@ -39,6 +39,18 @@ test('evaluateSentryEnv skips when Sentry is disabled', () => {
   assert.equal(evaluateSentryEnv({}).status, 'skip');
 });
 
+test('evaluateSentryEnv skips when DEV_DISABLE_SENTRY is true or 1, even with a DSN and no release', () => {
+  for (const disabled of ['true', '1']) {
+    const result = evaluateSentryEnv({
+      NEXT_PUBLIC_SENTRY_DSN: 'https://x',
+      DEV_DISABLE_SENTRY: disabled,
+    });
+
+    assert.equal(result.status, 'skip', disabled);
+    assert.match(result.detail, /DEV_DISABLE_SENTRY/);
+  }
+});
+
 test('evaluateSentryEnv fails when the DSN is set but SENTRY_RELEASE is missing', () => {
   const result = evaluateSentryEnv({ NEXT_PUBLIC_SENTRY_DSN: 'https://x' });
 
@@ -122,6 +134,14 @@ test('evaluateImportResults passes only when every case matches its expectation'
 test('parseArgs rejects unknown flags and missing values', () => {
   assert.throws(() => parseArgs(['--nope']), /Unknown argument/);
   assert.throws(() => parseArgs(['--expect-sha']), /requires a value/);
+});
+
+test('parseArgs tracks whether --render-image was explicitly supplied', () => {
+  assert.equal(parseArgs([]).renderImageExplicit, false);
+
+  const explicit = parseArgs(['--render-image', 'localhost/explicit-render:release']);
+  assert.equal(explicit.renderImageExplicit, true);
+  assert.equal(explicit.renderImage, 'localhost/explicit-render:release');
 });
 
 function fakeDeps(overrides = {}) {
@@ -357,6 +377,124 @@ test('verifyDeploy builds when asked even if Podman rendering is disabled', asyn
   assert.equal(summary.checks.render.status, 'pass');
   assert.ok(deps.calls.some((call) => call.startsWith('podman build ')));
   assert.equal(existsCalls, 2);
+});
+
+test('verifyDeploy checks the backend env-file render image when the default is absent', async () => {
+  const deps = fakeDeps();
+  deps.files.set(
+    '/tmp/backend.env',
+    'VIDEO_RENDER_PODMAN_ENABLED=true\nVIDEO_RENDER_IMAGE=localhost/custom-render:release\n',
+  );
+  deps.responses.set('podman image exists localhost/custom-render:release', () => ({ status: 0 }));
+  deps.responses.set(
+    'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/custom-render:release',
+    () => ({ status: 0, stdout: 'customimageid|2026-12-11T00:00:00Z|1234\n' }),
+  );
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 1 }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), envFile: '/tmp/backend.env', skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.status, 'pass');
+  assert.equal(summary.checks.render.image, 'localhost/custom-render:release');
+  assert.ok(deps.calls.includes('podman image exists localhost/custom-render:release'));
+  assert.ok(
+    deps.calls.includes(
+      'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/custom-render:release',
+    ),
+  );
+  assert.ok(!deps.calls.some((call) => call.includes('localhost/postmill-render:latest')));
+});
+
+test('verifyDeploy fails when the backend env-file render image is absent even if the default exists', async () => {
+  const deps = fakeDeps();
+  deps.files.set(
+    '/tmp/backend.env',
+    'VIDEO_RENDER_PODMAN_ENABLED=true\nVIDEO_RENDER_IMAGE=localhost/custom-render:release\n',
+  );
+  deps.responses.set('podman image exists localhost/custom-render:release', () => ({ status: 1 }));
+  deps.responses.set('podman image exists localhost/postmill-render:latest', () => ({ status: 0 }));
+  deps.responses.set(
+    'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/postmill-render:latest',
+    () => ({ status: 0, stdout: 'defaultimageid|2026-12-11T00:00:00Z|1234\n' }),
+  );
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), envFile: '/tmp/backend.env', skipSentry: true, skipImport: true },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.render.status, 'fail');
+  assert.match(summary.checks.render.detail, /localhost\/custom-render:release is missing/);
+  assert.ok(!deps.calls.some((call) => call.includes('localhost/postmill-render:latest')));
+});
+
+test('verifyDeploy builds and inspects the backend env-file render image', async () => {
+  const deps = fakeDeps();
+  deps.files.set(
+    '/tmp/backend.env',
+    'VIDEO_RENDER_PODMAN_ENABLED=true\nVIDEO_RENDER_IMAGE=localhost/custom-render:release\n',
+  );
+  let existsCalls = 0;
+  deps.responses.set('podman image exists localhost/custom-render:release', () => ({
+    status: existsCalls++ === 0 ? 1 : 0,
+  }));
+  deps.responses.set(
+    'podman build -f docker/Containerfile.render -t localhost/custom-render:release .',
+    () => ({ status: 0 }),
+  );
+  deps.responses.set(
+    'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/custom-render:release',
+    () => ({ status: 0, stdout: 'customimageid|2026-12-11T00:00:00Z|1234\n' }),
+  );
+
+  const summary = await verifyDeploy(
+    {
+      ...parseArgs([]),
+      envFile: '/tmp/backend.env',
+      buildRenderImage: true,
+      skipSentry: true,
+      skipImport: true,
+    },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.status, 'pass');
+  assert.equal(summary.checks.render.image, 'localhost/custom-render:release');
+  assert.ok(deps.calls.includes('podman build -f docker/Containerfile.render -t localhost/custom-render:release .'));
+  assert.ok(!deps.calls.some((call) => call.includes('localhost/postmill-render:latest')));
+});
+
+test('verifyDeploy lets an explicit --render-image override the backend render image', async () => {
+  const deps = fakeDeps();
+  deps.files.set(
+    '/tmp/backend.env',
+    'VIDEO_RENDER_PODMAN_ENABLED=true\nVIDEO_RENDER_IMAGE=localhost/custom-render:release\n',
+  );
+  deps.responses.set('podman image exists localhost/explicit-render:release', () => ({ status: 0 }));
+  deps.responses.set(
+    'podman image inspect --format {{.Id}}|{{.Created}}|{{.Size}} localhost/explicit-render:release',
+    () => ({ status: 0, stdout: 'explicitimageid|2026-12-11T00:00:00Z|1234\n' }),
+  );
+
+  const summary = await verifyDeploy(
+    {
+      ...parseArgs(['--render-image', 'localhost/explicit-render:release']),
+      envFile: '/tmp/backend.env',
+      skipSentry: true,
+      skipImport: true,
+    },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.render.image, 'localhost/explicit-render:release');
+  assert.ok(!deps.calls.some((call) => call.includes('localhost/custom-render:release')));
 });
 
 test('formatHuman summarises every check', () => {

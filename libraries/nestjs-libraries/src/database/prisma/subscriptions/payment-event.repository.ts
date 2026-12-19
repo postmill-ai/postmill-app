@@ -2,7 +2,17 @@ import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 
 /** Outcome of claiming a webhook event id for processing. */
-export type PaymentEventClaimOutcome = 'claimed' | 'in_progress' | 'done';
+export type PaymentEventClaimOutcome = 'claimed' | 'applied' | 'in_progress' | 'done';
+
+/** Result of claiming an event-scoped side-effect slot before running it. */
+export interface PaymentEventEffectClaim {
+  /** True when this caller inserted the intent row and must run the effect. */
+  started: boolean;
+  /** Existing row state when `started` is false. */
+  status: 'pending' | 'done';
+  /** Stored result for a completed effect, if any. */
+  result: string | null;
+}
 
 /**
  * Billing-webhook persistence for every payment provider. Keeps Prisma access
@@ -24,6 +34,14 @@ export class PaymentEventRepository {
     private readonly _paymentEvent: PrismaRepository<'paymentEvent'>,
     private readonly _subscription: PrismaRepository<'subscription'>
   ) {}
+
+  private get _effectModel() {
+    return (
+      this._paymentEvent.model as unknown as {
+        paymentEventEffect: PrismaRepository<'paymentEventEffect'>['model']['paymentEventEffect'];
+      }
+    ).paymentEventEffect;
+  }
 
   async exists(id: string): Promise<boolean> {
     const found = await this._paymentEvent.model.paymentEvent.findUnique({
@@ -63,6 +81,11 @@ export class PaymentEventRepository {
    * `in_progress`, so the duplicate can answer a retryable non-2xx without
    * replaying transitions. An expired lease (crashed or stalled delivery) is
    * taken over with a conditional update; exactly one concurrent takeover wins.
+   *
+   * A row with `appliedAt` set has already committed its side effects (only
+   * completion is outstanding, e.g. after a completion write failure): the
+   * caller reacquires the lease and receives `applied`, so it retries only
+   * completion and never replays the apply.
    */
   async claimForProcessing(
     id: string,
@@ -80,7 +103,7 @@ export class PaymentEventRepository {
     }
     const existing = await this._paymentEvent.model.paymentEvent.findUnique({
       where: { id },
-      select: { leaseUntil: true },
+      select: { leaseUntil: true, appliedAt: true },
     });
     if (!existing) {
       // The row disappeared between the insert conflict and this read (a
@@ -95,6 +118,23 @@ export class PaymentEventRepository {
     if (existing.leaseUntil === null) {
       return 'done';
     }
+    if (existing.appliedAt) {
+      // Side effects already committed: reacquire the lease so completion can
+      // be retried, but tell the caller not to apply again. The `leaseUntil`
+      // guard prevents resurrecting a row another delivery just completed.
+      const completion = await this._paymentEvent.model.paymentEvent.updateMany({
+        where: { id, appliedAt: { not: null }, leaseUntil: { not: null } },
+        data: { leaseUntil },
+      });
+      if (completion.count === 1) {
+        return 'applied';
+      }
+      const current = await this._paymentEvent.model.paymentEvent.findUnique({
+        where: { id },
+        select: { leaseUntil: true },
+      });
+      return current?.leaseUntil === null ? 'done' : 'in_progress';
+    }
     if (existing.leaseUntil.getTime() > now.getTime()) {
       return 'in_progress';
     }
@@ -105,12 +145,141 @@ export class PaymentEventRepository {
     return takeover.count === 1 ? 'claimed' : 'in_progress';
   }
 
+  /**
+   * Durably record that a claimed webhook event's apply committed. This runs
+   * before completion so a completion failure (or crash) on a redelivery
+   * replays only completion instead of the whole apply. Throws when our lease
+   * was lost before the marker could be persisted.
+   */
+  async markApplied(id: string, leaseUntil: Date): Promise<void> {
+    const marked = await this._paymentEvent.model.paymentEvent.updateMany({
+      where: { id, leaseUntil, appliedAt: null },
+      data: { appliedAt: new Date() },
+    });
+    if (marked.count !== 1) {
+      throw new Error(`Payment event ${id} claim was lost before apply completion`);
+    }
+  }
+
+  /**
+   * Whether any durable marker (pending intent or completed effect) exists for
+   * this event. Callers guard one-shot side effects with `beginEffect` before
+   * invoking them so a crash or post-effect marker-write failure cannot repeat
+   * tracking, notifications or vendor transitions on redelivery.
+   */
+  async hasEffect(id: string, effectKey: string): Promise<boolean> {
+    const found = await this._effectModel.findUnique({
+      where: { paymentEventId_effectKey: { paymentEventId: id, effectKey } },
+      select: { effectKey: true },
+    });
+    return !!found;
+  }
+
+  /** Return the stored outcome for a completed effect, or `null` when absent/pending. */
+  async getEffectResult(id: string, effectKey: string): Promise<string | null> {
+    const found = await this._effectModel.findUnique({
+      where: { paymentEventId_effectKey: { paymentEventId: id, effectKey } },
+      select: { result: true, completedAt: true },
+    });
+    return found?.completedAt ? found.result ?? null : null;
+  }
+
+  /**
+   * Atomically claim the right to run an event-scoped side effect. The primary
+   * key insert is the dedupe lock: exactly one caller gets `started: true`
+   * (after inserting a pending intent row) and must then call `recordEffect`
+   * with the outcome, or `discardEffect` if the effect itself throws before it
+   * commits. Once an intent exists, redeliveries skip the effect rather than
+   * risking a duplicate — at-most-once for crashes/marker-write failures.
+   */
+  async beginEffect(id: string, effectKey: string): Promise<PaymentEventEffectClaim> {
+    const inserted = await this._effectModel.createMany({
+      data: [{ paymentEventId: id, effectKey }],
+      skipDuplicates: true,
+    });
+    if (inserted.count === 1) {
+      return { started: true, status: 'pending', result: null };
+    }
+    let existing = await this._effectModel.findUnique({
+      where: { paymentEventId_effectKey: { paymentEventId: id, effectKey } },
+      select: { result: true, completedAt: true },
+    });
+    if (!existing) {
+      // The pending row disappeared between the insert conflict and this read
+      // (a concurrent effect failure discarded it). Retry the insert once so a
+      // delivery that could run the effect is not forced to wait for a retry.
+      const retried = await this._effectModel.createMany({
+        data: [{ paymentEventId: id, effectKey }],
+        skipDuplicates: true,
+      });
+      if (retried.count === 1) {
+        return { started: true, status: 'pending', result: null };
+      }
+      existing = await this._effectModel.findUnique({
+        where: { paymentEventId_effectKey: { paymentEventId: id, effectKey } },
+        select: { result: true, completedAt: true },
+      });
+    }
+    if (!existing) {
+      return { started: false, status: 'pending', result: null };
+    }
+    return {
+      started: false,
+      status: existing.completedAt ? 'done' : 'pending',
+      result: existing.result ?? null,
+    };
+  }
+
+  /**
+   * Remove a pending intent after its side effect threw before committing, so
+   * a later redelivery may retry the effect. A completed row is never removed.
+   */
+  async discardEffect(id: string, effectKey: string): Promise<void> {
+    await this._effectModel.deleteMany({
+      where: { paymentEventId: id, effectKey, completedAt: null },
+    });
+  }
+
+  /**
+   * Durably complete a side effect marker for an event. Idempotent: it updates
+   * this caller's pending intent row (setting `completedAt` and result), or
+   * inserts a standalone completed marker when called directly; a second
+   * record never overwrites an existing completed result.
+   */
+  async recordEffect(id: string, effectKey: string, result?: string | null): Promise<void> {
+    const updated = await this._effectModel.updateMany({
+      where: { paymentEventId: id, effectKey, completedAt: null },
+      data: { result: result ?? null, completedAt: new Date() },
+    });
+    if (updated.count === 1) {
+      return;
+    }
+    await this._effectModel.createMany({
+      data: [
+        {
+          paymentEventId: id,
+          effectKey,
+          result: result ?? null,
+          completedAt: new Date(),
+        },
+      ],
+      skipDuplicates: true,
+    });
+  }
+
   /** Mark a claimed webhook event done so redeliveries are acknowledged. */
   async completeProcessing(id: string, leaseUntil: Date): Promise<void> {
-    await this._paymentEvent.model.paymentEvent.updateMany({
+    const completed = await this._paymentEvent.model.paymentEvent.updateMany({
       where: { id, leaseUntil },
       data: { leaseUntil: null },
     });
+    if (completed.count === 1) {
+      // Best-effort cleanup: leftover markers are harmless once the ledger row
+      // is terminal, but keeping them would grow the table without bound.
+      await this._effectModel
+        .deleteMany({ where: { paymentEventId: id } })
+        .catch(() => undefined);
+    }
   }
 
   /**

@@ -38,6 +38,8 @@ const withCookies = (...cookies: string[]) => {
   return headers;
 };
 
+const sameOrigin = { 'sec-fetch-site': 'same-origin' };
+
 describe('native login route handler', () => {
   it('forwards the native form to the auth API and relays the session cookies', async () => {
     fetchMock.mockResolvedValue(
@@ -53,7 +55,7 @@ describe('native login route handler', () => {
     const res = await POST(
       nativeLoginPost(
         { email: 'person@example.test', password: 'secret' },
-        { cookie: 'org=invite-token' },
+        { cookie: 'org=invite-token', ...sameOrigin },
       ),
     );
 
@@ -88,11 +90,14 @@ describe('native login route handler', () => {
     fetchMock.mockResolvedValue(loginSuccess());
 
     const res = await POST(
-      nativeLoginPost({
-        email: 'person@example.test',
-        password: 'secret',
-        returnUrl: '/settings/team?tab=members',
-      }),
+      nativeLoginPost(
+        {
+          email: 'person@example.test',
+          password: 'secret',
+          returnUrl: '/settings/team?tab=members',
+        },
+        sameOrigin,
+      ),
     );
 
     expect(res.status).toBe(303);
@@ -107,11 +112,14 @@ describe('native login route handler', () => {
     fetchMock.mockResolvedValue(loginSuccess());
 
     const res = await POST(
-      nativeLoginPost({
-        email: 'person@example.test',
-        password: 'secret',
-        returnUrl: 'https://evil.example.com/steal',
-      }),
+      nativeLoginPost(
+        {
+          email: 'person@example.test',
+          password: 'secret',
+          returnUrl: 'https://evil.example.com/steal',
+        },
+        sameOrigin,
+      ),
     );
 
     expect(res.status).toBe(303);
@@ -151,7 +159,10 @@ describe('native login route handler', () => {
     );
 
     const res = await POST(
-      nativeLoginPost({ email: 'person@example.test', password: 'wrong' }),
+      nativeLoginPost(
+        { email: 'person@example.test', password: 'wrong' },
+        sameOrigin,
+      ),
     );
 
     expect(res.status).toBe(303);
@@ -167,7 +178,10 @@ describe('native login route handler', () => {
     );
 
     const res = await POST(
-      nativeLoginPost({ email: 'person@example.test', password: 'wrong' }),
+      nativeLoginPost(
+        { email: 'person@example.test', password: 'wrong' },
+        sameOrigin,
+      ),
     );
 
     const location = new URL(res.headers.get('location')!);
@@ -180,7 +194,10 @@ describe('native login route handler', () => {
     );
 
     const res = await POST(
-      nativeLoginPost({ email: 'person@example.test', password: 'wrong' }),
+      nativeLoginPost(
+        { email: 'person@example.test', password: 'wrong' },
+        sameOrigin,
+      ),
     );
 
     const location = new URL(res.headers.get('location')!);
@@ -191,7 +208,10 @@ describe('native login route handler', () => {
     fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
 
     const res = await POST(
-      nativeLoginPost({ email: 'x@example.test', password: 'x' }),
+      nativeLoginPost(
+        { email: 'x@example.test', password: 'x' },
+        sameOrigin,
+      ),
     );
 
     expect(res.status).toBe(303);
@@ -223,6 +243,44 @@ describe('native login route handler', () => {
 
     expect(res.status).toBe(403);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a header-less submission without calling the API', async () => {
+    const res = await POST(
+      nativeLoginPost({ email: 'person@example.test', password: 'secret' }),
+    );
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.headers.getSetCookie()).toEqual([]);
+  });
+
+  it('refuses a foreign referer when Sec-Fetch-Site and Origin are absent', async () => {
+    const res = await POST(
+      nativeLoginPost(
+        { email: 'person@example.test', password: 'secret' },
+        { referer: 'https://evil.example/auth/login' },
+      ),
+    );
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.headers.getSetCookie()).toEqual([]);
+  });
+
+  it('accepts a same-origin referer when Sec-Fetch-Site and Origin are absent', async () => {
+    fetchMock.mockResolvedValue(loginSuccess());
+
+    const res = await POST(
+      nativeLoginPost(
+        { email: 'person@example.test', password: 'secret' },
+        { referer: 'https://app.example.com/auth/login' },
+      ),
+    );
+
+    expect(res.status).toBe(303);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(res.headers.getSetCookie()).toEqual([]);
   });
 
   it('accepts an origin that matches FRONTEND_URL behind a proxy', async () => {
@@ -274,11 +332,14 @@ describe('native login route handler', () => {
       );
 
       const res = await POST(
-        nativeLoginPost({
-          email: 'person@example.test',
-          password: 'secret',
-          returnUrl: '/settings/team',
-        }),
+        nativeLoginPost(
+          {
+            email: 'person@example.test',
+            password: 'secret',
+            returnUrl: '/settings/team',
+          },
+          sameOrigin,
+        ),
       );
 
       expect(res.status).toBe(303);
@@ -331,11 +392,14 @@ describe('native login route handler', () => {
     );
 
     const res = await POST(
-      nativeLoginPost({
-        email: 'person@example.test',
-        password: 'secret',
-        returnUrl: 'https://evil.example.com/steal',
-      }),
+      nativeLoginPost(
+        {
+          email: 'person@example.test',
+          password: 'secret',
+          returnUrl: 'https://evil.example.com/steal',
+        },
+        sameOrigin,
+      ),
     );
 
     const location = new URL(res.headers.get('location')!);
@@ -353,11 +417,14 @@ describe('native login route handler', () => {
       fetchMock.mockResolvedValue(new Response('error', { status }));
 
       const res = await POST(
-        nativeLoginPost({
-          email: 'person@example.test',
-          password: 'wrong',
-          returnUrl: '/settings/team',
-        }),
+        nativeLoginPost(
+          {
+            email: 'person@example.test',
+            password: 'wrong',
+            returnUrl: '/settings/team',
+          },
+          sameOrigin,
+        ),
       );
 
       const location = new URL(res.headers.get('location')!);
@@ -381,21 +448,27 @@ describe('native login route handler', () => {
       );
 
     const failed = await POST(
-      nativeLoginPost({
-        email: 'person@example.test',
-        password: 'wrong',
-        returnUrl: '/settings/team',
-      }),
+      nativeLoginPost(
+        {
+          email: 'person@example.test',
+          password: 'wrong',
+          returnUrl: '/settings/team',
+        },
+        sameOrigin,
+      ),
     );
     const errorLocation = new URL(failed.headers.get('location')!);
     expect(errorLocation.searchParams.get('returnUrl')).toBe('/settings/team');
 
     const retried = await POST(
-      nativeLoginPost({
-        email: 'person@example.test',
-        password: 'secret',
-        returnUrl: errorLocation.searchParams.get('returnUrl')!,
-      }),
+      nativeLoginPost(
+        {
+          email: 'person@example.test',
+          password: 'secret',
+          returnUrl: errorLocation.searchParams.get('returnUrl')!,
+        },
+        sameOrigin,
+      ),
     );
     const outcomeLocation = new URL(retried.headers.get('location')!);
     expect(outcomeLocation.pathname).toBe('/auth/native/invite-outcome');

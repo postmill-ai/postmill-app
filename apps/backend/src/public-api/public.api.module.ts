@@ -29,7 +29,10 @@ import { AnalyticsOverviewService } from '@postmill-ai/nestjs-libraries/analytic
 import { AnalyticsDetailService } from '@postmill-ai/nestjs-libraries/analytics/analytics-detail.service';
 import { AnalyticsInsightsService } from '@postmill-ai/nestjs-libraries/analytics/analytics-insights.service';
 import { AnalyticsExportService } from '@postmill-ai/nestjs-libraries/analytics/analytics-export.service';
-import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
+import {
+  IDEMPOTENCY_MAX_KEY_LENGTH,
+  IdempotencyFactory,
+} from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
 
 const authenticatedController = [
   PublicIntegrationsController,
@@ -70,16 +73,27 @@ const publicController = [
 export class PublicApiModule implements NestModule {
   constructor(private _idempotencyFactory: IdempotencyFactory) {}
 
-  // J4 — Idempotency-Key on public mutations. Uses the replay middleware,
-  // which holds the claim until the handler finishes and caches the result even
-  // if the client has already disconnected. (The stock library middleware
-  // releases on `close`, which made an aborted request retryable.)
+  // J4 — Idempotency-Key on public mutations. Uses the factory's 2.0
+  // Express middleware, which holds the claim until the handler finishes and
+  // caches the result even if the client has already disconnected. A
+  // concurrent retry waits for the lock and replays the completed response.
   private _idempotency = (req: Request, res: Response, next: NextFunction) => {
-    const mw = this._idempotencyFactory.getReplayMiddleware();
+    const mw = this._idempotencyFactory.getMiddleware();
     if (!mw) return next();
 
     const rawKey = req.headers['idempotency-key'];
     if (!rawKey || typeof rawKey !== 'string') return next();
+
+    // Enforce the length limit on the client-supplied key. The org namespace
+    // below is added after this check, so it cannot turn a valid key into an
+    // overlong one (the middleware's limit leaves room for the prefix).
+    if (rawKey.length > IDEMPOTENCY_MAX_KEY_LENGTH) {
+      res.status(400).json({
+        error: `Idempotency key exceeds maximum length of ${IDEMPOTENCY_MAX_KEY_LENGTH} characters`,
+        code: 'KEY_REQUIRED',
+      });
+      return;
+    }
 
     // Namespace the key per-org (set by PublicAuthMiddleware, which runs first)
     // so one tenant can't replay another tenant's cached response by reusing the

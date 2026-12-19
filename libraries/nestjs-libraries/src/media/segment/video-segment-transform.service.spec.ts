@@ -3,6 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 import {
   VideoSegmentTransformService,
   MAX_SEGMENT_SPAN_MS,
+  MAX_SOURCE_BYTES,
 } from './video-segment-transform.service';
 
 const mockSafeFetch = vi.fn();
@@ -360,5 +361,51 @@ describe('VideoSegmentTransformService', () => {
     expect(error.message).toBe('Video download failed (403) from https://cdn.example.com');
     expect(error.message).not.toContain('secret');
     expect(error.message).not.toContain('user:pass');
+  });
+
+  it('rejects an oversized stored File from its metadata before reading any bytes', async () => {
+    const { service, mocks } = makeService();
+    mocks.fileService.getFileByPath.mockResolvedValue({
+      path: '/uploads/v.mp4',
+      fileSize: MAX_SOURCE_BYTES + 1,
+      folderId: null,
+    });
+
+    await expect(
+      service.transformSegment('org-1', {
+        videoUrl: 'https://app.postmill.ai/uploads/v.mp4',
+        prompt: 'p',
+        trimStartMs: 1000,
+        trimEndMs: 4000,
+      }),
+    ).rejects.toThrow('Source video exceeds the size limit');
+
+    expect(mocks.storage.resolveAdapterForFile).not.toHaveBeenCalled();
+    expect(mockSafeFetch).not.toHaveBeenCalled();
+    expect(mocks.lifecycle.storeInputArtifact).not.toHaveBeenCalled();
+  });
+
+  it('backstops an oversized stored File when fileSize metadata is stale or zero', async () => {
+    const { service, mocks } = makeService();
+    const adapter = { readFile: vi.fn().mockResolvedValue({ length: MAX_SOURCE_BYTES + 1 }) };
+    mocks.fileService.getFileByPath.mockResolvedValue({
+      path: '/uploads/v.mp4',
+      fileSize: 0,
+      folderId: null,
+    });
+    mocks.storage.resolveAdapterForFile.mockResolvedValue({ adapter, configId: null });
+
+    await expect(
+      service.transformSegment('org-1', {
+        videoUrl: 'https://app.postmill.ai/uploads/v.mp4',
+        prompt: 'p',
+        trimStartMs: 1000,
+        trimEndMs: 4000,
+      }),
+    ).rejects.toThrow('Source video exceeds the size limit');
+
+    expect(adapter.readFile).toHaveBeenCalledTimes(1);
+    expect(mockSafeFetch).not.toHaveBeenCalled();
+    expect(mocks.lifecycle.storeInputArtifact).not.toHaveBeenCalled();
   });
 });

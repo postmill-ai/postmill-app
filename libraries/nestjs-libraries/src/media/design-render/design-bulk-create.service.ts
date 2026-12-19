@@ -937,6 +937,27 @@ export class DesignBulkCreateService extends DesignBulkService {
     return created;
   }
 
+  /**
+   * A repeat deletion on a later recovery pass can find its row/object already
+   * gone (404 / Prisma P2025). That proves the artifact is absent rather than
+   * making recovery incomplete.
+   */
+  private _isAbsentArtifactError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const candidate = error as {
+      code?: unknown;
+      status?: unknown;
+      getStatus?: () => unknown;
+    };
+    if (candidate.code === 'P2025') return true;
+    if (candidate.status === 404) return true;
+    return (
+      typeof candidate.getStatus === 'function' &&
+      candidate.getStatus() === 404
+    );
+  }
+
+  /** Returns false when any required deletion failed so recovery can retry. */
   private async _deleteBulkCreateArtifacts(
     orgId: string,
     artifacts: {
@@ -947,36 +968,73 @@ export class DesignBulkCreateService extends DesignBulkService {
       folderOwned?: boolean;
       batchId?: string;
     }
-  ): Promise<void> {
-    for (const id of artifacts.designIds) {
+  ): Promise<boolean> {
+    let allDeleted = true;
+
+    // Preview files first: soft-deleting a design hides its preview id from the
+    // next recovery snapshot. If a preview cannot be removed, keep its design
+    // (and the batch metadata) so a later pass can still discover and delete it.
+    const previewIds = new Set(artifacts.previewFileIds);
+    let previewsDeleted = true;
+    for (const id of previewIds) {
       try {
-        await this._designService.deleteDesign(orgId, id);
+        await this._fileService.deleteFile(orgId, id);
       } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete design ${id}: ${(error as Error)?.message}`);
+        if (this._isAbsentArtifactError(error)) continue;
+        previewsDeleted = false;
+        allDeleted = false;
+        this._logger.warn(`Bulk Create rollback could not delete file ${id}: ${(error as Error)?.message}`);
       }
     }
-    const fileIds = new Set([...artifacts.fileIds, ...artifacts.previewFileIds]);
+    const fileIds = new Set(artifacts.fileIds);
+    for (const id of previewIds) fileIds.delete(id);
     for (const id of fileIds) {
       try {
         await this._fileService.deleteFile(orgId, id);
       } catch (error) {
+        if (this._isAbsentArtifactError(error)) continue;
+        allDeleted = false;
         this._logger.warn(`Bulk Create rollback could not delete file ${id}: ${(error as Error)?.message}`);
       }
     }
-    if (artifacts.folderOwned && artifacts.folderId) {
-      try {
-        await this._fileService.deleteFolder(orgId, artifacts.folderId);
-      } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete batch folder: ${(error as Error)?.message}`);
+    if (previewsDeleted) {
+      for (const id of artifacts.designIds) {
+        try {
+          await this._designService.deleteDesign(orgId, id);
+        } catch (error) {
+          if (this._isAbsentArtifactError(error)) continue;
+          allDeleted = false;
+          this._logger.warn(`Bulk Create rollback could not delete design ${id}: ${(error as Error)?.message}`);
+        }
+      }
+    } else {
+      allDeleted = false;
+    }
+    // Keep the folder and batch metadata while any artifact remains so the next
+    // recovery pass still has a snapshot to retry from.
+    if (allDeleted) {
+      if (artifacts.folderOwned && artifacts.folderId) {
+        try {
+          await this._fileService.deleteFolder(orgId, artifacts.folderId);
+        } catch (error) {
+          if (!this._isAbsentArtifactError(error)) {
+            allDeleted = false;
+            this._logger.warn(`Bulk Create rollback could not delete batch folder: ${(error as Error)?.message}`);
+          }
+        }
       }
     }
-    if (artifacts.batchId) {
+    if (allDeleted && artifacts.batchId) {
       try {
         await this._designService.deleteBatch(orgId, artifacts.batchId);
       } catch (error) {
-        this._logger.warn(`Bulk Create rollback could not delete batch metadata: ${(error as Error)?.message}`);
+        if (!this._isAbsentArtifactError(error)) {
+          allDeleted = false;
+          this._logger.warn(`Bulk Create rollback could not delete batch metadata: ${(error as Error)?.message}`);
+        }
       }
     }
+    return allDeleted;
   }
 
   private async _rollbackBulkCreate(
@@ -1553,7 +1611,7 @@ export class DesignBulkCreateService extends DesignBulkService {
         : cleanup
           ? cleanup.folderOwned === true
           : Boolean(job.folderId);
-      await this._deleteBulkCreateArtifacts(orgId, {
+      const deleted = await this._deleteBulkCreateArtifacts(orgId, {
         designIds,
         previewFileIds,
         fileIds: jobFileIds,
@@ -1561,6 +1619,14 @@ export class DesignBulkCreateService extends DesignBulkService {
         folderOwned,
         batchId,
       });
+      if (!deleted) {
+        // Leave the Redis state, batch metadata, and cleanup marker intact so
+        // the next sweep pass retries the remaining deletions before notifying.
+        this._logger.warn(
+          `Bulk Create ${job.id}: rollback incomplete; keeping batch state for a later sweep pass`
+        );
+        return false;
+      }
       await this.notifyBulkCreateFailed(job, error, payload?.userId);
       try {
         await Promise.all([

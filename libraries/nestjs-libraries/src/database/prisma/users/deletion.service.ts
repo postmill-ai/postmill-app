@@ -148,84 +148,55 @@ export class DeletionService {
   }
 
   /**
-   * Erase one organization only if `userId` is still its sole member at the
-   * destructive commit.
+   * Erase one organization inside the caller's account-deletion transaction.
    *
-   * `deleteUser` scans for sole-member organizations before any teardown, but a
-   * different member can accept an invitation in the meantime. Membership
-   * admission takes the same per-organization lock, so re-counting under that
-   * lock makes the stale scan safe: either the new membership commits before
-   * this transaction, is seen here, and the organization survives; or it waits
-   * until this transaction has erased the organization and then fails cleanly.
+   * `deleteUser` has already verified, under the organization's membership and
+   * owner locks, that `userId` is its only member. Writing the teardown, the
+   * organization row, and the audit tombstone in that same transaction makes
+   * the organization erasure atomic with the rest of the account deletion: any
+   * later rejection rolls all of it back.
    */
-  private async _deleteOrganizationIfSoleMember(
+  private async _eraseOrganizationInTransaction(
+    tx: Prisma.TransactionClient,
     orgId: string,
     userId: string
-  ): Promise<boolean> {
-    const spoolPaths: Array<string | null> = [];
-    const queued = await this._prisma.$transaction(async (tx) => {
-      await lockOrganizationForMembership(tx, orgId);
-
-      const otherMembers = await tx.userOrganization.count({
-        where: { organizationId: orgId, userId: { not: userId } },
-      });
-      if (otherMembers > 0) {
-        return null;
-      }
-
-      const jobs = await tx.orgPortabilityJob.findMany({
-        where: { organizationId: orgId },
-        select: { spoolPath: true },
-      });
-      spoolPaths.push(...jobs.map((job) => job.spoolPath));
-      const result = await this._teardownOrg(tx, orgId);
-      await tx.organization.delete({ where: { id: orgId } });
-      await this._audit.createInTransaction(tx, {
-        organizationId: null,
-        userId,
-        action: 'organization.delete',
-        entity: 'organization',
-        entityId: orgId,
-        details: JSON.stringify({
-          actorUserId: userId,
-          deletedOrganizationId: orgId,
-        }),
-      });
-      return result;
-    }, DeletionService.TX_OPTIONS);
-
-    if (!queued) {
-      this._logger.log(
-        `Kept organization ${orgId}: another member joined after the sole-member scan`
-      );
-      return false;
-    }
-
-    this._removeSpoolArchives(spoolPaths);
-
-    let storage: { removed: number; pending: number } = {
-      removed: 0,
-      pending: queued.queued,
-    };
-    try {
-      storage = await this._storageCleanup.processOrganizationTasks(orgId);
-    } catch (err) {
-      this._logger.warn(
-        `Organization ${orgId} was deleted but its queued storage cleanup could not run yet: ${(err as Error)?.message}`
-      );
-    }
-
-    this._logger.log(
-      `Deleted organization ${orgId} and all owned children ` +
-        `(storage objects queued: ${queued.queued}, removed: ${storage.removed}, ` +
-        `still pending: ${storage.pending})`
-    );
-    return true;
+  ): Promise<{
+    spoolPaths: Array<string | null>;
+    queued: { queued: number };
+  }> {
+    const jobs = await tx.orgPortabilityJob.findMany({
+      where: { organizationId: orgId },
+      select: { spoolPath: true },
+    });
+    const spoolPaths = jobs.map((job) => job.spoolPath);
+    const queued = await this._teardownOrg(tx, orgId);
+    await tx.organization.delete({ where: { id: orgId } });
+    await this._audit.createInTransaction(tx, {
+      organizationId: null,
+      userId,
+      action: 'organization.delete',
+      entity: 'organization',
+      entityId: orgId,
+      details: JSON.stringify({
+        actorUserId: userId,
+        deletedOrganizationId: orgId,
+      }),
+    });
+    return { spoolPaths, queued };
   }
 
   /**
    * Delete a user account: erase the organizations they solely own, drop their
    * memberships of shared orgs, remove their personal rows, then delete the user.
+   *
+   * Unlocked snapshot checks fail fast without opening a transaction. Every
+   * destructive write then runs in one transaction: membership admission locks
+   * are taken for sole-member candidates before any teardown, owner locks are
+   * taken for shared organizations, and the authoritative rechecks precede the
+   * writes. A concurrent join, owner removal, or demotion therefore either
+   * commits before the recheck (and the request is kept or rejected as a whole)
+   * or waits until the transaction finishes. A rejection rolls back every
+   * organization erasure and user write, so no partially deleted account is left.
    */
   async deleteUser(userId: string): Promise<{ id: string }> {
     const memberships = await this._prisma.userOrganization.findMany({
@@ -252,27 +223,51 @@ export class DeletionService {
       )
     );
 
-    for (const orgId of soleMemberOrgIds) {
-      if (!(await this._deleteOrganizationIfSoleMember(orgId, userId))) {
-        soleMemberOrgIdSet.delete(orgId);
-      }
-    }
-
-    // 3. Remove the user and their remaining personal rows in one transaction.
+    // 3. Revalidate under the shared locks and perform every destructive write
+    // in one transaction. A failure at any point (for example the owner recheck
+    // below) rolls back the sole-member organization teardowns too.
+    const erasedOrganizations: Array<{
+      orgId: string;
+      spoolPaths: Array<string | null>;
+      queued: { queued: number };
+    }> = [];
     const spoolPaths: Array<string | null> = [];
     await this._prisma.$transaction(async (tx) => {
+      // Membership admission takes this lock before adding a member. Lock every
+      // sole-member candidate, sorted, then re-count under the locks so a join
+      // that raced the snapshot is seen before erasing anything.
+      const soleCandidates = [...soleMemberOrgIds].sort();
+      for (const orgId of soleCandidates) {
+        await lockOrganizationForMembership(tx, orgId);
+      }
+      const eraseOrgIds: string[] = [];
+      for (const orgId of soleCandidates) {
+        const otherMembers = await tx.userOrganization.count({
+          where: { organizationId: orgId, userId: { not: userId } },
+        });
+        if (otherMembers === 0) {
+          eraseOrgIds.push(orgId);
+        } else {
+          this._logger.log(
+            `Kept organization ${orgId}: another member joined after the sole-member scan`
+          );
+        }
+      }
+      const eraseOrgIdSet = new Set(eraseOrgIds);
+
       // Repeat the owner check under the per-org owner lock that member removal
       // and role changes take, so a concurrent demotion or removal of the other
       // Owner cannot commit between the check above and the membership delete.
-      // Lock every shared org, not only those where the snapshot shows an Owner,
-      // and re-read this user's memberships under the locks: a concurrent
-      // promotion of this user is then seen too. Sorted so two deletions that
-      // share orgs lock them in the same order.
+      // Lock every shared org (including a sole-member candidate that gained a
+      // member), not only those where the snapshot shows an Owner, and re-read
+      // this user's memberships under the locks: a concurrent promotion of this
+      // user is then seen too. Sorted so two deletions that share orgs lock
+      // them in the same order.
       const sharedOrgIds = [
         ...new Set(
           memberships
             .map((m) => m.organizationId)
-            .filter((orgId) => !soleMemberOrgIdSet.has(orgId))
+            .filter((orgId) => !eraseOrgIdSet.has(orgId))
         ),
       ].sort();
       if (sharedOrgIds.length > 0) {
@@ -287,10 +282,20 @@ export class DeletionService {
           await this._lastOwnerSharedOrgNames(
             userId,
             lockedMemberships,
-            soleMemberOrgIdSet,
+            eraseOrgIdSet,
             tx
           )
         );
+      }
+
+      // All authoritative checks passed: erase the sole-member organizations.
+      for (const orgId of eraseOrgIds) {
+        const erased = await this._eraseOrganizationInTransaction(
+          tx,
+          orgId,
+          userId
+        );
+        erasedOrganizations.push({ orgId, ...erased });
       }
 
       // Portability jobs owned by the user but still attached to a shared org
@@ -338,7 +343,29 @@ export class DeletionService {
       // .createdById are plain scalars with no FK — left as dangling ids.
       await tx.user.delete({ where: { id: userId } });
     }, DeletionService.TX_OPTIONS);
+
     this._removeSpoolArchives(spoolPaths);
+    for (const { orgId, spoolPaths: orgSpoolPaths, queued } of erasedOrganizations) {
+      this._removeSpoolArchives(orgSpoolPaths);
+
+      let storage: { removed: number; pending: number } = {
+        removed: 0,
+        pending: queued.queued,
+      };
+      try {
+        storage = await this._storageCleanup.processOrganizationTasks(orgId);
+      } catch (err) {
+        this._logger.warn(
+          `Organization ${orgId} was deleted but its queued storage cleanup could not run yet: ${(err as Error)?.message}`
+        );
+      }
+
+      this._logger.log(
+        `Deleted organization ${orgId} and all owned children ` +
+          `(storage objects queued: ${queued.queued}, removed: ${storage.removed}, ` +
+          `still pending: ${storage.pending})`
+      );
+    }
 
     this._logger.log(`Deleted user ${userId} and owned data`);
     return { id: userId };
@@ -499,9 +526,16 @@ export class DeletionService {
     await tx.webhooks.deleteMany({ where: org });
     await tx.autoPost.deleteMany({ where: org });
     await tx.sets.deleteMany({ where: org });
-    // The per-org receipt can go; `RedeemedLifetimeCode` (no org link) is the
-    // permanent tombstone that keeps the code from being redeemed again.
-    await tx.usedCodes.deleteMany({ where: { orgId } });
+    // Keep `UsedCodes` receipts: v1.7.0 replicas check only that table during a
+    // rolling upgrade. Detach them (`orgId` -> NULL) before the organization
+    // delete cascades, while `RedeemedLifetimeCode` (no org link) stays the
+    // permanent tombstone for new replicas. The trigger added in
+    // 20261218130000_lifetime_code_legacy_receipt does the same for older
+    // replicas that delete UsedCodes explicitly.
+    await tx.usedCodes.updateMany({
+      where: { orgId },
+      data: { orgId: null },
+    });
     await tx.credits.deleteMany({ where: org });
 
     // --- Organization portability jobs (spool archives removed after commit)

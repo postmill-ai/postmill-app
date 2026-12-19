@@ -1,5 +1,6 @@
 import { inject } from 'vitest';
 import { PrismaClient } from '@prisma/client';
+import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import {
   PrismaRepository,
   PrismaService,
@@ -573,6 +574,130 @@ describe('channel deletion vs channel-scoped alert rules (integration)', () => {
       ).not.toBeNull();
     } finally {
       await cleanupOrgs(prisma, orgIds);
+    }
+  });
+});
+
+describe('IntegrationRepository.createOrUpdateIntegration shared-token propagation (integration)', () => {
+  it('updates same-org same-provider siblings without touching credentials in another organization', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgIds: string[] = [];
+    const oldExpiry = new Date('2030-01-01T00:00:00.000Z');
+
+    try {
+      const orgA = await prisma.organization.create({
+        data: { name: `KAN-2574 A ${suffix}` },
+      });
+      const orgB = await prisma.organization.create({
+        data: { name: `KAN-2574 B ${suffix}` },
+      });
+      orgIds.push(orgA.id, orgB.id);
+
+      const createRow = (
+        organizationId: string,
+        internalId: string,
+        providerIdentifier: string,
+        token: string,
+        refreshToken: string
+      ) =>
+        prisma.integration.create({
+          data: {
+            organizationId,
+            internalId,
+            name: internalId,
+            providerIdentifier,
+            type: 'social',
+            token: AuthService.fixedEncryption(token),
+            refreshToken: AuthService.fixedEncryption(refreshToken),
+            rootInternalId: 'linkedin-person',
+            refreshNeeded: true,
+            tokenExpiration: oldExpiry,
+          },
+        });
+
+      const target = await createRow(
+        orgA.id,
+        `target-${suffix}`,
+        'linkedin',
+        'old-target-access',
+        'old-target-refresh'
+      );
+      const sibling = await createRow(
+        orgA.id,
+        `sibling-${suffix}`,
+        'linkedin',
+        'old-sibling-access',
+        'old-sibling-refresh'
+      );
+      const otherProvider = await createRow(
+        orgA.id,
+        `facebook-${suffix}`,
+        'facebook',
+        'old-facebook-access',
+        'old-facebook-refresh'
+      );
+      const foreign = await createRow(
+        orgB.id,
+        `foreign-${suffix}`,
+        'linkedin',
+        'old-foreign-access',
+        'old-foreign-refresh'
+      );
+
+      await repository.createOrUpdateIntegration(
+        undefined,
+        true,
+        orgA.id,
+        'LinkedIn target',
+        undefined,
+        'social',
+        target.internalId,
+        'linkedin',
+        'new-access',
+        'new-refresh',
+        3600,
+        'LinkedIn user'
+      );
+
+      const [targetAfter, siblingAfter, otherProviderAfter, foreignAfter] =
+        await Promise.all(
+          [target, sibling, otherProvider, foreign].map((row) =>
+            prisma.integration.findUniqueOrThrow({ where: { id: row.id } })
+          )
+        );
+
+      for (const row of [targetAfter, siblingAfter]) {
+        expect(AuthService.fixedDecryption(row.token)).toBe('new-access');
+        expect(AuthService.fixedDecryption(row.refreshToken!)).toBe('new-refresh');
+        expect(row.refreshNeeded).toBe(false);
+        expect(row.tokenExpiration?.getTime()).toBeGreaterThan(Date.now());
+      }
+
+      expect(AuthService.fixedDecryption(otherProviderAfter.token)).toBe(
+        'old-facebook-access'
+      );
+      expect(
+        AuthService.fixedDecryption(otherProviderAfter.refreshToken!)
+      ).toBe('old-facebook-refresh');
+      expect(otherProviderAfter.refreshNeeded).toBe(true);
+      expect(otherProviderAfter.tokenExpiration?.getTime()).toBe(
+        oldExpiry.getTime()
+      );
+
+      expect(AuthService.fixedDecryption(foreignAfter.token)).toBe(
+        'old-foreign-access'
+      );
+      expect(AuthService.fixedDecryption(foreignAfter.refreshToken!)).toBe(
+        'old-foreign-refresh'
+      );
+      expect(foreignAfter.refreshNeeded).toBe(true);
+      expect(foreignAfter.tokenExpiration?.getTime()).toBe(oldExpiry.getTime());
+    } finally {
+      await prisma.integration.deleteMany({ where: { organizationId: { in: orgIds } } });
+      await prisma.organization.deleteMany({ where: { id: { in: orgIds } } });
+      await prisma.$disconnect();
     }
   });
 });

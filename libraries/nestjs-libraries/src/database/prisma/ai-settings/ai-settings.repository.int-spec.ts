@@ -118,6 +118,51 @@ describe('AiSettingsRepository.getPendingMediaJobs fairness (integration)', () =
     }
   });
 
+  it('selects every organization on every sweep under a sustained six-organization backlog', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const db = prisma as unknown as PrismaService;
+    const repository = makeRepository(db);
+    const orgIds = Array.from({ length: 6 }, (_, index) => `fairness-six-org-${index + 1}`);
+
+    try {
+      const base = Date.now() - 3_600_000;
+      await prisma.organization.createMany({
+        data: orgIds.map((id, index) => ({ id, name: `Fairness six org ${index + 1}` })),
+      });
+      // Every organization has more than the per-org cap (20 for limit 100), and the
+      // oldest five organizations precede the sixth by enough rows to fill all 100
+      // capped slots on their own without a per-organization reservation.
+      await prisma.aIMediaJob.createMany({
+        data: orgIds.flatMap((organizationId, orgIndex) =>
+          jobsFor(organizationId, 200, base + orgIndex * 1_000_000)
+        ),
+      });
+
+      for (let sweep = 0; sweep < 5; sweep++) {
+        const selected = await repository.getPendingMediaJobs(100);
+
+        expect(selected).toHaveLength(100);
+        expect(new Set(selected.map((job) => job.id)).size).toBe(100);
+        for (const orgId of orgIds) {
+          expect(
+            selected.filter((job) => job.organizationId === orgId).length,
+            `sweep ${sweep + 1} omitted ${orgId}`
+          ).toBeGreaterThan(0);
+        }
+
+        await prisma.aIMediaJob.updateMany({
+          where: { id: { in: selected.map((job) => job.id) } },
+          data: { status: 'completed' },
+        });
+      }
+    } finally {
+      await prisma.organization
+        .deleteMany({ where: { id: { in: orgIds } } })
+        .catch(() => undefined);
+      await prisma.$disconnect();
+    }
+  });
+
   it('never selects jobs that already reached a terminal status', async () => {
     const prisma = getTestPrisma(inject('dbUrl'));
     const db = prisma as unknown as PrismaService;

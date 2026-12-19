@@ -68,6 +68,44 @@ describe('FinishTrial', () => {
     ).toBe(false);
   });
 
+  it('shows the retry UI and stops polling when the status poll returns a 500', async () => {
+    let finishCalls = 0;
+    let polls = 0;
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url === '/billing/finish-trial') {
+        finishCalls += 1;
+        return response(true, 200, { finish: true });
+      }
+      if (url === '/billing/is-trial-finished') {
+        polls += 1;
+        return polls === 1
+          ? response(false, 500, { message: 'Internal server error' })
+          : response(true, 200, { finished: true });
+      }
+      throw new Error(`unexpected url ${url}`);
+    });
+
+    render(<FinishTrial close={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByText(FALLBACK)).toBeTruthy());
+    expect(screen.queryByTestId('spinner')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(finishCalls).toBe(1);
+    expect(polls).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'You trial has been successfully finished and you have been charged.'
+        )
+      ).toBeTruthy()
+    );
+    expect(finishCalls).toBe(2);
+    expect(polls).toBe(2);
+  });
+
   it('retries after a failure and shows success once the poll reports finished', async () => {
     let finishCalls = 0;
     let polls = 0;

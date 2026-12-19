@@ -111,6 +111,27 @@ describe('Autopost delete — a refused delete is not reported as deleted', () =
     expect(mocks.toasterShow).not.toHaveBeenCalledWith('Autopost rule deleted', 'success');
   });
 
+  it('shows a failure warning and does not report deleted when the request rejects', async () => {
+    mockBackend((url, options) => {
+      if (url === `/autopost/${rule.id}` && options?.method === 'DELETE') {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return response(200, {});
+    });
+
+    renderList();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+    await waitFor(() =>
+      expect(mocks.toasterShow).toHaveBeenCalledWith(
+        'Could not delete the autopost rule',
+        'warning'
+      )
+    );
+    expect(mocks.toasterShow).not.toHaveBeenCalledWith('Autopost rule deleted', 'success');
+    expect(listRequests).toBe(1);
+  });
+
   it('shows a generic refusal when the body cannot be read', async () => {
     mockBackend((url, options) => {
       if (url === `/autopost/${rule.id}` && options?.method === 'DELETE') {
@@ -206,6 +227,31 @@ describe('Autopost active toggle — a refused change is surfaced', () => {
     expect(mocks.fetchFn).toHaveBeenCalledWith(
       `/autopost/${rule.id}/active`,
       expect.objectContaining({ method: 'POST' })
+    );
+    // The row is re-read so the slider reflects the server state.
+    await waitFor(() => expect(listRequests).toBe(2));
+  });
+
+  it('shows a failure warning and refetches when the request rejects', async () => {
+    mockBackend((url, options) => {
+      if (url === `/autopost/${rule.id}/active` && options?.method === 'POST') {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return response(200, {});
+    });
+
+    const { container } = renderList();
+    await screen.findByText('Company blog');
+
+    const slider = container.querySelector('div[class*="w-[57px]"]') as HTMLElement;
+    expect(slider).toBeTruthy();
+    fireEvent.click(slider);
+
+    await waitFor(() =>
+      expect(mocks.toasterShow).toHaveBeenCalledWith(
+        'Could not change the autopost rule',
+        'warning'
+      )
     );
     // The row is re-read so the slider reflects the server state.
     await waitFor(() => expect(listRequests).toBe(2));

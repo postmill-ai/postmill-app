@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { AgentResponse } from '@reaatech/agent-mesh';
 
-vi.mock('@reaatech/agent-mesh', () => ({}));
+vi.mock('@reaatech/agent-mesh', () => ({ env: {} }));
 vi.mock('@reaatech/agent-mesh-router', () => ({
   dispatchToAgent: vi.fn(),
   registerInProcessAgent: vi.fn(),
@@ -107,6 +107,12 @@ describe('ContentPipelineConductorService', () => {
       IDS.brandCritic,
       IDS.finalizer,
     ]);
+    // Every dispatch carries the tenant id (per-tenant+agent breaker) and a
+    // per-stage AbortSignal on the new third argument.
+    for (const [, input, signal] of (dispatchToAgent as ReturnType<typeof vi.fn>).mock.calls) {
+      expect(input.tenantId).toBe('org-1');
+      expect(signal).toBeInstanceOf(AbortSignal);
+    }
     expect(result.content).toHaveLength(2);
     expect(result.perPlatform.x).toBe('Big news — we launched!');
     expect(result.critique?.pass).toBe(true);
@@ -280,6 +286,38 @@ describe('ContentPipelineConductorService', () => {
     expect(result.perPlatform.x).toBe('copy');
     // No dispatch threw, so no breaker entry was recorded.
     expect((conductor as any)._breakers.size).toBe(0);
+  });
+
+  it('aborts the in-flight dispatch signal when a stage times out', async () => {
+    vi.stubEnv('CONTENT_PIPELINE_AGENT_TIMEOUT_MS', '20');
+    let seenSignal: AbortSignal | undefined;
+    let handlerSettled = false;
+    (dispatchToAgent as ReturnType<typeof vi.fn>).mockImplementation(
+      (_agent: unknown, _input: unknown, signal?: AbortSignal) => {
+        seenSignal = signal;
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => {
+              handlerSettled = true;
+              reject(new Error('Cancelled'));
+            },
+            { once: true }
+          );
+        });
+      }
+    );
+
+    try {
+      await expect(
+        conductor.generate('org-1', 'user-1', { brief: 'b', platforms: ['x'] })
+      ).rejects.toThrow(/timed out after/);
+      expect(seenSignal).toBeInstanceOf(AbortSignal);
+      expect(seenSignal!.aborted).toBe(true);
+      expect(handlerSettled).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('rejects early once the overall deadline has passed before a later stage', async () => {

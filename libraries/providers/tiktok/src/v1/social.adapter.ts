@@ -1,6 +1,8 @@
 import {
   AnalyticsData,
+  AnalyticsDataList,
   AuthTokenDetails,
+  incompleteAnalytics,
   ChannelSetupDescriptor,
   ClientInformation,
   PostDetails,
@@ -778,7 +780,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
     id: string,
     accessToken: string,
     date: number
-  ): Promise<AnalyticsData[]> {
+  ): Promise<AnalyticsDataList> {
     const today = dayjs().format('YYYY-MM-DD');
 
     try {
@@ -862,6 +864,7 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       const MAX_VIDEO_LIST_PAGES = 50;
       let cursor: unknown;
       let page = 0;
+      let truncated = false;
 
       while (page < MAX_VIDEO_LIST_PAGES) {
         const listBody: Record<string, unknown> = { max_count: 20 };
@@ -947,19 +950,29 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
             video.create_time &&
             dayjs.unix(Number(video.create_time)).isBefore(sinceDate)
         );
-        if (
-          !videoListData?.data?.has_more ||
-          videoListData?.data?.cursor === undefined ||
-          hasOlder
-        ) {
+        const hasMore =
+          Boolean(videoListData?.data?.has_more) &&
+          videoListData?.data?.cursor !== undefined &&
+          !hasOlder;
+        if (!hasMore) {
           break;
         }
         cursor = videoListData.data.cursor;
+        if (page >= MAX_VIDEO_LIST_PAGES) {
+          truncated = true;
+          break;
+        }
       }
 
-      if (page >= MAX_VIDEO_LIST_PAGES) {
+      if (truncated) {
+        // Another page remained at the cap, so unread days would be emitted as
+        // false zeroes. Report the window as incomplete so snapshot/backfill
+        // callers skip persisting or advancing it.
         console.warn(
-          `TikTok analytics stopped after ${MAX_VIDEO_LIST_PAGES} video-list pages for user ${id}; results may be incomplete.`
+          `TikTok analytics stopped after ${MAX_VIDEO_LIST_PAGES} video-list pages for user ${id} with another page remaining; aborting the analytics window.`
+        );
+        return incompleteAnalytics(
+          `TikTok video list for ${id} still had another page after ${MAX_VIDEO_LIST_PAGES} pages`
         );
       }
 

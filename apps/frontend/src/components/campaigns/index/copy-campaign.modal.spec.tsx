@@ -55,7 +55,19 @@ const renderModal = () =>
   );
 
 const copyButton = () =>
-  screen.getByRole('button', { name: /copy campaign/i }) as HTMLButtonElement;
+  screen.getByRole('button', { name: /copy campaign|retry copy/i }) as HTMLButtonElement;
+
+const nameInput = () =>
+  screen.getByPlaceholderText('Campaign name') as HTMLInputElement;
+
+const checkboxes = () =>
+  screen.getAllByRole('checkbox') as HTMLInputElement[];
+
+const startNewCopyButton = () =>
+  screen.getByRole('button', { name: /start new copy/i }) as HTMLButtonElement;
+
+const sentBody = (call: number) =>
+  JSON.parse((h.fetchImpl as any).mock.calls[call][1].body);
 
 const clickCopy = async () => {
   await act(async () => {
@@ -150,6 +162,90 @@ describe('CopyCampaignModal — KAN-2004', () => {
     expect(h.closeAll).not.toHaveBeenCalled();
     expect(h.routerPush).not.toHaveBeenCalled();
     expect(copyButton().className).not.toContain('pointer-events-none');
+  });
+
+  it('freezes submitted options after an unconfirmed copy and retries them identically with the same key', async () => {
+    h.fetchImpl = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(
+      () =>
+        expect(h.toasterShow).toHaveBeenCalledWith(
+          "We couldn't confirm the copy. If it completed, you can find it in your campaigns list.",
+          'warning',
+          '/campaigns',
+          'View campaigns'
+        ),
+      { timeout: 3000 }
+    );
+
+    expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+    const firstKey = sentKey(0);
+    const originalBody = sentBody(0);
+
+    // The submitted form is locked, and trying to edit it does not change what
+    // would be sent.
+    expect(nameInput().disabled).toBe(true);
+    expect(checkboxes().every((box) => box.disabled)).toBe(true);
+    fireEvent.change(nameInput(), { target: { value: 'Changed name' } });
+    fireEvent.click(checkboxes()[0]);
+    expect(nameInput().value).toBe('Launch (Copy)');
+    expect(checkboxes()[0].checked).toBe(false);
+
+    h.fetchImpl = vi.fn(() => Promise.resolve(ok('copy-retried')));
+    await clickCopy();
+
+    await waitFor(
+      () => expect(h.routerPush).toHaveBeenCalledWith('/campaigns/copy-retried'),
+      { timeout: 3000 }
+    );
+    expect(sentKey(0)).toBe(firstKey);
+    expect(sentBody(0)).toEqual(originalBody);
+  });
+
+  it('requires starting a new copy with a fresh key before changed options are sent', async () => {
+    h.fetchImpl = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+
+    renderModal();
+    await clickCopy();
+
+    await waitFor(
+      () =>
+        expect(h.toasterShow).toHaveBeenCalledWith(
+          "We couldn't confirm the copy. If it completed, you can find it in your campaigns list.",
+          'warning',
+          '/campaigns',
+          'View campaigns'
+        ),
+      { timeout: 3000 }
+    );
+
+    const oldKey = sentKey(0);
+    expect(startNewCopyButton().disabled).toBe(false);
+
+    h.fetchImpl = vi.fn(() => Promise.resolve(ok('fresh-copy')));
+    fireEvent.click(startNewCopyButton());
+
+    expect(nameInput().disabled).toBe(false);
+    expect(checkboxes().every((box) => !box.disabled)).toBe(true);
+    expect(screen.queryByRole('button', { name: /start new copy/i })).toBeNull();
+
+    fireEvent.change(nameInput(), { target: { value: 'Renamed copy' } });
+    fireEvent.click(checkboxes()[0]);
+    fireEvent.click(checkboxes()[1]);
+    await clickCopy();
+
+    await waitFor(() =>
+      expect(h.routerPush).toHaveBeenCalledWith('/campaigns/fresh-copy')
+    );
+    expect(sentKey(0)).not.toBe(oldKey);
+    expect(sentBody(0)).toEqual({
+      name: 'Renamed copy',
+      shiftDates: true,
+      resetSchedule: true,
+    });
   });
 
   it('retries an ambiguous 5xx response with the same key', async () => {

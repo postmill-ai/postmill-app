@@ -2,6 +2,11 @@ import React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPLOAD_ALLOWED_MIME_TYPES } from '@postmill-ai/helpers/upload-limits.client';
+import {
+  consumeNoWorkspaceRedirectPending,
+  endNoWorkspaceSaveBatch,
+  isNoWorkspaceSaveBatchActive,
+} from '@postmill-ai/frontend/components/layout/no.workspace';
 
 const mockToast = vi.fn();
 const mockAcquireLock = vi.fn();
@@ -206,6 +211,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  while (isNoWorkspaceSaveBatchActive()) {
+    endNoWorkspaceSaveBatch();
+  }
+  consumeNoWorkspaceRedirectPending();
   vi.unstubAllGlobals();
 });
 
@@ -391,6 +400,116 @@ describe('useUppyUploader', () => {
     );
   });
 
+  it('releases the NO_WORKSPACE deferral after a single-file retry fails', async () => {
+    const { uppy } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    const id = uppy.addFile(makeFile('retry.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retry.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('retry.png').fail(400, { message: 'Temporary failure' });
+    });
+    await waitFor(() =>
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false)
+    );
+
+    let retryPromise: Promise<unknown> | undefined;
+    act(() => {
+      retryPromise = uppy.retryUpload(id);
+    });
+    await waitFor(() => expect(requestNamed('retry.png', 1)).toBeDefined());
+    await waitFor(() => expect(isNoWorkspaceSaveBatchActive()).toBe(true));
+    await act(async () => {
+      await requestNamed('retry.png', 1).fail(400, { message: 'Still failing' });
+      await retryPromise;
+    });
+
+    await waitFor(() =>
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false)
+    );
+  });
+
+  it('releases the deferral and routes when a single-file retry answers NO_WORKSPACE', async () => {
+    const originalLocation = window.location;
+    const fakeLocation = { pathname: '/posts/post', href: '' };
+    Object.defineProperty(window, 'location', {
+      value: fakeLocation,
+      writable: true,
+      configurable: true,
+    });
+    try {
+      const { uppy } = setup({
+        validateBeforeAdd: true,
+        preserveFilesOnError: true,
+      });
+      const id = uppy.addFile(makeFile('retry-lost.png', 'image/png'));
+      await waitFor(() => expect(requestNamed('retry-lost.png')).toBeDefined());
+      await act(async () => {
+        await requestNamed('retry-lost.png').fail(400, {
+          message: 'Temporary failure',
+        });
+      });
+      await waitFor(() => expect(isNoWorkspaceSaveBatchActive()).toBe(false));
+
+      let retryPromise: Promise<unknown> | undefined;
+      act(() => {
+        retryPromise = uppy.retryUpload(id);
+      });
+      await waitFor(() => expect(requestNamed('retry-lost.png', 1)).toBeDefined());
+      await waitFor(() => expect(isNoWorkspaceSaveBatchActive()).toBe(true));
+      await act(async () => {
+        await requestNamed('retry-lost.png', 1).fail(403, {
+          error: 'NO_WORKSPACE',
+          message: 'Your workspace is no longer available',
+        });
+        await retryPromise;
+      });
+
+      await waitFor(() => expect(isNoWorkspaceSaveBatchActive()).toBe(false));
+      await waitFor(() => expect(fakeLocation.href).toBe('/no-workspace'));
+    } finally {
+      Object.defineProperty(window, 'location', {
+        value: originalLocation,
+        writable: true,
+        configurable: true,
+      });
+    }
+  });
+
+  it('releases the NO_WORKSPACE deferral after a single-file retry succeeds', async () => {
+    const { uppy, onUploadSuccess } = setup({
+      validateBeforeAdd: true,
+      preserveFilesOnError: true,
+    });
+    const id = uppy.addFile(makeFile('retry.png', 'image/png'));
+    await waitFor(() => expect(requestNamed('retry.png')).toBeDefined());
+    await act(async () => {
+      await requestNamed('retry.png').fail(400, { message: 'Temporary failure' });
+    });
+    await waitFor(() =>
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false)
+    );
+
+    let retryPromise: Promise<unknown> | undefined;
+    act(() => {
+      retryPromise = uppy.retryUpload(id);
+    });
+    await waitFor(() => expect(requestNamed('retry.png', 1)).toBeDefined());
+    await waitFor(() => expect(isNoWorkspaceSaveBatchActive()).toBe(true));
+    await act(async () => {
+      await requestNamed('retry.png', 1).succeed(savedFile('saved-2', 'retry.png'));
+      await retryPromise;
+    });
+
+    await waitFor(() =>
+      expect(isNoWorkspaceSaveBatchActive()).toBe(false)
+    );
+    expect(onUploadSuccess).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: 'saved-2' }),
+    ]);
+  });
+
   it('delivers a failed file retried by the next batch instead of saving it silently', async () => {
     const { uppy, onUploadSuccess, onFileUploadError } = setup({
       validateBeforeAdd: true,
@@ -550,6 +669,29 @@ describe('useUppyUploader', () => {
       }
     });
     await waitFor(() => expect(FakeXMLHttpRequest.requests).toHaveLength(2));
+  });
+
+  it('sends a stable per-file saveAttemptKey on local uploads across retries', async () => {
+    const { uppy } = setup({ validateBeforeAdd: true, preserveFilesOnError: true });
+    uppy.addFile(makeFile('first.png', 'image/png'));
+    uppy.addFile(makeFile('second.png', 'image/png'));
+    await waitFor(() => {
+      expect(requestNamed('first.png')).toBeDefined();
+      expect(requestNamed('second.png')).toBeDefined();
+    });
+
+    const firstKey = requestNamed('first.png').body?.get('saveAttemptKey');
+    const secondKey = requestNamed('second.png').body?.get('saveAttemptKey');
+    expect(typeof firstKey).toBe('string');
+    expect(String(firstKey)).toMatch(/^[A-Za-z0-9._:-]+$/);
+    expect(secondKey).toEqual(expect.any(String));
+    expect(secondKey).not.toBe(firstKey);
+
+    await act(async () => {
+      requestNamed('first.png').networkFail();
+    });
+    await waitFor(() => expect(requestNamed('first.png', 1)).toBeDefined());
+    expect(requestNamed('first.png', 1).body?.get('saveAttemptKey')).toBe(firstKey);
   });
 
   it('aborts an in-flight upload on unmount so a late failure cannot surface', async () => {

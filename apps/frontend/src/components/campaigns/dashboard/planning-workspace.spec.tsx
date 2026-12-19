@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const fetchMock = vi.fn();
+const toastShowMock = vi.fn();
 const mutateDraftsMock = vi.fn();
 const onMutateMock = vi.fn();
 let draftData: Record<string, unknown[]> = {};
@@ -25,7 +26,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
     ),
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: vi.fn() }),
+  useToaster: () => ({ show: toastShowMock }),
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@postmill-ai/frontend/components/campaigns/hooks/campaign.hooks', () => ({
@@ -49,6 +50,7 @@ beforeEach(() => {
   permissionsResolved = true;
   fetchMock.mockReset();
   fetchMock.mockResolvedValue({ ok: true, json: async () => [] });
+  toastShowMock.mockReset();
   mutateDraftsMock.mockClear();
   onMutateMock.mockClear();
 });
@@ -134,6 +136,44 @@ describe('PlanningWorkspace', () => {
       '/campaigns/c1/promote',
       expect.objectContaining({ method: 'POST', body: JSON.stringify({ postIds: ['p1', 'p2'] }) })
     ));
+  });
+
+  it('warns when bulk promote is rejected by the network and restores the selection', async () => {
+    draftData = { g1: [pending, approved] };
+    fetchMock.mockRejectedValueOnce(new Error('network down'));
+    render(<PlanningWorkspace campaignId="c1" onMutate={onMutateMock} embedded approvalFilter="all" />);
+    const checkboxes = screen.getAllByRole('checkbox');
+    fireEvent.click(checkboxes[1]);
+    fireEvent.click(checkboxes[2]);
+    const promoteButton = screen.getAllByRole('button', { name: 'Promote 2' })[0];
+    fireEvent.click(promoteButton);
+
+    await waitFor(() =>
+      expect(toastShowMock).toHaveBeenCalledWith('Failed to promote drafts', 'warning')
+    );
+    expect(screen.getAllByRole('button', { name: 'Promote 2' }).length).toBeGreaterThan(0);
+    for (const button of screen.getAllByRole('button', { name: 'Promote 2' })) {
+      expect(button.getAttribute('aria-busy')).toBeNull();
+      expect((button as HTMLButtonElement).disabled).toBe(false);
+    }
+    expect(mutateDraftsMock).not.toHaveBeenCalled();
+    expect(onMutateMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Approve', '/campaigns/c1/drafts/p1/approve', 'Failed to approve draft'],
+    ['Reject', '/campaigns/c1/drafts/p1/reject', 'Failed to reject draft'],
+  ])('warns when %s is rejected by the network', async (action, endpoint, warning) => {
+    draftData = { g1: [pending] };
+    fetchMock.mockRejectedValueOnce(new Error('network down'));
+    render(<PlanningWorkspace campaignId="c1" onMutate={onMutateMock} embedded approvalFilter="all" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Draft actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: action }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(endpoint, expect.objectContaining({ method: 'POST' })));
+    await waitFor(() => expect(toastShowMock).toHaveBeenCalledWith(warning, 'warning'));
+    expect(mutateDraftsMock).not.toHaveBeenCalled();
+    expect(onMutateMock).not.toHaveBeenCalled();
   });
 
   it('keeps drafts readable while hiding mutation controls without posts:update', () => {

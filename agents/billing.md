@@ -35,6 +35,38 @@ Stripe adapter.
   section on `billingEnabled && isGeneral` (`components/settings/settings-nav.config.tsx`).
 - Which provider serves web checkout: `PAYMENTS_PROVIDER` (see `agents/providers/payments.md`).
 
+## Enabling billing on an existing deployment (rollout)
+
+Production ran with billing off through v1.6, so every pre-existing organization has no
+`Subscription` row. Once a payment provider is configured, `billingEnabled()` flips on and a
+missing or non-live row falls back to STARTER (3 channels, no API/MCP access, 1 seat): public API
+credentials return 401, invites are refused, and scheduled posts fail with `This workspace has no
+active plan`. Before setting the first payment-provider key (KAN-2334 step 6), grant the plan
+Rick decides on to the existing organizations:
+
+```bash
+# Dry run — review the organizations and count, no writes:
+DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER>
+# Apply the exact same tier:
+DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER> --apply
+```
+
+`--tier` (`STARTER`, `PRO`, `TEAM`, `AGENCY`) is required; there is deliberately no default because
+the plan for existing organizations is a product decision, not something the tool guesses. The
+backfill mirrors `SubscriptionService.addSubscription`: it inserts a `manual`-provider MONTHLY
+subscription with the tier's channel cap and binds the org to `manual:<orgId>` (clearing
+`isTrailing`/`allowTrial`) in one transaction per organization. It selects only organizations with
+no `Subscription` row at all, so it is idempotent (a re-run reports 0 planned) and never overwrites a
+paid, lifetime or soft-deleted row; an insert that loses a race to a concurrent subscription is
+reported skipped without touching the org binding. `--json` prints the machine-readable report.
+Do not set a payment-provider key until the dry-run count of organizations without a row is zero.
+
+The publish worker enforces the same liveness rule as every other billing gate (`isSubscriptionLive`,
+not merely “a row exists”): a soft-deleted row, a lapsed dunning grace window, or a row more than 24 h
+past `cancelAt` stops publishing. A scheduled post that fails this gate is marked ERROR with the
+workspace-no-active-plan message (`NO_ACTIVE_PLAN_MESSAGE` in `post.activity.ts`), and the message
+is stored on the failed post (`Post.error`) so the calendar/post detail shows why it failed.
+
 ## The 402 gate
 
 | Piece | Path | Notes |
@@ -112,7 +144,7 @@ Per-section enforcement inside `check()`:
   `StorageService.assertWithinQuota(org, bytes, configId)` / `assertWithinProviderQuota`:
   a mounted BYO provider waives it only for writes resolved to that provider, never for
   platform/root writes. Pre-paid routes whose artifact persists after the provider call
-  (`/media/generate-image-with-prompt`, Replicate Studio `run/sync` image and `run/async`)
+  (`/media/generate-image-with-prompt`, Replicate Studio `run/sync` image/STT and `run/async`)
   run `StorageService.assertHostedStorageHeadroom(org, configId)` before the paid call,
   resolving the destination from the folder (sync) or media-provider binding (async).
   The guard runs before multipart bodies are parsed, so it cannot make this call itself.
@@ -165,7 +197,10 @@ self-host deployments skip the lock and the cap.
 immediate teardown; `getPackageOptions` (through `resolvePlanOptions`) treats a lapsed grace
 window, or a row more than a day past `cancelAt`, as no subscription (downgrade to `STARTER`)
 via `isSubscriptionLive`. Failed add-on invoices notify the billing contact without changing the
-organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`: an
+organization's grace state or tier. Any non-null grace marker means the episode is already in
+dunning, even after its timestamp lapses — a later failed-payment retry does not extend the window
+or re-notify; only a null marker (after recovery) opens a new window. Recovery clears the marker in
+`PaymentsService.applyEvent`: an
 `active` update clears it only after `fetchSubscriptionState` confirms the live vendor subscription
 is still `active`/`trialing` — an older `active` update redelivered after a newer failure must not
 restore access — while a re-bind (a lapsed org's fresh purchase on a new ref) clears it outright. A
@@ -221,8 +256,10 @@ super-admin branch to the billing path.
 | `Subscription` | `organizationId @unique`, `subscriptionTier SubscriptionTier`, `identifier?` (the app-generated purchase id echoed back by the vendor), `provider` (default `"stripe"`; `"manual"` for lifetime/admin grants), `cancelAt?`, `trialEndsAt?`, `currentPeriodEnd?` (provider-normalized reminder schedule), `scheduleCheckedAt?` (last backfill sweep touch; rows checked within 24h are skipped so stuck rows can't starve the capped query), `expiryCheckedAt?` (last expiry-sweep touch; the capped sweep orders never-checked rows first, then oldest-checked, so persistently stuck rows can't starve newer expired rows), `staleStripeCheckedAt?` (last stale-Stripe sample touch so the capped observability sample rotates), `period` (default `"MONTHLY"`), `totalChannels`, `isLifetime`, `gracePeriodEnd?`, `extraStorageGb`, `extraVideoExports`, `extraChannels`, `extraTeamMembers`, `extraPosts`, `extraBrandKits`, `extraWebhooks`, `extraCompetitors` (all `Int @default(0)` add-on tallies), `limitOverrides?` (JSON sparse map, super-admin only), `pendingTier?` + `pendingPeriod?` (approved deferred change), `pendingApprovalTier?` + `pendingApprovalPeriod?` (PayPal revise awaiting approval), `deletedAt?` |
 | `Organization` (billing columns) | `paymentId?` — the vendor customer/account ref (Stripe customer id, PayPal subscription id, Apple originalTransactionId, Google purchaseToken; operator grants use the org-unique `manual:<orgId>`); `paymentProvider?` — which provider issued it |
 | `SubscriptionTier` (enum) | `STARTER`, `PRO`, `TEAM`, `AGENCY` |
-| `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt`, `leaseUntil?` (webhook processing lease: a future timestamp means in flight, `null` means done). Webhooks claim their id with a lease **before** side effects: a completed event is acknowledged; a duplicate that finds an unexpired lease answers a retryable 409 and runs nothing; an expired lease is taken over atomically; success clears the lease; a failed apply releases the claim so redelivery retries. Upcoming reminders claim with a null (done) lease |
+| `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt`, `leaseUntil?` (webhook processing lease: a future timestamp means in flight, `null` means done), `appliedAt?` (durable marker written after the event's apply commits). Webhooks claim their id with a lease **before** side effects: a completed event is acknowledged; a duplicate that finds an unexpired lease answers a retryable 409 and runs nothing; an expired lease is taken over atomically; success writes `appliedAt` then clears the lease; a failed apply releases the claim so redelivery retries; a completion failure after `appliedAt` keeps the claim/marker and redelivery only retries completion instead of replaying side effects. Upcoming reminders claim with a null (done) lease |
+| `PaymentEventEffect` | `(paymentEventId, effectKey)` PK, `result?`, `completedAt?`, `createdAt` — durable per-event side-effect ledger. Each repeatable apply effect (purchase tracking, cancellation/dunning notifications, vendor card check/pending-tier/add-on transitions) claims a durable pending intent **before** running and marks it completed with `completedAt` + result after; a commit marker (`applied`) is recorded after the event's apply. A redelivery after a crash or a post-effect marker-write failure sees the pending intent and skips the effect instead of repeating it (at-most-once); an effect that itself throws discards its pending intent so redelivery retries it. A pending card-check intent is an **indeterminate** outcome, never the definitive `false` rejection: redelivery does not repeat the `$1` authorization and instead cancels the vendor subscription via `cancelNow` before denying the trial, keeping the event retryable if that cancellation fails. Rows are cleared when the event completes; no FK so markers survive a failed apply's released claim |
 | `SubscriptionCancellationFeedback` | `organizationId`, `userId`, `plan`, stable `reason` code, optional `feedback`, `createdAt` — optional feedback submitted during cancellation or through the email deep link |
+| `SubscriptionGrantIntent` | `organizationId @unique`, `userId`, `tier`, `status`, `previousPaymentId?`, `previousPaymentProvider?`, `previousTier?`, `previousProvider?`, `vendorProvider?`, `vendorCustomerRef?`, `vendorCanceledAt?`, `lastError?` — durable recovery intent for an operator plan grant, written before vendor cancellation and cleared after the local manual write succeeds |
 | `Credits` | `organizationId`, `credits Int`, `type`, `jobId?` — the only live credit dimension is **`video_export`**; `jobId` is the optional per-job idempotency key (unique with `type`, NULL for legacy/non-job rows); a regression guard (`no-ai-credits.invariant.spec.ts`) fails the build if removed AI-credit types (`ai_images`, …) resurface in app source |
 
 ## Services
@@ -231,9 +268,10 @@ super-admin branch to the billing path.
 |---|---|---|
 | `libraries/nestjs-libraries/src/database/prisma/subscriptions/pricing.ts` | `pricing`, `PlanInterface`, `SELF_HOST_PLAN`, `ADDONS`, `AddonType`, `addonPackSize`, `addonPriceCents` | The plan table (channels, posts/month, seats, brand kits, campaigns/api/mcp flags, webhooks, competitors, analytics retention, video exports, storage GB, byo_storage). **8 add-on types** (`storage`, `video_exports`, `channels`, `team_seats`, `posts`, `brand_kits`, `webhooks`, `competitors`), data-driven: each `ADDONS[type]` entry carries `column` (the `Subscription` `extra*` column), `limitKey` (the `PlanInterface` key it raises), `packSizeEnv`+`defaultPackSize`, `priceCentsEnv`+`defaultPriceCents` — sync and merge are generic loops over `ADDONS`, no per-type branches. `addonPackSize()`/`addonPriceCents()` are server-side only (dynamic `process.env` reads return defaults in the browser; the frontend uses statically-referenced `NEXT_PUBLIC_ADDON_*` mirrors) |
 | `…/subscriptions/subscription.service.ts` | `SubscriptionService`, `BillingTier` | `createOrUpdateSubscription`, `modifySubscription(ByOrg)`, `setPendingTier`/`clearPendingTier`, `updateAddonQuantities`, `_pruneToPlanLimits` (downgrade teardown), `getCreditsFrom`, `recordCredit(orgOrId, 'video_export', jobId?)` |
-| `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency claims: `claim` (reminders, terminal) and `claimForProcessing` (webhook lease → `claimed`/`in_progress`/`done`, with expired-lease takeover), `completeProcessing`, conditional `release`; plus grace reads (scoped by `paymentId` + `paymentProvider`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
+| `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency claims: `claim` (reminders, terminal) and `claimForProcessing` (webhook lease → `claimed`/`applied`/`in_progress`/`done`, with expired-lease takeover and applied-marker completion retry), `markApplied`, effect-ledger reads/writes (`hasEffect`, `getEffectResult`, `beginEffect`, `discardEffect`, `recordEffect`), `completeProcessing` (clears effect markers), conditional `release`; plus grace reads (scoped by `paymentId` + `paymentProvider`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
+| `…/subscriptions/subscription-grant-intent.repository.ts` | `SubscriptionGrantIntentRepository` | Org-scoped durable grant intent: `get`, `begin` (upsert snapshot before vendor cancellation), `markVendorCanceled`, `recordFailure`, `clear`; injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
 | `libraries/nestjs-libraries/src/services/codes.service.ts` | `CodesService` | Lifetime-code minting: `mintLifetimeCodes(count)` creates a random seed, encrypts each `<seed>:<index>` with `AuthService.fixedEncryption`, and returns the `v2:` codes; `generateCodes(encryptedSeed, count)` is the lower-level batch helper. Never returns or logs the seed. |
-| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + approved pending tier/period apply, add-on sync), `handleWebhook` (verify → lease claim → apply → complete; 409 while another delivery holds the lease, expired-lease takeover, release on failure), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `grantSubscription` (operator plan grant: cancels a live vendor subscription before rebinding to `manual`, then records a `billing.subscription.granted` audit row), `verifyNativePurchase`, `expireCanceledSubscriptions` |
+| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + approved pending tier/period apply, add-on sync), `handleWebhook` (verify → lease claim → apply → durable applied marker → complete; 409 while another delivery holds the lease, expired-lease takeover, release on apply failure, completion-only retry after applied), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `grantSubscription` (operator plan grant: persists a `SubscriptionGrantIntent`, cancels a live vendor subscription, writes the local manual grant atomically, clears the intent, then records a `billing.subscription.granted` audit row; retries reconcile an interrupted intent), `verifyNativePurchase`, `expireCanceledSubscriptions` |
 | `libraries/nestjs-libraries/src/payments/billing-cancellation.service.ts` | `BillingCancellationService` | Cancel-first orchestration for the HTTP surface: persists optional feedback and sends the operator notice best-effort after cancellation; resume has no cancellation side effects. Also handles feedback-only email-link submissions |
 | `libraries/nestjs-libraries/src/payments/payments-config.service.ts` | `PaymentsConfigService` | Env-table wrapper + kernel resolution; boot log of the configured providers and the resolved `PAYMENTS_PROVIDER` |
 | `libraries/providers/stripe/src/v1/payments.adapter.ts` | `StripePaymentsAdapter` (`payments/stripe@v1`) | Every Stripe API call: webhook verification + event translation, catalog get-or-create, embedded/hosted checkout, plan change, cancel, discounts, portal, add-ons, charges, refunds, the `$1` card check |
@@ -245,8 +283,17 @@ super-admin branch to the billing path.
   The adapter verifies + translates; `PaymentsService.handleWebhook` atomically claims the
   `PaymentEvent` id **with a processing lease** before applying any side effect. A completed
   event is acknowledged; a duplicate that finds an unexpired lease answers a retryable 409
-  and runs nothing; an expired lease is taken over; success clears the lease, and a failed
-  apply releases the claim (a thrown error stays retryable).
+  and runs nothing; an expired lease is taken over; each repeatable side effect claims a pending
+  intent in `PaymentEventEffect` before running and records its completion after, and an
+  event-level marker is written once the normalized event applies; then `appliedAt` is recorded
+  before the lease is cleared, so a completion failure never releases the claim and a
+  redelivery retries only completion. A failed apply releases the claim (a thrown error stays
+  retryable); completed/pending effect intents stay recorded so the retry does not repeat
+  tracking, notifications or vendor transitions. A post-effect marker-write failure keeps the
+  claim and pending intent (never releasing for a full re-apply); an effect that throws before
+  commit discards its pending intent so the retry can run it again. A pending card-check intent
+  is never treated as a definitive rejection — redelivery cancels the vendor subscription
+  (`cancelNow`) before denying the trial and stays retryable if that teardown fails.
   `POST /stripe` (`stripe.controller.ts`) is a **deprecated alias** kept for
   dashboards configured before the payments domain; remove once every deployment has
   re-pointed its Stripe webhook.
@@ -321,6 +368,15 @@ super-admin branch to the billing path.
   redeeming org; `SubscriptionRepository.getCode` reads it after `UsedCodes`. Every redemption
   writes its tombstone in the same transaction as the grant. Do not delete these rows or make
   them org-scoped — a missing tombstone is what lets a deleted org's code be redeemed again.
+- **`UsedCodes` is the legacy-visible receipt.** v1.7.0 replicas check only `UsedCodes`, so
+  migration `20261218130000_lifetime_code_legacy_receipt` makes `UsedCodes.orgId` nullable,
+  backfills `RedeemedLifetimeCode` from existing receipts, and installs triggers that turn a direct
+  or cascaded delete of an attached receipt into a detach (`orgId` -> NULL) and mirror every
+  `UsedCodes` insert into `RedeemedLifetimeCode` (`ON CONFLICT DO NOTHING`). Organization/account
+  teardown detaches `UsedCodes` rather than deleting it so old replicas still see the code used.
+  Only clean up detached rows after all v1.7.0 replicas are drained, and keep the permanent
+  tombstones (backfill from `UsedCodes` with `ON CONFLICT DO NOTHING` before deleting
+  `orgId IS NULL` rows; the cleanup SQL is in `docs/operations-guide/upgrading.md`).
 - **To gate a new route:** add `@CheckPolicies([AuthorizationActions.X, Sections.Y])`. If
   the limit is a new dimension, extend `PlanInterface` + all four tiers in `pricing.ts`
   and add the counting branch in `PermissionsService.check`. Mutations usually also need
@@ -344,7 +400,12 @@ super-admin branch to the billing path.
   `NormalizedPaymentEvent`) and `PaymentsService.applyEvent` (DB transition); keep the
   `PaymentEvent` idempotency contract (atomically claim with a lease before side effects;
   a duplicate of an in-flight claim gets a retryable 409, an expired lease is taken over,
-  and a failure releases the claim so redelivery retries). The Stripe
+  a failed apply releases the claim so redelivery retries, and once apply commits the
+  durable `appliedAt` marker makes a completion failure redeliver to completion only —
+  never replay the apply; per-effect pending-intent/completed markers in `PaymentEventEffect`
+  keep tracking, notifications and vendor transitions at-most-once across crashes or
+  marker-write failures, while a thrown effect failure discards its pending intent so
+  redelivery retries it). The Stripe
   adapter keeps the `metadata.service === 'postmill'` filter and its metadata keys — they are a
   wire contract with live subscriptions. Invoice objects carry no metadata, so the adapter
   resolves ownership from the retrieved subscription and ignores (`skipRecord`) any invoice whose
@@ -475,6 +536,14 @@ super-admin branch to the billing path.
   `Organization.paymentId` only holds the org-scoped `manual:<orgId>` ref. A grant to an org with a
   lifetime plan is refused with a 400 before any vendor read or write — a lifetime row cannot be
   modified, so the grant would rebind the org without changing its plan.
+- **A failed local grant after vendor cancellation is recoverable.** `grantSubscription` persists
+  a `SubscriptionGrantIntent` with the previous binding/plan snapshot before calling `cancelNow`,
+  marks the vendor cancellation outcome on it, and clears it only after `addSubscription` succeeds.
+  The manual org binding is written inside the subscription upsert transaction, so a failed write
+  leaves the old binding and row intact; the persisted intent records the failure and a retry
+  reconciles it by re-checking vendor state, cancelling any new live subscription under the same
+  customer ref, and finishing the grant. Rewriting an intent for a new snapshot clears the prior
+  cancellation marker so a stale row cannot cause a live subscription to be skipped.
 - **Billing mutation errors are translated client-side.** Never toast `body.message` — it is
   English-only Nest text. `billingErrorMessage` (`components/billing/billing-error.ts`) logs the
   server message and returns translated copy, selecting a specific message from a stable server
@@ -485,14 +554,18 @@ super-admin branch to the billing path.
   then targets that id. The `20261212120007_manual_org_customer_ids` migration rewrites
   pre-existing manual `paymentId` values (which held the granting user's id) to the same
   org-unique form.
-- **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity.
+- **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity. `POST /billing/addons` accepts `packs` from 1 through `MAX_ADDON_PACKS` (1000); above that is a 400.
+- **Add-on decreases prune immediately and use provider-appropriate proration.** Every `syncAddonQuantities` pass calls `SubscriptionService.pruneToPlanLimits` after writing the `extra*` values (it is idempotent and re-reads stored extras, so a retry after a partial failure converges) so excess channels and members are disabled to the new effective limits right away instead of waiting for a base-plan event. Pruning applies the same liveness rule as every entitlement gate: a lapsed subscription row prunes to STARTER with no add-ons or overrides. Stripe `upsertAddon` invoices an increase up front (`proration_behavior: 'always_invoice'`) and defers a decrease's proration credit to period end (`proration_behavior: 'create_prorations'`).
 - **Cancelling an add-on never creates a vendor customer.** `cancelAddon` uses only the
   org's existing customer ref; an org with none (never subscribed, manual/lifetime grant)
   is a no-op `{ ok: true }` and the provider is not called.
-- **Manual/lifetime rows are not in-place upgrade targets.** `startCheckout` treats a subscription
-  row with `provider = 'manual'` (admin grants, lifetime codes) as a first purchase and starts a
-  fresh vendor checkout; only a row billed by the resolved provider takes the in-place `changePlan`
-  path, and that path requires an existing customer ref (it never mints one).
+- **Manual/lifetime rows are not in-place upgrade targets.** `startCheckout` treats only a
+  `provider = 'manual'` admin-granted row as a first purchase and starts a fresh vendor checkout;
+  lifetime rows (`isLifetime`) are refused with a **400** before binding the provider, creating a
+  customer, or making any vendor call. Only a row billed by the resolved provider takes the
+  in-place `changePlan` path, and that path requires an existing customer ref (it never mints one).
+  Vendor cancellation (`deleteSubscriptionByCustomerId`) filters on `isLifetime: false`, so a
+  lifetime row is left in place.
 - **Every existing-subscription plan selection is rank-aware** — both
   `POST /billing/subscribe` (the `/billing` page) and `POST /billing/change-plan`
   (Settings) defer lower tiers through `pendingTier` to the renewal payment; only
@@ -525,7 +598,11 @@ super-admin branch to the billing path.
   in-process FIFO + Redis, bounded wait → 409). Never call `upsertAddon`/`cancelAddon` outside
   that lock: two concurrent first purchases would each create a recurring vendor subscription.
   Stripe creates also carry an idempotency key. Duplicate add-on subscriptions left by the old
-  race are never cancelled automatically — an operator reconciles them and any refund.
+  race are never cancelled automatically — an operator reconciles them and any refund. A first
+  Stripe add-on create inherits the base subscription's `default_payment_method` (Checkout can
+  leave the card on the base subscription rather than the customer default), and an add-on
+  subscription that does not land `active` raises an error instead of returning `{ ok: true }`
+  and granting nothing.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron
