@@ -1163,7 +1163,7 @@ export const FileManager: FC<{
           >
             <span
               aria-hidden="true"
-              className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-positive/15 text-positive"
+              className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-(--positive)/15 text-(--positive)"
             >
               <CheckmarkIcon className="h-[10px] w-[10px]" />
             </span>
