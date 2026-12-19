@@ -14,7 +14,7 @@ import type { AIScope } from '../ai-provider.interface';
  * Disabled (default) ⇒ resolveModel() returns the single configured model unchanged ⇒
  * deterministic single-model behaviour identical to today.
  *
- * The `@reaatech/*` packages are early (0.1.x); we read their real exported types and guard
+ * The `@reaatech/*` packages are early (0.2.x); we read their real exported types and guard
  * every call. If the plugin is unavailable, routing degrades to a minimal in-facade
  * cheapest-first selection behind the same flag rather than failing.
  */
@@ -160,16 +160,25 @@ export class ModelRouterService {
       const { BudgetScope } = loaded.types;
 
       const spendTracker = new SpendStore();
-      const controller = new BudgetController({ spendTracker });
-
       const scopeKey = orgId ? `org:${orgId}:${scope}` : `scope:${scope}`;
       const budgetUsd = mergedSettings.scopeBudgetUsd;
-      if (typeof budgetUsd === 'number' && budgetUsd > 0) {
+      const hasScopeBudget = typeof budgetUsd === 'number' && budgetUsd > 0;
+
+      // 0.2.0 denies requests for scopes without a budget by default. A scope budget is
+      // optional here (routing is quality/cost ordering unless configured), so keep the
+      // 0.1.x behaviour of treating an absent budget as unbudgeted rather than blocking.
+      const controller = new BudgetController({
+        spendTracker,
+        allowUnbudgeted: !hasScopeBudget,
+      });
+
+      if (hasScopeBudget) {
         controller.defineBudget({
           scopeType: BudgetScope.Org,
           scopeKey,
           limit: budgetUsd,
-          policy: { softCap: budgetUsd * 0.8, hardCap: budgetUsd },
+          // 0.2.0 validates policy caps as fractions of the limit (0..1).
+          policy: { softCap: 0.8, hardCap: 1 },
         });
       }
 

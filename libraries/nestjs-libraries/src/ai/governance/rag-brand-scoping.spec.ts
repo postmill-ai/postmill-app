@@ -19,6 +19,7 @@ const repository = {
   getOrgRagEnabled: vi.fn(),
   setOrgRagEnabled: vi.fn(),
   getOrgContentIndexEntries: vi.fn(),
+  getOrgContentIndexStatus: vi.fn(),
   getOrgContentIndexItemsPage: vi.fn(),
   countOrgContentIndexItems: vi.fn(),
   findContentHash: vi.fn(),
@@ -58,6 +59,7 @@ describe('RAG organization and Brand Kit scoping', () => {
     vi.clearAllMocks();
     repository.getOrgRagEnabled.mockResolvedValue(null);
     repository.getOrgContentIndexEntries.mockResolvedValue([]);
+    repository.getOrgContentIndexStatus.mockResolvedValue({ indexedItems: 0, lastIndexed: null });
     repository.getOrgContentIndexItemsPage.mockResolvedValue([]);
     repository.countOrgContentIndexItems.mockResolvedValue(0);
     repository.findContentHash.mockResolvedValue(null);
@@ -102,21 +104,27 @@ describe('RAG organization and Brand Kit scoping', () => {
 
   it('scopes search and status to the requested Brand Kit', async () => {
     repository.getOrgRagEnabled.mockResolvedValue({ ragEnabled: true });
-    repository.getOrgContentIndexEntries.mockResolvedValue([
-      { sourceType: 'text', sourceId: 'source-1', brandProfileId: 'brand-1', chunk: 'A', createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02') },
-    ]);
+    repository.getOrgContentIndexStatus.mockResolvedValue({
+      indexedItems: 1,
+      lastIndexed: new Date('2026-01-02T00:00:00.000Z'),
+    });
     const service = createService();
     await service.search({ organizationId: 'org-1', query: 'brand fact', brandProfileId: 'brand-1', limit: 2 });
     expect(repository.textSearchTerms).toHaveBeenCalledWith('org-1', ['brand', 'fact'], 2, 'brand-1');
-    await expect(service.getStatus('org-1', 'brand-1')).resolves.toMatchObject({ enabled: true, indexedItems: 1 });
+    await expect(service.getStatus('org-1', 'brand-1')).resolves.toMatchObject({
+      enabled: true,
+      indexedItems: 1,
+      lastIndexed: '2026-01-02T00:00:00.000Z',
+    });
+    expect(repository.getOrgContentIndexStatus).toHaveBeenCalledWith('org-1', 'brand-1', false);
+    expect(repository.getOrgContentIndexEntries).not.toHaveBeenCalled();
   });
 
-  it('counts learned items rather than their stored chunks', async () => {
-    repository.getOrgContentIndexEntries.mockResolvedValue([
-      { sourceType: 'text', sourceId: 'source-1', brandProfileId: 'brand-1', chunk: 'A', createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02') },
-      { sourceType: 'text', sourceId: 'source-1', brandProfileId: 'brand-1', chunk: 'B', createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02') },
-      { sourceType: 'post', sourceId: 'source-2', brandProfileId: 'brand-1', chunk: 'C', createdAt: new Date('2026-01-01'), updatedAt: new Date('2026-01-02') },
-    ]);
+  it('aggregates status without loading chunk rows while listing items still pages entries', async () => {
+    repository.getOrgContentIndexStatus.mockResolvedValue({
+      indexedItems: 2,
+      lastIndexed: new Date('2026-01-02T00:00:00.000Z'),
+    });
     repository.getOrgContentIndexItemsPage.mockResolvedValue([
       { sourceType: 'text', sourceId: 'source-1', indexedDate: new Date('2026-01-02'), chunkCount: 2, charCount: 2 },
       { sourceType: 'post', sourceId: 'source-2', indexedDate: new Date('2026-01-02'), chunkCount: 1, charCount: 1 },
@@ -124,7 +132,13 @@ describe('RAG organization and Brand Kit scoping', () => {
     repository.countOrgContentIndexItems.mockResolvedValue(2);
     const service = createService();
 
-    await expect(service.getStatus('org-1', 'brand-1')).resolves.toMatchObject({ indexedItems: 2 });
+    await expect(service.getStatus('org-1', 'brand-1')).resolves.toMatchObject({
+      indexedItems: 2,
+      lastIndexed: '2026-01-02T00:00:00.000Z',
+    });
+    expect(repository.getOrgContentIndexStatus).toHaveBeenCalledWith('org-1', 'brand-1', false);
+    expect(repository.getOrgContentIndexEntries).not.toHaveBeenCalled();
+
     await expect(service.getItems('org-1', { brandProfileId: 'brand-1' })).resolves.toMatchObject({
       total: 2,
       items: [
@@ -132,7 +146,7 @@ describe('RAG organization and Brand Kit scoping', () => {
         { sourceId: 'source-2', sourceType: 'post', chunkCount: 1, charCount: 1 },
       ],
     });
-    expect(repository.getOrgContentIndexEntries).toHaveBeenCalledWith('org-1', 'brand-1', false);
+    expect(repository.getOrgContentIndexEntries).not.toHaveBeenCalled();
     expect(repository.getOrgContentIndexItemsPage).toHaveBeenCalledWith('org-1', {
       sourceType: undefined,
       brandProfileId: 'brand-1',
@@ -145,6 +159,18 @@ describe('RAG organization and Brand Kit scoping', () => {
       brandProfileId: 'brand-1',
       unassigned: undefined,
     });
+  });
+
+  it('passes the legacy unassigned scope to the status aggregation', async () => {
+    repository.getOrgContentIndexStatus.mockResolvedValue({ indexedItems: 1, lastIndexed: null });
+    const service = createService();
+
+    await expect(service.getStatus('org-1', undefined, true)).resolves.toMatchObject({
+      indexedItems: 1,
+      lastIndexed: null,
+    });
+    expect(repository.getOrgContentIndexStatus).toHaveBeenCalledWith('org-1', undefined, true);
+    expect(repository.getOrgContentIndexEntries).not.toHaveBeenCalled();
   });
 
   it('pushes source filtering and pagination into the repository without loading chunk text', async () => {
