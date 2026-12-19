@@ -84,10 +84,14 @@ describe('AiDesignerArtDirectorService', () => {
 
   it('does no billable work when the dispatch signal is already aborted', async () => {
     await expect(
-      (service as any)._handler({
-        raw_input: makeRequest(),
-        metadata: { orgId: 'org1', signal: AbortSignal.abort() },
-      })
+      (service as any)._handler(
+        {
+          raw_input: makeRequest(),
+          metadata: { orgId: 'org1' },
+        },
+        undefined,
+        AbortSignal.abort()
+      )
     ).rejects.toThrow('Cancelled');
     expect(model.generateObject).not.toHaveBeenCalled();
   });
@@ -99,10 +103,14 @@ describe('AiDesignerArtDirectorService', () => {
     });
     const controller = new AbortController();
 
-    await (service as any)._handler({
-      raw_input: makeRequest(),
-      metadata: { orgId: 'org1', signal: controller.signal },
-    });
+    await (service as any)._handler(
+      {
+        raw_input: makeRequest(),
+        metadata: { orgId: 'org1' },
+      },
+      undefined,
+      controller.signal
+    );
 
     expect(model.generateObject.mock.calls[0][3].signal).toBe(controller.signal);
   });
