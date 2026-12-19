@@ -19,7 +19,10 @@
  * It also reports "needs a data pre-check" findings when a statement can fail
  * on existing production data even though it is not immediate data loss:
  *
- *   - CREATE UNIQUE INDEX on an existing table (can fail on duplicates)
+ *   - CREATE UNIQUE INDEX on an existing table (can fail on duplicates).
+ *     Partial unique indexes (`... WHERE ...`) are exempt because PostgreSQL
+ *     has no equivalent ALTER TABLE ... ADD CONSTRAINT UNIQUE form; review
+ *     their cleanup manually in the migration.
  *   - ALTER COLUMN ... SET DATA TYPE / TYPE on an existing table (can fail on
  *     values that do not cast)
  *   - ALTER TABLE ... ADD [CONSTRAINT ...] FOREIGN KEY on an existing table
@@ -3184,7 +3187,17 @@ function collectDataPrecheckFindings(
           maskedSql,
           keywordStart + uniqueMatch[0].length
         );
-        if (!table || !createdTables.has(table.key)) {
+        // A partial unique index has no ALTER TABLE ... ADD CONSTRAINT UNIQUE
+        // equivalent, so it cannot be rewritten to satisfy the pre-check; its
+        // migration must do the duplicate cleanup ahead of the build. Keep
+        // flagging full unique indexes, which can be table constraints.
+        const partialIndex = /\bWHERE\b/i.test(
+          scan.slice(keywordStart, stmtEnd)
+        );
+        if (
+          (!table || !createdTables.has(table.key)) &&
+          !(table && partialIndex)
+        ) {
           findings.push({
             line: lineOf(keywordStart),
             kind: 'CREATE UNIQUE INDEX (needs a data pre-check)',

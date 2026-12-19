@@ -77,8 +77,10 @@ Reads forward-migration SQL (stdin or `--file`) and flags: `DROP TABLE`, `DROP C
 `RENAME TO`), `ADD COLUMN ... NOT NULL` without `DEFAULT`, and `ALTER COLUMN ... SET NOT NULL` (a
 nullable-to-required change that fails on existing `NULL` rows). It also reports **needs a data
 pre-check** findings for `CREATE UNIQUE INDEX`, `ALTER COLUMN ... SET DATA TYPE|TYPE` changes, and
-`ALTER TABLE ... ADD [CONSTRAINT ...] FOREIGN KEY` when they target an existing table (a table
-created earlier in the same migration is exempt only when its `CREATE TABLE` is unconditional and
+`ALTER TABLE ... ADD [CONSTRAINT ...] FOREIGN KEY` when they target an existing table (partial
+unique indexes — `CREATE UNIQUE INDEX ... WHERE ...` — are exempt because PostgreSQL has no
+`ALTER TABLE ... ADD CONSTRAINT UNIQUE` form for a predicate; their migration must clean up rows
+first. A table created earlier in the same migration is exempt only when its `CREATE TABLE` is unconditional and
 row-free — `IF NOT EXISTS` and `AS SELECT`/CTAS targets count as existing — and the exemption follows
 migration execution order through executed `DO`/`EXECUTE` bodies (a table created inside a
 conditional, looped or exception-handled DO/EXECUTE body is not exempt) and decoded `U&"..."` relation
