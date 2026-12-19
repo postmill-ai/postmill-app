@@ -2462,17 +2462,15 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
     if (brandProfileId) await this._brands.getBrandOwnedStrict(organizationId, brandProfileId);
 
-    const [rag, org, entries, deadLetters] = await Promise.all([
+    const [rag, org, indexStatus, deadLetters] = await Promise.all([
       this._getRagSettings(),
       this._aiRagRepository.getOrgRagEnabled(organizationId),
-      this._aiRagRepository.getOrgContentIndexEntries(organizationId, brandProfileId, unassigned),
+      this._aiRagRepository.getOrgContentIndexStatus(organizationId, brandProfileId, unassigned),
       this._getDeadLetters(organizationId, brandProfileId, unassigned),
     ]);
     const enabled = rag.enabled && org?.ragEnabled !== false;
-    const lastIndexed = entries.length > 0
-      ? entries.reduce((latest, e) =>
-        new Date(e.updatedAt) > new Date(latest.updatedAt) ? e : latest,
-      ).updatedAt.toISOString()
+    const lastIndexed = indexStatus.lastIndexed
+      ? new Date(indexStatus.lastIndexed).toISOString()
       : null;
 
     const embedding = await this._aiModelProvider.resolveEmbeddingModel(
@@ -2488,7 +2486,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       enabled,
       globalEnabled: rag.enabled,
       organizationEnabled: org?.ragEnabled ?? null,
-      indexedItems: new Set(entries.map((entry) => `${entry.sourceType}:${entry.sourceId}`)).size,
+      indexedItems: indexStatus.indexedItems,
       lastIndexed,
       // The model the provider would actually use for embeddings (never the
       // utility chat model). Empty when the provider cannot embed at the
