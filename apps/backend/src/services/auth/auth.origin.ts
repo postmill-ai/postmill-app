@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, Logger } from '@nestjs/common';
 import { Request } from 'express';
 
 const FORM_CONTENT_TYPES = [
@@ -23,6 +23,18 @@ const getTrustedOrigins = (): string[] =>
   [process.env.FRONTEND_URL, process.env.MAIN_URL]
     .map((origin) => parseOrigin(origin))
     .filter((origin): origin is string => !!origin);
+
+const rejectAuthOrigin = (rejected: string | null, detail: string): never => {
+  const expected = getTrustedOrigins();
+  Logger.warn(
+    `Rejected auth request (${detail}) from origin ${JSON.stringify(rejected)}; ` +
+      `expected origins: ${JSON.stringify(expected)}. ` +
+      'Set FRONTEND_URL (or MAIN_URL) to the public origin users open in the browser.'
+  );
+  throw new ForbiddenException(
+    'Authentication requires a same-origin request'
+  );
+};
 
 const isFormContentType = (value?: string | string[]): boolean => {
   if (typeof value !== 'string') {
@@ -53,8 +65,9 @@ export const assertTrustedAuthOrigin = (req: Request): void => {
   if (origin !== undefined) {
     const source = parseOrigin(origin);
     if (!source || !getTrustedOrigins().includes(source)) {
-      throw new ForbiddenException(
-        'Authentication requires a same-origin request'
+      return rejectAuthOrigin(
+        source ?? (typeof origin === 'string' ? origin : null),
+        'Origin header'
       );
     }
     return;
@@ -64,8 +77,9 @@ export const assertTrustedAuthOrigin = (req: Request): void => {
   if (referer !== undefined) {
     const source = parseOrigin(referer);
     if (!source || !getTrustedOrigins().includes(source)) {
-      throw new ForbiddenException(
-        'Authentication requires a same-origin request'
+      return rejectAuthOrigin(
+        source ?? (typeof referer === 'string' ? referer : null),
+        'Referer header'
       );
     }
     return;
@@ -75,16 +89,12 @@ export const assertTrustedAuthOrigin = (req: Request): void => {
   if (typeof fetchSite === 'string') {
     const site = fetchSite.trim().toLowerCase();
     if (site !== 'same-origin' && site !== 'none') {
-      throw new ForbiddenException(
-        'Authentication requires a same-origin request'
-      );
+      return rejectAuthOrigin(null, `Sec-Fetch-Site: ${site}`);
     }
     return;
   }
 
   if (isFormContentType(headers['content-type'])) {
-    throw new ForbiddenException(
-      'Authentication requires a same-origin request'
-    );
+    return rejectAuthOrigin(null, 'form content type without Origin or Referer');
   }
 };

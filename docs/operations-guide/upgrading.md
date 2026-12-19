@@ -685,6 +685,16 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   `STORAGE_PROVIDER=local`). Hosted-storage quota is enforced before generated artifacts and
   synchronous voiceovers are written, and a BYO storage waiver applies only to files written into
   that connected bucket. See [Storage Setup](./storage.md).
+- **Auth origin check.** `/auth/login`, `/auth/register`, `/auth/activate`, and
+  `/auth/oauth/:provider/exists` reject requests whose browser `Origin` (or `Referer`) does not
+  match the origin of `FRONTEND_URL` or `MAIN_URL` with `403 Authentication requires a same-origin
+  request`. An older install that set `FRONTEND_URL=http://example.com` while users browse
+  `https://example.com` (or otherwise used a different scheme, host, or port) will stop being able
+  to sign in after upgrading. Each rejection now logs the rejected origin next to the expected
+  `FRONTEND_URL`/`MAIN_URL` origins, and the backend logs a configuration warning at boot when
+  `NODE_ENV=production` and `FRONTEND_URL` does not use `https://`. Before upgrading, set
+  `FRONTEND_URL` (and `MAIN_URL` if used) to the exact public origin users open in the browser. See
+  [Configuration](./configuration.md).
 - **Session invalidation.** Logout revokes all of the user's sessions; while a super-admin is
   impersonating another user, logout revokes only the administrator's current session (all of the
   administrator's sessions if the current one cannot be identified) and never touches the
