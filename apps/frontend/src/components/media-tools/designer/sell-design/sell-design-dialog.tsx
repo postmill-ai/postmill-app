@@ -95,9 +95,19 @@ const specificFailureCopy = (errorCode: string | undefined, t: ReturnType<typeof
   destination_mismatch: t('sell_error_destination_mismatch', 'This submission belongs to a different Postmill Templates store or seller account. Reconnect that account in Settings and retry, or cancel and start a new submission.'),
 } as Record<string, string>)[errorCode || ''];
 
+const legacyDuplicateRisk = (submission?: SellDesignSubmission | null) =>
+  isDestinationUnbound(submission)
+  && (
+    submission?.destinationUnboundDuplicateRisk === true
+    || !!submission?.storeTemplateId
+    || LEGACY_DUPLICATE_RISK_STATUSES.has(submission?.status || '')
+    || (submission?.status === 'cancelled' && submission.errorCode === 'upload_outcome_unknown')
+  );
+
 const submissionFailureCopy = (submission: SellDesignSubmission, t: ReturnType<typeof useT>) =>
-  submission.errorCode === 'destination_mismatch' && isDestinationUnbound(submission)
-    ? t('sell_error_destination_unbound', 'This submission was created before Postmill recorded its store account, so it cannot be resumed or refreshed. Cancel it and start a new submission.')
+  isDestinationUnbound(submission)
+  && ['destination_mismatch', 'handler_unavailable'].includes(submission.errorCode || '')
+    ? t('sell_error_destination_unbound', 'This submission was created before Postmill recorded its store account, so it cannot be resumed or refreshed. Start a new submission to publish this design again.')
     : specificFailureCopy(submission.errorCode, t);
 
 const failureCopy = (submission: SellDesignSubmission, t: ReturnType<typeof useT>) =>
@@ -154,7 +164,13 @@ export const ResultView = ({
     live: { title: t('sell_live_title', 'Your design is live'), description: t('sell_live_description', 'The listing is approved and available in Postmill Templates.'), tone: 'text-(--positive)' },
     rejected: { title: t('sell_rejected_title', 'The listing was not approved'), description: submission.listing?.rejectionReason || submission.processingError || t('sell_rejected_description', 'Open the selling dashboard for the review details. You can edit the design and submit a new version.'), tone: 'text-dangerText' },
     failed: { title: t('sell_failed_title', 'The submission could not be completed'), description: failureCopy(submission, t), tone: 'text-dangerText' },
-    cancelled: { title: t('sell_cancelled_title', 'The submission was cancelled'), description: t('sell_cancelled_description', 'No listing was created from this attempt. Temporary submission files are being removed. You can start a new submission whenever you are ready.'), tone: 'text-newTableText' },
+    cancelled: {
+      title: t('sell_cancelled_title', 'The submission was cancelled'),
+      description: legacyDuplicateRisk(submission)
+        ? t('sell_legacy_cancelled_description', 'Cancellation stopped local processing, but this pre-upgrade submission may already have been accepted by the store. Check the selling dashboard for an existing listing before starting another submission.')
+        : t('sell_cancelled_description', 'No listing was created from this attempt. Temporary submission files are being removed. You can start a new submission whenever you are ready.'),
+      tone: 'text-newTableText',
+    },
     moderated: { title: t('sell_moderated_title', 'The store moderated this listing'), description: submission.listing?.rejectionReason || submission.processingError || t('sell_moderated_description', 'The store changed this listing during moderation. Open the selling dashboard for the decision and any available next steps.'), tone: 'text-priorityMedium' },
     suspended: { title: t('sell_suspended_title', 'Paused by the store'), description: submission.listing?.rejectionReason || t('sell_suspended_description', 'The store has paused this listing. Existing purchases are unaffected.'), tone: 'text-priorityMedium' },
     delisted: { title: t('sell_delisted_title', 'Removed from sale'), description: t('sell_delisted_description', 'This listing is no longer available for new purchases. Existing buyers keep their files.'), tone: 'text-priorityMedium' },
@@ -341,12 +357,14 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
       if (!response.ok) {
         throw new Error(body?.message || body?.error_description || t('sell_cancel_error', 'The submission could not be cancelled. Check the connection and try again.'));
       }
+      const legacyOutcomeUnknown = isDestinationUnbound(submission) && ['uploading', 'uncertain'].includes(submission.status);
       adopt({
         ...submission,
         status: 'cancelled',
-        errorCode: undefined,
+        errorCode: legacyOutcomeUnknown ? 'upload_outcome_unknown' : undefined,
         processingError: undefined,
         destinationMismatch: undefined,
+        destinationUnboundDuplicateRisk: legacyOutcomeUnknown || submission.destinationUnboundDuplicateRisk,
       });
       return true;
     } catch (cause) {
@@ -359,14 +377,11 @@ export const SellDesignDialog = ({ store, initialPreview, saveDesign, onClose, o
 
   const resetNew = async () => {
     const unbound = isDestinationUnbound(submission);
-    const legacyDuplicateRisk = unbound && !!submission && (
-      !!submission.storeTemplateId
-      || LEGACY_DUPLICATE_RISK_STATUSES.has(submission.status)
-    );
-    if (submission?.status === 'needs_reconciliation' || legacyDuplicateRisk) {
+    const legacyRisk = legacyDuplicateRisk(submission);
+    if (submission?.status === 'needs_reconciliation' || legacyRisk) {
       const approved = await decision.open({
         title: t('sell_reconcile_confirm_title', 'Start another submission?'),
-        description: legacyDuplicateRisk && submission?.status !== 'needs_reconciliation'
+        description: legacyRisk && submission?.status !== 'needs_reconciliation'
           ? t('sell_legacy_confirm_description', 'The store may already have a listing from this pre-upgrade submission. Check the selling dashboard first. Continuing can create a duplicate listing.')
           : t('sell_reconcile_confirm_description', 'The store may already have accepted the previous upload. Check the selling dashboard first. Continuing can create a duplicate listing if that upload was accepted.'),
         approveLabel: t('sell_reconcile_confirm_approve', 'I checked — start a new submission'),

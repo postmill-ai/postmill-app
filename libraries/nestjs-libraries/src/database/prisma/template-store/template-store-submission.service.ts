@@ -49,6 +49,13 @@ export const TEMPLATE_STORE_QUEUED_TIMEOUT_MS = 30 * 60_000;
 
 const ACTIVE_SUBMISSION_STATUSES = ['queued', 'rendering', 'packaging', 'ready', 'uploading', 'uncertain', 'awaiting_credits'];
 const RENDER_RESERVATION_STATUSES = ['queued', 'rendering'];
+// A legacy unbound row in one of these states may already have a store listing
+// even though its original destination was never recorded. A cancelled legacy
+// upload keeps this code so reopening Sell Design still warns about duplicates.
+const LEGACY_DUPLICATE_RISK_STATUSES = [
+  'live', 'pending_review', 'submitted', 'processing', 'moderated', 'uncertain', 'uploading',
+];
+const LEGACY_UNKNOWN_UPLOAD_CODE = 'upload_outcome_unknown';
 
 // Store statuses worth telling the submitter about. The dialog polls only while
 // a submission is actionable, so a member who closes it learns these outcomes
@@ -387,6 +394,17 @@ export class TemplateStoreSubmissionService {
 
   private destinationUnbound(submission: any) {
     return !submission.storeOrigin || !submission.storeAccountId;
+  }
+
+  private destinationUnboundDuplicateRisk(submission: any) {
+    if (!this.destinationUnbound(submission)) return false;
+    if (submission.storeTemplateId) return true;
+    if (LEGACY_DUPLICATE_RISK_STATUSES.includes(submission.status)) return true;
+    if (submission.status !== 'cancelled') return false;
+    const code = submission.errorCode === 'cleanup_pending'
+      ? submission.cleanupErrorCode
+      : submission.errorCode;
+    return code === LEGACY_UNKNOWN_UPLOAD_CODE;
   }
 
   private destinationMatches(submission: any, pairing: any) {
@@ -1179,6 +1197,7 @@ export class TemplateStoreSubmissionService {
         markRenderDeleted(render);
       }
       const requiresCleanup = cleanupPending || retained.some((render) => render.fileId && render.status !== 'deleted');
+      const preserveCancelledRisk = status === 'cancelled' && originalErrorCode === LEGACY_UNKNOWN_UPLOAD_CODE;
       await this._repository.updateSubmission(orgId, id, {
         status,
         archivePath: null,
@@ -1187,7 +1206,9 @@ export class TemplateStoreSubmissionService {
         renders: retained,
         errorCode: requiresCleanup
           ? 'cleanup_pending'
-          : ['failed', 'needs_reconciliation'].includes(status) ? originalErrorCode : null,
+          : ['failed', 'needs_reconciliation'].includes(status) || preserveCancelledRisk
+            ? originalErrorCode
+            : null,
         cleanupErrorCode: requiresCleanup ? originalErrorCode : null,
       });
     } catch (error) {
@@ -1268,6 +1289,7 @@ export class TemplateStoreSubmissionService {
       organizationId: org.id,
       ...(destinationMismatch ? { destinationMismatch: true } : {}),
       ...(this.destinationUnbound(submission) ? { destinationUnbound: true } : {}),
+      ...(this.destinationUnboundDuplicateRisk(submission) ? { destinationUnboundDuplicateRisk: true } : {}),
     };
   }
 
@@ -1409,11 +1431,17 @@ export class TemplateStoreSubmissionService {
     const cancellable = unbound
       ? ACTIVE_SUBMISSION_STATUSES
       : ['queued', 'rendering', 'packaging', 'ready', 'awaiting_credits'];
+    const legacyOutcomeUnknown = unbound && ['uploading', 'uncertain'].includes(submission.status);
     const cancelled = await this._repository.transitionSubmission(
       org.id,
       id,
       cancellable,
-      { status: 'cancelled', errorCode: null, errorMessage: null, nextAttemptAt: null }
+      {
+        status: 'cancelled',
+        errorCode: legacyOutcomeUnknown ? LEGACY_UNKNOWN_UPLOAD_CODE : null,
+        errorMessage: null,
+        nextAttemptAt: null,
+      }
     );
     if (!cancelled.count) throw new BadRequestException('This submission can no longer be cancelled');
     await this.cleanup(org.id, id, 'cancelled');

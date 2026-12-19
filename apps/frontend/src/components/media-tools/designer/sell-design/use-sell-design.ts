@@ -37,6 +37,7 @@ export interface SellDesignSubmission {
   errorCode?: string;
   destinationMismatch?: boolean;
   destinationUnbound?: boolean;
+  destinationUnboundDuplicateRisk?: boolean;
   renders?: Array<{ outputId: string; status: string; bytes: number }>;
   listing?: any;
 }

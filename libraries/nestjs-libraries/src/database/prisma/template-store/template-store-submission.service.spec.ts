@@ -581,7 +581,16 @@ describe('TemplateStoreSubmissionService destination binding', () => {
 
     expect(result.destinationUnbound).toBe(true);
     expect(result.destinationMismatch).toBeUndefined();
+    expect(result.destinationUnboundDuplicateRisk).toBeUndefined();
     expect(f.store.request).not.toHaveBeenCalled();
+  });
+
+  it('flags legacy unbound uploads whose store outcome may already exist as duplicate risk', async () => {
+    const f = fixture({ status: 'uncertain', storeOrigin: null, storeAccountId: null });
+
+    const result = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+
+    expect(result.destinationUnboundDuplicateRisk).toBe(true);
   });
 
   it('requires explicit reconciliation before resuming a legacy submission with no destination', async () => {
@@ -904,7 +913,41 @@ describe('TemplateStoreSubmissionService reviewed recovery', () => {
 
     await expect(f.service.cancel({ id: 'org-1' } as any, f.submission.id)).resolves.toEqual({ cancelled: true });
     expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.errorCode).toBe('upload_outcome_unknown');
+    const presented = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+    expect(presented.destinationUnbound).toBe(true);
+    expect(presented.destinationUnboundDuplicateRisk).toBe(true);
+  });
+
+  it('keeps duplicate-risk state when a cancelled legacy upload still needs cleanup', async () => {
+    const f = fixture({
+      status: 'uncertain',
+      storeOrigin: null,
+      storeAccountId: null,
+      mode: 'video',
+      archivePath: null,
+      renders: [{ outputId: 'output-1', jobId: 'job-old', status: 'rendering' }],
+    });
+    f.video.getJob.mockResolvedValue({ id: 'job-old', status: 'processing' });
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('cancelled');
+    expect(f.submission.errorCode).toBe('cleanup_pending');
+    expect(f.submission.cleanupErrorCode).toBe('upload_outcome_unknown');
+    const presented = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+    expect(presented.destinationUnboundDuplicateRisk).toBe(true);
+  });
+
+  it('does not mark a cancelled legacy submission that never uploaded as duplicate risk', async () => {
+    const f = fixture({ status: 'ready', storeOrigin: null, storeAccountId: null });
+
+    await f.service.cancel({ id: 'org-1' } as any, f.submission.id);
+
+    expect(f.submission.status).toBe('cancelled');
     expect(f.submission.errorCode).toBeNull();
+    const presented = await f.service.get({ id: 'org-1' } as any, f.submission.id);
+    expect(presented.destinationUnboundDuplicateRisk).toBeUndefined();
   });
 
   it('still refuses to cancel an accepted legacy submission locally', async () => {

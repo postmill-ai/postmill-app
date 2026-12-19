@@ -358,14 +358,69 @@ describe('SellDesignDialog review states', () => {
     expect(mocks.fetch.mock.calls.some(([url]: any[]) => url === '/template-store/submissions/submission-1/cancel')).toBe(false);
   });
 
-  it('shows legacy copy for an unbound destination failure instead of sending the user to reconnect an account', async () => {
-    mocks.latest = makeSubmission('failed', { errorCode: 'destination_mismatch', destinationUnbound: true });
+  it('keeps duplicate-risk confirmation after cancelling a legacy unbound uncertain submission and shows non-misleading cancelled copy', async () => {
+    mocks.latest = makeSubmission('uncertain', { destinationUnbound: true });
     mocks.submission = mocks.latest;
     renderDialog();
 
-    expect(await screen.findByText(/created before Postmill recorded its store account, so it cannot be resumed or refreshed/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel submission' }));
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/template-store/submissions/submission-1/cancel', { method: 'POST' }));
+    expect(await screen.findByText('The submission was cancelled')).toBeTruthy();
+    expect(screen.getByText(/may already have been accepted by the store/)).toBeTruthy();
+    expect(screen.queryByText('No listing was created from this attempt.')).toBeNull();
+    expect(mocks.decisionOpen).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new submission' }));
+
+    await waitFor(() => expect(mocks.decisionOpen).toHaveBeenCalledTimes(1));
+    expect(mocks.decisionOpen.mock.calls[0][0].description).toMatch(/duplicate listing/);
+    expect(await screen.findByText('Mock listing form')).toBeTruthy();
+  });
+
+  it('requires duplicate-risk confirmation after reopening a cancelled legacy upload', async () => {
+    mocks.latest = makeSubmission('cancelled', {
+      destinationUnbound: true,
+      destinationUnboundDuplicateRisk: true,
+      errorCode: 'upload_outcome_unknown',
+    });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText(/may already have been accepted by the store/)).toBeTruthy();
+    expect(screen.queryByText('No listing was created from this attempt.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Start a new submission' }));
+
+    await waitFor(() => expect(mocks.decisionOpen).toHaveBeenCalledTimes(1));
+    expect(mocks.decisionOpen.mock.calls[0][0].description).toMatch(/duplicate listing/);
+    expect(await screen.findByText('Mock listing form')).toBeTruthy();
+  });
+
+  it.each([
+    ['destination_mismatch', /Cancel it/],
+    ['handler_unavailable', /Resume submission/],
+  ])('shows legacy failure copy for an unbound %s failure without naming hidden actions', async (errorCode, hiddenAction) => {
+    mocks.latest = makeSubmission('failed', { errorCode, destinationUnbound: true });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText(/created before Postmill recorded its store account, so it cannot be resumed or refreshed\. Start a new submission/)).toBeTruthy();
+    expect(screen.queryByText(hiddenAction)).toBeNull();
     expect(screen.queryByText(/Reconnect that account/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Resume submission' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel submission' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Start a new submission' })).toBeTruthy();
+  });
+
+  it('shows legacy destination copy on reconciliation without naming a hidden cancel action', async () => {
+    mocks.latest = makeSubmission('needs_reconciliation', { errorCode: 'destination_mismatch', destinationUnbound: true });
+    mocks.submission = mocks.latest;
+    renderDialog();
+
+    expect(await screen.findByText(/created before Postmill recorded its store account, so it cannot be resumed or refreshed\. Start a new submission/)).toBeTruthy();
+    expect(screen.queryByText(/Cancel it/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel submission' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Start a new submission anyway' })).toBeTruthy();
   });
 
   it('reports cancellation failures without leaving the legacy progress view', async () => {
