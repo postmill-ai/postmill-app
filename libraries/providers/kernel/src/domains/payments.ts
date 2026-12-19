@@ -165,6 +165,22 @@ export type NormalizedPaymentEvent =
       /** Add-on failures notify the billing contact without entering organization dunning. */
       isAddon?: boolean;
     })
+  | (NormalizedEventBase & {
+      type: 'payment.refunded';
+      providerChargeRef?: string;
+      amountCents?: number;
+      currency?: string;
+      /** True when the vendor reports the whole charge refunded (not a partial refund). */
+      fullRefund: boolean;
+    })
+  | (NormalizedEventBase & {
+      type: 'payment.disputed';
+      providerChargeRef?: string;
+      providerDisputeRef?: string;
+      amountCents?: number;
+      currency?: string;
+      reason?: string;
+    })
   | (NormalizedEventBase & { type: 'addons.changed' })
   | (NormalizedEventBase & {
       type: 'subscription.renewal_upcoming';

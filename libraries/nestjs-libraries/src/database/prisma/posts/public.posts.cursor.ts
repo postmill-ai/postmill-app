@@ -106,10 +106,11 @@ export function decodePublicPostsCursor(cursor: string): PublicPostsCursor {
 }
 
 /**
- * Cursors returned before keyset pagination were numeric offsets. Keep
+ * Cursors returned by the original public listing were numeric offsets. Keep
  * accepting them (and numeric strings from query parsing) so in-flight clients
- * and stored cursors continue to work; new responses always emit opaque keyset
- * cursors.
+ * and stored cursors continue to work; the legacy numeric offset is still
+ * returned in `cursor`, while new responses also expose the opaque keyset
+ * cursor as the additive `nextCursor` field.
  */
 export function parseLegacyPublicPostsOffset(
   cursor: string | number | null | undefined
