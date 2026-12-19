@@ -86,10 +86,14 @@ describe('AiDesignerAssetService', () => {
     const { service, aiDefaults } = makeService();
 
     await expect(
-      (service as any)._handler({
-        ...makeContext(),
-        metadata: { orgId: ORG_ID, signal: AbortSignal.abort() },
-      })
+      (service as any)._handler(
+        {
+          ...makeContext(),
+          metadata: { orgId: ORG_ID },
+        },
+        undefined,
+        AbortSignal.abort()
+      )
     ).rejects.toThrow('Cancelled');
     expect(aiDefaults.textToImage).not.toHaveBeenCalled();
   });
@@ -105,10 +109,14 @@ describe('AiDesignerAssetService', () => {
       });
     });
 
-    const pending = (service as any)._handler({
-      ...makeContext(),
-      metadata: { orgId: ORG_ID, signal: controller.signal },
-    });
+    const pending = (service as any)._handler(
+      {
+        ...makeContext(),
+        metadata: { orgId: ORG_ID },
+      },
+      undefined,
+      controller.signal
+    );
     await vi.waitFor(() => expect(captured).toBeDefined());
     expect(captured!.aborted).toBe(false);
 

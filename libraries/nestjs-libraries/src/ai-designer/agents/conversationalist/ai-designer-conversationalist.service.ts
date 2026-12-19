@@ -121,11 +121,16 @@ export class AiDesignerConversationalistService implements OnModuleInit {
 
   private _handler: InProcessHandler = async (
     context: ContextPacket,
-    _agent: AgentConfig
+    _agent: AgentConfig,
+    dispatchSignal?: AbortSignal
   ): Promise<AgentResponse> => {
-    // The session signal rides in metadata from the conductor — a cancelled
-    // or timed-out session must not start a billable classification call.
-    const signal = context.metadata?.signal as AbortSignal | undefined;
+    // The conductor's per-dispatch AbortSignal arrives as the third handler
+    // argument (with the legacy metadata carrier kept for direct callers) — a
+    // cancelled or timed-out session must not start a billable classification
+    // call.
+    const signal =
+      dispatchSignal ??
+      (context.metadata?.signal as AbortSignal | undefined);
     throwIfAborted(signal);
     const parsed = parseAgentInput<ChatInput>(context.raw_input);
     if (isAgentInputError(parsed)) {

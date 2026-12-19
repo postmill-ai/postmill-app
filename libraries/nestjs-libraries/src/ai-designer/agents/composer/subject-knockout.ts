@@ -2,6 +2,11 @@ import type { DesignerElement } from '../../../media/designer-doc/designer-doc.s
 import { maskRecipeById } from '../../design-language/mask-recipes';
 import type { DesignSlot } from '../../ai-designer.types';
 import { aiDesignerFailureLog } from '../../conductor/failure-recovery';
+import {
+  isCancellationError,
+  raceWithAbort,
+  throwIfAborted,
+} from '../../util/throw-if-aborted';
 
 /**
  * Cutting the subject out of its background so type can pass behind it.
@@ -68,16 +73,23 @@ export const MAX_KNOCKOUTS_PER_DESIGN = 1;
 export const applyKnockouts = async (
   requests: KnockoutRequest[],
   deps: KnockoutDeps,
-  orgId?: string
+  orgId?: string,
+  signal?: AbortSignal
 ): Promise<Map<string, Partial<DesignerElement>>> => {
   const patches = new Map<string, Partial<DesignerElement>>();
+  throwIfAborted(signal);
 
   for (const request of requests.slice(0, MAX_KNOCKOUTS_PER_DESIGN)) {
+    throwIfAborted(signal);
     const source = request.element.src;
     if (!source) continue;
 
     try {
-      const cut = await deps.removeBackground(source, orgId);
+      const cut = await raceWithAbort(
+        deps.removeBackground(source, orgId),
+        signal
+      );
+      throwIfAborted(signal);
       if (!cut) {
         deps.warn(
           `Subject knockout unavailable for "${request.slot.id}" — no provider returned a cut-out; using the photograph as supplied.`
@@ -85,7 +97,11 @@ export const applyKnockouts = async (
         continue;
       }
 
-      const imported = await deps.importFromUrl(cut, orgId);
+      const imported = await raceWithAbort(
+        deps.importFromUrl(cut, orgId),
+        signal
+      );
+      throwIfAborted(signal);
       if (!imported?.path || !imported.id) {
         deps.warn(
           `Subject knockout for "${request.slot.id}" could not be stored; using the photograph as supplied.`
@@ -104,6 +120,10 @@ export const applyKnockouts = async (
         originalSrc: request.element.originalSrc || source,
       });
     } catch (err) {
+      throwIfAborted(signal);
+      if (isCancellationError(err)) {
+        throw err;
+      }
       deps.warn(
         `Subject knockout failed for "${request.slot.id}" (${aiDesignerFailureLog(err)}). Using the photograph as supplied.`
       );
