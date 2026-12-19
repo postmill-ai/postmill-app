@@ -1,7 +1,7 @@
 'use client';
 
 import { Slider } from '@postmill-ai/react/form/slider';
-import React, { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import type { Subscription } from '@prisma/client';
@@ -47,26 +47,34 @@ export const Prorate: FC<{
   const fetch = useFetch();
   const [price, setPrice] = useState<number | false>(0);
   const [loading, setLoading] = useState(false);
+  const requestId = useRef(0);
   const calculatePrice = useDebouncedCallback(async () => {
+    const request = ++requestId.current;
     setLoading(true);
     setPrice(false);
-    setPrice(
-      (
-        await (
-          await fetch('/billing/prorate', {
-            method: 'POST',
-            body: JSON.stringify({
-              period,
-              billing: pack,
-            }),
-          })
-        ).json()
-      ).price
-    );
+    const res = await fetch('/billing/prorate', {
+      method: 'POST',
+      body: JSON.stringify({
+        period,
+        billing: pack,
+      }),
+    });
+    if (request !== requestId.current) {
+      return;
+    }
+    const nextPrice = (await res.json()).price;
+    if (request !== requestId.current) {
+      return;
+    }
+    setPrice(nextPrice);
     setLoading(false);
   }, 500);
   useEffect(() => {
     calculatePrice();
+    return () => {
+      requestId.current += 1;
+      calculatePrice.cancel();
+    };
   }, [period, pack, calculatePrice]);
   if (loading) {
     return (
