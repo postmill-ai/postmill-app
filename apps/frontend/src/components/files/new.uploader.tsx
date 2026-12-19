@@ -906,6 +906,53 @@ export function useUppyUploader(props: {
     // deferral and the redirect for their NO_WORKSPACE responses.
     const isLocalUpload = () => transloaditRef.current.length === 0;
 
+    // autoProceed schedules a run for newly added files before that run has a
+    // `currentUploads` entry (the timer has not fired, or `upload()` is still
+    // in pre-upload validation). A tracked file that has not started uploading
+    // yet and is not errored still belongs to the local batch, so an error or
+    // completion in an overlapping run must not release the deferral while it
+    // waits. Files a previous run failed keep their `.error` flag and are not
+    // mistaken for a queued run.
+    const hasQueuedLocalUploads = () => {
+      if (!isLocalUpload()) {
+        return false;
+      }
+      const state = uppy.getState() as any;
+      const inFlight = new Set(
+        Object.values(state?.currentUploads ?? {}).flatMap((upload: any) =>
+          Array.isArray(upload?.fileIDs) ? upload.fileIDs : []
+        )
+      );
+      return Object.values(state?.files ?? {}).some(
+        (file: any) =>
+          file &&
+          !file.error &&
+          !inFlight.has(file.id) &&
+          file.progress?.uploadStarted == null &&
+          pendingFileIds.has(file.id)
+      );
+    };
+
+    // A single-file retry runs in its own currentUploads entry. Its terminal
+    // upload-success/upload-error can arrive while that entry is still present
+    // (Uppy removes it after the plugin step returns), so ignore only that
+    // one-file run when deciding whether any sibling upload is still active.
+    const hasUnsettledLocalUploads = (settlingRetryFileId?: string) => {
+      if (settlingRetryFileId) {
+        const state = uppy.getState() as any;
+        const hasOtherActiveUploads = Object.values(
+          state?.currentUploads ?? {}
+        ).some(
+          (upload: any) =>
+            !Array.isArray(upload?.fileIDs) ||
+            upload.fileIDs.length !== 1 ||
+            upload.fileIDs[0] !== settlingRetryFileId
+        );
+        return hasOtherActiveUploads || hasQueuedLocalUploads();
+      }
+      return hasActiveUploads() || hasQueuedLocalUploads();
+    };
+
     const releaseLocalBatch = () => {
       if (!localBatchActiveRef.current) {
         return;
@@ -982,6 +1029,21 @@ export function useUppyUploader(props: {
       markNoWorkspaceRedirectPending();
       if (consumeNoWorkspaceRedirectPending()) {
         navigateToNoWorkspace();
+      }
+    };
+
+    // A single-file retry emits no `complete`; once its own one-file run is
+    // ignored and no other local upload remains, settle the shared batch. A
+    // revoked workspace (or a redirect deferred by another request) still owns
+    // the lost-workspace handoff and navigation.
+    const settleSingleFileRetry = (fileId: string) => {
+      if (hasUnsettledLocalUploads(fileId)) {
+        return;
+      }
+      if (localLostWorkspaceRef.current || isNoWorkspaceRedirectPending()) {
+        routeLostLocalBatch();
+      } else {
+        releaseLocalBatch();
       }
     };
 
@@ -1966,7 +2028,12 @@ export function useUppyUploader(props: {
         awaitingEnd = true;
         releaseLockIfIdle();
       }
-      releaseLocalBatch();
+      // An ordinary error in one overlapping run must not drop the shared
+      // NO_WORKSPACE deferral while another run is still active or queued;
+      // the last one out owns the release (and any lost-workspace redirect).
+      if (!hasUnsettledLocalUploads()) {
+        releaseLocalBatch();
+      }
     });
     uppy.on('cancel-all', () => {
       // The user (or the host) ended the batch before it could complete;
@@ -2119,12 +2186,21 @@ export function useUppyUploader(props: {
         // A preserved Transloadit batch can also end here without a `complete`
         // event, so a preserved failed file must not keep holding the lock.
         if (preserveFilesOnErrorRef.current) {
-          retryingFileIds.delete(file.id);
+          const wasRetrying = retryingFileIds.delete(file.id);
           settleFiles([file.id]);
           releaseLockIfIdle();
+          if (wasRetrying) {
+            settleSingleFileRetry(file.id);
+          } else if (
+            !localLostWorkspaceRef.current &&
+            !hasUnsettledLocalUploads()
+          ) {
+            releaseLocalBatch();
+          }
         } else if (retryingFileIds.delete(file.id)) {
           settleFiles([file.id]);
           releaseLockIfIdle();
+          settleSingleFileRetry(file.id);
         }
       } finally {
         // Only now may the failed file be removed. Transloadit removals are
@@ -2169,7 +2245,7 @@ export function useUppyUploader(props: {
         // files in Uppy until their async upload-error reports finish so they
         // can still surface the failure notice before Uppy is destroyed.
         settleFiles([...successful, ...failed].map((file) => file.id));
-        if (!hasActiveUploads()) {
+        if (!hasUnsettledLocalUploads()) {
           releaseLocalBatch();
         }
         teardownDetachedIfIdle();
@@ -2248,7 +2324,7 @@ export function useUppyUploader(props: {
         // reported as a successful batch or read as a Transloadit assembly.
         if (!successful.length && !failed.length) {
           if (isLocalUpload() && localLostWorkspaceRef.current) {
-            if (!hasActiveUploads()) {
+            if (!hasUnsettledLocalUploads()) {
               routeLostLocalBatch();
             }
           }
@@ -2391,7 +2467,7 @@ export function useUppyUploader(props: {
           if (savedMedia.length > 0) {
             notifySavedMediaWithoutHost(savedMedia, sortedSuccessful, failed);
           }
-          if (!hasActiveUploads()) {
+          if (!hasUnsettledLocalUploads()) {
             releaseLocalBatch();
           }
           return;
@@ -2410,7 +2486,7 @@ export function useUppyUploader(props: {
         if (localLost) {
           // Wait for the last concurrent upload; it reports every stored row
           // and owns the redirect.
-          if (!hasActiveUploads()) {
+          if (!hasUnsettledLocalUploads()) {
             routeLostLocalBatch();
           }
           return;
@@ -2446,7 +2522,7 @@ export function useUppyUploader(props: {
               }))
           )
         );
-        if (!hasActiveUploads()) {
+        if (!hasUnsettledLocalUploads()) {
           releaseLocalBatch();
         }
       } catch (error) {
@@ -2619,7 +2695,12 @@ export function useUppyUploader(props: {
             } else {
               notifySavedMediaWithoutHost([response.body], [file]);
             }
+            // The row reached the host above; remember it so a lost-workspace
+            // settlement (now or from a later sibling) does not hand it over
+            // a second time.
+            localReportedRef.current.add(reportedKey(response.body));
           }
+          settleSingleFileRetry(file.id);
         }
       }
     });

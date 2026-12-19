@@ -221,6 +221,16 @@ export class MediaJobsActivity {
       this.logger.warn(`Stale-landing reclaim failed: ${(err as Error).message}`);
     }
 
+    // KAN-2530: deliver ready notices/thumbnails for completed jobs whose post-completion
+    // state was persisted but never confirmed delivered (failed read or worker restart).
+    try {
+      const reconciled = await this._lifecycle.reconcilePendingPostCompletions();
+      result.processed += reconciled;
+      result.completed += reconciled;
+    } catch (err) {
+      this.logger.warn(`Post-completion reconciliation failed: ${(err as Error).message}`);
+    }
+
     // §6.2 crash-recovery: finish extra-artifact batches whose fan-out died mid-loop. The
     // primary is already `completed`, so the pending/processing pass below never sees them.
     try {

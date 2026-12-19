@@ -53,21 +53,24 @@ describe('splitClipAnimation timed text', () => {
 });
 
 describe('splitClipAnimation beats', () => {
-  it('keeps beats before the cut on the first half and rebases the rest', () => {
+  it('partitions clip-local beats at the cut and rebases the second half', () => {
     const clip = {
       id: 'clip',
       startMs: 1000,
       endMs: 3000,
       beats: [0, 250, 500, 1000, 1750],
     };
+
     const { first, second } = splitClipAnimation(clip, 500);
 
     expect(first.beats).toEqual([0, 250]);
+    // A beat exactly on the cut belongs to the half where audio resumes.
     expect(second.beats).toEqual([0, 500, 1250]);
   });
 
-  it('leaves clips without beats without a beats array', () => {
-    const { first, second } = splitClipAnimation({ startMs: 0, endMs: 1000 }, 500);
+  it('leaves clips without a beat grid without one', () => {
+    const { first, second } = splitClipAnimation({ id: 'clip', startMs: 0, endMs: 1000 }, 500);
+
     expect(first.beats).toBeUndefined();
     expect(second.beats).toBeUndefined();
   });
