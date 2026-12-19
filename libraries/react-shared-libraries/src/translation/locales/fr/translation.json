@@ -7037,6 +7037,7 @@
   "access_revoked": "Accès révoqué avec succès",
   "action_approved": "Action approuvée",
   "action_failed": "Échec de l'action",
+  "approval_new_draft_required": "Demandez à l'assistant de créer un nouveau brouillon pour réessayer.",
   "active_until_date": "Actif jusqu'au {{date}}",
   "activity": "Activité",
   "adapter_type": "Base de données vectorielle",

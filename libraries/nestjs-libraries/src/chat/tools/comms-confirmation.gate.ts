@@ -36,6 +36,38 @@ export type ParkedToolResult = {
   instructions: string;
 };
 
+/**
+ * Outcome of an approved browser-UI action, persisted under the confirmation
+ * id so a retry (ambiguous timeout, provider error, double click) replays the
+ * original result instead of hitting a consumed-and-deleted record (404).
+ */
+export type UiExecutionError = {
+  statusCode: number;
+  message: string;
+};
+
+export type UiOutcomeRecord = {
+  confirmationId: string;
+  orgId: string;
+  userId: string;
+  toolId: string;
+  status: 'executing' | 'completed' | 'failed';
+  idempotencyKey?: string;
+  startedAt: number;
+  finishedAt?: number;
+  expiresAt: number;
+  result?: unknown;
+  error?: UiExecutionError;
+};
+
+export type UiPendingClaim =
+  | { state: 'new'; pending: PendingAction }
+  | { state: 'executing' }
+  | { state: 'completed'; result: unknown }
+  | { state: 'failed'; error: UiExecutionError }
+  | { state: 'conflict' }
+  | { state: 'missing' };
+
 const PARKED_INSTRUCTIONS =
   'This action has NOT been executed. Do not call this tool again. Tell the user exactly what will happen (use the summary) and end your reply with: "Reply YES to confirm or NO to cancel."';
 
@@ -102,6 +134,10 @@ type ApprovalPreparableTool = {
 @Injectable()
 export class CommsConfirmationGate {
   static readonly TTL_SECONDS = 15 * 60;
+  /** While a confirmed action is running; short so a crashed worker never blocks retries forever. */
+  static readonly UI_EXECUTING_TTL_SECONDS = 5 * 60;
+  /** Completed/failed outcomes stay replayable across an ambiguous client retry. */
+  static readonly UI_OUTCOME_TTL_SECONDS = 24 * 60 * 60;
   private readonly _logger = new Logger(CommsConfirmationGate.name);
   // toolId → fully wrapped execute (gate → firewall → Tool.execute), so a
   // confirmed run still goes through the firewall and schema validation.
@@ -116,6 +152,11 @@ export class CommsConfirmationGate {
   /** Redis key for a browser-UI parked action (unguessable confirmation id). */
   static uiKey(confirmationId: string): string {
     return `ui:pending:${confirmationId}`;
+  }
+
+  /** Redis key for a browser-UI confirmation's execution outcome (replay record). */
+  static uiOutcomeKey(confirmationId: string): string {
+    return `ui:confirmation:${confirmationId}`;
   }
 
   wrap<
@@ -349,33 +390,225 @@ export class CommsConfirmationGate {
     return action;
   }
 
+  private parseUiOutcome(raw: string): UiOutcomeRecord | null {
+    try {
+      const record = JSON.parse(raw) as UiOutcomeRecord;
+      if (
+        !record ||
+        !record.expiresAt ||
+        record.expiresAt <= Date.now() ||
+        !['executing', 'completed', 'failed'].includes(record.status)
+      ) {
+        return null;
+      }
+      return record;
+    } catch {
+      return null;
+    }
+  }
+
   /**
-   * Atomically consume a UI-parked action: only the owning org/user can take
-   * it, and the record is deleted via compare-and-delete BEFORE execution so
-   * two approve clicks (or a retried request) cannot run the mutation twice.
-   * A concurrent consumer that loses the race sees the value changed/gone and
-   * is refused, on real Redis and on the in-process MockRedis fallback alike.
+   * Read a confirmation's persisted outcome for the owning org/user. Returns
+   * null when absent/expired/malformed or owned by someone else (never leak a
+   * result across identities). A key mismatch on the optional idempotency key
+   * is surfaced as a conflict instead of replaying another caller's outcome.
+   */
+  private async readUiOutcome(
+    confirmationId: string,
+    orgId: string,
+    userId: string,
+    idempotencyKey?: string,
+  ): Promise<UiPendingClaim | null> {
+    const key = CommsConfirmationGate.uiOutcomeKey(confirmationId);
+    const raw = await this._redis.get(key);
+    if (!raw) return null;
+    const rawString = String(raw);
+    const record = this.parseUiOutcome(rawString);
+    if (!record) {
+      await this._redis.compareAndDelete(key, rawString);
+      return null;
+    }
+    if (record.orgId !== orgId || record.userId !== userId) {
+      return null;
+    }
+    if (
+      idempotencyKey &&
+      record.idempotencyKey &&
+      record.idempotencyKey !== idempotencyKey
+    ) {
+      return { state: 'conflict' };
+    }
+    if (record.status === 'executing') return { state: 'executing' };
+    if (record.status === 'completed') {
+      return { state: 'completed', result: record.result };
+    }
+    return {
+      state: 'failed',
+      error: record.error ?? {
+        statusCode: 400,
+        message: 'The approved action failed',
+      },
+    };
+  }
+
+  /**
+   * Atomically claim a UI-parked action for execution. Only the owning
+   * org/user can claim it. Claiming writes a confirmation-scoped `executing`
+   * outcome with SET NX BEFORE the parked record is removed, so a concurrent
+   * or retried approval sees `executing`/`completed`/`failed` instead of a
+   * 404, and the mutation can never run twice. On real Redis and on the
+   * in-process MockRedis fallback alike, exactly one caller wins `new`.
+   */
+  async claimUiPending(
+    confirmationId: string,
+    orgId: string,
+    userId: string,
+    idempotencyKey?: string,
+  ): Promise<UiPendingClaim> {
+    const normalizedKey = idempotencyKey?.trim() || undefined;
+
+    // Prefer a persisted outcome: a successful call whose response was lost
+    // must replay even though its parked record is already gone.
+    const existing = await this.readUiOutcome(
+      confirmationId,
+      orgId,
+      userId,
+      normalizedKey,
+    );
+    if (existing) return existing;
+
+    const key = CommsConfirmationGate.uiKey(confirmationId);
+    const raw = await this._redis.get(key);
+    if (!raw) {
+      // A concurrent claimant may have transitioned between the two reads.
+      const raced = await this.readUiOutcome(
+        confirmationId,
+        orgId,
+        userId,
+        normalizedKey,
+      );
+      return raced ?? { state: 'missing' };
+    }
+    const rawString = String(raw);
+    const action = this.parseUiPending(rawString);
+    if (!action) {
+      await this._redis.compareAndDelete(key, rawString);
+      return { state: 'missing' };
+    }
+    if (action.orgId !== orgId || action.userId !== userId) {
+      return { state: 'missing' };
+    }
+
+    const now = Date.now();
+    // The executing outcome must never expire before the parked record it
+    // shadows: if deleting the parked record fails, an expired outcome would
+    // let a retry re-claim and execute the same action twice.
+    const executingTtl = Math.max(
+      CommsConfirmationGate.UI_EXECUTING_TTL_SECONDS,
+      Math.ceil((action.expiresAt - now) / 1000),
+    );
+    const outcomeKey = CommsConfirmationGate.uiOutcomeKey(confirmationId);
+    const executing: UiOutcomeRecord = {
+      confirmationId,
+      orgId,
+      userId,
+      toolId: action.toolId,
+      status: 'executing',
+      ...(normalizedKey ? { idempotencyKey: normalizedKey } : {}),
+      startedAt: now,
+      expiresAt: now + executingTtl * 1000,
+    };
+    const claimed = await this._redis.setIfAbsent(
+      outcomeKey,
+      JSON.stringify(executing),
+      executingTtl,
+    );
+    if (!claimed) {
+      const raced = await this.readUiOutcome(
+        confirmationId,
+        orgId,
+        userId,
+        normalizedKey,
+      );
+      return raced ?? { state: 'missing' };
+    }
+
+    // The executing outcome is visible now; removing the parked record cannot
+    // open a 404 window for retries because they read the outcome first.
+    await this._redis.compareAndDelete(key, rawString);
+    return { state: 'new', pending: action };
+  }
+
+  /**
+   * Compatibility wrapper for callers that only need the one-shot action and
+   * do not replay outcomes. A retry after the claim returns null.
    */
   async consumeUiPending(
     confirmationId: string,
     orgId: string,
     userId: string,
   ): Promise<PendingAction | null> {
-    const key = CommsConfirmationGate.uiKey(confirmationId);
-    const raw = await this._redis.get(key);
-    if (!raw) return null;
-    const rawString = String(raw);
-    const action = this.parseUiPending(rawString);
-    if (!action) {
-      await this._redis.compareAndDelete(key, rawString);
-      return null;
+    const claim = await this.claimUiPending(confirmationId, orgId, userId);
+    return claim.state === 'new' ? claim.pending : null;
+  }
+
+  private async persistUiOutcome(
+    pending: PendingAction,
+    outcome:
+      | { status: 'completed'; result: unknown }
+      | { status: 'failed'; error: UiExecutionError },
+    idempotencyKey?: string,
+  ): Promise<void> {
+    const key = CommsConfirmationGate.uiOutcomeKey(pending.confirmationId);
+    const normalizedKey = idempotencyKey?.trim() || undefined;
+    const now = Date.now();
+    const record: UiOutcomeRecord = {
+      confirmationId: pending.confirmationId,
+      orgId: pending.orgId,
+      userId: pending.userId,
+      toolId: pending.toolId,
+      status: outcome.status,
+      ...(normalizedKey ? { idempotencyKey: normalizedKey } : {}),
+      startedAt: now,
+      finishedAt: now,
+      expiresAt: now + CommsConfirmationGate.UI_OUTCOME_TTL_SECONDS * 1000,
+      ...(outcome.status === 'completed'
+        ? { result: outcome.result }
+        : { error: outcome.error }),
+    };
+    try {
+      await this._redis.set(
+        key,
+        JSON.stringify(record),
+        CommsConfirmationGate.UI_OUTCOME_TTL_SECONDS,
+      );
+    } catch (err) {
+      // The mutation already ran; failing to persist the replay record must
+      // not turn a success into an error. Log and let the response through.
+      this._logger.warn(
+        `UI confirmation ${pending.confirmationId}: failed to persist ${outcome.status} outcome: ${(err as Error)?.message}`,
+      );
     }
-    if (action.orgId !== orgId || action.userId !== userId) {
-      return null;
-    }
-    const consumed = await this._redis.compareAndDelete(key, rawString);
-    if (!consumed) return null;
-    return action;
+  }
+
+  async completeUiPending(
+    pending: PendingAction,
+    result: unknown,
+    idempotencyKey?: string,
+  ): Promise<void> {
+    await this.persistUiOutcome(
+      pending,
+      { status: 'completed', result },
+      idempotencyKey,
+    );
+  }
+
+  async failUiPending(
+    pending: PendingAction,
+    error: UiExecutionError,
+    idempotencyKey?: string,
+  ): Promise<void> {
+    await this.persistUiOutcome(pending, { status: 'failed', error }, idempotencyKey);
   }
 
   /** Re-invoke a parked call through the full wrapped chain (gate → firewall → tool). */

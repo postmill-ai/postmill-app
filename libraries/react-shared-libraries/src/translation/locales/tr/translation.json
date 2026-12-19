@@ -7030,6 +7030,7 @@
   "access_revoked": "Erişim başarıyla iptal edildi",
   "action_approved": "İşlem onaylandı",
   "action_failed": "İşlem başarısız",
+  "approval_new_draft_required": "Tekrar denemek için asistandan yeni bir taslak oluşturmasını isteyin.",
   "active_until_date": "{{date}} tarihine kadar etkin",
   "activity": "Etkinlik",
   "adapter_type": "Vektör veritabanı",

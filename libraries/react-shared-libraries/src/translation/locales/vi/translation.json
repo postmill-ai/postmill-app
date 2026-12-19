@@ -7030,6 +7030,7 @@
   "access_revoked": "Đã thu hồi quyền truy cập thành công",
   "action_approved": "Đã phê duyệt thao tác",
   "action_failed": "Thao tác thất bại",
+  "approval_new_draft_required": "Hãy nhờ trợ lý tạo bản nháp mới để thử lại.",
   "active_until_date": "Hoạt động đến {{date}}",
   "activity": "Hoạt động",
   "adapter_type": "Cơ sở dữ liệu vectơ",

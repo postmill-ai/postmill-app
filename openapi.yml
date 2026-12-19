@@ -5252,6 +5252,12 @@ paths:
           in: path
           schema:
             type: string
+        - name: x-idempotency-key
+          required: false
+          in: header
+          description: Optional. A retry after an ambiguous failure should repeat the same key; the persisted outcome (result or definitive error) is replayed instead of executing the action twice.
+          schema:
+            type: string
       responses:
         "201":
           description: ""
@@ -5262,9 +5268,15 @@ paths:
       summary: |-
         Approve a browser-agent action parked by `CommsConfirmationGate` in UI mode.
         The human click is the trust boundary: the unguessable confirmation id is
-        consumed one-shot (org/user-scoped) before the parked tool call is re-run
+        claimed one-shot (org/user-scoped) before the parked tool call is re-run
         server-side, so a model-initiated call can never execute an outward or
         destructive tool on its own.
+
+        The claim persists an `executing` / `completed` / `failed` outcome under the
+        confirmation id; retries replay that outcome (including generated-artifact
+        result data and definitive errors) instead of returning 404 for a consumed
+        record. The optional X-Idempotency-Key is bound to the outcome so a
+        retry with a different key is refused rather than replaying.
       tags:
         - Copilot
   /copilot/{thread}/list:

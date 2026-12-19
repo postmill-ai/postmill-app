@@ -7037,6 +7037,7 @@
   "access_revoked": "Accesso revocato con successo",
   "action_approved": "Azione approvata",
   "action_failed": "Azione non riuscita",
+  "approval_new_draft_required": "Chiedi all'assistente di creare una nuova bozza per riprovare.",
   "active_until_date": "Attivo fino al {{date}}",
   "activity": "Attività",
   "adapter_type": "Database vettoriale",

@@ -7132,6 +7132,7 @@
   "access_revoked": "Dostęp został odebrany",
   "action_approved": "Akcja zatwierdzona",
   "action_failed": "Akcja nie powiodła się",
+  "approval_new_draft_required": "Poproś asystenta o utworzenie nowego szkicu, aby spróbować ponownie.",
   "active_until_date": "Aktywny do {{date}}",
   "activity": "Aktywność",
   "adapter_type": "Baza wektorowa",

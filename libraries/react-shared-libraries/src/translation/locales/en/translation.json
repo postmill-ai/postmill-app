@@ -7030,6 +7030,7 @@
   "access_revoked": "Access revoked successfully",
   "action_approved": "Action approved",
   "action_failed": "Action failed",
+  "approval_new_draft_required": "Ask the assistant to create a new draft to try again.",
   "active_until_date": "Active until {{date}}",
   "activity": "Activity",
   "adapter_type": "Vector database",

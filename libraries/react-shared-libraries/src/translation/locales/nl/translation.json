@@ -7030,6 +7030,7 @@
   "access_revoked": "Toegang ingetrokken",
   "action_approved": "Actie goedgekeurd",
   "action_failed": "Actie mislukt",
+  "approval_new_draft_required": "Vraag de assistent om een nieuw concept te maken om het opnieuw te proberen.",
   "active_until_date": "Actief tot {{date}}",
   "activity": "Activiteit",
   "adapter_type": "Vectordatabase",

@@ -7030,6 +7030,7 @@
   "access_revoked": "Akses berhasil dicabut",
   "action_approved": "Tindakan disetujui",
   "action_failed": "Tindakan gagal",
+  "approval_new_draft_required": "Minta asisten membuat draf baru untuk mencoba lagi.",
   "active_until_date": "Aktif hingga {{date}}",
   "activity": "Aktivitas",
   "adapter_type": "Basis data vektor",

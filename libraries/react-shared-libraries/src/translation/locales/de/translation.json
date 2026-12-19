@@ -7030,6 +7030,7 @@
   "access_revoked": "Zugriff erfolgreich widerrufen",
   "action_approved": "Aktion genehmigt",
   "action_failed": "Aktion fehlgeschlagen",
+  "approval_new_draft_required": "Bitte den Assistenten, einen neuen Entwurf zu erstellen, um es erneut zu versuchen.",
   "active_until_date": "Aktiv bis {{date}}",
   "activity": "Aktivität",
   "adapter_type": "Vektordatenbank",
