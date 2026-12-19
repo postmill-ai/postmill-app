@@ -508,17 +508,17 @@ function decodeEString(text) {
 // Read a PostgreSQL Sconst starting at `start` (`'...'`, `E'...'`, `U&'...'`,
 // `$$...$$` or `$tag$...$tag$`), returning its decoded value and end offset, or
 // null when it is not a closed string constant.
-function readUescapeString(sql, start) {
+function readUescapeString(sql, start, limit = sql.length) {
   const char = sql[start];
   if (char === "'" || (/[Ee]/.test(char ?? '') && sql[start + 1] === "'")) {
     const escapes = char !== "'";
     const bodyStart = start + (escapes ? 2 : 1);
     let j = bodyStart;
     let closed = false;
-    while (j < sql.length) {
+    while (j < limit) {
       if (escapes && sql[j] === '\\') j += 2;
       else if (sql[j] === "'") {
-        if (sql[j + 1] === "'") j += 2;
+        if (j + 1 < limit && sql[j + 1] === "'") j += 2;
         else {
           j++;
           closed = true;
@@ -526,7 +526,7 @@ function readUescapeString(sql, start) {
         }
       } else j++;
     }
-    if (!closed) return null;
+    if (!closed || j > limit) return null;
     const body = sql.slice(bodyStart, j - 1);
     return { value: escapes ? decodeEString(body) : body.replaceAll("''", "'"), end: j };
   }
@@ -538,9 +538,9 @@ function readUescapeString(sql, start) {
     let raw = '';
     let j = start + 3;
     let closed = false;
-    while (j < sql.length) {
+    while (j < limit) {
       if (sql[j] === "'") {
-        if (sql[j + 1] === "'") {
+        if (j + 1 < limit && sql[j + 1] === "'") {
           raw += "'";
           j += 2;
         } else {
@@ -579,7 +579,7 @@ function readUescapeString(sql, start) {
   const tag = dollarTagAt(sql, start);
   if (tag) {
     const close = sql.indexOf(tag[0], start + tag[0].length);
-    if (close === -1) return null;
+    if (close === -1 || close + tag[0].length > limit) return null;
     return { value: sql.slice(start + tag[0].length, close), end: close + tag[0].length };
   }
   return null;
@@ -848,29 +848,17 @@ function skipCollationName(sql, index, limit = sql.length) {
     return i;
   };
   // A `UESCAPE '...'` clause is part of the preceding `U&"..."` identifier
-  // token, not a separate expression value.
+  // token, not a separate expression value. PostgreSQL accepts any Sconst,
+  // including dollar-quoted literals.
   const skipUescapeClause = (from) => {
     const at = skipTrivia(from);
     if (at >= limit) return from;
     const word = IDENTIFIER_WORD.exec(sql.slice(at, limit));
     if (!word || word[0].toUpperCase() !== 'UESCAPE') return from;
-    let quote = skipTrivia(at + word[0].length);
+    const quote = skipTrivia(at + word[0].length);
     if (quote >= limit) return from;
-    let escapes = false;
-    if (/[Ee]/.test(sql[quote]) && quote + 1 < limit && sql[quote + 1] === "'") {
-      escapes = true;
-      quote++;
-    }
-    if (sql[quote] !== "'") return from;
-    let i = quote + 1;
-    while (i < limit) {
-      if (escapes && sql[i] === '\\') i += 2;
-      else if (sql[i] === "'") {
-        if (i + 1 < limit && sql[i + 1] === "'") i += 2;
-        else return i + 1;
-      } else i++;
-    }
-    return limit;
+    const constant = readUescapeString(sql, quote, limit);
+    return constant && isValidUescapeValue(constant.value) ? constant.end : from;
   };
   const readName = (from) => {
     const at = skipTrivia(from);
