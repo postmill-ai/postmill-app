@@ -75,7 +75,8 @@ export interface GetNotificationsDto {
  * Paged response for `GET /public/v1/posts`. The route ALWAYS returns this
  * shape; `cursor` is the legacy numeric offset for the next page and
  * `nextCursor` is the opaque keyset cursor for the next page. Both are `null`
- * on the last page.
+ * on the last page, and `cursor` is also `null` on pages fetched with
+ * `nextCursor`.
  */
 export interface PostListResponse {
   posts: unknown[];

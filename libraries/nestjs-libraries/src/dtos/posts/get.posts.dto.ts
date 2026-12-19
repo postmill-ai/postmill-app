@@ -97,7 +97,7 @@ export class GetPostsDto {
 
   @ApiPropertyOptional({
     description:
-      'Legacy numeric offset cursor for the next page (public API). Start of the next slice.',
+      'Legacy numeric offset cursor for the next page (public API). Start of the next slice; up to 10,000.',
     minimum: 0,
     type: Number,
   })

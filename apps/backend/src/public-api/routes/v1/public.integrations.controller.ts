@@ -307,8 +307,8 @@ export class PublicIntegrationsController {
     status: 200,
     description:
       'Posts in the requested publish-date window, capped at `limit` (default/max 100). ' +
-      '`cursor` is the legacy numeric offset for the next page and `nextCursor` is the opaque keyset cursor for the next page; ' +
-      'both are null when the last page is reached.',
+      '`cursor` is the legacy numeric offset for the next page and is null on the last page or when paging with `nextCursor`; ' +
+      '`nextCursor` is the opaque keyset cursor for the next page and is null on the last page.',
   })
   async getPosts(
     @GetOrgFromRequest() org: Organization,
@@ -336,9 +336,13 @@ export class PublicIntegrationsController {
 
     const hasMore = all.length > limit;
     // Keep the v1.6.0 numeric offset in `cursor` for existing clients and
-    // expose the opaque keyset position additively as `nextCursor`.
-    const offset = parseLegacyPublicPostsOffset(query.cursor) ?? 0;
-    const cursor = hasMore && page.length ? offset + page.length : null;
+    // expose the opaque keyset position additively as `nextCursor`. A page
+    // fetched with `nextCursor` has no reliable offset, so leave `cursor` null
+    // rather than returning a misleading page-size value.
+    const cursor =
+      query.nextCursor == null && hasMore && page.length
+        ? (parseLegacyPublicPostsOffset(query.cursor) ?? 0) + page.length
+        : null;
     const nextCursor =
       hasMore && page.length
         ? encodePublicPostsCursor(page[page.length - 1])

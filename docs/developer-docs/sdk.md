@@ -84,7 +84,7 @@ postList(filters: GetPostsDto): Promise<PostListResponse>
 
 - **Endpoint**: `GET /public/v1/posts`
 - **Query**: `GetPostsDto` (`startDate`, `endDate`, optional `limit`, `cursor` (legacy numeric offset), `nextCursor` (opaque keyset cursor), `display`)
-- **Returns**: `{ posts, cursor, nextCursor }` — `cursor` is the legacy numeric offset for the next page and `nextCursor` is the opaque keyset cursor; both are `null` on the last page
+- **Returns**: `{ posts, cursor, nextCursor }` — `cursor` is the legacy numeric offset for the next page and `nextCursor` is the opaque keyset cursor; both are `null` on the last page, and `cursor` is also `null` on pages fetched with `nextCursor`
 
 #### `upload(file, extension)`
 

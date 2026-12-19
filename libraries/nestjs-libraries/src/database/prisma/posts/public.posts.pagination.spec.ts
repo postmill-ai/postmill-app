@@ -8,6 +8,8 @@ import {
   encodePublicPostsCursor,
   parseLegacyPublicPostsOffset,
   publicPostsKey,
+  PUBLIC_POSTS_LEGACY_CHUNK_SIZE,
+  PUBLIC_POSTS_LEGACY_MAX_OFFSET,
   PublicPostsCursor,
 } from './public.posts.cursor';
 
@@ -457,6 +459,61 @@ describe('public posts keyset pagination', () => {
     expect(findMany).not.toHaveBeenCalled();
   });
 
+  it('bounds queries for a large legacy offset by chunking candidates', async () => {
+    const rows = Array.from({ length: 5000 }, (_, i) =>
+      makeRow({
+        id: `post-${String(i).padStart(5, '0')}`,
+        publishDate: new Date(Date.UTC(2026, 5, 1, 9, 0, 0) + i * 60_000),
+      })
+    );
+    const { repository, findMany, candidateQuery } = makeRepository(rows);
+    const offset = 4000;
+
+    const result = await repository.getPosts(
+      'org-1',
+      baseQuery({ limit: 1, cursor: String(offset) }),
+      undefined,
+      { complete: true }
+    );
+
+    expect(result).toHaveLength(2);
+    expect(result[0].id).toBe('post-04000');
+    expect(result[1].id).toBe('post-04001');
+    // The old limit+1 chunking issued roughly offset/2 queries; chunking at
+    // PUBLIC_POSTS_LEGACY_CHUNK_SIZE bounds both candidate and post reads.
+    const maxChunks = Math.ceil(
+      (offset + 2) / PUBLIC_POSTS_LEGACY_CHUNK_SIZE
+    );
+    expect(candidateQuery.mock.calls.length).toBeLessThanOrEqual(maxChunks);
+    expect(findMany.mock.calls.length).toBeLessThanOrEqual(maxChunks);
+    expect(
+      candidateQuery.mock.calls.every(
+        (call) => call[5] === PUBLIC_POSTS_LEGACY_CHUNK_SIZE
+      )
+    ).toBe(true);
+  });
+
+  it('rejects a legacy offset beyond the bound with 400 before querying', async () => {
+    const { repository, findMany, candidateQuery } = makeRepository([]);
+
+    await expect(
+      repository.getPosts(
+        'org-1',
+        baseQuery({
+          limit: 1,
+          cursor: String(PUBLIC_POSTS_LEGACY_MAX_OFFSET + 1),
+        }),
+        undefined,
+        { complete: true }
+      )
+    ).rejects.toMatchObject({ status: 400 });
+    expect(() =>
+      parseLegacyPublicPostsOffset('999999999')
+    ).toThrow(BadRequestException);
+    expect(candidateQuery).not.toHaveBeenCalled();
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
   it('rejects a malformed legacy cursor with 400', async () => {
     const { repository, findMany, candidateQuery } = makeRepository([]);
     await expect(
@@ -469,6 +526,24 @@ describe('public posts keyset pagination', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(candidateQuery).not.toHaveBeenCalled();
     expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it('still accepts an opaque cursor passed as cursor for pre-v2 in-flight clients', async () => {
+    const rows = [
+      makeRow({ id: 'post-a', publishDate: new Date('2026-06-01T09:00:00.000Z') }),
+      makeRow({ id: 'post-b', publishDate: new Date('2026-06-01T10:00:00.000Z') }),
+    ];
+    const { repository } = makeRepository(rows);
+    const cursor = encodePublicPostsCursor(rows[0]);
+
+    const result = await repository.getPosts(
+      'org-1',
+      baseQuery({ limit: 10, cursor } as any),
+      undefined,
+      { complete: true }
+    );
+
+    expect(result.map((post: any) => post.id)).toEqual(['post-b']);
   });
 
   it('round-trips cursor encoding and excludes channel-less drafts and out-of-window recurring rows', async () => {

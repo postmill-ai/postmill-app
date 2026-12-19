@@ -71,7 +71,7 @@ export const getUppyUploadPlugin = (
           endpoint: `${backendUrl}/files/upload-server`,
           withCredentials: true,
           formData: true,
-          allowedMetaFields: ['folderId'],
+          allowedMetaFields: ['folderId', 'saveAttemptKey'],
           shouldRetry: (xhr: XMLHttpRequest) =>
             localOptions.shouldRetry
               ? localOptions.shouldRetry(xhr)

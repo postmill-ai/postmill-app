@@ -1486,15 +1486,25 @@ export class SocialCommentsService {
    * app every org shares one bot (and therefore one cursor), which is why a
    * drain dispatches comments across organizations — see `_syncQueuedComments`.
    */
+  private _queuedBotToken(
+    clientInformation?: ClientInformation,
+    fallbackIdentity?: string
+  ): string | undefined {
+    return (
+      clientInformation?.client_id ||
+      clientInformation?.token ||
+      fallbackIdentity ||
+      undefined
+    );
+  }
+
   private _commentUpdateCursorKey(
     providerIdentifier: string,
     clientInformation?: ClientInformation,
     fallbackIdentity?: string
   ): string {
     const botIdentity =
-      clientInformation?.client_id ||
-      clientInformation?.token ||
-      fallbackIdentity ||
+      this._queuedBotToken(clientInformation, fallbackIdentity) ||
       '__missing-credential__';
     const digest = createHash('sha256')
       .update(botIdentity)
@@ -1536,7 +1546,7 @@ export class SocialCommentsService {
     updates: SocialCommentUpdate[],
     nextCursor: string | undefined,
     clientInformation?: ClientInformation,
-    providerConfigId?: string | null,
+    _providerConfigId?: string | null,
     fallbackIdentity?: string
   ): Promise<void> {
     const cursorKey = this._commentUpdateCursorKey(
@@ -1549,7 +1559,12 @@ export class SocialCommentsService {
       updates,
       nextCursor,
       cursorKey,
-      { providerConfigId }
+      {
+        providerToken: this._queuedBotToken(
+          clientInformation,
+          fallbackIdentity
+        ),
+      }
     );
   }
 
@@ -1662,7 +1677,7 @@ export class SocialCommentsService {
           {
             fallbackIntegrationId: post.integrationId ?? post.integration.id,
             newCommentOrgId: orgId,
-            providerConfigId: post.integration.providerConfigId ?? null,
+            providerToken: this._queuedBotToken(clientInformation),
           }
         );
       },
@@ -1720,7 +1735,7 @@ export class SocialCommentsService {
     options: {
       fallbackIntegrationId?: string;
       newCommentOrgId?: string;
-      providerConfigId?: string | null;
+      providerToken?: string;
     } = {}
   ): Promise<string[]> {
     const newCommentIds: string[] = [];
@@ -1733,14 +1748,14 @@ export class SocialCommentsService {
 
     const chatIds = [...new Set(updates.map((u) => u.chatPlatformId).filter(Boolean))];
     const releaseIds = [...new Set(updates.map((u) => u.postPlatformId))];
-    // Scope both target lookups to the integrations that share the drained
-    // bot credential. The env app is shared by every unbound integration
-    // (providerConfigId null, across orgs); a BYO config only powers its bound
-    // integrations. Unknown scope stays unscoped (undefined).
+    // Scope both target lookups to every integration whose resolved bot token
+    // is the drained token: integrations bound to any config row holding the
+    // same decrypted clientId, plus unbound integrations when it is the env
+    // token. Unknown token stays unscoped (undefined).
     const candidateIntegrationIds =
       await this._socialCommentsRepository.getCommentQueueIntegrationIds(
         providerIdentifier,
-        options.providerConfigId
+        options.providerToken
       );
     const targetPosts = await this._socialCommentsRepository.getPostsByCommentQueueTargets(
       providerIdentifier,

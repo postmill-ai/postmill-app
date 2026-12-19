@@ -23,7 +23,7 @@ The second constructor argument is optional and defaults to `https://api.postmil
 ### Posts
 
 - `post(posts: CreatePostDto)` — Schedule a post to Postmill
-- `postList(filters: GetPostsDto)` — Get a page of posts (always returns `{ posts, cursor, nextCursor }`; `cursor` is the legacy numeric offset and `nextCursor` is the opaque keyset cursor, both `null` on the last page)
+- `postList(filters: GetPostsDto)` — Get a page of posts (always returns `{ posts, cursor, nextCursor }`; `cursor` is the legacy numeric offset and `nextCursor` is the opaque keyset cursor, both `null` on the last page, and `cursor` is `null` when paging with `nextCursor`)
 - `deletePost(id: string)` — Delete a post by ID
 - `deletePostGroup(group: string)` — Delete all posts in a group
 - `changePostStatus(id: string, status: ChangePostStatusDto)` — Change a post's status (`draft` or `schedule`)

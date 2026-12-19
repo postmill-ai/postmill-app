@@ -11,7 +11,7 @@ import { FileDetailsPanel } from '@postmill-ai/frontend/components/files/file-de
 import { FilePreviewModal } from '@postmill-ai/frontend/components/files/file-preview-modal';
 import { BulkToolbar } from '@postmill-ai/frontend/components/files/bulk-toolbar';
 import { useModals } from '@postmill-ai/frontend/components/layout/new-modal';
-import { FileUploader, type UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
+import { FileUploader, type FileUploaderHandle, type UploadedFile } from '@postmill-ai/frontend/components/files/file-uploader';
 import type { UploadFailure } from '@postmill-ai/frontend/components/files/new.uploader';
 import { useUploadCompletionNotice } from '@postmill-ai/frontend/components/files/use-upload-completion-notice';
 import { CheckmarkIcon, CloseIcon } from '@postmill-ai/frontend/components/ui/icons';
@@ -224,6 +224,7 @@ export const FileManager: FC<{
   const mediaDirectory = useMediaDirectory();
   const { openFile: openFileInDesigner, pendingFileId: designerPendingFileId } = useOpenFileInDesigner();
   const [page, setPage] = useState(0);
+  const uploaderRef = useRef<FileUploaderHandle>(null);
   const [search, setSearch] = useState('');
   const [debouncedSearch] = useDebounce(search, 300);
   // Only a host without `urlSync` keeps the open folder in state; with it, the
@@ -246,6 +247,7 @@ export const FileManager: FC<{
     folderId: string | null;
   } | null>(null);
   const [highlightedFileId, setHighlightedFileId] = useState<string | null>(null);
+  const [consumedHighlightParam, setConsumedHighlightParam] = useState<string | null>(null);
   const browseRef = useRef<HTMLDivElement | null>(null);
   const resolvedHighlightRef = useRef<string | null>(null);
   const scrolledHighlightRef = useRef<string | null>(null);
@@ -407,13 +409,20 @@ export const FileManager: FC<{
     );
   }, [urlSync, foldersData, urlSegments, queryFolderId, router]);
 
-  // The listing asks the server to pin the highlighted artifact onto page 1.
-  // Once the by-ids lookup resolves, the target id survives the canonical
-  // folder navigation (which drops the query) until the reveal completes.
-  const highlightId =
-    highlightTarget?.id ??
-    highlightedFileId ??
-    (urlSync ? searchParams?.get('highlight') || null : null);
+  // Only the /files page owns the address bar; a picker host must ignore the
+  // parameter (and a bare `?highlight=` from a job without a file is not a link).
+  const highlightParam = urlSync ? searchParams?.get('highlight') || null : null;
+  const pendingHighlightParam =
+    highlightParam && highlightParam !== consumedHighlightParam ? highlightParam : null;
+
+  // The listing asks the server to pin the highlighted artifact onto page 1
+  // only while the reveal is still pending. Once it has painted and scrolled,
+  // the tile stays highlighted (via `highlightedFileId`) but later listings
+  // must not re-pin the file or send the one-shot `highlight` parameter. The
+  // resolved target survives the canonical folder navigation (which drops the
+  // query) until the reveal completes; a same-folder deep link keeps the query,
+  // so the resolved parameter is consumed explicitly.
+  const highlightId = highlightTarget?.id ?? pendingHighlightParam;
 
   const params = new URLSearchParams({ page: String(page + 1) });
   if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
@@ -447,6 +456,7 @@ export const FileManager: FC<{
     );
     if (file && (file.folderId ?? null) === highlightTarget.folderId) {
       setHighlightTarget(null);
+      if (highlightParam) setConsumedHighlightParam(highlightParam);
       setSelectedFiles(prev =>
         prev.some((item) => item.id === file.id) ? prev : [...prev, file]
       );
@@ -575,10 +585,6 @@ export const FileManager: FC<{
     mutate();
     mutateFolders();
   }, [mutate, mutateFolders]);
-
-  // Only the /files page owns the address bar; a picker host must ignore the
-  // parameter (and a bare `?highlight=` from a job without a file is not a link).
-  const highlightParam = urlSync ? searchParams?.get('highlight') || null : null;
 
   // Resolve the id through the existing org-scoped lookup — a foreign, deleted
   // or unknown id simply returns nothing and leaves the library at its root.
@@ -1143,6 +1149,7 @@ export const FileManager: FC<{
             action={
               canCreateMedia ? (
                 <FileUploader
+                  ref={uploaderRef}
                   folderId={selectedFolderId}
                   folderName={selectedFolderName}
                   folderHref={selectedFolderHref}
@@ -1163,7 +1170,7 @@ export const FileManager: FC<{
           >
             <span
               aria-hidden="true"
-              className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-positive/15 text-positive"
+              className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full bg-(--positive)/15 text-(--positive)"
             >
               <CheckmarkIcon className="h-[10px] w-[10px]" />
             </span>
@@ -1380,14 +1387,9 @@ export const FileManager: FC<{
                   {t('clear_filters', 'Clear filters')}
                 </EmptyStateAction>
               ) : standalone && canCreateMedia ? (
-                <FileUploader
-                  folderId={selectedFolderId}
-                  folderName={selectedFolderName}
-                  folderHref={selectedFolderHref}
-                  onUploadComplete={handleUploadComplete}
-                  variant="header"
-                  label={t('upload_your_first_file', 'Upload your first file')}
-                />
+                <EmptyStateAction onClick={() => uploaderRef.current?.open()}>
+                  {t('upload_your_first_file', 'Upload your first file')}
+                </EmptyStateAction>
               ) : undefined}
             />
           ) : viewMode === 'grid' ? (

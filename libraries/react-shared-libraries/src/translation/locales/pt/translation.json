@@ -9123,5 +9123,8 @@
   "generator_thread_storage_unavailable": "Seu navegador bloqueou o salvamento deste tópico gerado. Permita o armazenamento do site para esta guia e tente novamente.",
   "comment_inbox.mark_handled_failed": "Não foi possível marcar este comentário como tratado — tente novamente",
   "comment_inbox.status_update_failed": "Não foi possível atualizar o status do comentário — tente novamente",
-  "comment_inbox.assign_failed": "Não foi possível atualizar a atribuição do comentário — tente novamente"
+  "comment_inbox.assign_failed": "Não foi possível atualizar a atribuição do comentário — tente novamente",
+  "re_enable_member": "Reativar membro",
+  "re_enable_team_member_failed": "Falha ao reativar o membro da equipe",
+  "team_member_reenabled": "Membro da equipe reativado"
 }

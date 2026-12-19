@@ -1594,6 +1594,76 @@ describe('MediaJobLifecycleService (§11.2 async job lifecycle)', () => {
       expect(notificationService.notify).not.toHaveBeenCalled();
     });
 
+    it('clears an orphaned ready-notice marker whose media job row is missing', async () => {
+      const { createService, storedFiles, mediaRepository, notificationService } = makeService();
+      storedFiles.set('media-orphan', {
+        id: 'media-orphan',
+        organizationId: 'org-1',
+        path: '/uploads/org-1/orphan.png',
+        metadata: {
+          mediaJobId: 'missing-job',
+          readyNoticePending: true,
+          readyNoticePendingAt: Date.now(),
+        },
+        createdAt: new Date(),
+      });
+
+      await createService().reclaimStaleLandingJobs();
+
+      expect(storedFiles.get('media-orphan')!.metadata.readyNoticePending).toBeUndefined();
+      expect(mediaRepository.clearGeneratedMediaReadyNoticePending).toHaveBeenCalledWith(
+        'org-1',
+        'media-orphan',
+      );
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('clears an orphaned ready-notice marker that has no media job id', async () => {
+      const { createService, storedFiles, mediaRepository, notificationService } = makeService();
+      storedFiles.set('media-no-job', {
+        id: 'media-no-job',
+        organizationId: 'org-1',
+        path: '/uploads/org-1/no-job.png',
+        metadata: { readyNoticePending: true, readyNoticePendingAt: Date.now() },
+        createdAt: new Date(),
+      });
+
+      await createService().reclaimStaleLandingJobs();
+
+      expect(storedFiles.get('media-no-job')!.metadata.readyNoticePending).toBeUndefined();
+      expect(mediaRepository.clearGeneratedMediaReadyNoticePending).toHaveBeenCalledWith(
+        'org-1',
+        'media-no-job',
+      );
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
+    it('clears a foreign marker with the file org when its media job belongs to another org', async () => {
+      const { createService, jobs, storedFiles, mediaRepository, notificationService } =
+        makeService();
+      jobs.set('job-foreign', makeJob({ id: 'job-foreign', organizationId: 'org-1', status: 'completed' }));
+      storedFiles.set('media-imported', {
+        id: 'media-imported',
+        organizationId: 'org-2',
+        path: '/uploads/org-2/imported.png',
+        metadata: {
+          mediaJobId: 'job-foreign',
+          readyNoticePending: true,
+          readyNoticePendingAt: Date.now(),
+        },
+        createdAt: new Date(),
+      });
+
+      await createService().reclaimStaleLandingJobs();
+
+      expect(storedFiles.get('media-imported')!.metadata.readyNoticePending).toBeUndefined();
+      expect(mediaRepository.clearGeneratedMediaReadyNoticePending).toHaveBeenCalledWith(
+        'org-2',
+        'media-imported',
+      );
+      expect(notificationService.notify).not.toHaveBeenCalled();
+    });
+
     it('keeps a completed job completed when reading its File row fails afterwards', async () => {
       const { service, jobs, pollJob, mediaRepository, notificationService, storedFiles } = makeService();
       jobs.set('job-1', makeJob());

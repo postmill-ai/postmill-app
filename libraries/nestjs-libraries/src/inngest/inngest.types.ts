@@ -70,11 +70,6 @@ export type InngestEvents = {
       organizationId: string;
     };
   };
-  'streak/cancel': {
-    data: {
-      organizationId: string;
-    };
-  };
   'analytics/backfill': {
     data: {
       integrationId: string;
