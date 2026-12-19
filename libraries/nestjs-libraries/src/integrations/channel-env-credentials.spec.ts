@@ -3,6 +3,7 @@ import {
   getEnvClientInfo,
   isEnvEnabled,
   getEnvEnabledIdentifiers,
+  isTokenOnlyChannel,
   isIdOnlyChannel,
 } from './channel-env-credentials';
 
@@ -91,6 +92,14 @@ describe('channel-env-credentials', () => {
       client_secret: '',
       instanceUrl: '',
     });
+  });
+
+  it('identifies token-only channels', () => {
+    expect(isTokenOnlyChannel('telegram')).toBe(true);
+    expect(isTokenOnlyChannel('line')).toBe(true);
+    expect(isTokenOnlyChannel('facebook')).toBe(false);
+    expect(isTokenOnlyChannel('wrapcast')).toBe(false);
+    expect(isTokenOnlyChannel('unknown')).toBe(false);
   });
 
   it('identifies id-only OAuth channels without confusing token-only ones', () => {
