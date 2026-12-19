@@ -13,6 +13,9 @@ import {
   formatHuman,
   parseArgs,
   parseEnvBlock,
+  parseProcStartTicks,
+  parseProcUptimeSeconds,
+  parseSystemctlShow,
   verifyDeploy,
 } from './verify-deploy.mjs';
 
@@ -131,6 +134,28 @@ test('evaluateImportResults passes only when every case matches its expectation'
   assert.equal(acceptedTooMuch.status, 'fail');
 });
 
+test('parseSystemctlShow parses key=value properties', () => {
+  const properties = parseSystemctlShow(
+    'MainPID=4321\nActiveState=active\nSubState=running\n',
+  );
+
+  assert.equal(properties.MainPID, '4321');
+  assert.equal(properties.ActiveState, 'active');
+  assert.equal(properties.SubState, 'running');
+});
+
+test('parseProcStartTicks reads field 22 even when comm contains spaces and parentheses', () => {
+  const stat = `4321 (node (worker) ) S ${Array(18).fill('0').join(' ')} 9280000 0\n`;
+
+  assert.equal(parseProcStartTicks(stat), 9280000);
+  assert.equal(parseProcStartTicks('not a stat line'), undefined);
+});
+
+test('parseProcUptimeSeconds reads the first uptime field', () => {
+  assert.equal(parseProcUptimeSeconds('100000.25 200000.50\n'), 100000.25);
+  assert.equal(parseProcUptimeSeconds(''), undefined);
+});
+
 test('parseArgs rejects unknown flags and missing values', () => {
   assert.throws(() => parseArgs(['--nope']), /Unknown argument/);
   assert.throws(() => parseArgs(['--expect-sha']), /requires a value/);
@@ -148,11 +173,13 @@ function fakeDeps(overrides = {}) {
   const calls = [];
   const files = new Map();
   const responses = new Map();
+  const stats = new Map();
 
   return {
     calls,
     files,
     responses,
+    stats,
     run(command, args) {
       calls.push([command, ...args].join(' '));
       const key = `${command} ${args.join(' ')}`;
@@ -164,6 +191,11 @@ function fakeDeps(overrides = {}) {
       if (!files.has(path)) throw new Error(`ENOENT: ${path}`);
       return Buffer.from(files.get(path));
     },
+    stat(path) {
+      if (!stats.has(path)) throw new Error(`ENOENT: ${path}`);
+      return { mtimeMs: stats.get(path) };
+    },
+    now: () => Date.now(),
     require() {
       throw new Error('not used in this test');
     },
@@ -174,6 +206,20 @@ function fakeDeps(overrides = {}) {
     ...overrides,
   };
 }
+
+function procStat(pid, startTicks) {
+  return `${pid} (node) S ${Array(18).fill('0').join(' ')} ${startTicks} 0\n`;
+}
+
+function activeUnitResponse(pid = '4321') {
+  return {
+    status: 0,
+    stdout: `MainPID=${pid}\nActiveState=active\nSubState=running\n`,
+  };
+}
+
+const SYSTEMD_SHOW_COMMAND =
+  'systemctl --user show -p MainPID -p ActiveState -p SubState postmill-backend.service';
 
 test('verifyDeploy passes render/image, env-file Sentry and skips import', async () => {
   const deps = fakeDeps();
@@ -329,10 +375,7 @@ test('verifyDeploy lets the process environment override repo .env values', asyn
     'NEXT_PUBLIC_SENTRY_DSN=https://x\nSENTRY_RELEASE=old\n',
   );
   deps.files.set('/proc/4321/environ', 'NODE_ENV=production\0SENTRY_RELEASE=abc123\0');
-  deps.responses.set('systemctl --user show -p MainPID --value postmill-backend.service', () => ({
-    status: 0,
-    stdout: '4321\n',
-  }));
+  deps.responses.set(SYSTEMD_SHOW_COMMAND, () => activeUnitResponse('4321'));
 
   const summary = await verifyDeploy(
     { ...parseArgs([]), skipRender: true, skipImport: true, expectSha: 'abc123' },
@@ -344,6 +387,108 @@ test('verifyDeploy lets the process environment override repo .env values', asyn
   assert.equal(summary.checks.sentry.release, 'abc123');
   assert.match(summary.checks.sentry.source, /\/proc\/4321\/environ/);
   assert.match(summary.checks.sentry.source, /\/\.env$/);
+});
+
+test('verifyDeploy fails when the backend unit is not active (running)', async () => {
+  const deps = fakeDeps();
+  deps.files.set(
+    '/srv/apps/postmill/postmill-app/.env',
+    'NEXT_PUBLIC_SENTRY_DSN=https://x\nSENTRY_RELEASE=abc123\n',
+  );
+  deps.responses.set(SYSTEMD_SHOW_COMMAND, () => ({
+    status: 0,
+    stdout: 'MainPID=4321\nActiveState=activating\nSubState=auto-restart\n',
+  }));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipRender: true, skipImport: true, expectSha: 'abc123' },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.sentry.status, 'fail');
+  assert.match(summary.checks.sentry.detail, /not active \(running\)/);
+  assert.match(summary.checks.sentry.detail, /ActiveState=activating/);
+});
+
+test('verifyDeploy fails when a stale process predates the freshly edited repo .env', async () => {
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  const deps = fakeDeps({ now: () => now });
+  const envFile = '/srv/apps/postmill/postmill-app/.env';
+  deps.files.set(
+    envFile,
+    'NEXT_PUBLIC_SENTRY_DSN=https://x\nSENTRY_RELEASE=abc123\n',
+  );
+  // The old process never had SENTRY_RELEASE in its environment; merging the
+  // just-edited .env would otherwise make it look like the new release.
+  deps.files.set('/proc/4321/environ', 'NODE_ENV=production\0');
+  deps.files.set('/proc/4321/stat', procStat(4321, (100000 - 7200) * 100));
+  deps.files.set('/proc/uptime', '100000.00 200000.00\n');
+  deps.stats.set(envFile, now - 60 * 1000);
+  deps.responses.set(SYSTEMD_SHOW_COMMAND, () => activeUnitResponse('4321'));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipRender: true, skipImport: true, expectSha: 'abc123' },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.sentry.status, 'fail');
+  assert.match(summary.checks.sentry.detail, /started at .* before .*\.env was updated/);
+  assert.match(summary.checks.sentry.detail, /Restart postmill-backend\.service/);
+});
+
+test('verifyDeploy passes when the backend restarted after .env and dist were updated', async () => {
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  const deps = fakeDeps({ now: () => now });
+  const repoRoot = '/srv/apps/postmill/postmill-app';
+  const envFile = `${repoRoot}/.env`;
+  deps.files.set(
+    envFile,
+    'NEXT_PUBLIC_SENTRY_DSN=https://x\nSENTRY_RELEASE=abc123\n',
+  );
+  deps.files.set('/proc/4321/environ', 'NODE_ENV=production\0');
+  deps.files.set('/proc/4321/stat', procStat(4321, (100000 - 30) * 100));
+  deps.files.set('/proc/uptime', '100000.00 200000.00\n');
+  deps.stats.set(envFile, now - 120 * 1000);
+  deps.stats.set(`${repoRoot}/apps/backend/dist`, now - 90 * 1000);
+  deps.stats.set(`${repoRoot}/apps/backend/dist/apps/backend/src/main.js`, now - 90 * 1000);
+  deps.responses.set(SYSTEMD_SHOW_COMMAND, () => activeUnitResponse('4321'));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipRender: true, skipImport: true, expectSha: 'abc123' },
+    deps,
+  );
+
+  assert.equal(summary.ok, true);
+  assert.equal(summary.checks.sentry.status, 'pass');
+  assert.equal(summary.checks.sentry.release, 'abc123');
+});
+
+test('verifyDeploy fails when the backend process predates the backend dist build', async () => {
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  const deps = fakeDeps({ now: () => now });
+  const repoRoot = '/srv/apps/postmill/postmill-app';
+  const envFile = `${repoRoot}/.env`;
+  deps.files.set(
+    envFile,
+    'NEXT_PUBLIC_SENTRY_DSN=https://x\nSENTRY_RELEASE=abc123\n',
+  );
+  deps.files.set('/proc/4321/environ', 'NODE_ENV=production\0');
+  deps.files.set('/proc/4321/stat', procStat(4321, (100000 - 7200) * 100));
+  deps.files.set('/proc/uptime', '100000.00 200000.00\n');
+  deps.stats.set(envFile, now - 3 * 60 * 60 * 1000);
+  deps.stats.set(`${repoRoot}/apps/backend/dist`, now - 60 * 1000);
+  deps.responses.set(SYSTEMD_SHOW_COMMAND, () => activeUnitResponse('4321'));
+
+  const summary = await verifyDeploy(
+    { ...parseArgs([]), skipRender: true, skipImport: true, expectSha: 'abc123' },
+    deps,
+  );
+
+  assert.equal(summary.ok, false);
+  assert.equal(summary.checks.sentry.status, 'fail');
+  assert.match(summary.checks.sentry.detail, /before apps\/backend\/dist was updated/);
 });
 
 test('verifyDeploy builds when asked even if Podman rendering is disabled', async () => {
