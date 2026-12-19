@@ -1351,14 +1351,26 @@ export class PaymentsService {
       return { ok: true };
     }
     const quantities = await cap.listAddonQuantities(customerRef);
+    const previous = await this._subscriptionService.getSubscription(org.id);
     const payload: Partial<Record<AddonExtraColumn, number>> = {};
+    let decreased = false;
     for (const type of Object.keys(ADDONS) as AddonType[]) {
-      payload[ADDONS[type].column] = (quantities[type] || 0) * addonPackSize(type);
+      const column = ADDONS[type].column;
+      const next = (quantities[type] || 0) * addonPackSize(type);
+      payload[column] = next;
+      if (previous && next < (previous[column] ?? 0)) {
+        decreased = true;
+      }
     }
     // The vendor read is unbounded; if the lease expired or was taken over while
     // it ran, reject before persisting stale quantities.
     await lease?.assertHeld();
     await this._subscriptionService.updateAddonQuantities(org.id, payload);
+    if (decreased) {
+      // A reduced add-on frees capacity immediately: prune any channels/members
+      // above the new effective limits instead of waiting for a base-plan event.
+      await this._subscriptionService.pruneToPlanLimits(org.id);
+    }
     return { ok: true };
   }
 

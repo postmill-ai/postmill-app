@@ -10,7 +10,7 @@ import {
 import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.repository';
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
-import { Organization } from '@prisma/client';
+import { Organization, Subscription } from '@prisma/client';
 import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
@@ -100,12 +100,15 @@ export class SubscriptionService {
     organizationId: string,
     totalChannels: number,
     billing: BillingTier,
-    preserveEffectiveLimits = true
+    preserveEffectiveLimits = true,
+    loadedSubscription?: Subscription | null
   ) {
     // Ordinary downgrades preserve resources covered by surviving add-ons and
     // overrides. Terminal deletion ignores them because their row is removed.
     const subscription = preserveEffectiveLimits
-      ? await this._subscriptionRepository.getSubscription(organizationId)
+      ? loadedSubscription !== undefined
+        ? loadedSubscription
+        : await this._subscriptionRepository.getSubscription(organizationId)
       : null;
     const effective = mergeEffectiveLimits(pricing[billing], {
       extraStorageGb: 0,
@@ -135,6 +138,30 @@ export class SubscriptionService {
       organizationId,
       effective.team_members
     );
+  }
+
+  /**
+   * Prune channels and members down to the org's current effective limits
+   * (live tier + surviving add-on packs + overrides) without changing the tier.
+   * Add-on reductions call this after rewriting the extra* columns so excess
+   * capacity is removed immediately instead of waiting for a base-plan event.
+   */
+  async pruneToPlanLimits(organizationId: string) {
+    const subscription = await this._subscriptionRepository.getSubscription(
+      organizationId
+    );
+    if (!subscription) {
+      return false;
+    }
+    const billing = (subscription.subscriptionTier || 'STARTER') as BillingTier;
+    await this._pruneToPlanLimits(
+      organizationId,
+      subscription.totalChannels,
+      billing,
+      true,
+      subscription
+    );
+    return true;
   }
 
   async modifySubscriptionByOrg(

@@ -105,7 +105,7 @@ open dunning grace window and restores the paid tier without payment.
 | `subscription.past_due`, `payment.failed` | `providerSubscriptionRef?`; failed invoices also carry `isAddon?` | A base-plan failure whose ref differs from the org's live `Subscription.providerSubscriptionRef` (or legacy `identifier`) is ignored as a delayed event for a replaced subscription before live verification, grace writes, `endTrial`, or notification. Otherwise base-plan failures enter `_enterGracePeriod` (live check when `fetchSubscriptionState` exists) + `budget` notification linking `/billing`; a `subscription.past_due` that genuinely engages dunning also clears `Organization.isTrailing` (a trial that ended unpaid is over — the finish-trial gate must report finished); add-on failures only send the `budget` notification and never change organization grace or tier |
 | `subscription.canceled` | `providerSubscriptionRef?`, `identifier?` (legacy-row fallback) | stale ref/identifier ⇒ ignored (logged, no teardown); otherwise `cancelAddons` (when the provider bills add-ons) then `deleteSubscription` (prunes to STARTER limits) + audit `deleted` |
 | `payment.succeeded` | `amountCents?` (falls back to the plan price), `currency`, `isAddon`, `subscriptionStatus?` (**must be the vendor's live status at payment time**, never assumed), `providerSubscriptionRef?`, `userIdHint?`, `trackingRef?` | add-on ⇒ nothing; stale ref ⇒ ignored before any side effect; `TrackService` purchase; only when `active\|trialing`: clear grace, `commitPendingTier` at the vendor (when a tier is pending), then apply + clear `pendingTier`/`pendingPeriod` — including updating `Subscription.period` for an approved period change (a vendor failure leaves the marker for the redelivery) |
-| `addons.changed` | — | `listAddonQuantities` × `addonPackSize` → `updateAddonQuantities` |
+| `addons.changed` | — | `listAddonQuantities` × `addonPackSize` → `updateAddonQuantities`; if any quantity decreased, `pruneToPlanLimits` disables excess channels and seats immediately |
 | `subscription.renewal_upcoming` | `kind` (`trial_end`/`renewal`), exact or normalized-fallback `amountCents`/`currency`, `chargeDate`, tier/period, optional provider subscription ref | Sends a transactional owner-only email through `NotificationService`; trial reminders at 3 days and yearly renewals at 7 days, no ordinary monthly reminders. Billing-off, cancelled, deleted, manual/lifetime, and duplicate per-charge claims no-op. |
 
 `NormalizedSubscriptionState` also carries optional `trialEndsAt`, `currentPeriodEnd`, `upcomingAmountCents`, and `upcomingCurrency`. Stripe maps `customer.subscription.trial_will_end` plus `invoice.upcoming` (with invoice preview for the trial amount); PayPal, Apple, and Google expose schedule/price state for the daily `payments-renewal-reminders` fallback. The fallback refreshes live state before sending and reconciles null or elapsed schedules on existing rows.
@@ -203,7 +203,9 @@ env table and `docs/operations-guide/subscriptions.md`.
 - Add-on mutations are serialized by the orchestrator per organization + type with a Redis lock
   that is renewed while the vendor/write-through sequence runs and ownership-checked before side
   effects and immediately before each local write (customer binding and add-on quantities), so a
-  stale owner that lost the lock never completes the write-through. Stripe creates
+  stale owner that lost the lock never completes the write-through. Stripe `upsertAddon` charges
+  increases immediately with `proration_behavior: 'always_invoice'` and defers decreases to period
+  end with `proration_behavior: 'create_prorations'`. Stripe creates
   carry a purchase-generation idempotency key derived from the latest terminal or incomplete add-on
   subscription, so a retry after lock expiry (including replacing an incomplete add-on that the
   first attempt canceled) dedupes against the first create while a re-purchase after cancellation

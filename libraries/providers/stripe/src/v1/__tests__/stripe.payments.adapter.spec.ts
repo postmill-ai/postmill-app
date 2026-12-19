@@ -1361,7 +1361,12 @@ describe('discounts, add-ons, charges', () => {
 
     const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
     await adapter.upsertAddon('cus_1', addon, 4.7);
-    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a1', { cancel_at_period_end: false, items: [{ id: 'si_a1', quantity: 4 }], metadata: { service: 'postmill', addon: 'storage' } });
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a1', {
+      cancel_at_period_end: false,
+      items: [{ id: 'si_a1', quantity: 4 }],
+      metadata: { service: 'postmill', addon: 'storage' },
+      proration_behavior: 'always_invoice',
+    });
     expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
 
     mockStripe.subscriptions.list.mockResolvedValue({ data: [] });
@@ -1485,6 +1490,31 @@ describe('discounts, add-ons, charges', () => {
       cancel_at_period_end: false,
       items: [{ id: 'si_a1', quantity: 3 }],
       metadata: { service: 'postmill', addon: 'storage' },
+      proration_behavior: 'always_invoice',
+    });
+    expect(mockStripe.subscriptions.create).not.toHaveBeenCalled();
+  });
+
+  it('defers an add-on quantity decrease to period end with create_prorations', async () => {
+    mockStripe.subscriptions.list.mockResolvedValue({
+      data: [
+        {
+          id: 'a1',
+          status: 'active',
+          metadata: { service: 'postmill', addon: 'storage' },
+          items: { data: [{ id: 'si_a1', quantity: 5 }] },
+        },
+      ],
+    });
+    const addon = { type: 'storage', productName: 'Postmill Extra Storage', unitAmountCents: 1900, currency: 'usd' };
+
+    await adapter.upsertAddon('cus_1', addon, 2);
+
+    expect(mockStripe.subscriptions.update).toHaveBeenCalledWith('a1', {
+      cancel_at_period_end: false,
+      items: [{ id: 'si_a1', quantity: 2 }],
+      metadata: { service: 'postmill', addon: 'storage' },
+      proration_behavior: 'create_prorations',
     });
     expect(mockStripe.subscriptions.create).not.toHaveBeenCalled();
   });

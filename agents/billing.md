@@ -519,7 +519,8 @@ super-admin branch to the billing path.
   then targets that id. The `20261212120007_manual_org_customer_ids` migration rewrites
   pre-existing manual `paymentId` values (which held the granting user's id) to the same
   org-unique form.
-- **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity.
+- **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity. `POST /billing/addons` accepts `packs` from 1 through `MAX_ADDON_PACKS` (1000); above that is a 400.
+- **Add-on decreases prune immediately and use provider-appropriate proration.** When `syncAddonQuantities` writes a lower `extra*` value, `PaymentsService` calls `SubscriptionService.pruneToPlanLimits` so excess channels and members are disabled to the new effective limits right away instead of waiting for a base-plan event. Stripe `upsertAddon` invoices an increase up front (`proration_behavior: 'always_invoice'`) and defers a decrease's proration credit to period end (`proration_behavior: 'create_prorations'`).
 - **Cancelling an add-on never creates a vendor customer.** `cancelAddon` uses only the
   org's existing customer ref; an org with none (never subscribed, manual/lifetime grant)
   is a no-op `{ ok: true }` and the provider is not called.

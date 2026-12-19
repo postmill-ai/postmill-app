@@ -567,6 +567,51 @@ describe('SubscriptionService', () => {
     });
   });
 
+  describe('pruneToPlanLimits', () => {
+    it('prunes channels and seats to the effective limits after an add-on decrease', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService();
+      subscriptionRepository.getSubscription.mockResolvedValue({
+        subscriptionTier: 'PRO',
+        totalChannels: pricing.PRO.channel,
+        extraStorageGb: 0,
+        extraVideoExports: 0,
+        extraChannels: 5,
+        extraTeamMembers: 5,
+        extraPosts: 0,
+        extraBrandKits: 0,
+        extraWebhooks: 0,
+        extraCompetitors: 0,
+        limitOverrides: null,
+      });
+      integrationService.getIntegrationsList.mockResolvedValue(
+        Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, disabled: false }))
+      );
+
+      expect(await service.pruneToPlanLimits(orgId)).toBe(true);
+
+      expect(subscriptionRepository.getSubscription).toHaveBeenCalledTimes(1);
+      expect(integrationService.disableIntegrations).toHaveBeenCalledWith(
+        orgId,
+        20 - (pricing.PRO.channel + 5)
+      );
+      expect(organizationService.disableExcessNonOwnerUsers).toHaveBeenCalledWith(
+        orgId,
+        pricing.PRO.team_members + 5
+      );
+    });
+
+    it('is a no-op when the organization has no live subscription row', async () => {
+      const { service, integrationService, organizationService, subscriptionRepository } =
+        buildService();
+      subscriptionRepository.getSubscription.mockResolvedValue(null);
+
+      expect(await service.pruneToPlanLimits(orgId)).toBe(false);
+      expect(integrationService.disableIntegrations).not.toHaveBeenCalled();
+      expect(organizationService.disableExcessNonOwnerUsers).not.toHaveBeenCalled();
+    });
+  });
+
   describe('downgrade pruning with active add-on packs (effective limits)', () => {
     it('prunes channels to plan + surviving add-on packs, not the bare plan', async () => {
       const { service, integrationService, organizationService, subscriptionRepository } =

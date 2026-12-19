@@ -86,6 +86,7 @@ function build(capability = fakeCapability(), orgOverrides: Record<string, any> 
     endTrial: vi.fn().mockResolvedValue(undefined),
     modifySubscriptionByOrg: vi.fn().mockResolvedValue(undefined),
     updateAddonQuantities: vi.fn().mockResolvedValue(undefined),
+    pruneToPlanLimits: vi.fn().mockResolvedValue(true),
     setCancelAt: vi.fn().mockResolvedValue(undefined),
     findExpiredCancellations: vi.fn().mockResolvedValue([]),
     markExpiryChecked: vi.fn().mockResolvedValue(undefined),
@@ -1172,6 +1173,26 @@ describe('applyEvent — subscription transitions', () => {
     expected.extraStorageGb = 2 * ADDONS.storage.defaultPackSize;
     expected.extraChannels = 1 * ADDONS.channels.defaultPackSize;
     expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith('org-1', expected);
+    expect(subscriptionService.pruneToPlanLimits).not.toHaveBeenCalled();
+  });
+
+  it('addons.changed prunes channels and seats when a quantity decreases', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      extraChannels: 2 * addonPackSize('channels'),
+      extraTeamMembers: 1 * addonPackSize('team_seats'),
+    });
+    capability.listAddonQuantities.mockResolvedValue({ channels: 1 });
+    await service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' });
+
+    const expected: Record<string, number> = {};
+    for (const [type, def] of Object.entries(ADDONS)) expected[def.column] = 0;
+    expected.extraChannels = 1 * addonPackSize('channels');
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith('org-1', expected);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
+    expect(subscriptionService.updateAddonQuantities.mock.invocationCallOrder[0]).toBeLessThan(
+      subscriptionService.pruneToPlanLimits.mock.invocationCallOrder[0],
+    );
   });
 
   it('addons.changed returns early when the customer has no org', async () => {
@@ -3389,6 +3410,27 @@ describe('add-on purchases', () => {
       'org-1',
       expect.objectContaining({ [ADDONS.storage.column]: addonPackSize('storage') * 2 }),
     );
+    expect(subscriptionService.pruneToPlanLimits).not.toHaveBeenCalled();
+  });
+
+  it('prunes channels and seats when an add-on pack quantity goes down', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      isLifetime: false,
+      provider: 'stripe',
+      extraChannels: 2 * addonPackSize('channels'),
+      extraTeamMembers: 1 * addonPackSize('team_seats'),
+    });
+    capability.listAddonQuantities.mockResolvedValue({ channels: 1, team_seats: 0 });
+    await expect(service.createOrUpdateAddon('org-1', 'channels', 1)).resolves.toEqual({ ok: true });
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({
+        [ADDONS.channels.column]: addonPackSize('channels'),
+        [ADDONS.team_seats.column]: 0,
+      }),
+    );
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
   });
 });
 
@@ -3528,6 +3570,22 @@ describe('add-on cancellation', () => {
     expect(capability.ensureCustomer).not.toHaveBeenCalled();
     expect(capability.cancelAddon).toHaveBeenCalledWith('cus_1', 'storage');
     expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith('org-1', expect.objectContaining({ extraStorageGb: 0 }));
+    expect(subscriptionService.pruneToPlanLimits).not.toHaveBeenCalled();
+  });
+
+  it('prunes excess channels and seats when cancelling an add-on lowers its synced quantity', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      extraChannels: addonPackSize('channels'),
+      extraTeamMembers: addonPackSize('team_seats'),
+    });
+    capability.listAddonQuantities.mockResolvedValue({});
+    expect(await service.cancelAddon('org-1', 'channels')).toEqual({ ok: true });
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ extraChannels: 0, extraTeamMembers: 0 }),
+    );
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
   });
 });
 

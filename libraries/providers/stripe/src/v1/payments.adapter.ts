@@ -1084,10 +1084,18 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       // stable whether the retry sees it incomplete or already canceled.
       await this.stripe.subscriptions.cancel(existing.id);
     } else if (existing) {
+      const currentQuantity = existing.items.data[0]?.quantity ?? 1;
       await this.stripe.subscriptions.update(existing.id, {
         cancel_at_period_end: false,
         items: [{ id: existing.items.data[0].id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
+        // Charge an increase immediately so added capacity is paid up front;
+        // a reduction is credited on the next invoice (deferred to period end).
+        ...(quantity > currentQuantity
+          ? { proration_behavior: 'always_invoice' as const }
+          : quantity < currentQuantity
+            ? { proration_behavior: 'create_prorations' as const }
+            : {}),
       });
       return;
     }
