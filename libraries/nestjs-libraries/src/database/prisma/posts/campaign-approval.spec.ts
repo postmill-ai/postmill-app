@@ -33,12 +33,21 @@ describe('campaignAssignmentApprovalReset', () => {
     ).toEqual({});
   });
 
-  it('keeps state when attaching or moving a non-draft post', () => {
+  it('keeps state when attaching a detached non-draft post', () => {
     expect(campaignAssignmentApprovalReset(null, 'campaign-1', 'QUEUE')).toEqual(
       {}
     );
+  });
+
+  it('clears approval state without setting pending when moving a non-draft post', () => {
     expect(
       campaignAssignmentApprovalReset('campaign-1', 'campaign-2', 'PUBLISHED')
-    ).toEqual({});
+    ).toEqual(DETACHED_CAMPAIGN_APPROVAL_RESET);
+    expect(
+      campaignAssignmentApprovalReset('campaign-1', 'campaign-2', 'QUEUE')
+    ).toEqual(DETACHED_CAMPAIGN_APPROVAL_RESET);
+    expect(
+      campaignAssignmentApprovalReset('campaign-1', 'campaign-2', 'ERROR')
+    ).toEqual(DETACHED_CAMPAIGN_APPROVAL_RESET);
   });
 });
