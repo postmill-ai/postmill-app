@@ -656,4 +656,19 @@ describe('WordpressProvider.replyToComment KAN-2529 regression', () => {
       provider.replyToComment('id', token, '123', '55', 'hello', integration)
     ).rejects.toBe(refreshError);
   });
+
+  it('propagates existing ambiguous-comment errors unchanged', async () => {
+    const provider = new WordpressProvider();
+    const ambiguous = new SocialCommentAmbiguousError(
+      'wordpress',
+      'Check WordPress before retrying'
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw ambiguous;
+    });
+
+    await expect(
+      provider.replyToComment('id', token, '123', '55', 'hello', integration)
+    ).rejects.toBe(ambiguous);
+  });
 });
