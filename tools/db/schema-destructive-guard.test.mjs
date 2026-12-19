@@ -3094,6 +3094,44 @@ test('allows a partial unique index on an existing table after cleanup', () => {
   assert.match(result.stdout, /no destructive statements found/);
 });
 
+test('flags full unique indexes with WHERE inside $ or non-ASCII identifiers', () => {
+  const sql =
+    'CREATE UNIQUE INDEX x$WHERE$x ON "User"("email");\n' +
+    'CREATE UNIQUE INDEX x©WHERE©x ON "User"("email");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 1\).*x\$WHERE\$x/
+  );
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\).*x©WHERE©x/
+  );
+  assert.equal(
+    (result.stderr.match(/CREATE UNIQUE INDEX \(needs a data pre-check\)/g) ?? []).length,
+    2,
+    result.stderr
+  );
+});
+
+test('does not treat quoted or commented WHERE as a partial index predicate', () => {
+  const sql =
+    'CREATE UNIQUE INDEX "a_where_key" ON "User"("email") /* WHERE "x" IS NOT NULL */;\n' +
+    'CREATE UNIQUE INDEX "User_email_key" ON "WHERE"("email");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(
+    (result.stderr.match(/CREATE UNIQUE INDEX \(needs a data pre-check\)/g) ?? []).length,
+    2,
+    result.stderr
+  );
+});
+
 test('still flags a full unique index beside a partial unique index', () => {
   const sql =
     'CREATE UNIQUE INDEX "User_providerName_providerId_key" ON "User"("providerName") WHERE "providerId" IS NOT NULL;\n' +

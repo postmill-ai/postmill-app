@@ -2977,6 +2977,21 @@ function alterTableHeadAt(sql, index) {
   return { key: JSON.stringify(name.parts), actionStart: end };
 }
 
+// True when `keyword` appears as a whole token in the statement span
+// [start, end) of `sql`. Tokenizing (rather than an ASCII `\b` regex) keeps
+// identifiers containing keyword text — quoted names or unquoted names with
+// `$` or non-ASCII characters — from being read as the keyword itself.
+function spanHasKeywordToken(sql, start, end, keyword) {
+  let cursor = start;
+  while (cursor < end) {
+    const token = tokenAt(sql, cursor);
+    if (token.start >= end) break;
+    if (token.token === keyword) return true;
+    cursor = token.end > cursor ? token.end : cursor + 1;
+  }
+  return false;
+}
+
 // Parse the table a `CREATE UNIQUE INDEX` at `keywordIndex` builds on
 // (keywordIndex points just after `CREATE UNIQUE INDEX`). Returns null when
 // the statement cannot be parsed; callers treat that as an existing table so
@@ -3191,8 +3206,11 @@ function collectDataPrecheckFindings(
         // equivalent, so it cannot be rewritten to satisfy the pre-check; its
         // migration must do the duplicate cleanup ahead of the build. Keep
         // flagging full unique indexes, which can be table constraints.
-        const partialIndex = /\bWHERE\b/i.test(
-          scan.slice(keywordStart, stmtEnd)
+        const partialIndex = spanHasKeywordToken(
+          maskedSql,
+          keywordStart,
+          stmtEnd,
+          'WHERE'
         );
         if (
           (!table || !createdTables.has(table.key)) &&
