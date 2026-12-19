@@ -9459,5 +9459,8 @@
   "generator_thread_storage_unavailable": "حظر متصفحك حفظ سلسلة المنشورات التي تم إنشاؤها. اسمح بتخزين الموقع لهذا التبويب، ثم حاول مرة أخرى.",
   "comment_inbox.mark_handled_failed": "تعذّر وضع علامة على هذا التعليق كتمت معالجته — يُرجى المحاولة مرة أخرى",
   "comment_inbox.status_update_failed": "تعذّر تحديث حالة التعليق — يُرجى المحاولة مرة أخرى",
-  "comment_inbox.assign_failed": "تعذّر تحديث إسناد التعليق — يُرجى المحاولة مرة أخرى"
+  "comment_inbox.assign_failed": "تعذّر تحديث إسناد التعليق — يُرجى المحاولة مرة أخرى",
+  "re_enable_member": "إعادة تفعيل العضو",
+  "re_enable_team_member_failed": "تعذر إعادة تفعيل عضو الفريق",
+  "team_member_reenabled": "تمت إعادة تفعيل عضو الفريق"
 }

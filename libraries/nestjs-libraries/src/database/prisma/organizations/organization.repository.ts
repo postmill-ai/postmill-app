@@ -1246,6 +1246,111 @@ export class OrganizationRepository {
     });
   }
 
+  /**
+   * Re-enable disabled non-owner members up to the plan's seat allowance.
+   *
+   * A downgrade disables excess members (`disableExcessNonOwnerUsers`); when a
+   * later plan change raises the seat cap, those members would otherwise stay
+   * locked out forever. Restore them oldest-first so an upgrade predictably
+   * reverses the prune order. Owners always count against the allowance but are
+   * never disabled by pruning, so only non-owner memberships are restored here.
+   * The per-org membership lock serialises seat accounting with invites and
+   * direct account creation.
+   */
+  async reEnableNonOwnerUsers(orgId: string, keep: number) {
+    return this._transaction.model.$transaction(async (tx) => {
+      await lockOrganizationForMembership(tx, orgId);
+
+      // Only enabled memberships consume seats; owners count against `keep`
+      // just like non-owners.
+      const enabledCount = await tx.userOrganization.count({
+        where: {
+          organizationId: orgId,
+          disabled: false,
+        },
+      });
+      const freeSeats = Math.max(0, keep - enabledCount);
+      if (!freeSeats) {
+        return { count: 0 };
+      }
+
+      const ownerRoleIds = await getOwnerRoleIdsInTransaction(tx);
+      const disabledMembers = await tx.userOrganization.findMany({
+        where: {
+          organizationId: orgId,
+          roleId: { notIn: ownerRoleIds },
+          disabled: true,
+        },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true },
+      });
+      if (!disabledMembers.length) {
+        return { count: 0 };
+      }
+
+      const toEnable = disabledMembers.slice(0, freeSeats).map((m) => m.id);
+      // Re-check role and disabled state at write time so a membership promoted
+      // or enabled between the read and the write is not touched.
+      return tx.userOrganization.updateMany({
+        where: {
+          id: { in: toEnable },
+          organizationId: orgId,
+          roleId: { notIn: ownerRoleIds },
+          disabled: true,
+        },
+        data: { disabled: false },
+      });
+    });
+  }
+
+  /**
+   * Re-enable one disabled membership after an owner-facing action. The seat
+   * count and write share the per-org admission lock and re-run `_seatAvailable`
+   * so concurrent invites/re-enables cannot both take the last seat. Re-enabling
+   * an already-enabled membership is idempotent.
+   */
+  async reEnableTeamMember(orgId: string, userId: string) {
+    return this._transaction.model.$transaction(async (tx) => {
+      await lockOrganizationForMembership(tx, orgId);
+
+      const membership = await tx.userOrganization.findUnique({
+        where: {
+          userId_organizationId: { userId, organizationId: orgId },
+        },
+      });
+      if (!membership) {
+        throw new NotFoundException('User is not part of this organization');
+      }
+      if (!membership.disabled) {
+        return membership;
+      }
+
+      const organization = await tx.organization.findFirst({
+        where: { id: orgId },
+        select: { subscription: true },
+      });
+      if (!organization) {
+        throw new NotFoundException('Organization not found');
+      }
+      if (
+        !(await this._seatAvailable(
+          tx,
+          orgId,
+          organization.subscription
+        ))
+      ) {
+        throw new QuotaExceededException('team_members');
+      }
+
+      return tx.userOrganization.update({
+        where: {
+          userId_organizationId: { userId, organizationId: orgId },
+        },
+        data: { disabled: false },
+      });
+    });
+  }
+
   getShortlinkPreference(orgId: string) {
     return this._organization.model.organization.findUnique({
       where: {

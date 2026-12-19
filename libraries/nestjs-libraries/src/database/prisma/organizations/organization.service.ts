@@ -380,6 +380,37 @@ export class OrganizationService {
     return this._organizationRepository.disableExcessNonOwnerUsers(orgId, keep);
   }
 
+  reEnableNonOwnerUsers(orgId: string, keep: number) {
+    return this._organizationRepository.reEnableNonOwnerUsers(orgId, keep);
+  }
+
+  /**
+   * Re-enable a disabled team member. Applies the same actor-versus-target
+   * role ceiling as member removal so an admin cannot re-enable an owner role.
+   */
+  async reEnableTeamMember(org: Organization, actor: User, userId: string) {
+    const userOrgs = await this._organizationRepository.getOrgsByUserId(userId);
+    const findOrg = userOrgs.find((orgUser) => orgUser.id === org.id);
+    if (!findOrg) {
+      throw new NotFoundException('User is not part of this organization');
+    }
+
+    const myRole = (org as OrganizationWithMembership).users?.[0]?.roleId;
+    const userRole = findOrg.users?.[0]?.roleId;
+    const ownerRoleIds = await this._organizationRepository.getOwnerRoleIds();
+    const isOwner = (id: string | null | undefined) =>
+      !!id && ownerRoleIds.includes(id);
+    const myLevel = isOwner(myRole) ? 2 : myRole ? 1 : 0;
+    const userLevel = isOwner(userRole) ? 2 : userRole ? 1 : 0;
+    if (!actor.isSuperAdmin && myLevel < userLevel) {
+      throw new ForbiddenException(
+        'You do not have permission to re-enable this user'
+      );
+    }
+
+    return this._organizationRepository.reEnableTeamMember(org.id, userId);
+  }
+
   getShortlinkPreference(orgId: string) {
     return this._organizationRepository.getShortlinkPreference(orgId);
   }

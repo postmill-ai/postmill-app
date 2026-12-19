@@ -135,6 +135,12 @@ export class SubscriptionService {
       organizationId,
       effective.team_members
     );
+    // A later upgrade raises the seat cap: restore members disabled by an
+    // earlier prune (oldest first) rather than leaving them locked out.
+    await this._organizationService.reEnableNonOwnerUsers(
+      organizationId,
+      effective.team_members
+    );
   }
 
   async modifySubscriptionByOrg(

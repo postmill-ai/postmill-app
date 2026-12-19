@@ -9115,5 +9115,8 @@
   "generator_thread_storage_unavailable": "Trình duyệt của bạn đã chặn việc lưu chuỗi bài đăng đã tạo này. Hãy cho phép bộ nhớ trang web cho tab này rồi thử lại.",
   "comment_inbox.mark_handled_failed": "Không thể đánh dấu bình luận này là đã xử lý — vui lòng thử lại",
   "comment_inbox.status_update_failed": "Không thể cập nhật trạng thái bình luận — vui lòng thử lại",
-  "comment_inbox.assign_failed": "Không thể cập nhật phân công bình luận — vui lòng thử lại"
+  "comment_inbox.assign_failed": "Không thể cập nhật phân công bình luận — vui lòng thử lại",
+  "re_enable_member": "Kích hoạt lại thành viên",
+  "re_enable_team_member_failed": "Không thể kích hoạt lại thành viên nhóm",
+  "team_member_reenabled": "Thành viên nhóm đã được kích hoạt lại"
 }

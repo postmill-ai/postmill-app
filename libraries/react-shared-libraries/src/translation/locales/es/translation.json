@@ -9123,5 +9123,8 @@
   "generator_thread_storage_unavailable": "Tu navegador bloqueó el guardado de este hilo generado. Permite el almacenamiento del sitio para esta pestaña y vuelve a intentarlo.",
   "comment_inbox.mark_handled_failed": "No se pudo marcar este comentario como gestionado — inténtalo de nuevo",
   "comment_inbox.status_update_failed": "No se pudo actualizar el estado del comentario — inténtalo de nuevo",
-  "comment_inbox.assign_failed": "No se pudo actualizar la asignación del comentario — inténtalo de nuevo"
+  "comment_inbox.assign_failed": "No se pudo actualizar la asignación del comentario — inténtalo de nuevo",
+  "re_enable_member": "Reactivar miembro",
+  "re_enable_team_member_failed": "No se pudo reactivar al miembro del equipo",
+  "team_member_reenabled": "Miembro del equipo reactivado"
 }

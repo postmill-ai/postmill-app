@@ -323,6 +323,21 @@ export const TeamsComponent = () => {
     await mutate();
   }, [fetch, mutate, t, toast]);
 
+  const reEnable = useCallback((toEnable: { user: { id: string } }) => async () => {
+    const fallback = t('re_enable_team_member_failed', 'Failed to re-enable team member');
+    try {
+      const res = await fetch(`/settings/team/${toEnable.user.id}/re-enable`, { method: 'POST' });
+      if (res.ok) {
+        toast.show(t('team_member_reenabled', 'Team member re-enabled'), 'success');
+      } else if (res.status !== 429) {
+        toast.show(await getResponseErrorMessage(res, fallback), 'warning');
+      }
+    } catch {
+      toast.show(fallback, 'warning');
+    }
+    await mutate();
+  }, [fetch, mutate, t, toast]);
+
   const changeRole = useCallback((member: { user: { id: string } }) => async (e: React.ChangeEvent<HTMLSelectElement>) => {
     const roleId = e.target.value;
     if (!roleId) return;
@@ -550,9 +565,16 @@ export const TeamsComponent = () => {
                   align: 'right',
                   render: (m: any) =>
                     canManageMember(m) ? (
-                      <button onClick={remove(m)} className="text-[12px] text-dangerText hover:text-red-300 transition-colors">
-                        {t('remove', 'Remove')}
-                      </button>
+                      <div className="flex items-center justify-end gap-[12px]">
+                        {m.disabled && (
+                          <button onClick={reEnable(m)} className="text-[12px] text-btnPrimary hover:underline transition-colors">
+                            {t('re_enable_member', 'Re-enable')}
+                          </button>
+                        )}
+                        <button onClick={remove(m)} className="text-[12px] text-dangerText hover:text-red-300 transition-colors">
+                          {t('remove', 'Remove')}
+                        </button>
+                      </div>
                     ) : (
                       <span className="text-[12px] text-newTableText">—</span>
                     ),

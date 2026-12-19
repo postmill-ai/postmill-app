@@ -9115,5 +9115,8 @@
   "generator_thread_storage_unavailable": "浏览器阻止了保存此生成的主题串。请允许此标签页使用网站存储，然后重试。",
   "comment_inbox.mark_handled_failed": "无法将此评论标记为已处理 — 请重试",
   "comment_inbox.status_update_failed": "无法更新评论状态 — 请重试",
-  "comment_inbox.assign_failed": "无法更新评论分配 — 请重试"
+  "comment_inbox.assign_failed": "无法更新评论分配 — 请重试",
+  "re_enable_member": "重新启用成员",
+  "re_enable_team_member_failed": "重新启用团队成员失败",
+  "team_member_reenabled": "团队成员已重新启用"
 }

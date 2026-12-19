@@ -9115,5 +9115,8 @@
   "generator_thread_storage_unavailable": "Dein Browser hat das Speichern dieses generierten Threads blockiert. Erlaube den Website-Speicher für diesen Tab und versuche es erneut.",
   "comment_inbox.mark_handled_failed": "Kommentar konnte nicht als erledigt markiert werden – bitte versuche es erneut",
   "comment_inbox.status_update_failed": "Kommentarstatus konnte nicht aktualisiert werden – bitte versuche es erneut",
-  "comment_inbox.assign_failed": "Kommentarzuweisung konnte nicht aktualisiert werden – bitte versuche es erneut"
+  "comment_inbox.assign_failed": "Kommentarzuweisung konnte nicht aktualisiert werden – bitte versuche es erneut",
+  "re_enable_member": "Mitglied erneut aktivieren",
+  "re_enable_team_member_failed": "Team-Mitglied konnte nicht erneut aktiviert werden",
+  "team_member_reenabled": "Team-Mitglied erneut aktiviert"
 }

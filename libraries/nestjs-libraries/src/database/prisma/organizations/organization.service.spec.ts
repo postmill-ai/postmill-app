@@ -10,6 +10,8 @@ const mockRepo = {
   changeTeamMemberRole: vi.fn(),
   createTeamUser: vi.fn(),
   assertInviteUsable: vi.fn(),
+  reEnableNonOwnerUsers: vi.fn(),
+  reEnableTeamMember: vi.fn(),
 };
 
 const mockOrgAiSettingsService = {
@@ -556,6 +558,75 @@ describe('OrganizationService', () => {
         'USER',
         undefined
       );
+    });
+  });
+
+  describe('reEnableNonOwnerUsers', () => {
+    it('delegates the seat-limit reconciliation to the repository', async () => {
+      mockRepo.reEnableNonOwnerUsers.mockResolvedValue({ count: 7 });
+
+      await expect(service.reEnableNonOwnerUsers('org-1', 10)).resolves.toEqual({
+        count: 7,
+      });
+      expect(mockRepo.reEnableNonOwnerUsers).toHaveBeenCalledWith('org-1', 10);
+    });
+  });
+
+  describe('reEnableTeamMember', () => {
+    beforeEach(() => {
+      mockRepo.getOwnerRoleIds.mockResolvedValue(['role-owner']);
+    });
+
+    it('re-enables a disabled member for an owner actor', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-member' }] },
+      ]);
+      mockRepo.reEnableTeamMember.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        service.reEnableTeamMember(orgAs('role-owner'), ownerActor, 'u-target')
+      ).resolves.toEqual({ id: 'uo-1' });
+      expect(mockRepo.reEnableTeamMember).toHaveBeenCalledWith('org-1', 'u-target');
+    });
+
+    it('404s when the target is not a member of the organization', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-other', users: [{ roleId: 'role-member' }] },
+      ]);
+
+      await expect(
+        service.reEnableTeamMember(orgAs('role-owner'), ownerActor, 'u-target')
+      ).rejects.toMatchObject({
+        status: 404,
+        message: 'User is not part of this organization',
+      });
+      expect(mockRepo.reEnableTeamMember).not.toHaveBeenCalled();
+    });
+
+    it('rejects an admin trying to re-enable an owner', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-owner' }] },
+      ]);
+
+      await expect(
+        service.reEnableTeamMember(orgAs('role-admin'), adminActor, 'u-target')
+      ).rejects.toMatchObject({
+        status: 403,
+        message: 'You do not have permission to re-enable this user',
+      });
+      expect(mockRepo.reEnableTeamMember).not.toHaveBeenCalled();
+    });
+
+    it('lets an admin re-enable a non-owner member', async () => {
+      mockRepo.getOrgsByUserId.mockResolvedValue([
+        { id: 'org-1', users: [{ roleId: 'role-member' }] },
+      ]);
+      mockRepo.reEnableTeamMember.mockResolvedValue({ id: 'uo-1' });
+
+      await expect(
+        service.reEnableTeamMember(orgAs('role-admin'), adminActor, 'u-target')
+      ).resolves.toEqual({ id: 'uo-1' });
+      expect(mockRepo.reEnableTeamMember).toHaveBeenCalledWith('org-1', 'u-target');
     });
   });
 });

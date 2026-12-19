@@ -9295,5 +9295,8 @@
   "generator_thread_storage_unavailable": "Przeglądarka zablokowała zapisanie tego wygenerowanego wątku. Zezwól na pamięć witryny dla tej karty i spróbuj ponownie.",
   "comment_inbox.mark_handled_failed": "Nie udało się oznaczyć tego komentarza jako obsłużonego — spróbuj ponownie",
   "comment_inbox.status_update_failed": "Nie udało się zaktualizować statusu komentarza — spróbuj ponownie",
-  "comment_inbox.assign_failed": "Nie udało się zaktualizować przypisania komentarza — spróbuj ponownie"
+  "comment_inbox.assign_failed": "Nie udało się zaktualizować przypisania komentarza — spróbuj ponownie",
+  "re_enable_member": "Ponownie włącz członka",
+  "re_enable_team_member_failed": "Nie udało się ponownie włączyć członka zespołu",
+  "team_member_reenabled": "Członek zespołu został ponownie włączony"
 }

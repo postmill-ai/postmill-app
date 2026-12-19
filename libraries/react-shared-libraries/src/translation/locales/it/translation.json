@@ -9123,5 +9123,8 @@
   "generator_thread_storage_unavailable": "Il browser ha bloccato il salvataggio di questa discussione generata. Consenti l'archiviazione del sito per questa scheda e riprova.",
   "comment_inbox.mark_handled_failed": "Impossibile contrassegnare questo commento come gestito — riprova",
   "comment_inbox.status_update_failed": "Impossibile aggiornare lo stato del commento — riprova",
-  "comment_inbox.assign_failed": "Impossibile aggiornare l'assegnazione del commento — riprova"
+  "comment_inbox.assign_failed": "Impossibile aggiornare l'assegnazione del commento — riprova",
+  "re_enable_member": "Riattiva membro",
+  "re_enable_team_member_failed": "Impossibile riattivare il membro del team",
+  "team_member_reenabled": "Membro del team riattivato"
 }
