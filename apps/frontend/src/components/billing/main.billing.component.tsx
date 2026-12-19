@@ -406,10 +406,13 @@ export const MainBillingComponent: FC<{
       const res = await fetch('/billing/portal');
       const body = await res.json().catch(() => null);
       if (!res.ok || !body?.portal) {
-        toast.show(
-          billingErrorMessage(t, body, 'error_occurred', 'An error occurred. Please try again.'),
-          'warning'
-        );
+        // A 429 already gets the shared localized rate-limit notice.
+        if (res.status !== 429) {
+          toast.show(
+            billingErrorMessage(t, body, 'error_occurred', 'An error occurred. Please try again.'),
+            'warning'
+          );
+        }
         return;
       }
       window.location.href = body.portal;

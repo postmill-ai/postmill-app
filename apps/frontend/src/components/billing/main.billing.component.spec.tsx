@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MainBillingComponent } from './main.billing.component';
 
 const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission, mockIsResolved, mockSearchParam, mockCapabilities } = vi.hoisted(() => ({
@@ -702,6 +702,29 @@ describe('MainBillingComponent endpoint errors', () => {
     );
     expect(window.location.href).toBe(initialHref);
     warn.mockRestore();
+  });
+
+  it('skips the local warning toast when /billing/portal returns 429', async () => {
+    const initialHref = window.location.href;
+    mockFetch.mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: vi.fn().mockResolvedValue({ message: 'Too many requests' }),
+    });
+    render(<MainBillingComponent sub={subscription()} />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Update Payment Method / Invoices History' })
+    );
+
+    await waitFor(() =>
+      expect(mockFetch).toHaveBeenCalledWith('/billing/portal')
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(window.location.href).toBe(initialHref);
   });
 
   it('shows an error instead of navigating when /billing/portal omits the portal url', async () => {

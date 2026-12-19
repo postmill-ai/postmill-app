@@ -38,6 +38,7 @@ import { DeveloperIconComponent } from '@postmill-ai/frontend/components/develop
 import { Button } from '@postmill-ai/react/form/button';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 const ModeComponent = dynamic(
   () => import('@postmill-ai/frontend/components/layout/mode.component'),
@@ -185,11 +186,20 @@ export const FirstBillingComponent = () => {
       }),
     });
     if (!res.ok) {
-      throw new Error(`Checkout request failed with status ${res.status}`);
+      // Tag the status so the hook's shouldRetryOnError can skip final 4xx
+      // refusals while keeping 5xx, 408, 429 and network failures retryable.
+      throw Object.assign(
+        new Error(`Checkout request failed with status ${res.status}`),
+        { status: res.status }
+      );
     }
     const body = await res.json();
     if (payments.checkoutMode === 'embedded' && !body?.client_secret) {
-      throw new Error('Checkout response is missing a client secret');
+      // A 200 response without a client secret cannot succeed on retry.
+      throw Object.assign(
+        new Error('Checkout response is missing a client secret'),
+        { status: res.status }
+      );
     }
     return body;
   }, [
@@ -252,6 +262,7 @@ export const FirstBillingComponent = () => {
       revalidateIfStale: false,
       refreshWhenOffline: false,
       refreshWhenHidden: false,
+      shouldRetryOnError: shouldRetryReadError,
     }
   );
 

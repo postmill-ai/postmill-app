@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SWRConfig } from 'swr';
+import { isPaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
 import { FirstBillingComponent } from './first.billing.component';
 
 const mocks = vi.hoisted(() => ({
@@ -22,6 +23,23 @@ const mocks = vi.hoisted(() => ({
 const renderComponent = () =>
   render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <FirstBillingComponent />
+    </SWRConfig>
+  );
+
+// Mirrors the app-wide SWRConfig from layout.context.tsx (errorRetryCount: 3)
+// with a short retry interval so retry-policy specs stay fast.
+const renderWithAppRetryPolicy = () =>
+  render(
+    <SWRConfig
+      value={{
+        provider: () => new Map(),
+        dedupingInterval: 0,
+        errorRetryCount: 3,
+        errorRetryInterval: 1,
+        shouldRetryOnError: (error) => !isPaymentRequiredError(error),
+      }}
+    >
       <FirstBillingComponent />
     </SWRConfig>
   );
@@ -237,18 +255,51 @@ describe('FirstBillingComponent checkout errors', () => {
     );
   });
 
-  it('treats an embedded checkout response without client_secret as an error', async () => {
+  it('does not retry a final 403 refusal under the app retry policy', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: vi.fn().mockResolvedValue({ message: 'Forbidden' }),
+    });
+
+    renderWithAppRetryPolicy();
+
+    expect(
+      await screen.findByText('We could not start the checkout. Please try again.')
+    ).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a 500 under the app retry policy before showing the error', async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: vi.fn().mockResolvedValue({ message: 'Internal server error' }),
+    });
+
+    renderWithAppRetryPolicy();
+
+    await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(4));
+    expect(
+      await screen.findByText('We could not start the checkout. Please try again.')
+    ).toBeTruthy();
+  });
+
+  it('treats an embedded checkout response without client_secret as a non-retryable error', async () => {
     mocks.fetch.mockResolvedValue({
       ok: true,
       status: 200,
       json: vi.fn().mockResolvedValue({ url: 'https://example.com' }),
     });
 
-    renderComponent();
+    renderWithAppRetryPolicy();
 
     expect(
       await screen.findByText('We could not start the checkout. Please try again.')
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
 });
