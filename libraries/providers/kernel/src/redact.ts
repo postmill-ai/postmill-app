@@ -160,6 +160,46 @@ export function redactSecretsDeep<T>(value: T): T {
   return value;
 }
 
+// Property names that can carry provider error text. Only these fields are
+// redacted by `redactErrorFields`; user-authored fields (comment content,
+// replies, author names, post titles) must pass through verbatim.
+const ERROR_FIELD_KEYS = new Set([
+  'error',
+  'errmessage',
+  'errormessage',
+  'errmsg',
+  'failuremessage',
+  'failureerror',
+]);
+
+function isErrorFieldKey(key: string): boolean {
+  return ERROR_FIELD_KEYS.has(key.replace(/[^a-zA-Z0-9]/g, '').toLowerCase());
+}
+
+/**
+ * Apply secret redaction only to provider-error fields (`error`, `errMessage`,
+ * `errorMessage`, `failureMessage`, `failureError`) in a structured payload.
+ * Non-error strings are returned unchanged so user-authored content is never
+ * rewritten by the credential redactor. Values under an error field are still
+ * deep-redacted with `redactSecretsDeep`.
+ */
+export function redactErrorFields<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactErrorFields(item)) as T;
+  }
+  if (value && typeof value === 'object') {
+    if (value instanceof Date) return value;
+    const out: Record<string, unknown> = {};
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = isErrorFieldKey(key)
+        ? redactSecretsDeep(nested)
+        : redactErrorFields(nested);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 /**
  * Redact credentials from a URL for safe inclusion in an error message.
  * Query-string secrets are replaced and URL userinfo is dropped/redacted.
