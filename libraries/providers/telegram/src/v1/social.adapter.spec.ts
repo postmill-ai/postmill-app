@@ -583,6 +583,25 @@ describe('TelegramProvider shared per-bot update reader', () => {
     ).resolves.toEqual({ chatId: -1001234567890 });
   });
 
+  it('retries a released /connect even after the unclaimed-command cap elapses', async () => {
+    vi.useFakeTimers();
+    const bot = makeBot([connectUpdate]);
+    (bot.getMe as any).mockRejectedValueOnce(new Error('telegram down'));
+    const provider = makeProvider(bot);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).rejects.toThrow('telegram down');
+
+    // The dialog's retry poll can arrive at or beyond the 5-second unclaimed
+    // cap measured from when the update was first staged.
+    await vi.advanceTimersByTimeAsync(5000);
+
+    await expect(
+      provider.getBotId({ word: 'ab12' }, integration)
+    ).resolves.toEqual({ chatId: -1001234567890 });
+  });
+
   it('reaches a /connect behind a full page of channel chatter', async () => {
     // 120 ordinary group messages fill the first page; the command is 121.
     const queue = [

@@ -10,6 +10,11 @@ const CONNECT_COMMAND = /^\/connect\s+(\S+)\s*$/;
 // poll to claim its own command, but short enough that anyone spamming a
 // shared bot with `/connect x` cannot pin every org on it to the same page.
 const CONNECT_TTL_MS = 5 * 1000;
+// A /connect a dialog already claimed and then released after a handler failure
+// is reclaimable by that dialog's retry; give it its own bounded window so it
+// is not discarded right when the unclaimed cap elapses, without letting a
+// released command pin the shared queue indefinitely.
+const CONNECT_RELEASE_TTL_MS = 60 * 1000;
 const UPDATES_LIMIT = 100;
 // A single connect poll reads at most this many pages so a long backlog cannot
 // hold the request open forever; the next poll continues from the last page.
@@ -26,6 +31,7 @@ interface StagedUpdate {
   connect?: ConnectCommand;
   reply?: SocialCommentUpdate;
   connectClaimed?: boolean;
+  connectReleased?: boolean;
   replyDelivered?: boolean;
   replyPersisted?: boolean;
 }
@@ -114,6 +120,7 @@ export class TelegramBotUpdateReader {
         item.connect.word === word
       ) {
         item.connectClaimed = true;
+        item.connectReleased = false;
         this.handledConnects.add(updateId);
         this.updateCandidateCursor();
         return item.update;
@@ -132,6 +139,10 @@ export class TelegramBotUpdateReader {
       return;
     }
     item.connectClaimed = false;
+    item.connectReleased = true;
+    // Restart the expiry clock from the release so the doomed unclaimed cap
+    // does not discard a command the dialog is about to retry.
+    item.stagedAt = Date.now();
     this.handledConnects.delete(updateId);
     this.updateCandidateCursor();
   }
@@ -384,11 +395,13 @@ export class TelegramBotUpdateReader {
   private expireStaleConnects(): void {
     const now = Date.now();
     for (const [updateId, item] of this.pending) {
-      if (
-        item.connect &&
-        !item.connectClaimed &&
-        now - item.stagedAt >= CONNECT_TTL_MS
-      ) {
+      if (!item.connect || item.connectClaimed) {
+        continue;
+      }
+      const ttl = item.connectReleased
+        ? CONNECT_RELEASE_TTL_MS
+        : CONNECT_TTL_MS;
+      if (now - item.stagedAt >= ttl) {
         item.connectClaimed = true;
         this.handledConnects.add(updateId);
       }
