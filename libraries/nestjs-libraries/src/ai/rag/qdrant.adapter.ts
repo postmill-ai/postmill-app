@@ -81,9 +81,9 @@ export class QdrantVectorStoreAdapter implements VectorStoreAdapter {
     return (results || [])
       .filter((r: any) => r?.metadata?.organizationId === organizationId)
       .map((r: any) => ({
-        // The client maps `content` to `payload.content ?? ""`; Postmill writes the chunk
-        // to `payload.text`, so content is always defined (and usually empty). Prefer the
-        // stored text and only fall back to content, never `??` on the always-defined field.
+        // @reaatech/hybrid-rag-qdrant@2 decodes `content` from payload.content/text
+        // (including nested metadata), while Postmill stores the chunk in `payload.text`.
+        // Prefer the stored text, then the decoded content, for both 2.x and legacy hits.
         text: String(r?.metadata?.text || r?.text || r?.content || ''),
         sourceType: String(r?.metadata?.sourceType ?? ''),
         sourceId: String(r?.metadata?.sourceId ?? ''),
