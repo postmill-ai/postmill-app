@@ -177,6 +177,9 @@ overrides:
   # distinct query results, leading to eventual OOM. Pulled by @babel/helper-
   # compilation-targets and friends. Bump to patched 4.28.7 (same major).
   'browserslist@<=4.28.6': '>=4.28.7 <5'
+  # @tootallnate/once <2.0.1: low incorrect control flow scoping when AbortSignal
+  # aborts, leaving promises pending (GHSA-vpq2-c234-7xj6). Bump to patched 2.0.x.
+  '@tootallnate/once@<2.0.1': '>=2.0.1 <3'
 
 onlyBuiltDependencies:
   - bcrypt
