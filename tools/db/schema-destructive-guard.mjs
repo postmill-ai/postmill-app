@@ -9,15 +9,33 @@
  *   - DROP TABLE
  *   - DROP COLUMN
  *   - DROP CONSTRAINT
+ *   - DROP TYPE
  *   - RENAME COLUMN
  *   - RENAME CONSTRAINT
  *   - RENAME TABLE (ALTER TABLE ... RENAME TO)
  *   - ADD COLUMN ... NOT NULL  without a DEFAULT (breaks on existing rows)
  *   - ALTER COLUMN ... SET NOT NULL (breaks on existing NULL rows)
  *
+ * It also reports "needs a data pre-check" findings when a statement can fail
+ * on existing production data even though it is not immediate data loss:
+ *
+ *   - CREATE UNIQUE INDEX on an existing table (can fail on duplicates)
+ *   - ALTER COLUMN ... SET DATA TYPE / TYPE on an existing table (can fail on
+ *     values that do not cast)
+ *   - ALTER TABLE ... ADD [CONSTRAINT ...] FOREIGN KEY on an existing table
+ *     (can fail on orphan rows)
+ *
+ * A table created earlier in the same migration is exempt from the data
+ * pre-check findings because it has no existing production rows.
+ *
  * Usage:
  *   node tools/db/schema-destructive-guard.mjs --file path/to/pending.sql
  *   cat pending.sql | node tools/db/schema-destructive-guard.mjs
+ *   node tools/db/schema-destructive-guard.mjs --file pending.sql --ignore-data-prechecks
+ *
+ * --ignore-data-prechecks suppresses only the "needs a data pre-check"
+ * findings (historical accumulated schema diffs use it; migration files are
+ * still scanned with every finding enabled).
  *
  * Exit codes:
  *   1  destructive/unsafe statement(s) found and ALLOW_DESTRUCTIVE_SCHEMA !== 'true'
@@ -2784,6 +2802,13 @@ function collectDropFindings(
         isColumnTarget(code, index + 4, 'DROP'),
     ],
     [/\bDROP\s+CONSTRAINT\b/g, 'DROP CONSTRAINT'],
+    [
+      /\bDROP\s+TYPE\b/g,
+      'DROP TYPE',
+      (index) =>
+        !startsAlterTableAction(upper, index) &&
+        !isAlterColumnSubaction(upper, index),
+    ],
   ];
   for (const [pattern, kind, accept] of dropPatterns) {
     pattern.lastIndex = 0;
@@ -2915,6 +2940,205 @@ function columnOperation(clause, pattern, keywordLength, base, sql, verb, inAlte
   return null;
 }
 
+// Parse the `ALTER [FOREIGN] TABLE [IF EXISTS] [ONLY] [schema.]name [*]` head
+// at `index` in masked SQL (quoted identifiers still visible). Returns the
+// normalized table key and the offset of the first action token, or null.
+function alterTableHeadAt(sql, index) {
+  const head = /^ALTER\s+(?:FOREIGN\s+)?TABLE\b/i.exec(sql.slice(index));
+  if (!head) return null;
+  let cursor = skipIfExistsClause(sql, index + head[0].length);
+  let token = tokenAt(sql, cursor);
+  if (token.token === 'ONLY') cursor = token.end;
+  const name = relationNameAt(sql, cursor);
+  if (!name) return null;
+  let end = name.end;
+  token = tokenAt(sql, end);
+  if (token.token === '*') end = token.end;
+  return { key: JSON.stringify(name.parts), actionStart: end };
+}
+
+// Parse the table a `CREATE UNIQUE INDEX` at `keywordIndex` builds on
+// (keywordIndex points just after `CREATE UNIQUE INDEX`). Returns null when
+// the statement cannot be parsed; callers treat that as an existing table so
+// an unusual form still gets reviewed.
+function createUniqueIndexTableAt(sql, keywordIndex) {
+  let cursor = keywordIndex;
+  let token = tokenAt(sql, cursor);
+  if (token.token === 'CONCURRENTLY') cursor = token.end;
+  cursor = skipIfExistsClause(sql, cursor);
+  token = tokenAt(sql, cursor);
+  if (token.token !== 'ON') {
+    const indexName = relationNameAt(sql, cursor);
+    if (!indexName) return null;
+    cursor = indexName.end;
+    token = tokenAt(sql, cursor);
+    if (token.token !== 'ON') return null;
+  }
+  cursor = token.end;
+  token = tokenAt(sql, cursor);
+  if (token.token === 'ONLY') cursor = token.end;
+  const table = relationNameAt(sql, cursor);
+  if (!table) return null;
+  return { key: JSON.stringify(table.parts) };
+}
+
+function normalizedSpanText(text, start, end) {
+  return text
+    .slice(start, end)
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+// Statements that can fail on real data even though they are not immediate
+// data-loss statements: creating a unique index over an existing table (fails
+// on duplicates), changing an existing column's type (fails on values that do
+// not cast), and adding a foreign key to an existing table (fails on orphan
+// rows). A table created earlier in the same migration has no production rows
+// yet, so operations on it do not need this pre-check.
+function collectDataPrecheckFindings(
+  code,
+  lineOf,
+  inCodeBody = false,
+  findings = []
+) {
+  const { masked, bodies } = maskForRenameScan(code, inCodeBody);
+  const scan = maskQuotedIdentifiers(masked);
+  const createdTables = new Set();
+
+  for (const stmtSpan of splitTopLevelSpans(scan, ';')) {
+    const stmtScan = scan.slice(stmtSpan.start, stmtSpan.end);
+    if (stmtScan.trim().length === 0) continue;
+    const stmtStart = stmtSpan.start;
+    const stmtEnd = stmtSpan.end;
+
+    const createTable =
+      /\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(?:TEMP(?:ORARY)?|UNLOGGED)\s+)?TABLE\b/i.exec(
+        stmtScan
+      );
+    if (
+      createTable &&
+      isStandaloneKeyword(stmtScan, createTable.index, createTable[0].length)
+    ) {
+      const keywordEnd = stmtStart + createTable.index + createTable[0].length;
+      const after = skipIfExistsClause(masked, keywordEnd);
+      const name = relationNameAt(masked, after);
+      if (name) createdTables.add(JSON.stringify(name.parts));
+    }
+
+    const uniqueIndex = /\bCREATE\s+UNIQUE\s+INDEX\b/gi;
+    let uniqueMatch;
+    while ((uniqueMatch = uniqueIndex.exec(stmtScan))) {
+      if (!isStandaloneKeyword(stmtScan, uniqueMatch.index, uniqueMatch[0].length)) {
+        continue;
+      }
+      const keywordStart = stmtStart + uniqueMatch.index;
+      const table = createUniqueIndexTableAt(masked, keywordStart + uniqueMatch[0].length);
+      if (!table || !createdTables.has(table.key)) {
+        findings.push({
+          line: lineOf(keywordStart),
+          kind: 'CREATE UNIQUE INDEX (needs a data pre-check)',
+          precheck: true,
+          text: normalizedSpanText(code, keywordStart, stmtEnd),
+        });
+      }
+      break;
+    }
+
+    const alterTable = /\bALTER\s+(?:FOREIGN\s+)?TABLE\b/i.exec(stmtScan);
+    if (
+      !alterTable ||
+      !isStandaloneKeyword(stmtScan, alterTable.index, alterTable[0].length)
+    ) {
+      continue;
+    }
+    const head = alterTableHeadAt(masked, stmtStart + alterTable.index);
+    if (!head) continue;
+    const tableExists = !createdTables.has(head.key);
+    if (!tableExists) continue;
+
+    const actionsScan = scan.slice(head.actionStart, stmtEnd);
+    for (const clauseSpan of splitTopLevelSpans(actionsScan, ',')) {
+      const clauseStart = head.actionStart + clauseSpan.start;
+      const clauseEnd = head.actionStart + clauseSpan.end;
+      const first = tokenAt(masked, clauseStart);
+
+      if (first.token === 'ADD') {
+        let token = tokenAt(masked, first.end);
+        if (token.token === 'CONSTRAINT') {
+          const name = tokenAt(masked, token.end);
+          if (!isIdentifierToken(name.token)) continue;
+          token = tokenAt(masked, name.end);
+        }
+        if (
+          token.token === 'FOREIGN' &&
+          tokenAt(masked, token.end).token === 'KEY'
+        ) {
+          findings.push({
+            line: lineOf(first.start),
+            kind: 'ADD FOREIGN KEY (needs a data pre-check)',
+            precheck: true,
+            text: normalizedSpanText(code, first.start, clauseEnd),
+          });
+        }
+        continue;
+      }
+
+      if (first.token !== 'ALTER') continue;
+      let token = tokenAt(masked, first.end);
+      if (token.token === 'COLUMN') token = tokenAt(masked, token.end);
+      const columnStart = skipIfExistsClause(masked, token.start);
+      const column = tokenAt(masked, columnStart);
+      if (!isIdentifierToken(column.token)) continue;
+      const action = tokenAt(masked, column.end);
+      let typeChange = false;
+      if (action.token === 'SET') {
+        const data = tokenAt(masked, action.end);
+        const type = tokenAt(masked, data.end);
+        typeChange = data.token === 'DATA' && type.token === 'TYPE';
+      } else if (action.token === 'TYPE') {
+        typeChange = true;
+      }
+      if (typeChange) {
+        findings.push({
+          line: lineOf(first.start),
+          kind: 'ALTER COLUMN TYPE (needs a data pre-check)',
+          precheck: true,
+          text: normalizedSpanText(code, first.start, clauseEnd),
+        });
+      }
+    }
+  }
+
+  for (const body of bodies) {
+    if (body.synthetic) {
+      if (body.code.trim().length === 0) continue;
+      const last = body.map.length - 1;
+      collectDataPrecheckFindings(
+        body.code,
+        body.map.length === 0
+          ? lineOf
+          : (index) => lineOf(body.map[Math.min(index, last)]),
+        true,
+        findings
+      );
+      continue;
+    }
+
+    const text = code.slice(body.start, body.end);
+    const decoded = body.stringLiteral
+      ? decodeStringBodyWithMap(text, body)
+      : null;
+    const bodyCode = decoded ? decoded.code : text;
+    if (bodyCode.length === 0) continue;
+    const bodyLineOf = decoded
+      ? (index) => lineOf(body.start + decoded.map[Math.min(index, decoded.map.length - 1)])
+      : (index) => lineOf(body.start + index);
+    collectDataPrecheckFindings(bodyCode, bodyLineOf, true, findings);
+  }
+
+  return findings;
+}
+
 function findDestructive(sql) {
   const findings = [];
   // Scan executable code only, recursing into code bodies and flattened EXECUTE
@@ -2929,6 +3153,10 @@ function findDestructive(sql) {
   findings.push(...findRenameFindings(sql));
 
   findClauseFindings(sql, findings);
+
+  findings.push(
+    ...collectDataPrecheckFindings(sql, (index) => lineNumberAt(sql, index))
+  );
 
   return findings;
 }
@@ -3245,7 +3473,10 @@ if (!sql || sql.trim().length === 0) {
   process.exit(2);
 }
 
-const findings = findDestructive(sql);
+const ignoreDataPrechecks = process.argv.slice(2).includes('--ignore-data-prechecks');
+const findings = findDestructive(sql).filter(
+  (finding) => !(ignoreDataPrechecks && finding.precheck)
+);
 
 if (findings.length === 0) {
   console.log('schema-destructive-guard: no destructive statements found.');

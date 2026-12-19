@@ -1330,11 +1330,9 @@ test('flags unquoted keyword-named columns in the optional COLUMN forms', () => 
 
 test('does not flag non-column actions whose first word is a keyword', () => {
   const sql =
-    'DROP TYPE "T";\n' +
     'DROP INDEX "i";\n' +
     'ALTER TABLE "X" ADD CONSTRAINT "x_check" CHECK (true);\n' +
     'ALTER TABLE "X" ADD PRIMARY KEY ("a");\n' +
-    'ALTER TABLE "X" ADD FOREIGN KEY ("a") REFERENCES "Y" ("b");\n' +
     'ALTER TABLE "X" ALTER CONSTRAINT "c" DEFERRABLE;\n' +
     'ALTER TABLE "X" ALTER "a" DROP NOT NULL;\n' +
     'ALTER TABLE "X" ALTER "a" DROP DEFAULT;';
@@ -2662,7 +2660,6 @@ test('matches bare column operations case-insensitively', () => {
 
 test('standalone object statements and ALTER COLUMN DROP subactions stay clean', () => {
   const sql =
-    'DROP TYPE "T";\n' +
     'DROP ROLE r;\n' +
     'DROP POLICY p ON "T";\n' +
     'DROP LANGUAGE l;\n' +
@@ -3043,6 +3040,222 @@ test('decodes Unicode escapes and UESCAPE clauses in U& EXECUTE literals', () =>
   assert.equal(findings.length, 5, result.stderr);
 });
 
+test('flags a unique index on an existing table as needing a data pre-check', () => {
+  const result = runGuard('CREATE UNIQUE INDEX "User_email_key" ON "User"("email");');
+
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 1\)/
+  );
+  assert.match(result.stderr, /User_email_key/);
+});
+
+test('flags concurrent and IF NOT EXISTS unique indexes on an existing table', () => {
+  const sql =
+    'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "a_key" ON "User"("a");\n' +
+    'CREATE UNIQUE INDEX IF NOT EXISTS "b_key" ON ONLY "User"("b");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 1\)/
+  );
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+});
+
+test('allows a unique index on a table created in the same migration', () => {
+  const sql =
+    'CREATE TABLE "New" ("id" TEXT NOT NULL, "email" TEXT);\n' +
+    'CREATE UNIQUE INDEX "New_email_key" ON "New"("email");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flags a unique index on an existing table after an unrelated CREATE TABLE', () => {
+  const sql =
+    'CREATE TABLE "New" ("id" TEXT NOT NULL);\n' +
+    'CREATE UNIQUE INDEX "User_a_key" ON "User"("a");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /User_a_key/);
+  assert.doesNotMatch(result.stderr, /New_/);
+});
+
+test('scans executable code bodies and EXECUTE strings for unique indexes', () => {
+  const sql =
+    "DO $$ BEGIN CREATE UNIQUE INDEX \"a_key\" ON \"Existing\"(\"a\"); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'CREATE UNIQUE INDEX \"b_key\" ON \"Existing\"(\"b\")'; END $$;\n" +
+    "COMMENT ON TABLE \"Existing\" IS 'CREATE UNIQUE INDEX fake ON Existing(a)';";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 1\)/
+  );
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+  assert.equal((result.stderr.match(/CREATE UNIQUE INDEX \(needs a data pre-check\)/g) ?? []).length, 2, result.stderr);
+});
+
+test('flags ALTER COLUMN SET DATA TYPE and TYPE on an existing table', () => {
+  const sql =
+    'ALTER TABLE "User" ALTER COLUMN "age" SET DATA TYPE BIGINT;\n' +
+    'ALTER TABLE "User" ALTER "age" TYPE TEXT USING "age"::text;\n' +
+    'ALTER TABLE "User" ALTER COLUMN "name" SET DEFAULT \'x\';\n' +
+    'ALTER TABLE "User" ALTER COLUMN "name" DROP NOT NULL;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(
+    result.stderr,
+    /\[ALTER COLUMN TYPE \(needs a data pre-check\)\] \(line 1\)/
+  );
+  assert.match(
+    result.stderr,
+    /\[ALTER COLUMN TYPE \(needs a data pre-check\)\] \(line 2\)/
+  );
+  assert.equal((result.stderr.match(/ALTER COLUMN TYPE \(needs a data pre-check\)/g) ?? []).length, 2, result.stderr);
+});
+
+test('allows a column type change on a table created in the same migration', () => {
+  const sql =
+    'CREATE TABLE "New" ("value" TEXT);\n' +
+    'ALTER TABLE "New" ALTER COLUMN "value" SET DATA TYPE INTEGER;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('flags a type change run from a DO block or EXECUTE string', () => {
+  const sql =
+    "DO $$ BEGIN ALTER TABLE \"Existing\" ALTER COLUMN a TYPE BIGINT; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE \"Existing\" ALTER COLUMN b SET DATA TYPE TEXT'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(
+    result.stderr,
+    /\[ALTER COLUMN TYPE \(needs a data pre-check\)\] \(line 1\)/
+  );
+  assert.match(
+    result.stderr,
+    /\[ALTER COLUMN TYPE \(needs a data pre-check\)\] \(line 2\)/
+  );
+});
+
+test('flags ADD CONSTRAINT FOREIGN KEY on an existing table', () => {
+  const sql =
+    'ALTER TABLE "Post" ADD CONSTRAINT "Post_user_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id");\n' +
+    'ALTER TABLE "Post" ADD FOREIGN KEY ("groupId") REFERENCES "Group"("id");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(
+    result.stderr,
+    /\[ADD FOREIGN KEY \(needs a data pre-check\)\] \(line 1\)/
+  );
+  assert.match(result.stderr, /Post_user_fkey/);
+  assert.match(
+    result.stderr,
+    /\[ADD FOREIGN KEY \(needs a data pre-check\)\] \(line 2\)/
+  );
+  assert.equal((result.stderr.match(/ADD FOREIGN KEY \(needs a data pre-check\)/g) ?? []).length, 2, result.stderr);
+});
+
+test('allows foreign keys on a table created in the same migration', () => {
+  const sql =
+    'CREATE TABLE "Parent" ("id" TEXT NOT NULL);\n' +
+    'CREATE TABLE "Child" ("id" TEXT NOT NULL, "parentId" TEXT,\n' +
+    '  CONSTRAINT "Child_parentId_fkey" FOREIGN KEY ("parentId") REFERENCES "Parent"("id"));\n' +
+    'ALTER TABLE "Child" ADD CONSTRAINT "Child_parent_fk2" FOREIGN KEY ("parentId") REFERENCES "Parent"("id");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('ignores foreign key text in comments and strings, but scans executable bodies', () => {
+  const sql =
+    '-- ALTER TABLE "Post" ADD CONSTRAINT fk FOREIGN KEY ("a") REFERENCES "b"("id");\n' +
+    "COMMENT ON TABLE \"Post\" IS 'ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES b(id)';\n" +
+    "DO $$ BEGIN ALTER TABLE \"Post\" ADD CONSTRAINT \"Post_a_fkey\" FOREIGN KEY (\"a\") REFERENCES \"b\"(\"id\"); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(
+    result.stderr,
+    /\[ADD FOREIGN KEY \(needs a data pre-check\)\] \(line 3\)/
+  );
+  assert.equal((result.stderr.match(/ADD FOREIGN KEY \(needs a data pre-check\)/g) ?? []).length, 1, result.stderr);
+});
+
+test('flags DROP TYPE as destructive but keeps ALTER TABLE DROP type as a column drop', () => {
+  const dropType = runGuard('DROP TYPE "LegacyStatus";');
+  assert.equal(dropType.status, 1);
+  assert.match(dropType.stderr, /\[DROP TYPE\] \(line 1\)/);
+
+  const columnDrop = runGuard('ALTER TABLE "T" DROP type;');
+  assert.equal(columnDrop.status, 1, columnDrop.stderr);
+  assert.match(columnDrop.stderr, /\[DROP COLUMN\] \(line 1\)/);
+  assert.doesNotMatch(columnDrop.stderr, /\[DROP TYPE\]/);
+});
+
+test('ALLOW_DESTRUCTIVE_SCHEMA=true overrides data pre-check findings', () => {
+  const result = runGuard('CREATE UNIQUE INDEX "x" ON "Existing"("a");', {
+    ALLOW_DESTRUCTIVE_SCHEMA: 'true',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /overriding/);
+});
+
+test('--ignore-data-prechecks keeps destructive findings but suppresses pre-checks', () => {
+  const precheckOnly = spawnSync(
+    process.execPath,
+    [guard, '--ignore-data-prechecks'],
+    {
+      input: 'CREATE UNIQUE INDEX "x" ON "Existing"("a");',
+      encoding: 'utf8',
+      env: { ...process.env, ALLOW_DESTRUCTIVE_SCHEMA: '' },
+    }
+  );
+  assert.equal(precheckOnly.status, 0, precheckOnly.stderr);
+  assert.doesNotMatch(precheckOnly.stderr, /needs a data pre-check/);
+
+  const withDestructive = spawnSync(
+    process.execPath,
+    [guard, '--ignore-data-prechecks'],
+    {
+      input: 'CREATE UNIQUE INDEX "x" ON "Existing"("a");\nDROP TABLE "Gone";',
+      encoding: 'utf8',
+      env: { ...process.env, ALLOW_DESTRUCTIVE_SCHEMA: '' },
+    }
+  );
+  assert.equal(withDestructive.status, 1, withDestructive.stderr);
+  assert.match(withDestructive.stderr, /\[DROP TABLE\]/);
+  assert.doesNotMatch(withDestructive.stderr, /needs a data pre-check/);
+});
+
 test('optional COLUMN support does not change results for committed migrations', () => {
   const migrationsRoot = join(
     dirname(fileURLToPath(import.meta.url)),
@@ -3063,12 +3276,36 @@ test('optional COLUMN support does not change results for committed migrations',
   }
 
   // These historical migrations are intentionally destructive and were applied
-  // with the override. Every other committed migration must stay clean.
+  // with the override, or contain the data pre-check findings added for
+  // KAN-2747 (unique index / foreign key on an existing table). Every other
+  // committed migration must stay clean.
   assert.deepEqual(flagged.sort(), [
     '20260701000000_drop_exising_plug_data',
+    '20260705100000_alert_rule_integration_fk',
     '20260830180000_no_legacy_v1',
     '20260915000000_drop_customer',
+    '20261015201234_design_template_folders',
     '20261021000000_design_version_creator_setnull',
+    '20261102160000_add_user_preferred_language_and_email_campaigns',
+    '20261112020000_brand_studio_knowledge',
+    '20261119024500_add_design_batches',
+    '20261206210341_add_organization_post_pause',
+    '20261206224037_add_campaign_brand',
+    '20261207145957_add_design_folders',
+    '20261207210001_post_integration_release_concurrent_idx',
+    '20261208222653_inbox_phase1',
+    '20261210195000_video_render_idempotency',
+    '20261211120000_used_codes_unique_code',
+    '20261212000000_reconcile_system_roles',
+    '20261212000004_user_provider_identity_unique',
+    '20261212000005_add_file_storage_provider',
+    '20261212020000_provider_config_single_active',
+    '20261212091500_instance_identity_singleton',
+    '20261212120000_analytics_org_cascade',
+    '20261213120000_campaign_copy_idempotency',
+    '20261215000000_media_job_credit_metering',
+    '20261217000000_file_save_attempt_key',
+    '20261218150000_email_log_delivery_identity_unique_idx',
   ]);
 });
 

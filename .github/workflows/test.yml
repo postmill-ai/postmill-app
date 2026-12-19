@@ -157,10 +157,16 @@ jobs:
           TEST_DATABASE_ADMIN_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres
         run: node --test tools/db/prisma-reset.test.mjs
 
-      - name: Migration upgrade regression test
+      - name: Migration upgrade regression test (release/v1.7.0)
         env:
           TEST_DATABASE_ADMIN_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres
           MIGRATION_UPGRADE_BASE_REF: release/v1.7.0
+        run: node --test tools/db/migration-upgrade.test.mjs
+
+      - name: Migration upgrade regression test (v1.6.0)
+        env:
+          TEST_DATABASE_ADMIN_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postgres
+          MIGRATION_UPGRADE_BASE_REF: v1.6.0
         run: node --test tools/db/migration-upgrade.test.mjs
 
       - name: Provider credential guard unit tests
@@ -180,6 +186,59 @@ jobs:
           AUDIT_TEST_DATABASE_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postmill-db-local
         run: node --test tools/db/audit-legacy-agency-orgs.test.mjs
 
+      - name: Destructive schema guard (added migrations)
+        # Hand-written migration.sql files are never part of `migrate diff` output, so
+        # also scan every migration directory added relative to the event's base ref.
+        env:
+          ALLOW_DESTRUCTIVE_SCHEMA: ${{ vars.ALLOW_DESTRUCTIVE_SCHEMA }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          base=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            base="$PR_BASE_SHA"
+            if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$PR_BASE_REF" || true
+              base="origin/$PR_BASE_REF"
+            fi
+          elif [ "$EVENT_NAME" = "merge_group" ] && [ -n "$MERGE_GROUP_BASE_SHA" ]; then
+            base="$MERGE_GROUP_BASE_SHA"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+              base="$PUSH_BEFORE_SHA"
+            else
+              echo "New branch push (no previous commit) — skipping added-migration schema guard; pull requests cover it."
+              exit 0
+            fi
+          else
+            git fetch --no-tags origin "$DEFAULT_BRANCH" || true
+            base="origin/$DEFAULT_BRANCH"
+          fi
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "Base commit $base is not available — cannot verify added migrations."
+            exit 1
+          fi
+          echo "Checking migrations relative to $base"
+          node tools/db/migration-timestamp-guard.mjs --base-ref "$base"
+          mapfile -t added < <(
+            git diff --name-only --diff-filter=A "$base"...HEAD -- \
+              libraries/nestjs-libraries/src/database/prisma/migrations \
+              | grep -E '/migration\.sql$' || true
+          )
+          if [ "${#added[@]}" -eq 0 ]; then
+            echo "No migration directories added relative to $base."
+            exit 0
+          fi
+          for file in "${added[@]}"; do
+            echo "Guarding added migration: $file"
+            node tools/db/schema-destructive-guard.mjs --file "$file"
+          done
+
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename and unsafe NOT NULL changes by default. When a branch
         # carries reviewed, expand/contract-planned destructive changes, set the repository
@@ -198,7 +257,7 @@ jobs:
               --from-schema-datamodel /tmp/main-schema.prisma \
               --to-schema-datamodel libraries/nestjs-libraries/src/database/prisma/schema.prisma \
               --script > /tmp/pending.sql
-            node tools/db/schema-destructive-guard.mjs --file /tmp/pending.sql
+            node tools/db/schema-destructive-guard.mjs --file /tmp/pending.sql --ignore-data-prechecks
           else
             echo "origin/main schema not found — skipping destructive guard (first push to main)."
           fi
