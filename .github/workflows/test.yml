@@ -180,6 +180,9 @@ jobs:
           AUDIT_TEST_DATABASE_URL: postgresql://postmill-local:postmill-local-pwd@localhost:5432/postmill-db-local
         run: node --test tools/db/audit-legacy-agency-orgs.test.mjs
 
+      - name: Existing-organization billing backfill tool tests
+        run: node --test tools/db/backfill-existing-org-subscriptions.test.mjs
+
       - name: Destructive schema guard (vs origin/main)
         # The guard blocks DROP/rename and unsafe NOT NULL changes by default. When a branch
         # carries reviewed, expand/contract-planned destructive changes, set the repository

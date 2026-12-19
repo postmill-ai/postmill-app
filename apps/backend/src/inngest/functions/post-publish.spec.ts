@@ -24,7 +24,10 @@ vi.mock('@postmill-ai/backend/providers.generated', () => ({
 }));
 
 import { createPostPublishFunctions } from './post-publish';
-import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
+import {
+  PostActivity,
+  NO_ACTIVE_PLAN_MESSAGE,
+} from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { postPublishEvent } from '@postmill-ai/nestjs-libraries/inngest/inngest.types';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
@@ -152,6 +155,7 @@ const makeActivity = (over: any = {}) => {
   return {
     getPost: vi.fn(async () => post),
     getPostsList: vi.fn(async () => [post]),
+    hasActivePublishingPlan: vi.fn(async () => true),
     isCommentable: vi.fn(async () => false),
     claimForPublish: vi.fn(async () => 1),
     claimForRepeat: vi.fn(async () => 1),
@@ -216,6 +220,57 @@ describe('runPostPublish handler', () => {
     expect(activity.claimForPublish).not.toHaveBeenCalled();
     expect(activity.postSocial).not.toHaveBeenCalled();
     expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2707 — marks the post ERROR with the no-active-plan message when the workspace has no live plan', async () => {
+    const activity = makeActivity({
+      hasActivePublishingPlan: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.hasActivePublishingPlan).toHaveBeenCalledWith('org-1');
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      NO_ACTIVE_PLAN_MESSAGE
+    );
+    expect(NO_ACTIVE_PLAN_MESSAGE).toMatch(/no active plan/i);
+    expect(activity.claimForPublish).not.toHaveBeenCalled();
+    expect(activity.postSocial).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2707 — a stale event for an already-published post does not check the plan or flip it to ERROR', async () => {
+    const activity = makeActivity({
+      getPost: vi.fn(async () => rootPost({ state: 'PUBLISHED' })),
+      hasActivePublishingPlan: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.hasActivePublishingPlan).not.toHaveBeenCalled();
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2707 — a missing post still records the original No Post error', async () => {
+    const activity = makeActivity({
+      getPost: vi.fn(async () => false),
+      hasActivePublishingPlan: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.hasActivePublishingPlan).not.toHaveBeenCalled();
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      'No Post'
+    );
   });
 
   it('0.7 — aborts without posting when claimForPublish loses the race (0)', async () => {

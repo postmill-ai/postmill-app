@@ -35,6 +35,38 @@ Stripe adapter.
   section on `billingEnabled && isGeneral` (`components/settings/settings-nav.config.tsx`).
 - Which provider serves web checkout: `PAYMENTS_PROVIDER` (see `agents/providers/payments.md`).
 
+## Enabling billing on an existing deployment (rollout)
+
+Production ran with billing off through v1.6, so every pre-existing organization has no
+`Subscription` row. Once a payment provider is configured, `billingEnabled()` flips on and a
+missing or non-live row falls back to STARTER (3 channels, no API/MCP access, 1 seat): public API
+credentials return 401, invites are refused, and scheduled posts fail with `This workspace has no
+active plan`. Before setting the first payment-provider key (KAN-2334 step 6), grant the plan
+Rick decides on to the existing organizations:
+
+```bash
+# Dry run — review the organizations and count, no writes:
+DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER>
+# Apply the exact same tier:
+DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER> --apply
+```
+
+`--tier` (`STARTER`, `PRO`, `TEAM`, `AGENCY`) is required; there is deliberately no default because
+the plan for existing organizations is a product decision, not something the tool guesses. The
+backfill mirrors `SubscriptionService.addSubscription`: it inserts a `manual`-provider MONTHLY
+subscription with the tier's channel cap and binds the org to `manual:<orgId>` (clearing
+`isTrailing`/`allowTrial`) in one transaction per organization. It selects only organizations with
+no `Subscription` row at all, so it is idempotent (a re-run reports 0 planned) and never overwrites a
+paid, lifetime or soft-deleted row; an insert that loses a race to a concurrent subscription is
+reported skipped without touching the org binding. `--json` prints the machine-readable report.
+Do not set a payment-provider key until the dry-run count of organizations without a row is zero.
+
+The publish worker enforces the same liveness rule as every other billing gate (`isSubscriptionLive`,
+not merely “a row exists”): a soft-deleted row, a lapsed dunning grace window, or a row more than 24 h
+past `cancelAt` stops publishing. A scheduled post that fails this gate is marked ERROR with the
+workspace-no-active-plan message (`NO_ACTIVE_PLAN_MESSAGE` in `post.activity.ts`), and the message
+is stored on the failed post (`Post.error`) so the calendar/post detail shows why it failed.
+
 ## The 402 gate
 
 | Piece | Path | Notes |
