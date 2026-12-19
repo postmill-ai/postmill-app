@@ -1036,6 +1036,11 @@ describe('FileManager upload destination notice', () => {
 
     expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
     expect(screen.getByText('Upload complete')).toBeTruthy();
+    const noticeIcon = screen.getByText('Upload complete').closest('[role="status"]')?.querySelector('span[aria-hidden="true"]');
+    expect(noticeIcon?.classList.contains('bg-(--positive)/15')).toBe(true);
+    expect(noticeIcon?.classList.contains('text-(--positive)')).toBe(true);
+    expect(noticeIcon?.classList.contains('bg-positive/15')).toBe(false);
+    expect(noticeIcon?.classList.contains('text-positive')).toBe(false);
 
     fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
 
