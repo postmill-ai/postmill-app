@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { OPERATION_COST_USD } from '@postmill-ai/nestjs-libraries/media/media-operation-cost';
 
 const mockGroupBy = vi.fn().mockResolvedValue([]);
 const mockCreateSpendLog = vi.fn().mockResolvedValue(undefined);
@@ -448,6 +449,60 @@ describe('BudgetService', () => {
       expect(mockReservationCreate).toHaveBeenCalledWith({
         data: expect.objectContaining({ amountUsd: 2.5 }),
       });
+    });
+
+    it('admits parallel media calls when their operation-cost leases fit under the cap', async () => {
+      mockGetOrgBudget.mockResolvedValue(orgRow(0.1));
+      mockGroupBy.mockResolvedValue([
+        { organizationId: 'org-1', _sum: { costUsd: 0 } },
+      ]);
+      const reservations = new Map<string, number>();
+      let sequence = 0;
+      mockReservationGroupBy.mockImplementation(async (args: any) => {
+        const total = [...reservations.values()].reduce((sum, value) => sum + value, 0);
+        return total > 0
+          ? [{ provider: args?.where?.provider, _sum: { amountUsd: total } }]
+          : [];
+      });
+      mockReservationCreate.mockImplementation(async (args: any) => {
+        const id = `reservation-${++sequence}`;
+        reservations.set(id, args.data.amountUsd);
+        return { id };
+      });
+      let tail: Promise<void> = Promise.resolve();
+      const transactionMock = mockTransaction.model.$transaction as any;
+      const originalImpl = transactionMock.getMockImplementation();
+      transactionMock.mockImplementation(async (callback: any) => {
+        const previous = tail;
+        let release!: () => void;
+        tail = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await previous;
+        try {
+          return await callback(mockTx);
+        } finally {
+          release();
+        }
+      });
+      service = freshService();
+
+      try {
+        const results = await Promise.all(
+          Array.from({ length: 2 }, () =>
+            service.checkBudget('media', 'org-1', 'fal', {
+              reservationUsd: OPERATION_COST_USD.image,
+            }),
+          ),
+        );
+
+        expect(results.every((result) => result.allowed)).toBe(true);
+        expect([...reservations.values()].reduce((sum, value) => sum + value, 0)).toBeCloseTo(
+          OPERATION_COST_USD.image * 2,
+        );
+      } finally {
+        transactionMock.mockImplementation(originalImpl);
+      }
     });
 
     it('admits a call under a cap smaller than the default lease and leases only the headroom', async () => {

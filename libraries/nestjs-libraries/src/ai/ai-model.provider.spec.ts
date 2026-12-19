@@ -1073,7 +1073,9 @@ describe('AIModelProvider', () => {
       const model = await provider.langchainModel('utility', 'org-123');
       const result = await model.invoke([{ role: 'user', content: 'hi' }]);
       expect(result).toBeDefined();
-      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai');
+      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai', {
+        reservationUsd: expect.any(Number),
+      });
       expect(budget.recordSpend).toHaveBeenCalledTimes(1);
       const spend = (budget.recordSpend as any).mock.calls[0][0];
       expect(spend.inputTokens).toBe(5);
@@ -2283,7 +2285,9 @@ describe('AIModelProvider', () => {
       expect(result).toBe('fallback-image');
       // KAN-1229: the image fallback must be budget-gated against its own
       // provider id, not just the primary's.
-      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai');
+      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai', {
+        reservationUsd: expect.any(Number),
+      });
       expect(createFallbackImageModel).toHaveBeenCalledWith(
         { apiKey: 'sk-openai-own' },
         'chatgpt-image-latest',
@@ -3451,6 +3455,34 @@ describe('AIModelProvider', () => {
       expect(spend.costUsd).toBeGreaterThan(0);
     });
 
+    it('leases a token-based reservation instead of the 1 USD default (KAN-2724)', async () => {
+      (budget.checkBudget as any).mockClear();
+      await provider.generateText('utility', 'Hello world', { orgId: 'org-123' });
+      const shortReservation = (budget.checkBudget as any).mock.calls.at(-1)![3].reservationUsd;
+      expect(shortReservation).toBeGreaterThan(0);
+      expect(shortReservation).toBeLessThan(1);
+
+      (budget.checkBudget as any).mockClear();
+      await provider.generateText('utility', 'x'.repeat(40_000), { orgId: 'org-123' });
+      const longReservation = (budget.checkBudget as any).mock.calls.at(-1)![3].reservationUsd;
+      expect(longReservation).toBeGreaterThan(shortReservation);
+      expect(longReservation).toBeLessThan(1);
+    });
+
+    it('uses the caller output-token budget when pricing a model-call reservation', async () => {
+      const model: any = await provider.languageModel('utility', 'org-123');
+      const prompt = [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }];
+
+      (budget.checkBudget as any).mockClear();
+      await model.doGenerate({ prompt, maxOutputTokens: 10 });
+      const smallReservation = (budget.checkBudget as any).mock.calls.at(-1)![3].reservationUsd;
+
+      (budget.checkBudget as any).mockClear();
+      await model.doGenerate({ prompt, maxOutputTokens: 4000 });
+      const largeReservation = (budget.checkBudget as any).mock.calls.at(-1)![3].reservationUsd;
+      expect(largeReservation).toBeGreaterThan(smallReservation);
+    });
+
     it('records usage and still throws when an output guardrail blocks the response', async () => {
       (budget.recordSpend as any).mockClear();
       (guardrails.checkOutput as any).mockRejectedValueOnce(new GuardrailViolation('blocked output'));
@@ -4423,7 +4455,9 @@ describe('AIModelProvider', () => {
         prompt: 'Hello',
       });
 
-      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai');
+      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai', {
+        reservationUsd: expect.any(Number),
+      });
       expect(guardrails.checkInput).toHaveBeenCalledWith('Hello', { orgId: 'org-123' });
       expect(telemetry.startSpan).toHaveBeenCalled();
       expect(guardrails.checkOutput).toHaveBeenCalled();
@@ -4506,7 +4540,9 @@ describe('AIModelProvider', () => {
         prompt: 'Extract data',
       });
 
-      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai');
+      expect(budget.checkBudget).toHaveBeenCalledWith('utility', 'org-123', 'openai', {
+        reservationUsd: expect.any(Number),
+      });
       expect(guardrails.checkInput).toHaveBeenCalledWith('Extract data', { orgId: 'org-123' });
       expect(telemetry.startSpan).toHaveBeenCalled();
       expect(guardrails.checkOutput).toHaveBeenCalled();
@@ -4787,7 +4823,9 @@ describe('AIModelProvider', () => {
       });
 
       expect(result.content?.[0]?.text).toBe('Generated response');
-      expect(budget.checkBudget).toHaveBeenCalledWith('agent', 'org-123', 'openai');
+      expect(budget.checkBudget).toHaveBeenCalledWith('agent', 'org-123', 'openai', {
+        reservationUsd: expect.any(Number),
+      });
       expect(guardrails.checkInput).toHaveBeenCalledWith('Hello', { orgId: 'org-123' });
       expect(guardrails.checkOutput).toHaveBeenCalledWith('Generated response', { orgId: 'org-123' });
       expect(health.recordSuccess).toHaveBeenCalledWith('openai');
@@ -4834,7 +4872,9 @@ describe('AIModelProvider', () => {
       const parts = await drain(response.stream);
 
       expect(guardrails.checkInput).toHaveBeenCalledWith('Hello', { orgId: 'org-123' });
-      expect(budget.checkBudget).toHaveBeenCalledWith('agent', 'org-123', 'openai');
+      expect(budget.checkBudget).toHaveBeenCalledWith('agent', 'org-123', 'openai', {
+        reservationUsd: expect.any(Number),
+      });
       // The guardrail sees the whole response, including matches split across
       // provider chunks, not one delta at a time.
       expect(guardrails.checkOutput).toHaveBeenCalledTimes(1);
