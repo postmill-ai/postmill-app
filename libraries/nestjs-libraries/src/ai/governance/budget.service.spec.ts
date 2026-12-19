@@ -806,6 +806,30 @@ describe('BudgetService', () => {
       );
     });
 
+    it('prefers the engine price over the caller fallback estimate', async () => {
+      mockComputeCost.mockReturnValue(90);
+      await service.recordSpend({
+        organizationId: 'org-1',
+        provider: 'anthropic',
+        model: 'claude-opus-4-1',
+        scope: 'utility',
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        costUsd: 0,
+        fallbackCostUsd: 1.5,
+      });
+      expect(mockComputeCost).toHaveBeenCalledWith(
+        1_000_000,
+        1_000_000,
+        'claude-opus-4-1',
+        'anthropic',
+      );
+      expect(mockCreateSpendLog).toHaveBeenCalledWith(
+        { data: expect.objectContaining({ costUsd: 90 }) },
+      );
+      expect(mockCreateSpendLog.mock.calls[0][0].data).not.toHaveProperty('fallbackCostUsd');
+    });
+
     it('can be called multiple times in succession', async () => {
       for (let i = 0; i < 5; i++) {
         await service.recordSpend({
@@ -983,6 +1007,32 @@ describe('BudgetService', () => {
   });
 
   describe('cost resolution (_resolveCost / pricing engine)', () => {
+    it('uses fallbackCostUsd when the pricing engine has no entry for the model', async () => {
+      mockComputeCost.mockImplementation(() => {
+        throw new Error('Price not found for model: unknown-model');
+      });
+      await service.recordSpend({
+        organizationId: 'org-1',
+        provider: 'xai',
+        model: 'unknown-model',
+        scope: 'utility',
+        inputTokens: 1_000_000,
+        outputTokens: 1_000_000,
+        costUsd: 0,
+        fallbackCostUsd: 0.75,
+      });
+      expect(mockComputeCost).toHaveBeenCalledWith(
+        1_000_000,
+        1_000_000,
+        'unknown-model',
+        'xai',
+      );
+      expect(mockCreateSpendLog).toHaveBeenCalledWith(
+        { data: expect.objectContaining({ costUsd: 0.75 }) },
+      );
+      expect(mockCreateSpendLog.mock.calls[0][0].data).not.toHaveProperty('fallbackCostUsd');
+    });
+
     it('falls back to the caller cost when the pricing engine throws', async () => {
       mockComputeCost.mockImplementation(() => {
         throw new Error('pricing boom');
