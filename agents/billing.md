@@ -112,7 +112,7 @@ Per-section enforcement inside `check()`:
   `StorageService.assertWithinQuota(org, bytes, configId)` / `assertWithinProviderQuota`:
   a mounted BYO provider waives it only for writes resolved to that provider, never for
   platform/root writes. Pre-paid routes whose artifact persists after the provider call
-  (`/media/generate-image-with-prompt`, Replicate Studio `run/sync` image and `run/async`)
+  (`/media/generate-image-with-prompt`, Replicate Studio `run/sync` image/STT and `run/async`)
   run `StorageService.assertHostedStorageHeadroom(org, configId)` before the paid call,
   resolving the destination from the folder (sync) or media-provider binding (async).
   The guard runs before multipart bodies are parsed, so it cannot make this call itself.

@@ -84,7 +84,15 @@ export function useGenerate() {
     const category = store.selectedCategory;
     if (!model || !category) return;
     const attempt = ++latestAttempt;
-    const isSuperseded = () => attempt !== latestAttempt;
+    const startedModelId = model.id;
+    const isSuperseded = () => {
+      if (attempt !== latestAttempt) return true;
+      const current = useReplicateStore.getState();
+      return (
+        current.selectedModel?.id !== startedModelId ||
+        current.selectedCategory !== category
+      );
+    };
 
     // A new attempt supersedes the previous result/error, including any
     // budget-refusal guidance. Clear before client-side validation so an early
@@ -152,6 +160,8 @@ export function useGenerate() {
       });
 
       const data = await res.json().catch(() => ({}));
+      // A response that lands after the selection changed belongs to the
+      // superseded model/category; never write its result under the new one.
       if (isSuperseded()) return;
 
       // An org/provider AI-budget refusal is a 429 but not throttling: show the
@@ -170,7 +180,12 @@ export function useGenerate() {
         store.addToHistory({ jobId: data.jobId || '', modelId: model.id });
       } else if (data.jobId) {
         // Async or sync-timed-out: keep running, the result panel polls the job.
-        store.setResult({ kind: operation as 'image' | 'video' | 'audio', urls: [], jobId: data.jobId });
+        // A timed-out STT run resolves to transcript text, not a media URL.
+        store.setResult({
+          kind: operation === 'stt' ? 'text' : (operation as 'image' | 'video' | 'audio'),
+          urls: [],
+          jobId: data.jobId,
+        });
         store.addToHistory({ jobId: data.jobId, modelId: model.id });
       } else {
         throw new Error(data.error || t('generation_failed', 'Generation failed'));

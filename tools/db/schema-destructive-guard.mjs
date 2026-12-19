@@ -508,17 +508,17 @@ function decodeEString(text) {
 // Read a PostgreSQL Sconst starting at `start` (`'...'`, `E'...'`, `U&'...'`,
 // `$$...$$` or `$tag$...$tag$`), returning its decoded value and end offset, or
 // null when it is not a closed string constant.
-function readUescapeString(sql, start) {
+function readUescapeString(sql, start, limit = sql.length) {
   const char = sql[start];
   if (char === "'" || (/[Ee]/.test(char ?? '') && sql[start + 1] === "'")) {
     const escapes = char !== "'";
     const bodyStart = start + (escapes ? 2 : 1);
     let j = bodyStart;
     let closed = false;
-    while (j < sql.length) {
+    while (j < limit) {
       if (escapes && sql[j] === '\\') j += 2;
       else if (sql[j] === "'") {
-        if (sql[j + 1] === "'") j += 2;
+        if (j + 1 < limit && sql[j + 1] === "'") j += 2;
         else {
           j++;
           closed = true;
@@ -526,7 +526,7 @@ function readUescapeString(sql, start) {
         }
       } else j++;
     }
-    if (!closed) return null;
+    if (!closed || j > limit) return null;
     const body = sql.slice(bodyStart, j - 1);
     return { value: escapes ? decodeEString(body) : body.replaceAll("''", "'"), end: j };
   }
@@ -538,9 +538,9 @@ function readUescapeString(sql, start) {
     let raw = '';
     let j = start + 3;
     let closed = false;
-    while (j < sql.length) {
+    while (j < limit) {
       if (sql[j] === "'") {
-        if (sql[j + 1] === "'") {
+        if (j + 1 < limit && sql[j + 1] === "'") {
           raw += "'";
           j += 2;
         } else {
@@ -579,7 +579,7 @@ function readUescapeString(sql, start) {
   const tag = dollarTagAt(sql, start);
   if (tag) {
     const close = sql.indexOf(tag[0], start + tag[0].length);
-    if (close === -1) return null;
+    if (close === -1 || close + tag[0].length > limit) return null;
     return { value: sql.slice(start + tag[0].length, close), end: close + tag[0].length };
   }
   return null;
@@ -655,6 +655,513 @@ function isIdentifierToken(token) {
   return token === '"' || IDENTIFIER.test(token);
 }
 
+// The normalized name of the identifier token at `token`: unquoted names fold
+// only ASCII letters to lowercase (as PostgreSQL does, leaving non-ASCII code
+// points unchanged) while quoted names keep their case with doubled quotes
+// undone.
+function normalizedIdentifier(sql, token) {
+  const raw = sql.slice(token.start, token.end);
+  if (token.token === '"') return raw.slice(1, -1).replaceAll('""', '"');
+  return raw.replace(/[A-Z]/g, (char) => char.toLowerCase());
+}
+
+// Skip an optional `IF [NOT] EXISTS` clause at `index`, returning the offset of
+// the following token.
+function skipIfExistsClause(sql, index) {
+  let token = tokenAt(sql, index);
+  if (token.token !== 'IF') return index;
+  let next = tokenAt(sql, token.end);
+  if (next.token === 'NOT') next = tokenAt(sql, next.end);
+  if (next.token !== 'EXISTS') return index;
+  return next.end;
+}
+
+// One identifier segment of a possibly schema-qualified relation name at
+// `index`. PostgreSQL's Unicode-escaped quoted identifier syntax (`U&"..."`)
+// is deliberately not decoded: conservatively refusing it keeps a temporary
+// table from being registered under the wrong name and keeps a persistent drop
+// from being matched to a live temporary relation.
+function relationSegmentAt(sql, index) {
+  const token = tokenAt(sql, index);
+  if (!isIdentifierToken(token.token)) return null;
+  // tokenAt consumes `U&"..."` (and its optional UESCAPE clause) as one quoted
+  // identifier token starting at `U`, so detect it from the raw prefix rather
+  // than from the token kind alone.
+  if (token.token === '"' && sql[token.start] !== '"') return null;
+  if (token.token === 'U' && tokenAt(sql, token.end).token === '&') return null;
+  return { parts: [normalizedIdentifier(sql, token)], end: token.end };
+}
+
+// Parse a possibly schema-qualified relation name at `index` in the original
+// SQL. Returns its normalized identifier segments and the offset after it.
+function relationNameAt(sql, index) {
+  const first = relationSegmentAt(sql, index);
+  if (!first) return null;
+  const parts = [...first.parts];
+  let end = first.end;
+  for (;;) {
+    const dot = tokenAt(sql, end);
+    if (dot.token !== '.') break;
+    const segment = relationSegmentAt(sql, dot.end);
+    if (!segment) return null;
+    parts.push(...segment.parts);
+    end = segment.end;
+  }
+  return { parts, end };
+}
+
+// Parse the comma-separated target list of a `DROP TABLE` whose keyword starts
+// at `index`; returns null when the list cannot be parsed.
+function dropTableTargetsAt(sql, index, keywordLength) {
+  let cursor = skipIfExistsClause(sql, index + keywordLength);
+  const targets = [];
+  for (;;) {
+    const name = relationNameAt(sql, cursor);
+    if (!name) return null;
+    targets.push(name.parts);
+    const next = tokenAt(sql, name.end);
+    if (next.token !== ',') break;
+    cursor = next.end;
+  }
+  return targets.length > 0 ? targets : null;
+}
+
+// Keys of the live temporary tables denoted by `parts`. An unqualified TEMP
+// table can also be dropped through its `pg_temp` schema qualifier, and a
+// `pg_temp`-qualified reference names the same relation as the unqualified one.
+function matchingTemporaryTableKeys(parts, liveTemporaryTables) {
+  const keys = new Set();
+  const add = (candidate) => {
+    const key = JSON.stringify(candidate);
+    if (liveTemporaryTables.has(key)) keys.add(key);
+  };
+  add(parts);
+  if (parts.length === 2 && parts[0] === 'pg_temp') add([parts[1]]);
+  if (parts.length === 1) add(['pg_temp', parts[0]]);
+  return keys;
+}
+
+// Collect `CREATE [GLOBAL|LOCAL] [TEMP|TEMPORARY] TABLE`, `DROP TABLE` and
+// `DISCARD TEMP|TEMPORARY|ALL` events in executable masked SQL, in source
+// order. Comments, quoted strings and quoted identifiers are already blanked in
+// `maskedScope`.
+function collectTempTableEvents(maskedScope, scan = maskQuotedIdentifiers(maskedScope)) {
+  const events = [];
+  const createPattern =
+    /\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP|TEMPORARY)\s+TABLE\b/gi;
+  let match;
+  while ((match = createPattern.exec(scan))) {
+    if (!isStandaloneKeyword(scan, match.index, match[0].length)) continue;
+    events.push({ kind: 'CREATE', index: match.index, length: match[0].length });
+  }
+  const dropPattern = /\bDROP\s+TABLE\b/gi;
+  while ((match = dropPattern.exec(scan))) {
+    if (!isStandaloneKeyword(scan, match.index, match[0].length)) continue;
+    events.push({ kind: 'DROP', index: match.index, length: match[0].length });
+  }
+  const discardPattern = /\bDISCARD\s+(?:TEMP(?:ORARY)?|ALL)\b/gi;
+  while ((match = discardPattern.exec(scan))) {
+    if (!isStandaloneKeyword(scan, match.index, match[0].length)) continue;
+    events.push({ kind: 'DISCARD', index: match.index, length: match[0].length });
+  }
+  events.sort((a, b) => a.index - b.index);
+  return events;
+}
+
+// Apply one executable temporary-table event. `source` is the original SQL the
+// offsets refer to, `sourceOffset` shifts `event.index` into it, and `scan` is
+// the masked copy used for clause checks.
+function applyTempTableEvent(
+  source,
+  sourceOffset,
+  scan,
+  event,
+  { liveTemporaryTables, onCommitDropTables, exemptTemporaryDrops, allowExempt, allowCreate }
+) {
+  const keywordStart = sourceOffset + event.index;
+  if (event.kind === 'DISCARD') {
+    // DISCARD TEMP/TEMPORARY/ALL removes every session-local temporary relation.
+    liveTemporaryTables.clear();
+    onCommitDropTables?.clear();
+    return;
+  }
+  if (event.kind === 'CREATE') {
+    if (!allowCreate) return;
+    const afterClause = skipIfExistsClause(source, keywordStart + event.length);
+    const name = relationNameAt(source, afterClause);
+    if (name) {
+      const key = JSON.stringify(name.parts);
+      liveTemporaryTables.add(key);
+      const statementEnd = scan.indexOf(';', event.index);
+      const statement = scan.slice(
+        event.index,
+        statementEnd === -1 ? scan.length : statementEnd
+      );
+      if (onCommitDropTables && /\bON\s+COMMIT\s+DROP\b/i.test(statement)) {
+        onCommitDropTables.add(key);
+      }
+    }
+    return;
+  }
+  const targets = dropTableTargetsAt(source, keywordStart, event.length);
+  if (!targets) {
+    // An unparseable target list might consume any live temporary relation;
+    // clear the set so a later drop is checked conservatively.
+    liveTemporaryTables.clear();
+    onCommitDropTables?.clear();
+    return;
+  }
+  const matchedKeys = targets.map((parts) =>
+    matchingTemporaryTableKeys(parts, liveTemporaryTables)
+  );
+  const allTemporary = matchedKeys.every((keys) => keys.size > 0);
+  for (const keys of matchedKeys) {
+    for (const key of keys) {
+      liveTemporaryTables.delete(key);
+      onCommitDropTables?.delete(key);
+    }
+  }
+  if (allowExempt && allTemporary) exemptTemporaryDrops.add(keywordStart);
+}
+
+// Apply executable CREATE/DROP TABLE events to the live temporary-table set in
+// statement order. `source` is the text the offsets refer to, shifted by
+// `sourceOffset`; `exemptTemporaryDrops` collects top-level drop offsets when
+// `allowExempt` is true and every target is a temporary table that was created
+// earlier and is still live. A consumed temporary name leaves the set, so a
+// second drop of the same name stays flagged.
+function applyTempTableEvents(
+  source,
+  sourceOffset,
+  maskedScope,
+  { liveTemporaryTables, onCommitDropTables, exemptTemporaryDrops, allowExempt, allowCreate = true }
+) {
+  const scan = maskQuotedIdentifiers(maskedScope);
+  for (const event of collectTempTableEvents(maskedScope, scan)) {
+    applyTempTableEvent(source, sourceOffset, scan, event, {
+      liveTemporaryTables,
+      onCommitDropTables,
+      exemptTemporaryDrops,
+      allowExempt,
+      allowCreate,
+    });
+  }
+}
+
+// Decode the text of an executable code body.
+function decodeCodeBody(sql, body) {
+  const text = sql.slice(body.start, body.end);
+  if (!body.stringLiteral) return text;
+  return decodeStringBodyWithMap(text, body).code;
+}
+
+// Find the `END` that closes a SQL-standard `BEGIN ATOMIC` body starting at
+// `bodyStart`, balancing nested `CASE ... END` expressions and any nested
+// `BEGIN ATOMIC`. Returns the offset after the closing `END`, or null when no
+// balanced end is found.
+function findSqlStandardBodyEnd(scan, bodyStart, readWord) {
+  let depth = 1;
+  let i = bodyStart;
+  while (i < scan.length) {
+    const word = readWord(i);
+    if (!word) {
+      i++;
+      continue;
+    }
+    if (word.text === 'CASE') {
+      depth++;
+    } else if (word.text === 'BEGIN') {
+      let j = word.end;
+      while (j < scan.length && /\s/.test(scan[j])) j++;
+      const next = readWord(j);
+      if (next && next.text === 'ATOMIC') depth++;
+    } else if (word.text === 'END') {
+      depth--;
+      if (depth === 0) return word.end;
+    }
+    i = word.end;
+  }
+  return null;
+}
+
+// Mask the bodies of SQL-standard `BEGIN ATOMIC ... END` function and
+// procedure definitions in a masked scan copy. The body statements are stored
+// in pg_proc rather than executed by the migration, so they must not register
+// temporary tables or contribute drop exemptions. Offsets and newlines stay
+// aligned with the original SQL.
+function maskSqlStandardFunctionBodies(masked) {
+  const scan = maskQuotedIdentifiers(masked);
+  const chars = masked.split('');
+  const readWord = (index) => {
+    if (IDENTIFIER_CHAR.test(scan[index - 1] ?? '')) return null;
+    const match = IDENTIFIER_WORD.exec(scan.slice(index, index + 128));
+    return match
+      ? { text: match[0].toUpperCase(), end: index + match[0].length }
+      : null;
+  };
+  let i = 0;
+  let statementStart = 0;
+  while (i < scan.length) {
+    if (scan[i] === ';') {
+      statementStart = i + 1;
+      i++;
+      continue;
+    }
+    const word = readWord(i);
+    if (!word) {
+      i++;
+      continue;
+    }
+    if (word.text === 'BEGIN') {
+      let j = word.end;
+      while (j < scan.length && /\s/.test(scan[j])) j++;
+      const next = readWord(j);
+      const header = scan.slice(statementStart, i);
+      if (
+        next &&
+        next.text === 'ATOMIC' &&
+        /\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:PROCEDURAL\s+)?(?:FUNCTION|PROCEDURE)\b/i.test(
+          header
+        )
+      ) {
+        const bodyStart = next.end;
+        const end = findSqlStandardBodyEnd(scan, bodyStart, readWord);
+        const maskEnd = end ?? scan.length;
+        for (let k = bodyStart; k < maskEnd; k++) {
+          if (masked[k] !== '\n') chars[k] = ' ';
+        }
+        i = maskEnd;
+        continue;
+      }
+    }
+    i = word.end;
+  }
+  return chars.join('');
+}
+
+// Offsets of top-level DROP TABLE statements that only drop session-local
+// temporary tables created earlier in the same migration. Evaluate executable
+// statements in order: comments, non-executed strings and function bodies are
+// masked out, CREATE FUNCTION bodies are not executed by the migration and are
+// ignored, and a DO block contributes the temporary tables it creates. Drops
+// inside code bodies stay flagged conservatively.
+function findTemporaryTableDropExemptions(sql) {
+  const exemptTemporaryDrops = new Set();
+  const liveTemporaryTables = new Set();
+  const onCommitDropTables = new Set();
+  let transaction = null;
+
+  const snapshotState = () => ({
+    tables: new Set(liveTemporaryTables),
+    onCommitDrop: new Set(onCommitDropTables),
+  });
+  const restoreState = (snapshot) => {
+    liveTemporaryTables.clear();
+    for (const key of snapshot.tables) liveTemporaryTables.add(key);
+    onCommitDropTables.clear();
+    for (const key of snapshot.onCommitDrop) onCommitDropTables.add(key);
+  };
+  // Outside an explicit transaction each top-level statement runs in its own
+  // implicit transaction, so an ON COMMIT DROP temporary table created by that
+  // statement is gone before the next statement starts.
+  const settleImplicitTransaction = () => {
+    if (transaction) return;
+    for (const key of onCommitDropTables) liveTemporaryTables.delete(key);
+    onCommitDropTables.clear();
+  };
+  const identifierAfter = (text, pattern) => {
+    const match = pattern.exec(text);
+    if (!match) return { matched: false, name: null };
+    const token = tokenAt(text, match[0].length);
+    if (!isIdentifierToken(token.token)) return { matched: true, name: null };
+    return { matched: true, name: normalizedIdentifier(text, token) };
+  };
+
+  const { masked, bodies } = maskForRenameScan(sql, false);
+  const tempScan = maskSqlStandardFunctionBodies(masked);
+  for (const span of splitTopLevelSpans(tempScan, ';')) {
+    const stmtMasked = tempScan.slice(span.start, span.end);
+    const scannable = maskQuotedIdentifiers(stmtMasked);
+
+    // Track explicit transaction/savepoint boundaries so a rolled-back
+    // temporary table is not treated as live after the rollback.
+    if (/^\s*(?:BEGIN\b|START\s+TRANSACTION\b)/i.test(stmtMasked)) {
+      if (!transaction) {
+        transaction = { baseline: snapshotState(), savepoints: [] };
+      }
+      continue;
+    }
+    if (/^\s*(?:COMMIT|END)\b/i.test(stmtMasked)) {
+      // COMMIT drops ON COMMIT DROP temporary tables; ordinary temporary tables
+      // survive. Without an explicit transaction an ON COMMIT DROP table is also
+      // gone when its statement's implicit transaction ends.
+      for (const key of onCommitDropTables) liveTemporaryTables.delete(key);
+      onCommitDropTables.clear();
+      transaction = null;
+      continue;
+    }
+    const rollbackTo = identifierAfter(
+      stmtMasked,
+      /^\s*ROLLBACK(?:\s+(?:WORK|TRANSACTION))?\s+TO\s+(?:SAVEPOINT\s+)?/i
+    );
+    if (rollbackTo.matched) {
+      if (transaction && rollbackTo.name) {
+        const index = transaction.savepoints.findIndex(
+          (savepoint) => savepoint.name === rollbackTo.name
+        );
+        if (index === -1) {
+          liveTemporaryTables.clear();
+          onCommitDropTables.clear();
+        } else {
+          restoreState(transaction.savepoints[index].snapshot);
+          transaction.savepoints.splice(index + 1);
+        }
+      } else {
+        liveTemporaryTables.clear();
+        onCommitDropTables.clear();
+      }
+      continue;
+    }
+    const release = identifierAfter(
+      stmtMasked,
+      /^\s*RELEASE\s+(?:SAVEPOINT\s+)?/i
+    );
+    if (release.matched) {
+      if (transaction && release.name) {
+        const index = transaction.savepoints.findIndex(
+          (savepoint) => savepoint.name === release.name
+        );
+        if (index !== -1) transaction.savepoints.splice(index);
+      }
+      continue;
+    }
+    const savepoint = identifierAfter(stmtMasked, /^\s*SAVEPOINT\s+/i);
+    if (savepoint.matched) {
+      if (transaction && savepoint.name) {
+        const index = transaction.savepoints.findIndex(
+          (entry) => entry.name === savepoint.name
+        );
+        if (index !== -1) transaction.savepoints.splice(index);
+        transaction.savepoints.push({
+          name: savepoint.name,
+          snapshot: snapshotState(),
+        });
+      }
+      continue;
+    }
+    if (/^\s*(?:ROLLBACK|ABORT)\b/i.test(stmtMasked)) {
+      if (transaction) {
+        restoreState(transaction.baseline);
+        transaction = null;
+      } else {
+        liveTemporaryTables.clear();
+        onCommitDropTables.clear();
+      }
+      continue;
+    }
+
+    if (/^\s*DISCARD\s+(?:TEMP(?:ORARY)?|ALL)\b/i.test(scannable)) {
+      // DISCARD TEMP/TEMPORARY/ALL drops every session-local temporary relation.
+      liveTemporaryTables.clear();
+      onCommitDropTables.clear();
+      continue;
+    }
+    if (/^\s*DO\b/i.test(scannable)) {
+      for (const body of bodies) {
+        if (body.start < span.start || body.end > span.end) continue;
+        if (body.unresolvedEscapeClause) {
+          // A U& DO body whose UESCAPE clause cannot be decoded might contain
+          // a DROP or DISCARD that changes the live temporary-table set.
+          liveTemporaryTables.clear();
+          onCommitDropTables.clear();
+          continue;
+        }
+        const code = decodeCodeBody(sql, body);
+        if (code.length === 0) continue;
+        const nested = maskForRenameScan(code, true);
+        const nestedTempScan = maskSqlStandardFunctionBodies(nested.masked);
+        // A conditional or dynamic DO body may not create a temporary table on
+        // every path; keep drops conservative by not registering its CREATEs.
+        const flowControl =
+          /\b(?:IF|ELSIF|ELSE|CASE|WHEN|LOOP|FOR|FOREACH|WHILE|EXCEPTION|RETURN|RAISE|EXECUTE|PERFORM)\b/i;
+        const ambiguous = flowControl.test(maskQuotedIdentifiers(nestedTempScan));
+        const mainScan = maskQuotedIdentifiers(nestedTempScan);
+        const queued = collectTempTableEvents(nestedTempScan, mainScan).map((event) => ({
+          order: event.index,
+          source: code,
+          sourceOffset: 0,
+          scan: mainScan,
+          event,
+          allowCreate: !ambiguous,
+        }));
+        // Dynamic EXECUTE command strings run at migration time too: apply their
+        // resolved DROP/DISCARD events to the live temporary tables (consuming
+        // dropped names) and conservatively clear the set for bit-constructed
+        // or variable expressions we cannot resolve.
+        for (const inner of nested.bodies) {
+          let bodyCode;
+          let orderForEvent;
+          if (inner.synthetic) {
+            bodyCode = inner.code;
+            const map = inner.map;
+            orderForEvent = (index) =>
+              map && map.length > 0
+                ? map[Math.min(index, map.length - 1)]
+                : inner.end ?? code.length;
+            if (inner.unresolved || inner.hasPlaceholder) {
+              queued.push({
+                order: inner.start ?? orderForEvent(0),
+                clear: true,
+              });
+            }
+          } else {
+            bodyCode = decodeCodeBody(code, inner);
+            orderForEvent = (index) => inner.start + index;
+          }
+          if (!bodyCode || bodyCode.trim().length === 0) continue;
+          const maskedBody = maskForRenameScan(bodyCode, false).masked;
+          const bodyScan = maskQuotedIdentifiers(maskedBody);
+          for (const event of collectTempTableEvents(maskedBody, bodyScan)) {
+            queued.push({
+              order: orderForEvent(event.index),
+              source: bodyCode,
+              sourceOffset: 0,
+              scan: bodyScan,
+              event,
+              allowCreate: false,
+            });
+          }
+        }
+        queued.sort((a, b) => a.order - b.order);
+        for (const item of queued) {
+          if (item.clear) {
+            liveTemporaryTables.clear();
+            onCommitDropTables.clear();
+            continue;
+          }
+          applyTempTableEvent(item.source, item.sourceOffset, item.scan, item.event, {
+            liveTemporaryTables,
+            onCommitDropTables,
+            exemptTemporaryDrops,
+            allowExempt: false,
+            allowCreate: item.allowCreate,
+          });
+        }
+      }
+      settleImplicitTransaction();
+      continue;
+    }
+    applyTempTableEvents(sql, span.start, stmtMasked, {
+      liveTemporaryTables,
+      onCommitDropTables,
+      exemptTemporaryDrops,
+      allowExempt: true,
+    });
+    settleImplicitTransaction();
+  }
+  return exemptTemporaryDrops;
+}
+
 // True when the DROP/ADD/ALTER keyword ending at `index` acts on a column:
 // `COLUMN`, or an optional `IF [NOT] EXISTS` and then a column name rather than
 // the verb's non-column object/action keywords.
@@ -688,21 +1195,25 @@ function startsAlterTableAction(masked, index) {
 // Skip whitespace and comments from `index`, returning the next significant
 // offset. Used to spot a function call whose name and `(` are separated by
 // whitespace or a comment.
-function skipWhitespaceAndComments(sql, index) {
+function skipWhitespaceAndComments(sql, index, limit = sql.length) {
   let i = index;
   for (;;) {
-    while (i < sql.length && /\s/.test(sql[i])) i++;
-    if (sql.startsWith('--', i)) {
+    while (i < limit && /\s/.test(sql[i])) i++;
+    if (i < limit && sql[i] === '-' && sql[i + 1] === '-') {
       const newline = sql.indexOf('\n', i);
-      i = newline === -1 ? sql.length : newline;
-    } else if (sql.startsWith('/*', i)) {
+      i = newline === -1 || newline >= limit ? limit : newline;
+    } else if (
+      i + 1 < limit &&
+      sql[i] === '/' &&
+      sql[i + 1] === '*'
+    ) {
       let nest = 1;
       i += 2;
-      while (i < sql.length && nest > 0) {
-        if (sql.startsWith('/*', i)) {
+      while (i < limit && nest > 0) {
+        if (i + 1 < limit && sql[i] === '/' && sql[i + 1] === '*') {
           nest++;
           i += 2;
-        } else if (sql.startsWith('*/', i)) {
+        } else if (i + 1 < limit && sql[i] === '*' && sql[i + 1] === '/') {
           nest--;
           i += 2;
         } else {
@@ -823,6 +1334,167 @@ function splitArgumentSpans(sql, start, end) {
   return spans;
 }
 
+// Skip a PostgreSQL type name after a `::` cast operator (from `index`, just
+// after the `::`). A cast's type is expression syntax, not a run-time value: if
+// its words were collected as a pending identifier they would be flattened to
+// an ` x ` placeholder and split literals that PostgreSQL concatenates directly
+// (`'ALTER TABLE x RENA'::text || 'ME TO y'`). Handles schema-qualified and
+// quoted names, multi-word built-ins, type modifiers, and array suffixes.
+function skipCastType(sql, index, limit = sql.length) {
+  let i = skipWhitespaceAndComments(sql, index, limit);
+  const readName = () => {
+    if (i >= limit) return null;
+    if (sql[i] === '"') {
+      const start = i;
+      i++;
+      while (i < limit) {
+        if (sql[i] === '"') {
+          if (sql[i + 1] === '"') i += 2;
+          else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      return { text: sql.slice(start, i), quoted: true };
+    }
+    const word = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u.exec(
+      sql.slice(i, limit)
+    );
+    if (!word) return null;
+    i += word[0].length;
+    return { text: word[0], quoted: false };
+  };
+  const first = readName();
+  if (!first) return Math.max(index, i);
+  let baseName = first.quoted ? null : first.text.toUpperCase();
+
+  // Schema-qualified type name (`pg_catalog.text`, `"S"."T"`).
+  for (;;) {
+    const dot = skipWhitespaceAndComments(sql, i, limit);
+    if (dot >= limit || sql[dot] !== '.') break;
+    const saved = i;
+    i = skipWhitespaceAndComments(sql, dot + 1, limit);
+    const part = readName();
+    if (!part) {
+      i = saved;
+      break;
+    }
+    if (part.quoted) baseName = null;
+  }
+
+  const peekWord = (from) => {
+    const at = skipWhitespaceAndComments(sql, from, limit);
+    const word = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u.exec(
+      sql.slice(at, limit)
+    );
+    return word ? { at, end: at + word[0].length, upper: word[0].toUpperCase() } : null;
+  };
+  const eatWord = (upper) => {
+    const token = peekWord(i);
+    if (token && token.upper === upper) {
+      i = token.end;
+      return true;
+    }
+    return false;
+  };
+  const eatModifier = () => {
+    const at = skipWhitespaceAndComments(sql, i, limit);
+    if (at >= limit || sql[at] !== '(') return false;
+    i = Math.min(matchingParenEnd(sql, at), limit);
+    return true;
+  };
+
+  if (baseName === 'DOUBLE') {
+    eatWord('PRECISION');
+  } else if (baseName === 'NATIONAL') {
+    if (eatWord('CHARACTER') || eatWord('CHAR')) eatWord('VARYING');
+  } else if (baseName === 'CHARACTER' || baseName === 'CHAR' || baseName === 'BIT') {
+    eatWord('VARYING');
+  } else if (baseName === 'NCHAR') {
+    eatWord('VARYING');
+  }
+
+  eatModifier();
+  if (baseName === 'TIME' || baseName === 'TIMESTAMP') {
+    const token = peekWord(i);
+    if (token && (token.upper === 'WITH' || token.upper === 'WITHOUT')) {
+      const saved = i;
+      i = token.end;
+      if (!(eatWord('TIME') && eatWord('ZONE'))) i = saved;
+    }
+  } else if (baseName === 'INTERVAL') {
+    for (;;) {
+      const token = peekWord(i);
+      if (
+        token &&
+        ['YEAR', 'MONTH', 'DAY', 'HOUR', 'MINUTE', 'SECOND', 'TO'].includes(token.upper)
+      ) {
+        i = token.end;
+      } else if (!eatModifier()) {
+        break;
+      }
+    }
+  }
+
+  // Array type suffix (`text[]`, `integer[][]`).
+  for (;;) {
+    const at = skipWhitespaceAndComments(sql, i, limit);
+    if (at >= limit || sql[at] !== '[') break;
+    const close = sql.indexOf(']', at + 1);
+    if (close === -1 || close >= limit) break;
+    i = close + 1;
+  }
+
+  return Math.max(index, i);
+}
+
+// The top-level `AS` separating the expression and type inside
+// `CAST(expression AS type)`, or -1 when the call is not a valid CAST.
+function findCastAsIndex(sql, start, end) {
+  let depth = 0;
+  let i = start;
+  while (i < end) {
+    const skip = skipQuotedOrComment(sql, i);
+    if (skip !== -1) {
+      i = Math.min(skip, end);
+      continue;
+    }
+    const char = sql[i];
+    if (char === '(') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (char === ')') {
+      if (depth > 0) depth--;
+      i++;
+      continue;
+    }
+    if (
+      depth === 0 &&
+      /[A-Za-z_]/.test(char) &&
+      !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')
+    ) {
+      const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, end));
+      if (word) {
+        if (
+          word[0].toUpperCase() === 'AS' &&
+          !IDENTIFIER_CHAR.test(sql[i + word[0].length] ?? '')
+        ) {
+          return i;
+        }
+        i += word[0].length;
+        continue;
+      }
+    }
+    i++;
+  }
+  return -1;
+}
+
 // Skip the collation name after a `COLLATE` keyword (from `index`, just after
 // the keyword), returning the offset after it or -1 when none follows. A
 // collation is expression syntax, not a run-time value: its name (optionally
@@ -848,29 +1520,17 @@ function skipCollationName(sql, index, limit = sql.length) {
     return i;
   };
   // A `UESCAPE '...'` clause is part of the preceding `U&"..."` identifier
-  // token, not a separate expression value.
+  // token, not a separate expression value. PostgreSQL accepts any Sconst,
+  // including dollar-quoted literals.
   const skipUescapeClause = (from) => {
     const at = skipTrivia(from);
     if (at >= limit) return from;
     const word = IDENTIFIER_WORD.exec(sql.slice(at, limit));
     if (!word || word[0].toUpperCase() !== 'UESCAPE') return from;
-    let quote = skipTrivia(at + word[0].length);
+    const quote = skipTrivia(at + word[0].length);
     if (quote >= limit) return from;
-    let escapes = false;
-    if (/[Ee]/.test(sql[quote]) && quote + 1 < limit && sql[quote + 1] === "'") {
-      escapes = true;
-      quote++;
-    }
-    if (sql[quote] !== "'") return from;
-    let i = quote + 1;
-    while (i < limit) {
-      if (escapes && sql[i] === '\\') i += 2;
-      else if (sql[i] === "'") {
-        if (i + 1 < limit && sql[i + 1] === "'") i += 2;
-        else return i + 1;
-      } else i++;
-    }
-    return limit;
+    const constant = readUescapeString(sql, quote, limit);
+    return constant && isValidUescapeValue(constant.value) ? constant.end : from;
   };
   const readName = (from) => {
     const at = skipTrivia(from);
@@ -918,15 +1578,18 @@ function skipCollationName(sql, index, limit = sql.length) {
 // `%s` format placeholder still marks the expression unresolved, and every
 // argument not consumed as raw `%s` SQL (plus any other call argument or scalar
 // subquery) is scanned as its own execution scope so string literals inside it
-// are not silently dropped. A `COLLATE` collation name is expression syntax and
-// contributes nothing. A trailing `INTO`/`USING` clause or the `LOOP` that ends
+// are not silently dropped. A type cast (`expr::type`, `CAST(expr AS type)`)
+// contributes the flattened expression only, not a placeholder for its type
+// name. A `COLLATE` collation name is expression syntax and contributes
+// nothing. A trailing `INTO`/`USING` clause or the `LOOP` that ends
 // `FOR ... IN EXECUTE` is not part of the command string.
-// Returns { code, map, end, unresolved, extraBodies, hasSqlPlaceholder }, where
-// map[i] is the source offset of code[i], `unresolved` is true when the
-// expression depends on a variable or other run-time value, extraBodies are
-// nested execution scopes discovered in skipped call arguments or scalar
-// subqueries, and hasSqlPlaceholder reports a `%s` substitution in a format
-// string.
+// Returns { code, map, end, unresolved, hasPlaceholder, extraBodies,
+// hasSqlPlaceholder }, where map[i] is the source offset of code[i],
+// `unresolved` is true when the expression depends on a variable or other
+// run-time value, `hasPlaceholder` is true when a run-time value or format
+// placeholder was flattened to `x`, extraBodies are nested execution scopes
+// discovered in skipped call arguments or scalar subqueries, and
+// hasSqlPlaceholder reports a `%s` substitution in a format string.
 function readExecuteExpression(
   sql,
   start,
@@ -939,6 +1602,7 @@ function readExecuteExpression(
   const map = [];
   let pending = -1;
   let unresolved = false;
+  let hasPlaceholder = false;
   let hasSqlPlaceholder = false;
   const extraBodies = [];
 
@@ -990,6 +1654,7 @@ function readExecuteExpression(
             continue;
           }
         }
+        hasPlaceholder = true;
         code += 'x';
         map.push(sourceOf(k));
         k += spec.length;
@@ -1000,17 +1665,24 @@ function readExecuteExpression(
       }
     }
   };
-  const appendDecoded = (text, base, escapes) => {
-    const decoded = escapes ? unescapeEWithMap(text) : decodeDoubledQuotesWithMap(text);
+  const appendDecoded = (text, base, escapeKind, escapeChar = '\\') => {
+    const decoded =
+      escapeKind === 'e'
+        ? decodeEWithMap(text)
+        : escapeKind === 'unicode'
+          ? decodeUnicodeEscapesWithMap(text, escapeChar)
+          : decodeDoubledQuotesWithMap(text);
     appendContent(decoded.code, (k) => base + decoded.map[k]);
   };
   const emitPlaceholder = (sourceIndex) => {
+    hasPlaceholder = true;
     for (const ch of [' ', 'x', ' ']) {
       code += ch;
       map.push(sourceIndex);
     }
   };
   const appendResult = (result) => {
+    if (result.hasPlaceholder) hasPlaceholder = true;
     for (let k = 0; k < result.code.length; k++) {
       code += result.code[k];
       map.push(result.map[k]);
@@ -1045,31 +1717,27 @@ function readExecuteExpression(
       continue;
     }
     const atTokenStart = !/[\p{L}\p{N}_$]/u.test(sql[i - 1] ?? '');
-    const escapePrefix =
-      atTokenStart && /[Ee]/.test(char) && next === "'";
+    const escapePrefix = atTokenStart && /[EeNn]/.test(char) && next === "'";
     const unicodePrefix =
       atTokenStart && (char === 'U' || char === 'u') && next === '&' && sql[i + 2] === "'";
     if (escapePrefix || unicodePrefix) {
-      // `E'...'` and `U&'...'` prefixes are literal syntax, not runtime
-      // operands. Consume the literal here so the prefix never becomes a
-      // placeholder between adjacent command-string fragments.
+      // `E'...'`, `N'...'` and `U&'...'` prefixes are literal syntax, not
+      // runtime operands. Advance to the quote so the literal is decoded below
+      // (including its optional UESCAPE clause) rather than flattening the
+      // prefix into a placeholder between adjacent command-string fragments.
       flush();
-      const quote = i + (escapePrefix ? 1 : 2);
-      let j = quote + 1;
-      while (j < limit) {
-        if (escapePrefix && sql[j] === '\\') j += 2;
-        else if (sql[j] === "'" && sql[j + 1] === "'") j += 2;
-        else if (sql[j] === "'") break;
-        else j++;
-      }
-      appendDecoded(sql.slice(quote + 1, Math.min(j, limit)), quote + 1, escapePrefix);
-      i = Math.min(j + 1, limit);
+      i += unicodePrefix ? 2 : 1;
       continue;
     }
     if (char === "'") {
       flush();
+      const previous = sql[i - 1] ?? '';
       const escapes =
-        /[Ee]/.test(sql[i - 1] ?? '') && !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '');
+        /[Ee]/.test(previous) && !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '');
+      const unicodeEscapes =
+        previous === '&' &&
+        /[Uu]/.test(sql[i - 2] ?? '') &&
+        !/[\p{L}\p{N}_$]/u.test(sql[i - 3] ?? '');
       let j = i + 1;
       while (j < limit) {
         if (escapes && sql[j] === '\\') j += 2;
@@ -1077,8 +1745,23 @@ function readExecuteExpression(
         else if (sql[j] === "'") break;
         else j++;
       }
-      appendDecoded(sql.slice(i + 1, Math.min(j, limit)), i + 1, escapes);
-      i = Math.min(j + 1, limit);
+      let escapeChar = '\\';
+      let clauseEnd = Math.min(j + 1, limit);
+      if (unicodeEscapes && j < limit) {
+        const clause = unicodeEscapeClauseAfter(sql, j + 1);
+        if (clause) {
+          if (clause.escapeChar) escapeChar = clause.escapeChar;
+          else unresolved = true;
+          clauseEnd = Math.min(clause.end, limit);
+        }
+      }
+      appendDecoded(
+        sql.slice(i + 1, Math.min(j, limit)),
+        i + 1,
+        escapes ? 'e' : unicodeEscapes ? 'unicode' : 'plain',
+        escapeChar
+      );
+      i = clauseEnd;
       continue;
     }
     const tag = dollarTagAt(sql, i);
@@ -1106,6 +1789,12 @@ function readExecuteExpression(
           i++;
         }
       }
+      continue;
+    }
+    if (char === ':' && next === ':') {
+      // A type cast's type name is expression syntax, not a runtime value.
+      flush();
+      i = skipCastType(sql, i + 2, limit);
       continue;
     }
     if (depth === 0 && char === ';') break;
@@ -1197,6 +1886,22 @@ function readExecuteExpression(
               if (argResult.unresolved) unresolved = true;
               extraBodies.push(...argResult.extraBodies);
             }
+          } else if (functionName === 'CAST') {
+            // `CAST(expression AS type)` runs its expression and ignores the
+            // type name; scan only the expression side of the top-level AS.
+            const asIndex = findCastAsIndex(sql, callOpen + 1, callEnd - 1);
+            if (asIndex !== -1) {
+              flush();
+              const castExpression = readExecuteExpression(sql, callOpen + 1, asIndex);
+              appendResult(castExpression);
+              if (castExpression.unresolved || castExpression.hasSqlPlaceholder) {
+                unresolved = true;
+              }
+              extraBodies.push(...castExpression.extraBodies);
+            } else {
+              emitPlaceholder(pending === -1 ? i : pending);
+              pending = -1;
+            }
           } else {
             emitPlaceholder(pending === -1 ? i : pending);
             pending = -1;
@@ -1262,7 +1967,7 @@ function readExecuteExpression(
   }
 
   flush();
-  return { code, map, end: i, unresolved, extraBodies, hasSqlPlaceholder };
+  return { code, map, end: i, unresolved, hasPlaceholder, extraBodies, hasSqlPlaceholder };
 }
 
 // The previous significant token before `index` in `chars`, skipping whitespace
@@ -1575,12 +2280,15 @@ function maskForRenameScan(sql, inCodeBody = false) {
           !isSqlCaseResultIdentifier(chars, sql, i, word[0].length)
         ) {
           const expression = readExecuteExpression(sql, i + word[0].length);
-          if (expression.code.trim()) {
+          if (expression.code.trim() || expression.unresolved || expression.hasPlaceholder) {
             bodies.push({
               synthetic: true,
               code: expression.code,
               map: expression.map,
               end: expression.end,
+              start: i,
+              unresolved: expression.unresolved,
+              hasPlaceholder: expression.hasPlaceholder,
             });
           }
           bodies.push(...expression.extraBodies);
@@ -1661,15 +2369,22 @@ function maskForRenameScan(sql, inCodeBody = false) {
     }
     if (char === "'") {
       let escapes = false;
+      let unicodeEscapes = false;
       let prefixStart = i;
       if (/[Ee]/.test(sql[i - 1] ?? '') && !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '')) {
         escapes = true;
+        prefixStart = i - 1;
+      } else if (
+        (sql[i - 1] === 'N' || sql[i - 1] === 'n') &&
+        !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '')
+      ) {
         prefixStart = i - 1;
       } else if (
         sql[i - 1] === '&' &&
         /[Uu]/.test(sql[i - 2] ?? '') &&
         !/[\p{L}\p{N}_$]/u.test(sql[i - 3] ?? '')
       ) {
+        unicodeEscapes = true;
         prefixStart = i - 2;
       }
 
@@ -1686,15 +2401,35 @@ function maskForRenameScan(sql, inCodeBody = false) {
         }
       }
       const bodyEnd = Math.min(j, sql.length);
-      if (opensCodeBody(chars, prefixStart)) {
-        bodies.push({ start: i + 1, end: bodyEnd, stringLiteral: true, escapes });
-      } else if (inCodeBody) {
-        dataBodies.push({ start: i + 1, end: bodyEnd, stringLiteral: true, escapes });
+      let escapeCharacter = '\\';
+      let clauseEnd = bodyEnd + 1;
+      let unresolvedEscapeClause = false;
+      if (unicodeEscapes && j < sql.length) {
+        const clause = unicodeEscapeClauseAfter(sql, j + 1);
+        if (clause) {
+          if (clause.escapeChar) escapeCharacter = clause.escapeChar;
+          else unresolvedEscapeClause = true;
+          clauseEnd = clause.end;
+        }
       }
-      for (let k = prefixStart; k <= bodyEnd && k < sql.length; k++) {
+      const body = {
+        start: i + 1,
+        end: bodyEnd,
+        stringLiteral: true,
+        escapes,
+        unicodeEscapes,
+        escapeCharacter,
+        unresolvedEscapeClause,
+      };
+      if (opensCodeBody(chars, prefixStart)) {
+        bodies.push(body);
+      } else if (inCodeBody) {
+        dataBodies.push(body);
+      }
+      for (let k = prefixStart; k < clauseEnd && k < sql.length; k++) {
         if (sql[k] !== '\n') chars[k] = ' ';
       }
-      i = bodyEnd + 1;
+      i = clauseEnd;
       continue;
     }
     i++;
@@ -1843,10 +2578,10 @@ function collectRenameFindings(code, lineOf, inCodeBody = false) {
     let bodyCode = text;
     let offsetMap = null;
     if (body.stringLiteral) {
-      // `E'...'` escapes and doubled quotes change the text length; keep the map
-      // from each decoded character back to its source offset so the reported
-      // line still matches the original one-line statement.
-      const decoded = body.escapes ? unescapeEWithMap(text) : decodeDoubledQuotesWithMap(text);
+      // `E'...'` and `U&'...'` escapes and doubled quotes change the text
+      // length; keep the map from each decoded character back to its source
+      // offset so the reported line still matches the original statement.
+      const decoded = decodeStringBodyWithMap(text, body);
       bodyCode = decoded.code;
       offsetMap = decoded.map;
     }
@@ -1878,7 +2613,12 @@ function findRenameFindings(sql) {
 // renames so comments, non-executed literals, and non-code dollar-quoted data
 // stay data, while executable bodies and flattened EXECUTE command strings are
 // scanned for DROP keywords.
-function collectDropFindings(code, lineOf, inCodeBody = false) {
+function collectDropFindings(
+  code,
+  lineOf,
+  inCodeBody = false,
+  exemptTemporaryDrops = new Set()
+) {
   const { masked, bodies } = maskForRenameScan(code, inCodeBody);
   const scan = maskQuotedIdentifiers(masked);
   // Uppercase only ASCII letters: `toUpperCase` can expand non-ASCII letters
@@ -1889,7 +2629,11 @@ function collectDropFindings(code, lineOf, inCodeBody = false) {
   );
   const findings = [];
   const dropPatterns = [
-    [/\bDROP\s+TABLE\b/g, 'DROP TABLE'],
+    [
+      /\bDROP\s+TABLE\b/g,
+      'DROP TABLE',
+      (index) => !exemptTemporaryDrops.has(index),
+    ],
     [/\bDROP\s+COLUMN\b/g, 'DROP COLUMN'],
     // `COLUMN` is optional: `ALTER TABLE "X" DROP [IF EXISTS] "y"`. A DROP
     // that is an ALTER COLUMN subaction (`DROP NOT NULL`, `DROP DEFAULT`, …)
@@ -1937,7 +2681,7 @@ function collectDropFindings(code, lineOf, inCodeBody = false) {
     let bodyCode = text;
     let offsetMap = null;
     if (body.stringLiteral) {
-      const decoded = body.escapes ? unescapeEWithMap(text) : decodeDoubledQuotesWithMap(text);
+      const decoded = decodeStringBodyWithMap(text, body);
       bodyCode = decoded.code;
       offsetMap = decoded.map;
     }
@@ -1955,7 +2699,15 @@ function findDropFindings(sql) {
   const lines = sql.split(/\r?\n/);
   const seen = new Set();
   const findings = [];
-  for (const found of collectDropFindings(sql, (index) => lineNumberAt(sql, index))) {
+  // These offsets belong to the top-level source. Recursive code-body scans use
+  // an empty set so a nested drop cannot inherit a top-level exemption.
+  const exemptTemporaryDrops = findTemporaryTableDropExemptions(sql);
+  for (const found of collectDropFindings(
+    sql,
+    (index) => lineNumberAt(sql, index),
+    false,
+    exemptTemporaryDrops
+  )) {
     const key = `${found.line}:${found.kind}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -2115,45 +2867,214 @@ function findClauseFindings(sql, findings, inCodeBody = false) {
 
     const text = sql.slice(body.start, body.end);
     const code = body.stringLiteral
-      ? body.escapes
-        ? unescapeE(text)
-        : text.replaceAll("''", "'")
+      ? decodeStringBodyWithMap(text, body).code
       : text;
     if (code.length === 0) continue;
     findClauseFindings(code, findings, true);
   }
 }
 
-// Undo E'...' escapes: `\'`, `\\`, `''`, and the common `\n`/`\t`/`\r`.
-function unescapeE(text) {
-  return text.replace(/\\(.)|''/gs, (match, c) =>
-    c === undefined ? "'" : ({ n: '\n', t: '\t', r: '\r' })[c] ?? c
-  );
+// Read an optional `UESCAPE 'c'` clause following a U&'...' literal starting at
+// `afterQuote`, returning the escape character (or null when the clause cannot
+// be resolved) and the offset after the clause. PostgreSQL accepts any Sconst
+// (plain, E/e-escaped, U&-escaped, or dollar-quoted). A clause that is present
+// but unresolvable still returns its span so callers can mask it and stay
+// conservative.
+function unicodeEscapeClauseAfter(sql, afterQuote) {
+  let i = skipWhitespaceAndComments(sql, afterQuote);
+  const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 16));
+  if (!word || word[0].toUpperCase() !== 'UESCAPE') return null;
+  i = skipWhitespaceAndComments(sql, i + word[0].length);
+  if (i >= sql.length) return { escapeChar: null, end: i };
+  const constant = readUescapeString(sql, i);
+  if (!constant) {
+    const startsString =
+      sql[i] === "'" ||
+      ((sql[i] === 'E' || sql[i] === 'e') && sql[i + 1] === "'") ||
+      ((sql[i] === 'U' || sql[i] === 'u') &&
+        sql[i + 1] === '&' &&
+        sql[i + 2] === "'") ||
+      Boolean(dollarTagAt(sql, i));
+    return { escapeChar: null, end: startsString ? sql.length : i };
+  }
+  return {
+    escapeChar: isValidUescapeValue(constant.value) ? constant.value : null,
+    end: constant.end,
+  };
 }
 
-// Map from each decoded character of an E-string body back to its offset in the
-// source body, so a `\n` escape that decodes to a real newline does not shift the
-// line reported for a finding.
-function unescapeEWithMap(text) {
+// Decode a PostgreSQL E'...' string body. Returns the decoded text plus a map
+// from each decoded UTF-16 code unit back to its source offset, so a `\n` or
+// `\u0020` escape does not shift the line reported for a finding.
+function decodeEWithMap(text) {
   let code = '';
   const map = [];
-  for (let i = 0; i < text.length; ) {
-    if (text[i] === '\\' && i + 1 < text.length) {
-      const c = text[i + 1];
-      code += ({ n: '\n', t: '\t', r: '\r' })[c] ?? c;
-      map.push(i);
-      i += 2;
-    } else if (text[i] === "'" && text[i + 1] === "'") {
-      code += "'";
-      map.push(i);
-      i += 2;
-    } else {
-      code += text[i];
-      map.push(i);
-      i++;
+  const append = (value, sourceIndex) => {
+    for (let k = 0; k < value.length; k++) {
+      code += value[k];
+      map.push(sourceIndex);
     }
+  };
+  const simple = {
+    b: '\b',
+    f: '\f',
+    n: '\n',
+    r: '\r',
+    t: '\t',
+    v: '\v',
+  };
+  for (let i = 0; i < text.length; ) {
+    const char = text[i];
+    if (char === "'" && text[i + 1] === "'") {
+      append("'", i);
+      i += 2;
+      continue;
+    }
+    if (char !== '\\' || i + 1 >= text.length) {
+      append(char, i);
+      i++;
+      continue;
+    }
+    const next = text[i + 1];
+    if (next === '\n') {
+      // Backslash-newline is a line continuation.
+      i += 2;
+      continue;
+    }
+    if (next === '\r') {
+      i += text[i + 2] === '\n' ? 3 : 2;
+      continue;
+    }
+    if (Object.hasOwn(simple, next)) {
+      append(simple[next], i);
+      i += 2;
+      continue;
+    }
+    if (next === 'x') {
+      let j = i + 2;
+      let hex = '';
+      while (j < text.length && hex.length < 2 && /[0-9A-Fa-f]/.test(text[j])) {
+        hex += text[j];
+        j++;
+      }
+      if (hex.length > 0) {
+        append(String.fromCharCode(parseInt(hex, 16)), i);
+        i = j;
+        continue;
+      }
+      append('x', i);
+      i += 2;
+      continue;
+    }
+    if (/[0-7]/.test(next)) {
+      let j = i + 1;
+      let octal = '';
+      while (j < text.length && octal.length < 3 && /[0-7]/.test(text[j])) {
+        octal += text[j];
+        j++;
+      }
+      append(String.fromCharCode(parseInt(octal, 8) & 0xff), i);
+      i = j;
+      continue;
+    }
+    if (next === 'u' || next === 'U') {
+      const digits = next === 'u' ? 4 : 8;
+      const hex = text.slice(i + 2, i + 2 + digits);
+      if (hex.length === digits && /^[0-9A-Fa-f]+$/.test(hex)) {
+        const cp = parseInt(hex, 16);
+        if (cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+          append(String.fromCodePoint(cp), i);
+          i += 2 + digits;
+          continue;
+        }
+      }
+      append(next, i);
+      i += 2;
+      continue;
+    }
+    append(next, i);
+    i += 2;
   }
   return { code, map };
+}
+
+// Decode a PostgreSQL U&'...' string body (default escape character `\`):
+// `\\` for the escape character itself, `\XXXX` or `\+XXXXXX` Unicode escapes,
+// and doubled quotes. Returns the same `{ code, map }` shape as decodeEWithMap.
+function decodeUnicodeEscapesWithMap(text, escapeChar = '\\') {
+  let code = '';
+  const map = [];
+  const append = (value, sourceIndex) => {
+    for (let k = 0; k < value.length; k++) {
+      code += value[k];
+      map.push(sourceIndex);
+    }
+  };
+  for (let i = 0; i < text.length; ) {
+    const char = text[i];
+    if (char === "'" && text[i + 1] === "'") {
+      append("'", i);
+      i += 2;
+      continue;
+    }
+    if (char !== escapeChar) {
+      append(char, i);
+      i++;
+      continue;
+    }
+    if (i + 1 >= text.length) {
+      append(char, i);
+      i++;
+      continue;
+    }
+    const next = text[i + 1];
+    if (next === escapeChar) {
+      append(escapeChar, i);
+      i += 2;
+      continue;
+    }
+    let digits = 0;
+    let start = i + 1;
+    if (next === '+') {
+      digits = 6;
+      start = i + 2;
+    } else if (/[0-9A-Fa-f]/.test(next)) {
+      digits = 4;
+    }
+    if (digits > 0) {
+      const hex = text.slice(start, start + digits);
+      if (hex.length === digits && /^[0-9A-Fa-f]+$/.test(hex)) {
+        const cp = parseInt(hex, 16);
+        if (cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
+          append(String.fromCodePoint(cp), i);
+          i = start + digits;
+          continue;
+        }
+      }
+    }
+    // Not a valid escape sequence; keep the escape character so no text hides.
+    append(char, i);
+    i++;
+  }
+  return { code, map };
+}
+
+// Decode any string-literal body collected by maskForRenameScan according to its
+// PostgreSQL escape kind (E-string, U& Unicode string, or ordinary string).
+function decodeStringBodyWithMap(text, body) {
+  if (body.escapes) return decodeEWithMap(text);
+  if (body.unicodeEscapes) {
+    return decodeUnicodeEscapesWithMap(text, body.escapeCharacter ?? '\\');
+  }
+  return decodeDoubledQuotesWithMap(text);
+}
+
+function unescapeE(text) {
+  return decodeEWithMap(text).code;
+}
+
+function unescapeEWithMap(text) {
+  return decodeEWithMap(text);
 }
 
 function decodeDoubledQuotesWithMap(text) {
