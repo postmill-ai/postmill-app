@@ -3117,6 +3117,30 @@ test('flags full unique indexes with WHERE inside $ or non-ASCII identifiers', (
   );
 });
 
+test('flags full unique indexes with WHERE after a long unquoted identifier', () => {
+  const longIdentifier = `${'x'.repeat(128)}WHERE`;
+  const sql =
+    `CREATE UNIQUE INDEX "User_email_key" ON "User"(${longIdentifier});\n` +
+    `CREATE UNIQUE INDEX "User_email_key" ON ${longIdentifier}("email");`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 1\).*User_email_key/
+  );
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\).*User_email_key/
+  );
+  assert.equal(
+    (result.stderr.match(/CREATE UNIQUE INDEX \(needs a data pre-check\)/g) ?? []).length,
+    2,
+    result.stderr
+  );
+});
+
 test('does not treat quoted or commented WHERE as a partial index predicate', () => {
   const sql =
     'CREATE UNIQUE INDEX "a_where_key" ON "User"("email") /* WHERE "x" IS NOT NULL */;\n' +

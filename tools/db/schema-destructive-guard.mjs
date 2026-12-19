@@ -390,6 +390,16 @@ function isAlterTableStatement(masked) {
 // would treat those names as non-identifiers and miss them. An ASCII digit may
 // not start a name, and `$` may only continue one.
 const IDENTIFIER_WORD = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/u;
+const IDENTIFIER_WORD_AT = /[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/uy;
+// Read the full unquoted identifier starting at `index`. PostgreSQL accepts
+// arbitrarily long identifier text in a statement (truncating to 63 bytes
+// server-side), so a capped scan would split one identifier into a word plus a
+// tail that can look like a keyword (e.g. 128 characters followed by `WHERE`).
+function identifierWordAt(sql, index) {
+  IDENTIFIER_WORD_AT.lastIndex = index;
+  const match = IDENTIFIER_WORD_AT.exec(sql);
+  return match ? match[0] : null;
+}
 const IDENTIFIER = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*$/u;
 // The same classes for text that may also hold whitespace, dots, a quoted
 // identifier or an inheritance `*` (the relation head of an ALTER TABLE).
@@ -674,9 +684,9 @@ function tokenAt(sql, index) {
     // token that follows it (`RENAME "a" TO "b"`).
     return { token: '"', start, end: quotedIdentifierEnd(sql, i) };
   }
-  const word = IDENTIFIER_WORD.exec(sql.slice(i, i + 128));
+  const word = identifierWordAt(sql, i);
   return word
-    ? { token: word[0].toUpperCase(), start, end: i + word[0].length }
+    ? { token: word.toUpperCase(), start, end: i + word.length }
     : { token: sql[i] ?? '', start, end: i + 1 };
 }
 
