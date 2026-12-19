@@ -701,14 +701,118 @@ function readQuotedIdentifierName(sql, start, limit) {
   return null;
 }
 
+// Read a PostgreSQL Unicode-escaped quoted identifier `U&"..."` (with an
+// optional `UESCAPE '...'` clause) starting at `start`, decoding its escapes
+// for comparison with function names. Returns { name, end } or null when the
+// identifier is not closed within `limit`.
+function readUnicodeQuotedIdentifierName(sql, start, limit) {
+  if (
+    (sql[start] !== 'U' && sql[start] !== 'u') ||
+    sql[start + 1] !== '&' ||
+    sql[start + 2] !== '"'
+  ) {
+    return null;
+  }
+  let raw = '';
+  let i = start + 3;
+  let closed = false;
+  while (i < limit) {
+    if (sql[i] === '"') {
+      if (sql[i + 1] === '"') {
+        raw += '"';
+        i += 2;
+      } else {
+        i++;
+        closed = true;
+        break;
+      }
+    } else {
+      raw += sql[i];
+      i++;
+    }
+  }
+  if (!closed) return null;
+
+  let escapeChar = '\\';
+  const at = skipWhitespaceAndComments(sql, i);
+  if (at < limit) {
+    const word = IDENTIFIER_WORD.exec(sql.slice(at, Math.min(limit, at + 128)));
+    if (word && word[0].toUpperCase() === 'UESCAPE') {
+      let quote = skipWhitespaceAndComments(sql, at + word[0].length);
+      let escapes = false;
+      if (
+        quote < limit &&
+        /[Ee]/.test(sql[quote] ?? '') &&
+        quote + 1 < limit &&
+        sql[quote + 1] === "'"
+      ) {
+        escapes = true;
+        quote++;
+      }
+      if (quote < limit && sql[quote] === "'") {
+        let j = quote + 1;
+        let token = '';
+        while (j < limit) {
+          if (escapes && sql[j] === '\\') {
+            token += sql[j + 1] ?? '';
+            j += 2;
+          } else if (sql[j] === "'") {
+            if (j + 1 < limit && sql[j + 1] === "'") {
+              token += "'";
+              j += 2;
+            } else {
+              j++;
+              break;
+            }
+          } else {
+            token += sql[j];
+            j++;
+          }
+        }
+        if (token.length === 1) {
+          escapeChar = token;
+          i = j;
+        }
+      }
+    }
+  }
+
+  let name = '';
+  for (let k = 0; k < raw.length; ) {
+    if (raw[k] === escapeChar) {
+      if (raw[k + 1] === escapeChar) {
+        name += escapeChar;
+        k += 2;
+        continue;
+      }
+      const hexLen = raw[k + 1] === '+' ? 6 : 4;
+      const hexStart = k + (raw[k + 1] === '+' ? 2 : 1);
+      const hex = raw.slice(hexStart, hexStart + hexLen);
+      if (hex.length === hexLen && /^[0-9a-fA-F]+$/.test(hex)) {
+        const codePoint = parseInt(hex, 16);
+        if (codePoint <= 0x10ffff) {
+          name += String.fromCodePoint(codePoint);
+          k = hexStart + hexLen;
+          continue;
+        }
+      }
+    }
+    name += raw[k];
+    k++;
+  }
+  return { name, end: i };
+}
+
 // Parse a possibly schema-qualified function name starting at `start`, where
-// each dot-separated segment is an unquoted or double-quoted identifier.
-// Returns the final segment's unescaped name and the offset just after it, or
-// null when no identifier starts at `start`.
+// each dot-separated segment is an unquoted, double-quoted, or Unicode-escaped
+// quoted identifier. Returns the final segment's unescaped name and the offset
+// just after it, or null when no identifier starts at `start`.
 function readQualifiedFunctionName(sql, start, limit) {
   const readSegment = (at) => {
     if (at >= limit) return null;
     if (sql[at] === '"') return readQuotedIdentifierName(sql, at, limit);
+    const unicode = readUnicodeQuotedIdentifierName(sql, at, limit);
+    if (unicode) return unicode;
     const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(
       sql.slice(at, Math.min(limit, at + 128))
     );
