@@ -1292,6 +1292,50 @@ describe('IntegrationManager', () => {
       });
     });
 
+    it('resolves a stored id-only OAuth org config over the platform env app', async () => {
+      stubEnvApp('vk');
+      const getDecryptedConfigs = vi.fn().mockResolvedValue([
+        {
+          id: 'cfg-vk',
+          organizationId: 'org-id-only',
+          identifier: 'vk',
+          name: 'VK App',
+          version: 'v1',
+          enabled: true,
+          clientId: 'vk-app-id',
+          clientSecret: undefined,
+          additionalConfig: undefined,
+          redirectUri: undefined,
+          scopes: undefined,
+          setupNotes: undefined,
+          vpnSelection: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ]);
+      const orgManager = new OrgProviderConfigManager({
+        getDecryptedConfigs,
+      } as any);
+      const realManager = new IntegrationManager(
+        orgManager,
+        fakeKernel,
+        fakeResolutionService(fakeKernel)
+      );
+
+      const result = await realManager.getClientInformation(
+        'vk',
+        'org-id-only',
+        'cfg-vk'
+      );
+
+      expect(result).toEqual({
+        client_id: 'vk-app-id',
+        client_secret: '',
+        instanceUrl: '',
+        version: 'v1',
+      });
+    });
+
     it('carries the env FACEBOOK_CONFIG_ID through to client information (FBfB)', async () => {
       stubEnvApp('facebook');
       vi.stubEnv('FACEBOOK_CONFIG_ID', 'fb-config-123');

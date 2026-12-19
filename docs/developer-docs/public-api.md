@@ -73,7 +73,7 @@ A post with a release URL also carries `releaseURLs`, the URL of every destinati
 | Param | Description |
 |-------|-------------|
 | `?limit=` | 1–100; defaults to 100, hard-capped at 100. |
-| `?cursor=` | Opaque keyset cursor returned by the previous page. Legacy numeric offsets are still accepted. |
+| `?cursor=` | Opaque keyset cursor returned by the previous page. Legacy numeric offsets up to 10,000 are still accepted; larger offsets return `400`. |
 
 ## Idempotency
 

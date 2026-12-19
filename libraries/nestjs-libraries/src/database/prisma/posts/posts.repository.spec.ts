@@ -633,6 +633,51 @@ describe('PostsRepository', () => {
     });
   });
 
+  describe('deletePostsForGroups', () => {
+    it('soft-deletes 1,000 posts in one update statement and reads parent ids once', async () => {
+      const groups = Array.from({ length: 1_000 }, (_, index) => `group-${index}`);
+      const parentPosts = groups.map((_, index) => ({ id: `post-${index}` }));
+      const findMany = vi.fn().mockResolvedValue(parentPosts);
+      const updateMany = vi.fn().mockResolvedValue({ count: 1_000 });
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+
+      const result = await repository.deletePostsForGroups('org-1', groups);
+
+      expect(findMany).toHaveBeenCalledTimes(1);
+      expect(findMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: { in: groups },
+          parentPostId: null,
+        },
+        select: { id: true },
+      });
+      expect(updateMany).toHaveBeenCalledTimes(1);
+      expect(updateMany).toHaveBeenCalledWith({
+        where: {
+          organizationId: 'org-1',
+          group: { in: groups },
+        },
+        data: { deletedAt: expect.any(Date) },
+      });
+      expect(result).toEqual({ count: 1_000, posts: parentPosts });
+    });
+
+    it('returns immediately without querying when there are no groups', async () => {
+      const findMany = vi.fn();
+      const updateMany = vi.fn();
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = { model: { post: { findMany, updateMany } } };
+
+      await expect(
+        repository.deletePostsForGroups('org-1', [])
+      ).resolves.toEqual({ count: 0, posts: [] });
+      expect(findMany).not.toHaveBeenCalled();
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getGroupCreationMethods', () => {
     it('batches active group creation methods into one org-scoped groupBy query', async () => {
       const groupBy = vi.fn().mockResolvedValue([

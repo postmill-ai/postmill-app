@@ -236,6 +236,18 @@ describe('upstreamErrorFromUnknown', () => {
     expect(isCallerCancellation(domAbort)).toBe(true);
   });
 
+  it('recognizes LangChain ModelAbortError and message-only AbortError shapes', () => {
+    const modelAbort = Object.assign(new Error('Model invocation was aborted.'), {
+      name: 'ModelAbortError',
+    });
+    expect(isCallerCancellation(modelAbort)).toBe(true);
+    expect(upstreamErrorFromUnknown(aiCtx, modelAbort)).toBeNull();
+    const messageOnlyAbort = new Error('AbortError');
+    expect(messageOnlyAbort.name).toBe('Error');
+    expect(isCallerCancellation(messageOnlyAbort)).toBe(true);
+    expect(upstreamErrorFromUnknown(aiCtx, messageOnlyAbort)).toBeNull();
+  });
+
   it('keeps an SDK/transport TimeoutError as an upstream timeout', () => {
     const timeout = Object.assign(new Error('Request timed out'), { name: 'TimeoutError' });
     expect(isCallerCancellation(timeout)).toBe(false);

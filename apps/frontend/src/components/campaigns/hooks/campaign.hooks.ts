@@ -15,8 +15,6 @@ import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/pa
 
 dayjs.extend(utc);
 
-dayjs.extend(utc);
-
 export interface OrgEntityOption {
   id: string;
   name: string;

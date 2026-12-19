@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { releaseUrlDestinationLabel, splitReleaseUrls } from './release.urls';
+import {
+  formatReleaseUrlsWithDestinations,
+  releaseUrlDestinationLabel,
+  splitReleaseUrls,
+} from './release.urls';
 
 describe('splitReleaseUrls', () => {
   it('returns an empty list for missing or non-string values', () => {
@@ -65,5 +69,26 @@ describe('releaseUrlDestinationLabel', () => {
   it('returns null when the URL does not encode a destination', () => {
     expect(releaseUrlDestinationLabel('https://lemmy.world/post/123')).toBeNull();
     expect(releaseUrlDestinationLabel('not-a-url')).toBeNull();
+  });
+});
+
+describe('formatReleaseUrlsWithDestinations', () => {
+  it('names each destination alongside its release URL', () => {
+    expect(
+      formatReleaseUrlsWithDestinations(
+        'https://www.reddit.com/r/one/comments/abc123/post/,https://www.reddit.com/r/two/comments/def456/post/'
+      )
+    ).toBe(
+      'r/one (https://www.reddit.com/r/one/comments/abc123/post/), r/two (https://www.reddit.com/r/two/comments/def456/post/)'
+    );
+  });
+
+  it('falls back to the URL when no destination is encoded and ignores invalid values', () => {
+    expect(
+      formatReleaseUrlsWithDestinations(
+        'https://warpcast.com/alice/0xabc, not-a-url'
+      )
+    ).toBe('https://warpcast.com/alice/0xabc');
+    expect(formatReleaseUrlsWithDestinations(undefined)).toBe('');
   });
 });

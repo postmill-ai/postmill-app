@@ -127,6 +127,47 @@ describe('OrgProviderConfigManager', () => {
 
       expect(await manager.getClientInfo('org-1', 'facebook')).toBeUndefined();
     });
+
+    it('resolves an id-only OAuth config stored in clientId without a clientSecret', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          identifier: 'whop',
+          clientId: 'app_whop_id',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      const info = await manager.getClientInfo('org-1', 'whop');
+      expect(info).toEqual({
+        client_id: 'app_whop_id',
+        client_secret: '',
+        instanceUrl: '',
+      });
+    });
+
+    it('still rejects a two-credential OAuth config missing clientSecret', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          identifier: 'facebook',
+          clientId: 'app-123',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      expect(await manager.getClientInfo('org-1', 'facebook')).toBeUndefined();
+    });
+
+    it('rejects an id-only config missing clientId', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          identifier: 'vk',
+          clientId: undefined,
+          clientSecret: 'orphan-secret',
+        }),
+      ]);
+
+      expect(await manager.getClientInfo('org-1', 'vk')).toBeUndefined();
+    });
   });
 
   describe('getClientInfoById', () => {
@@ -163,7 +204,26 @@ describe('OrgProviderConfigManager', () => {
       });
     });
 
-    it('still rejects an OAuth named config missing clientSecret', async () => {
+    it('returns the stored Application ID as client_id for an id-only named config', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          id: 'cfg-vk',
+          identifier: 'vk',
+          enabled: false,
+          clientId: 'vk-app-id',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      const info = await manager.getClientInfoById('org-1', 'cfg-vk');
+      expect(info).toEqual({
+        client_id: 'vk-app-id',
+        client_secret: '',
+        instanceUrl: '',
+      });
+    });
+
+    it('still rejects a two-credential OAuth named config missing clientSecret', async () => {
       mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
         makeConfig({
           id: 'cfg-9',
