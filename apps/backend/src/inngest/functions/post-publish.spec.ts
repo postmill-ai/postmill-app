@@ -488,6 +488,124 @@ describe('runPostPublish handler', () => {
     ).toBe(false);
   });
 
+  it('KAN-2776 — a retried child that dies between claim and attempt stamp is flagged ERROR for retry, not reset to an unreachable QUEUE', async () => {
+    const claimedAt = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      parentPostId: root.id,
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: claimedAt,
+      publishClaimedAt: null,
+      publishAttemptedAt: null,
+      delay: 0,
+      integration: root.integration,
+    };
+
+    const updateMany = vi.fn(async (args: any) => {
+      if (args.where.id === child.id && args.where.state === 'PUBLISHING') {
+        if (child.state !== 'PUBLISHING') return { count: 0 };
+        child.publishAttemptedAt = args.data.publishAttemptedAt;
+        return { count: 1 };
+      }
+      if (args.where.id?.in?.includes(child.id)) {
+        if (child.state !== args.where.state) return { count: 0 };
+        Object.assign(child, args.data);
+        return { count: 1 };
+      }
+      return { count: 0 };
+    });
+    const findMany = vi.fn(async () => {
+      if (child.state !== 'PUBLISHING') return [];
+      return [
+        {
+          id: child.id,
+          organizationId: child.organizationId,
+          parentPostId: child.parentPostId,
+          publishClaimedAt: child.publishClaimedAt,
+          publishAttemptedAt: child.publishAttemptedAt,
+          integration: { name: 'X' },
+        },
+      ];
+    });
+    const updateManyAndReturn = vi.fn(async (args: any) => {
+      if (
+        child.state !== 'PUBLISHING' ||
+        !args.where.id.in.includes(child.id)
+      ) {
+        return [];
+      }
+      Object.assign(child, args.data);
+      return [{ id: child.id }];
+    });
+    const repository = Object.create(
+      PostsRepository.prototype
+    ) as PostsRepository;
+    (repository as any)._post = {
+      model: { post: { findMany, updateMany, updateManyAndReturn } },
+    };
+
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async () => {
+        child.state = 'PUBLISHING';
+        child.publishClaimedAt = claimedAt;
+        child.publishAttemptedAt = null;
+        return 1;
+      }),
+      markPublishAttempt: vi.fn((id: string, orgId: string) =>
+        repository.markPublishAttempt(id, orgId)
+      ),
+      postComment: vi.fn(async () => [
+        { id: child.id, postId: 'c1', releaseURL: 'http://x/c1' },
+      ]),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const dyingStep = {
+      ...baseStep,
+      run: vi.fn(async (id: string, fn: () => any) => {
+        // The run dies after claim-publish commits PUBLISHING, before the
+        // post-comment step can stamp publishAttemptedAt.
+        if (id === 'get-posts-list') {
+          throw new Error('run terminated');
+        }
+        return fn();
+      }),
+    };
+
+    await expect(
+      handler({
+        step: dyingStep,
+        event: runEvent({ postId: child.id }),
+      })
+    ).rejects.toThrow('run terminated');
+
+    expect(child.state).toBe('PUBLISHING');
+    expect(child.publishAttemptedAt).toBeNull();
+    expect(activity.postComment).not.toHaveBeenCalled();
+
+    const recovery = await repository.recoverStalePublishing();
+
+    expect(recovery.reset).toBe(0);
+    expect(recovery.flagged).toEqual([
+      { id: child.id, organizationId: 'org-1', integrationName: 'X' },
+    ]);
+    expect(child.state).toBe('ERROR');
+    expect(child.error).toContain('Publish outcome unknown');
+    expect(
+      updateMany.mock.calls.some(([args]: any[]) => args.data?.state === 'QUEUE')
+    ).toBe(false);
+  });
+
   it('persists provider-returned settings with the publish result', async () => {
     const settings = { __type: 'slack', channel: 'C_STORED' };
     const activity = makeActivity({

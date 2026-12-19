@@ -1511,7 +1511,11 @@ export class PostsRepository {
         integrationId: { not: null },
         pausedAt: null,
         organization: { pausedAt: null },
-        parentPostId: null,
+        // KAN-2776: include thread children (parentPostId non-null). The finder
+        // only dispatches root rows, so an aged-out child QUEUE row can never be
+        // published automatically; flagging it retryable ERROR is the only path
+        // back to the user's Retry action (and heals rows stranded by older
+        // stale-recovery resets).
         publishDate: {
           lt: dayjs.utc().subtract(2, 'day').toDate(),
         },
@@ -1579,7 +1583,11 @@ export class PostsRepository {
   //
   // Partition:
   //   - claimed but never attempted (publishClaimedAt set, publishAttemptedAt
-  //     null) -> reset to QUEUE so the finder retries
+  //     null) on a root row -> reset to QUEUE so the finder retries
+  //   - claimed but never attempted on a thread child (parentPostId set) -> the
+  //     root-only finder can never dispatch it and Retry only accepts ERROR, so
+  //     resetting to QUEUE would strand it; flag ERROR for manual retry instead
+  //     (KAN-2776)
   //   - attempted or unstamped (no claim marker at all, e.g. rows already
   //     PUBLISHING at deploy) -> outcome unknown; flag ERROR for review
   // The flagging pass moves the row out of PUBLISHING, so it is idempotent.
@@ -1607,6 +1615,7 @@ export class PostsRepository {
       select: {
         id: true,
         organizationId: true,
+        parentPostId: true,
         publishClaimedAt: true,
         publishAttemptedAt: true,
         integration: { select: { name: true } },
@@ -1622,7 +1631,11 @@ export class PostsRepository {
     const flagRows: StalePublishingFlag[] = [];
 
     for (const post of stale) {
-      if (post.publishClaimedAt && !post.publishAttemptedAt) {
+      if (
+        post.publishClaimedAt &&
+        !post.publishAttemptedAt &&
+        !post.parentPostId
+      ) {
         resetIds.push(post.id);
       } else {
         flagRows.push({

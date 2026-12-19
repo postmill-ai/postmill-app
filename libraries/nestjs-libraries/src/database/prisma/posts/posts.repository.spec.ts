@@ -292,6 +292,52 @@ describe('PostsRepository', () => {
       expect(flagged.select).toEqual({ id: true });
     });
 
+    it('flags a claimed-but-never-attempted thread child ERROR for manual retry instead of re-queueing it (KAN-2776)', async () => {
+      const claimedAt = dayjs.utc().subtract(4, 'hour').toDate();
+      const findMany = vi.fn().mockResolvedValue([
+        {
+          id: 'child-never-attempted',
+          organizationId: 'org-1',
+          parentPostId: 'root-1',
+          publishClaimedAt: claimedAt,
+          publishAttemptedAt: null,
+          integration: { name: 'X' },
+        },
+      ]);
+      const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+      const updateManyAndReturn = vi
+        .fn()
+        .mockResolvedValue([{ id: 'child-never-attempted' }]);
+      const repository = Object.create(PostsRepository.prototype) as PostsRepository;
+      (repository as any)._post = {
+        model: { post: { findMany, updateMany, updateManyAndReturn } },
+      };
+
+      const result = await repository.recoverStalePublishing();
+
+      expect(result).toEqual({
+        reset: 0,
+        flagged: [
+          {
+            id: 'child-never-attempted',
+            organizationId: 'org-1',
+            integrationName: 'X',
+          },
+        ],
+      });
+      // The root-only missing-post finder can never dispatch a child, and the
+      // aged-out sweep/retry path only accept ERROR rows, so re-queueing would
+      // strand it. Flag it ERROR instead so the user can retry it.
+      expect(updateMany).not.toHaveBeenCalled();
+      const flagged = updateManyAndReturn.mock.calls[0][0];
+      expect(flagged.where.id.in).toEqual(['child-never-attempted']);
+      expect(flagged.data).toEqual({
+        state: 'ERROR',
+        error: expect.stringContaining('Publish outcome unknown'),
+      });
+      expect(findMany.mock.calls[0][0].select.parentPostId).toBe(true);
+    });
+
     it('reports only rows whose flag write actually won the race', async () => {
       const claimedAt = dayjs.utc().subtract(4, 'hour').toDate();
       const findMany = vi.fn().mockResolvedValue([
@@ -516,7 +562,7 @@ describe('PostsRepository', () => {
   });
 
   describe('flagAgedOutQueueAsError (KAN-1084)', () => {
-    it('marks QUEUE rows more than 2 days overdue ERROR with a retryable message', async () => {
+    it('marks QUEUE rows more than 2 days overdue ERROR, including orphaned thread children (KAN-2776)', async () => {
       const updateMany = vi.fn().mockResolvedValue({ count: 1 });
       const repository = Object.create(PostsRepository.prototype) as PostsRepository;
       (repository as any)._post = { model: { post: { updateMany } } };
@@ -531,7 +577,6 @@ describe('PostsRepository', () => {
         integrationId: { not: null },
         pausedAt: null,
         organization: { pausedAt: null },
-        parentPostId: null,
         publishDate: { lt: expect.any(Date) },
       });
       expect(args.data).toEqual({
