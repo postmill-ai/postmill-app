@@ -674,6 +674,38 @@ describe('FileManager ?highlight= deep link', () => {
     );
   });
 
+  it('stops sending the highlight param after the reveal, including when the sort changes', async () => {
+    navigation.search = '?highlight=f1';
+    respondForHighlight([FILES[0]]);
+    renderManager({ urlSync: true });
+
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-file-id="f1"]')?.getAttribute('aria-pressed')
+      ).toBe('true')
+    );
+    expect(
+      mockFetch.mock.calls.some(
+        ([url]) =>
+          typeof url === 'string' &&
+          url.startsWith('/files?') &&
+          url.includes('highlight=f1')
+      )
+    ).toBe(true);
+
+    mockFetch.mockClear();
+    fireEvent.change(screen.getByLabelText('Sort files'), {
+      target: { value: 'name-asc' },
+    });
+
+    await waitFor(() => expect(lastFilesQuery()).toContain('sort=name'));
+    expect(lastFilesQuery()).not.toContain('highlight=');
+    // The tile remains selected even though the listing is no longer pinned.
+    expect(
+      document.querySelector('[data-file-id="f1"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+  });
+
   it('ignores an unknown or foreign id and stays at the root', async () => {
     navigation.search = '?highlight=foreign';
     respondForHighlight([]);
@@ -1004,6 +1036,11 @@ describe('FileManager upload destination notice', () => {
 
     expect(await screen.findByText('Files uploaded to "Brand assets"')).toBeTruthy();
     expect(screen.getByText('Upload complete')).toBeTruthy();
+    const noticeIcon = screen.getByText('Upload complete').closest('[role="status"]')?.querySelector('span[aria-hidden="true"]');
+    expect(noticeIcon?.classList.contains('bg-(--positive)/15')).toBe(true);
+    expect(noticeIcon?.classList.contains('text-(--positive)')).toBe(true);
+    expect(noticeIcon?.classList.contains('bg-positive/15')).toBe(false);
+    expect(noticeIcon?.classList.contains('text-positive')).toBe(false);
 
     fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
 

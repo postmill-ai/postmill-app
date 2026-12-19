@@ -13641,6 +13641,10 @@ components:
         sourceDesignName:
           type: string
           maxLength: 200
+        saveAttemptKey:
+          type: string
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
     UploadSimpleBodyDto:
       type: object
       properties:
