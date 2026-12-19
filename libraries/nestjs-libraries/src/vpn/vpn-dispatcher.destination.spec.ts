@@ -61,11 +61,15 @@ afterEach(() => {
 });
 
 function mockLookup(address: string) {
+  mockLookupEntries([{ address, family: 4 }]);
+}
+
+function mockLookupEntries(entries: { address: string; family: number }[]) {
   dnsSpy = vi.spyOn(dns, 'lookup').mockImplementation(((
     _host: string,
     _opts: any,
     cb: any
-  ) => cb(null, [{ address, family: 4 }], 4)) as any);
+  ) => cb(null, entries, entries[0]?.family ?? 4)) as any);
 }
 
 describe('resolveSafeVpnDestination', () => {
@@ -88,6 +92,33 @@ describe('resolveSafeVpnDestination', () => {
     mockLookup('203.0.113.42');
     await expect(resolveSafeVpnDestination('attacker.example')).resolves.toBe(
       '203.0.113.42'
+    );
+  });
+
+  it('prefers the IPv4 entry when lookup returns AAAA before A', async () => {
+    mockLookupEntries([
+      { address: '2606:4700:4700::1111', family: 6 },
+      { address: '203.0.113.42', family: 4 },
+    ]);
+    await expect(
+      resolveSafeVpnDestination('graph.facebook.com')
+    ).resolves.toBe('203.0.113.42');
+  });
+
+  it('keeps the IPv6 entry when it is the only resolved address', async () => {
+    mockLookupEntries([{ address: '2606:4700:4700::1111', family: 6 }]);
+    await expect(resolveSafeVpnDestination('v6.example')).resolves.toBe(
+      '2606:4700:4700::1111'
+    );
+  });
+
+  it('rejects when any entry resolves private even if an IPv4 entry is public', async () => {
+    mockLookupEntries([
+      { address: '203.0.113.42', family: 4 },
+      { address: '10.0.0.9', family: 4 },
+    ]);
+    await expect(resolveSafeVpnDestination('mixed.example')).rejects.toThrow(
+      /Blocked IP/
     );
   });
 });

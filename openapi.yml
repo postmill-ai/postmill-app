@@ -1784,6 +1784,20 @@ paths:
           description: ""
       tags:
         - Settings
+  /settings/team/{id}/re-enable:
+    post:
+      operationId: SettingsController_reEnableTeamMember
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        "201":
+          description: ""
+      tags:
+        - Settings
   /settings/shortlink:
     get:
       operationId: SettingsController_getShortlinkPreference
@@ -13627,6 +13641,10 @@ components:
         sourceDesignName:
           type: string
           maxLength: 200
+        saveAttemptKey:
+          type: string
+          maxLength: 128
+          pattern: ^[A-Za-z0-9._:-]+$
     UploadSimpleBodyDto:
       type: object
       properties:
@@ -14009,6 +14027,7 @@ components:
         packs:
           type: number
           minimum: 1
+          maximum: 1000
       required:
         - type
         - packs

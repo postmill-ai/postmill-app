@@ -24,11 +24,15 @@ vi.mock('@postmill-ai/backend/providers.generated', () => ({
 }));
 
 import { createPostPublishFunctions } from './post-publish';
-import { PostActivity } from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
+import {
+  PostActivity,
+  NO_ACTIVE_PLAN_MESSAGE,
+} from '@postmill-ai/nestjs-libraries/inngest/activities/post.activity';
 import { inngest } from '@postmill-ai/nestjs-libraries/inngest/inngest.client';
 import { postPublishEvent } from '@postmill-ai/nestjs-libraries/inngest/inngest.types';
 import { providerModules } from '@postmill-ai/backend/providers.generated';
 import { SocialPostPartialError } from '@postmill-ai/provider-kernel';
+import { PostsRepository } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.repository';
 
 describe('createPostPublishFunctions', () => {
   const postActivity = {} as any;
@@ -152,6 +156,7 @@ const makeActivity = (over: any = {}) => {
   return {
     getPost: vi.fn(async () => post),
     getPostsList: vi.fn(async () => [post]),
+    hasActivePublishingPlan: vi.fn(async () => true),
     isCommentable: vi.fn(async () => false),
     claimForPublish: vi.fn(async () => 1),
     claimForRepeat: vi.fn(async () => 1),
@@ -165,8 +170,10 @@ const makeActivity = (over: any = {}) => {
     ]),
     postThreadFinisher: vi.fn(async () => []),
     updatePost: vi.fn(async () => {}),
+    savePartialPost: vi.fn(async () => {}),
     notifyPostPublished: vi.fn(async () => {}),
     notifyPostFailed: vi.fn(async () => {}),
+    notifyPostPublishOutcomeUnknown: vi.fn(async () => {}),
     notifyChannelError: vi.fn(async () => {}),
     changeState: vi.fn(async () => {}),
     refreshTokenWithCause: vi.fn(async () => ({ accessToken: 'new' })),
@@ -216,6 +223,57 @@ describe('runPostPublish handler', () => {
     expect(activity.claimForPublish).not.toHaveBeenCalled();
     expect(activity.postSocial).not.toHaveBeenCalled();
     expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2707 — marks the post ERROR with the no-active-plan message when the workspace has no live plan', async () => {
+    const activity = makeActivity({
+      hasActivePublishingPlan: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.hasActivePublishingPlan).toHaveBeenCalledWith('org-1');
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      NO_ACTIVE_PLAN_MESSAGE
+    );
+    expect(NO_ACTIVE_PLAN_MESSAGE).toMatch(/no active plan/i);
+    expect(activity.claimForPublish).not.toHaveBeenCalled();
+    expect(activity.postSocial).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2707 — a stale event for an already-published post does not check the plan or flip it to ERROR', async () => {
+    const activity = makeActivity({
+      getPost: vi.fn(async () => rootPost({ state: 'PUBLISHED' })),
+      hasActivePublishingPlan: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.hasActivePublishingPlan).not.toHaveBeenCalled();
+    expect(activity.changeState).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2707 — a missing post still records the original No Post error', async () => {
+    const activity = makeActivity({
+      getPost: vi.fn(async () => false),
+      hasActivePublishingPlan: vi.fn(async () => false),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.hasActivePublishingPlan).not.toHaveBeenCalled();
+    expect(activity.changeState).toHaveBeenCalledWith(
+      'post-1',
+      'ERROR',
+      'org-1',
+      'No Post'
+    );
   });
 
   it('0.7 — aborts without posting when claimForPublish loses the race (0)', async () => {
@@ -482,6 +540,173 @@ describe('runPostPublish handler', () => {
     expect(activity.changeState).not.toHaveBeenCalled();
   });
 
+  it('KAN-2756 — stamps the publish attempt for a retried child inside post-comment before the provider call', async () => {
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: new Date(Date.now() - 1000).toISOString(),
+      delay: 0,
+      integration: root.integration,
+    };
+    const order: string[] = [];
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async () => {
+        child.state = 'PUBLISHING';
+        return 1;
+      }),
+      markPublishAttempt: vi.fn(async () => {
+        order.push('attempt');
+        return 1;
+      }),
+      postComment: vi.fn(async () => {
+        order.push('comment');
+        return [{ id: child.id, postId: 'c1', releaseURL: 'http://x/c1' }];
+      }),
+    });
+    const handler = getHandler(activity);
+    const step = makeStep();
+
+    await handler({
+      step,
+      event: runEvent({ postId: child.id }),
+    });
+
+    expect(step.run).toHaveBeenCalledWith('post-comment', expect.any(Function));
+    expect(activity.markPublishAttempt).toHaveBeenCalledWith(
+      child.id,
+      'org-1'
+    );
+    expect(order).toEqual(['attempt', 'comment']);
+  });
+
+  it('KAN-2756 — a retried child that dies after the comment step is flagged ERROR by stale recovery, not reset to QUEUE', async () => {
+    const claimedAt = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const root = rootPost({
+      state: 'PUBLISHED',
+      releaseId: 'PLATFORMROOT',
+      releaseURL: 'http://x/root',
+    });
+    const child: any = {
+      id: 'post-2',
+      organizationId: 'org-1',
+      state: 'QUEUE',
+      integrationId: 'int-1',
+      publishDate: claimedAt,
+      publishClaimedAt: null,
+      publishAttemptedAt: null,
+      delay: 0,
+      integration: root.integration,
+    };
+
+    // In-memory post model implementing only the writes used by
+    // markPublishAttempt and recoverStalePublishing.
+    const updateMany = vi.fn(async (args: any) => {
+      if (args.where.id === child.id && args.where.state === 'PUBLISHING') {
+        if (child.state !== 'PUBLISHING') return { count: 0 };
+        child.publishAttemptedAt = args.data.publishAttemptedAt;
+        return { count: 1 };
+      }
+      if (args.where.id?.in?.includes(child.id)) {
+        if (child.state !== args.where.state) return { count: 0 };
+        Object.assign(child, args.data);
+        return { count: 1 };
+      }
+      return { count: 0 };
+    });
+    const findMany = vi.fn(async () => {
+      if (child.state !== 'PUBLISHING') return [];
+      return [
+        {
+          id: child.id,
+          organizationId: child.organizationId,
+          publishClaimedAt: child.publishClaimedAt,
+          publishAttemptedAt: child.publishAttemptedAt,
+          integration: { name: 'X' },
+        },
+      ];
+    });
+    const updateManyAndReturn = vi.fn(async (args: any) => {
+      if (
+        child.state !== 'PUBLISHING' ||
+        !args.where.id.in.includes(child.id)
+      ) {
+        return [];
+      }
+      Object.assign(child, args.data);
+      return [{ id: child.id }];
+    });
+    const repository = Object.create(
+      PostsRepository.prototype
+    ) as PostsRepository;
+    (repository as any)._post = {
+      model: { post: { findMany, updateMany, updateManyAndReturn } },
+    };
+
+    const activity = makeActivity({
+      getPost: vi.fn(async () => child),
+      getPostsList: vi.fn(async () => [root, child]),
+      isCommentable: vi.fn(async () => true),
+      claimForPublish: vi.fn(async () => {
+        child.state = 'PUBLISHING';
+        child.publishClaimedAt = claimedAt;
+        child.publishAttemptedAt = null;
+        return 1;
+      }),
+      markPublishAttempt: vi.fn((id: string, orgId: string) =>
+        repository.markPublishAttempt(id, orgId)
+      ),
+      postComment: vi.fn(async () => [
+        { id: child.id, postId: 'c1', releaseURL: 'http://x/c1' },
+      ]),
+    });
+    const handler = getHandler(activity);
+    const baseStep = makeStep();
+    const dyingStep = {
+      ...baseStep,
+      run: vi.fn(async (id: string, fn: () => any) => {
+        // The run dies after post-comment, before update-post can persist
+        // PUBLISHED for the child.
+        if (id === 'update-post' || id === 'record-published') {
+          throw new Error('run terminated');
+        }
+        return fn();
+      }),
+    };
+
+    await expect(
+      handler({
+        step: dyingStep,
+        event: runEvent({ postId: child.id }),
+      })
+    ).rejects.toThrow('run terminated');
+
+    expect(activity.postComment).toHaveBeenCalledTimes(1);
+    expect(child.publishAttemptedAt).toEqual(expect.any(Date));
+    expect(child.state).toBe('PUBLISHING');
+
+    const recovery = await repository.recoverStalePublishing();
+
+    expect(recovery.reset).toBe(0);
+    expect(recovery.flagged).toEqual([
+      { id: child.id, organizationId: 'org-1', integrationName: 'X' },
+    ]);
+    expect(child.state).toBe('ERROR');
+    expect(child.error).toContain('Publish outcome unknown');
+    expect(
+      updateMany.mock.calls.some(([args]: any[]) => args.data?.state === 'QUEUE')
+    ).toBe(false);
+  });
+
   it('persists provider-returned settings with the publish result', async () => {
     const settings = { __type: 'slack', channel: 'C_STORED' };
     const activity = makeActivity({
@@ -659,6 +884,79 @@ describe('runPostPublish handler', () => {
     );
     expect(errorCalls.map((c: any[]) => c[0])).toEqual(['post-1']);
     expect(activity.notifyPostFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it('KAN-2726 — routes outcome_unknown to the neutral review notice instead of a publish failure', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: '',
+          releaseURL: '',
+          status: 'outcome_unknown',
+          error:
+            'Publish outcome unknown: Reddit accepted the submission but did not return a post id. Verify the post on Reddit before rescheduling.',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    expect(activity.updatePost).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublished).not.toHaveBeenCalled();
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    expect(activity.notifyPostPublishOutcomeUnknown).toHaveBeenCalledTimes(1);
+    expect(activity.notifyPostPublishOutcomeUnknown).toHaveBeenCalledWith(
+      'org-1',
+      'X',
+      'post-1',
+      expect.stringContaining('Publish outcome unknown')
+    );
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][0]).toBe('post-1');
+    expect(errorCalls[0][3]).toContain('Publish outcome unknown');
+    expect(activity.savePartialPost).not.toHaveBeenCalled();
+    expect(activity.sendWebhooks).not.toHaveBeenCalled();
+  });
+
+  it('KAN-2726 — preserves any already-resolved release ids on a partial outcome_unknown', async () => {
+    const activity = makeActivity({
+      postSocial: vi.fn(async () => [
+        {
+          postId: 'abc123',
+          releaseURL: 'https://www.reddit.com/r/one/comments/abc123/a_title/',
+          status: 'outcome_unknown',
+        },
+      ]),
+    });
+    const handler = getHandler(activity);
+
+    await handler({ step: makeStep(), event: runEvent() });
+
+    const releaseURL =
+      'https://www.reddit.com/r/one/comments/abc123/a_title/';
+    expect(activity.savePartialPost).toHaveBeenCalledWith(
+      'post-1',
+      'abc123',
+      releaseURL,
+      'org-1'
+    );
+    expect(activity.notifyPostPublishOutcomeUnknown).toHaveBeenCalledTimes(1);
+    const notifyCall =
+      activity.notifyPostPublishOutcomeUnknown.mock.calls[0];
+    expect(notifyCall[3]).toContain('r/one');
+    expect(notifyCall[3]).toContain(releaseURL);
+    expect(notifyCall[4]).toBe(releaseURL);
+    const errorCalls = activity.changeState.mock.calls.filter(
+      (c: any[]) => c[1] === 'ERROR'
+    );
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][3]).toContain(releaseURL);
+    expect(activity.notifyPostFailed).not.toHaveBeenCalled();
+    expect(activity.updatePost).not.toHaveBeenCalled();
   });
 
   it('0.10 — a step-propagated RefreshTokenError (name only) reaches refresh-token', async () => {

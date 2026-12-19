@@ -9123,5 +9123,8 @@
   "generator_thread_storage_unavailable": "Votre navigateur a bloqué l'enregistrement de ce fil généré. Autorisez le stockage du site pour cet onglet, puis réessayez.",
   "comment_inbox.mark_handled_failed": "Impossible de marquer ce commentaire comme traité — réessayez",
   "comment_inbox.status_update_failed": "Impossible de mettre à jour le statut du commentaire — réessayez",
-  "comment_inbox.assign_failed": "Impossible de mettre à jour l'attribution du commentaire — réessayez"
+  "comment_inbox.assign_failed": "Impossible de mettre à jour l'attribution du commentaire — réessayez",
+  "re_enable_member": "Réactiver le membre",
+  "re_enable_team_member_failed": "Impossible de réactiver le membre de l’équipe",
+  "team_member_reenabled": "Membre de l’équipe réactivé"
 }

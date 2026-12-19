@@ -263,7 +263,19 @@ export class FilesController {
     @Body() body: UploadServerBodyDto
   ) {
     const folderId = body.folderId;
+    const saveAttemptKey = body.saveAttemptKey;
     try {
+      // A retry of a committed upload (typically after a lost response) returns
+      // the existing row without storing or metering a second object.
+      if (saveAttemptKey) {
+        const existing = await this._fileService.findBySaveAttemptKey(
+          org.id,
+          saveAttemptKey
+        );
+        if (existing) {
+          return existing;
+        }
+      }
       const { adapter, configId } = await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org.id, { forWrite: true });
       await this._storageService.assertWithinProviderQuota(adapter, org.id, file?.size || 0, configId);
       const originalName = file?.originalname || '';
@@ -276,6 +288,19 @@ export class FilesController {
         }
         throw err;
       });
+      const discardUploadedObject = async () => {
+        // M4: the object is already stored — on ANY post-write failure (402 quota,
+        // folder-ownership 404, DB error) best-effort delete it so a failed upload
+        // doesn't leak orphan bytes. A cleanup failure is logged, never rethrown —
+        // the original error must surface.
+        try {
+          await adapter.removeFile(uploadedFile.path);
+        } catch (cleanupErr) {
+          this._logger.warn(
+            `Failed to clean up stored object ${uploadedFile.path} after upload failure: ${(cleanupErr as Error).message}`
+          );
+        }
+      };
       try {
         const saved = await this._fileService.saveFile(
           org.id,
@@ -295,22 +320,29 @@ export class FilesController {
               : {}),
             mimeType: uploadedFile.mimetype || file?.mimetype,
             storageConfigId: configId,
+            ...(saveAttemptKey ? { saveAttemptKey } : {}),
           }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
         return saved;
       } catch (err) {
-        // M4: the object is already stored — on ANY post-write failure (402 quota,
-        // folder-ownership 404, DB error) best-effort delete it so a failed upload
-        // doesn't leak orphan bytes. A cleanup failure is logged, never rethrown —
-        // the original error must surface.
-        try {
-          await adapter.removeFile(uploadedFile.path);
-        } catch (cleanupErr) {
-          this._logger.warn(
-            `Failed to clean up stored object ${uploadedFile.path} after upload failure: ${(cleanupErr as Error).message}`
+        // A concurrent retry with the same attempt key can win the unique
+        // constraint race. Return that committed row and drop only this
+        // request's duplicate stored object.
+        if (
+          saveAttemptKey &&
+          (err as { code?: string })?.code === 'P2002'
+        ) {
+          const existing = await this._fileService.findBySaveAttemptKey(
+            org.id,
+            saveAttemptKey
           );
+          if (existing) {
+            await discardUploadedObject();
+            return existing;
+          }
         }
+        await discardUploadedObject();
         throw err;
       }
     } finally {

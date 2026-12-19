@@ -1,0 +1,232 @@
+import { describe, expect, inject, it } from 'vitest';
+import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
+import {
+  PrismaRepository,
+  PrismaService,
+} from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
+import { MigrationLedgerRepository } from '@postmill-ai/nestjs-libraries/database/prisma/migration-ledger/migration-ledger.repository';
+import { BackfillService } from './backfill.service';
+
+const CUTOFF_KEY = 'backfill:Pinterest pin click rate percent:cutoff';
+const MARKER_KEY = 'backfill:Pinterest pin click rate percent';
+
+describe('BackfillService — Pinterest pin click rate percent (integration)', () => {
+  it('converts a few thousand legacy rows once, keeps post-cutoff rows intact, and does nothing on a second run', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const ledger = new MigrationLedgerRepository(
+      new PrismaRepository<'migrationLedger'>(prisma as unknown as PrismaService),
+    );
+    // The real PrismaService is just a PrismaClient; the test client can stand
+    // in for it without constructing the Nest provider.
+    const service = new BackfillService(prisma as unknown as PrismaService, ledger);
+
+    await prisma.migrationLedger.deleteMany({
+      where: { key: { in: [CUTOFF_KEY, MARKER_KEY] } },
+    });
+    const org = await prisma.organization.create({
+      data: { name: 'KAN-2741 Pinterest backfill' },
+    });
+    // Keep tokens in the cut-over format so the unrelated legacy-secret scan
+    // is a no-op for this fixture.
+    const integration = await prisma.integration.create({
+      data: {
+        organizationId: org.id,
+        internalId: 'kan-2741-pinterest',
+        name: 'Pinterest',
+        providerIdentifier: 'pinterest',
+        type: 'social',
+        token: 'v2:test-token',
+      },
+    });
+    const post = await prisma.post.create({
+      data: {
+        organizationId: org.id,
+        integrationId: integration.id,
+        content: 'Pin',
+        group: 'kan-2741',
+      },
+    });
+
+    const recordedCutoff = new Date('2026-06-01T00:00:00.000Z');
+    const legacyAt = new Date('2026-05-01T00:00:00.000Z');
+    const v2At = new Date('2026-07-01T00:00:00.000Z');
+    await prisma.migrationLedger.create({
+      data: { key: CUTOFF_KEY, appliedAt: recordedCutoff },
+    });
+
+    const ROWS = 1500;
+    const AFTER = 25;
+    const day = (index: number) =>
+      new Date(Date.UTC(2000, 0, 1) + index * 24 * 60 * 60 * 1000);
+
+    await prisma.analyticsSnapshot.createMany({
+      data: Array.from({ length: ROWS + AFTER }, (_, index) => ({
+        organizationId: org.id,
+        integrationId: integration.id,
+        metric: 'pin_click_rate',
+        value: index < ROWS ? 0.15 : 45,
+        date: day(index),
+        createdAt: index < ROWS ? legacyAt : v2At,
+      })),
+    });
+    await prisma.postAnalyticsSnapshot.createMany({
+      data: Array.from({ length: ROWS + AFTER }, (_, index) => ({
+        organizationId: org.id,
+        postId: post.id,
+        integrationId: integration.id,
+        metric: 'pin_click_rate',
+        value: index < ROWS ? 0.2 : 45,
+        date: day(index),
+        createdAt: index < ROWS ? legacyAt : v2At,
+      })),
+    });
+    await prisma.analyticsAnomaly.createMany({
+      data: Array.from({ length: ROWS + AFTER }, (_, index) => ({
+        organizationId: org.id,
+        integrationId: integration.id,
+        metric: 'pin_click_rate',
+        date: day(index),
+        value: index < ROWS ? 0.15 : 45,
+        baseline: index < ROWS ? 0.1 : 40,
+        deviation: 0.5,
+        direction: 'spike',
+        createdAt: index < ROWS ? legacyAt : v2At,
+      })),
+    });
+    await prisma.analyticsAlertRule.createMany({
+      data: Array.from({ length: ROWS + AFTER }, (_, index) => {
+        const isAfter = index >= ROWS;
+        const comparator = isAfter
+          ? index % 2 === 0
+            ? 'gte'
+            : 'change_pct'
+          : index % 3 === 0
+            ? 'change_pct'
+            : index % 2 === 0
+              ? 'gte'
+              : 'lte';
+        return {
+          organizationId: org.id,
+          integrationId: integration.id,
+          metric: 'pin_click_rate',
+          comparator,
+          threshold: comparator === 'change_pct' ? 30 : isAfter ? 45 : 0.1,
+          updatedAt: isAfter ? v2At : legacyAt,
+        };
+      }),
+    });
+
+    await service.backfill();
+
+    expect(
+      await prisma.migrationLedger.findUnique({ where: { key: MARKER_KEY } }),
+    ).not.toBeNull();
+    expect(
+      await prisma.migrationLedger.findUnique({ where: { key: CUTOFF_KEY } }),
+    ).toMatchObject({ appliedAt: recordedCutoff });
+
+    const snapshots = await prisma.analyticsSnapshot.findMany({
+      where: { integrationId: integration.id },
+      select: { value: true, createdAt: true },
+    });
+    expect(snapshots).toHaveLength(ROWS + AFTER);
+    for (const row of snapshots) {
+      expect(row.value).toBeCloseTo(
+        row.createdAt.getTime() === legacyAt.getTime() ? 15 : 45,
+      );
+    }
+
+    const postSnapshots = await prisma.postAnalyticsSnapshot.findMany({
+      where: { postId: post.id },
+      select: { value: true, createdAt: true },
+    });
+    expect(postSnapshots).toHaveLength(ROWS + AFTER);
+    for (const row of postSnapshots) {
+      expect(row.value).toBeCloseTo(
+        row.createdAt.getTime() === legacyAt.getTime() ? 20 : 45,
+      );
+    }
+
+    const anomalies = await prisma.analyticsAnomaly.findMany({
+      where: { integrationId: integration.id },
+      select: { value: true, baseline: true, createdAt: true },
+    });
+    expect(anomalies).toHaveLength(ROWS + AFTER);
+    for (const row of anomalies) {
+      const legacy = row.createdAt.getTime() === legacyAt.getTime();
+      expect(row.value).toBeCloseTo(legacy ? 15 : 45);
+      expect(row.baseline).toBeCloseTo(legacy ? 10 : 40);
+    }
+
+    const rules = await prisma.analyticsAlertRule.findMany({
+      where: { integrationId: integration.id },
+      select: { comparator: true, threshold: true, updatedAt: true },
+    });
+    expect(rules).toHaveLength(ROWS + AFTER);
+    for (const rule of rules) {
+      const legacy = rule.updatedAt.getTime() === legacyAt.getTime();
+      if (rule.comparator === 'change_pct') {
+        expect(rule.threshold).toBeCloseTo(30);
+      } else {
+        expect(rule.threshold).toBeCloseTo(legacy ? 10 : 45);
+      }
+    }
+
+    // Second boot: the in-transaction marker is present, so even a newly
+    // inserted pre-cutoff row is left alone.
+    const lateLegacy = await prisma.analyticsSnapshot.create({
+      data: {
+        organizationId: org.id,
+        integrationId: integration.id,
+        metric: 'pin_click_rate',
+        value: 0.15,
+        date: day(ROWS + AFTER + 1),
+        createdAt: legacyAt,
+      },
+    });
+    const beforeSecondRun = await prisma.analyticsSnapshot.findMany({
+      where: { integrationId: integration.id },
+      orderBy: { id: 'asc' },
+      select: { id: true, value: true },
+    });
+
+    await service.backfill();
+
+    const afterSecondRun = await prisma.analyticsSnapshot.findMany({
+      where: { integrationId: integration.id },
+      orderBy: { id: 'asc' },
+      select: { id: true, value: true },
+    });
+    expect(afterSecondRun).toEqual(beforeSecondRun);
+    expect(
+      (await prisma.analyticsSnapshot.findUniqueOrThrow({ where: { id: lateLegacy.id } }))
+        .value,
+    ).toBeCloseTo(0.15);
+
+    await prisma.organization.delete({ where: { id: org.id } });
+    await prisma.migrationLedger.deleteMany({
+      where: { key: { in: [CUTOFF_KEY, MARKER_KEY] } },
+    });
+  });
+
+  it('records the first-attempt cutoff outside the conversion transaction', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const ledger = new MigrationLedgerRepository(
+      new PrismaRepository<'migrationLedger'>(prisma as unknown as PrismaService),
+    );
+    const service = new BackfillService(prisma as unknown as PrismaService, ledger);
+
+    await prisma.migrationLedger.deleteMany({
+      where: { key: { in: [CUTOFF_KEY, MARKER_KEY] } },
+    });
+    const before = new Date();
+    await service.backfill();
+    const after = new Date();
+
+    const cutoffRow = await prisma.migrationLedger.findUniqueOrThrow({
+      where: { key: CUTOFF_KEY },
+    });
+    expect(cutoffRow.appliedAt.getTime()).toBeGreaterThanOrEqual(before.getTime());
+    expect(cutoffRow.appliedAt.getTime()).toBeLessThanOrEqual(after.getTime());
+  });
+});
