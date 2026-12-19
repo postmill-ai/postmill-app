@@ -11,6 +11,7 @@ import { SubscriptionRepository } from '@postmill-ai/nestjs-libraries/database/p
 import { IntegrationService } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration.service';
 import { OrganizationService } from '@postmill-ai/nestjs-libraries/database/prisma/organizations/organization.service';
 import { Organization, Subscription } from '@prisma/client';
+import { isSubscriptionLive } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/subscription.liveness';
 import dayjs from 'dayjs';
 import { makeId } from '@postmill-ai/nestjs-libraries/services/make.is';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
@@ -153,13 +154,18 @@ export class SubscriptionService {
     if (!subscription) {
       return false;
     }
-    const billing = (subscription.subscriptionTier || 'STARTER') as BillingTier;
+    // A lapsed row (expired dunning grace, cancelAt past its slack, or
+    // soft-deleted) entitles the org only to STARTER with no add-ons or
+    // overrides — the same rule every entitlement gate applies via
+    // isSubscriptionLive.
+    const live = isSubscriptionLive(subscription) ? subscription : null;
+    const billing = (live?.subscriptionTier || 'STARTER') as BillingTier;
     await this._pruneToPlanLimits(
       organizationId,
-      subscription.totalChannels,
+      live ? live.totalChannels : pricing.STARTER.channel,
       billing,
       true,
-      subscription
+      live
     );
     return true;
   }

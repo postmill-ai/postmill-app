@@ -1173,7 +1173,8 @@ describe('applyEvent — subscription transitions', () => {
     expected.extraStorageGb = 2 * ADDONS.storage.defaultPackSize;
     expected.extraChannels = 1 * ADDONS.channels.defaultPackSize;
     expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith('org-1', expected);
-    expect(subscriptionService.pruneToPlanLimits).not.toHaveBeenCalled();
+    // Pruning runs on every sync pass so a retry after a partial failure converges.
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
   });
 
   it('addons.changed prunes channels and seats when a quantity decreases', async () => {
@@ -1199,6 +1200,31 @@ describe('applyEvent — subscription transitions', () => {
     const { service, subscriptionService } = build();
     expect(await service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_nobody' })).toEqual({ ok: true });
     expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+    expect(subscriptionService.pruneToPlanLimits).not.toHaveBeenCalled();
+  });
+
+  it('still prunes on redelivery after the quantity write committed and pruning failed', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      extraChannels: 2 * addonPackSize('channels'),
+    });
+    capability.listAddonQuantities.mockResolvedValue({ channels: 1 });
+    subscriptionService.pruneToPlanLimits.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' }),
+    ).rejects.toThrow('db down');
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledTimes(1);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledTimes(1);
+
+    // Redelivery: updateAddonQuantities already stored the lower quantity, but
+    // pruning is unconditional so the second delivery still sees and prunes it.
+    await expect(
+      service.applyEvent('stripe', { type: 'addons.changed', customerRef: 'cus_1' }),
+    ).resolves.toEqual({ ok: true });
+    expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledTimes(2);
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenLastCalledWith('org-1');
   });
 });
 
@@ -3410,7 +3436,7 @@ describe('add-on purchases', () => {
       'org-1',
       expect.objectContaining({ [ADDONS.storage.column]: addonPackSize('storage') * 2 }),
     );
-    expect(subscriptionService.pruneToPlanLimits).not.toHaveBeenCalled();
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
   });
 
   it('prunes channels and seats when an add-on pack quantity goes down', async () => {
@@ -3570,7 +3596,7 @@ describe('add-on cancellation', () => {
     expect(capability.ensureCustomer).not.toHaveBeenCalled();
     expect(capability.cancelAddon).toHaveBeenCalledWith('cus_1', 'storage');
     expect(subscriptionService.updateAddonQuantities).toHaveBeenCalledWith('org-1', expect.objectContaining({ extraStorageGb: 0 }));
-    expect(subscriptionService.pruneToPlanLimits).not.toHaveBeenCalled();
+    expect(subscriptionService.pruneToPlanLimits).toHaveBeenCalledWith('org-1');
   });
 
   it('prunes excess channels and seats when cancelling an add-on lowers its synced quantity', async () => {
