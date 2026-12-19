@@ -175,6 +175,7 @@ export class ReplicateStudioController {
       modelId: body.modelId,
       input: body.input,
       operation: body.operation,
+      ...(body.folderId ? { folderId: body.folderId } : {}),
     });
   }
 

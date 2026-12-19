@@ -72,6 +72,7 @@ function useReplicateJobPoll(jobId: string | null) {
           metadata?: GeneratedMediaMetadata | null;
         } | null;
         error: string | null;
+        errorCode?: string | null;
       };
     },
     { refreshInterval: 6000 }
@@ -172,12 +173,10 @@ export const CompactReplicate: FC<{
       (pending.category !== selectedCategory || pending.modelId !== selectedModel?.id)
     ) {
       pendingJobRef.current = null;
-      if (jobId === pending.jobId) {
-        handledJobRef.current = jobId;
-        setJobId(null);
-      }
+      handledJobRef.current = pending.jobId;
+      setJobId((current) => (current === pending.jobId ? null : current));
     }
-  }, [selectedCategory, selectedModel?.id, jobId]);
+  }, [selectedCategory, selectedModel?.id]);
 
   const schema = selectedModel?.inputSchema as InputSchema | null | undefined;
   const sharedReferences = useMemo(
@@ -279,16 +278,25 @@ export const CompactReplicate: FC<{
       handledJobRef.current = jobId;
       setJobId(null);
       if (!isCurrentJobSelection(jobId)) return;
-      if (jobData.error || (isTextResult && typeof result?.text !== 'string')) {
+      if (
+        jobData.errorCode === 'transcript_unavailable' ||
+        jobData.error ||
+        (isTextResult && typeof result?.text !== 'string')
+      ) {
         // A missing/unreadable transcript must not render as an empty one
         // ("No speech was detected"); surface the failure with a retry path.
         fail(
-          jobData.error
-            ? presentJobError(t, jobData.error).message
-            : t(
+          jobData.errorCode === 'transcript_unavailable'
+            ? t(
                 'transcript_unavailable',
                 'Transcript could not be loaded. Please try again.'
               )
+            : jobData.error
+              ? presentJobError(t, jobData.error).message
+              : t(
+                  'transcript_unavailable',
+                  'Transcript could not be loaded. Please try again.'
+                )
         );
         return;
       }

@@ -9,7 +9,10 @@ vi.mock('@postmill-ai/helpers/utils/custom.fetch', () => ({
 }));
 
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
-  useT: () => (key: string, fallback: string) => fallback || key,
+  useT: () => (key: string, fallback: string) =>
+    key === 'transcript_unavailable'
+      ? 'Transcript unavailable (translated)'
+      : fallback || key,
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -90,6 +93,7 @@ describe('ResultPanel completed transcript loading', () => {
         status: 'completed',
         result: { kind: 'text', urls: [] },
         error: 'Transcript could not be loaded. Please try again.',
+        errorCode: 'transcript_unavailable',
       })
     );
     setRunningJob('stt', 'job-stt-error');
@@ -97,7 +101,7 @@ describe('ResultPanel completed transcript loading', () => {
     wrap(<ResultPanel medium="audio" />);
 
     await waitFor(() =>
-      expect(screen.getByText('Transcript could not be loaded. Please try again.')).toBeTruthy()
+      expect(screen.getByText('Transcript unavailable (translated)')).toBeTruthy()
     );
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
     expect(screen.queryByText('No speech was detected.')).toBeNull();

@@ -47,6 +47,7 @@ function useJobPoll(jobId: string | null) {
           metadata?: GeneratedMediaMetadata | null;
         } | null;
         error: string | null;
+        errorCode?: string | null;
       };
     },
     { refreshInterval: 6000 }
@@ -197,15 +198,24 @@ export function ResultPanel({ medium }: { medium: Medium }) {
       const isTextResult =
         !!result &&
         (result.kind === 'text' || typeof result.text === 'string');
-      if (jobData.error || (isTextResult && typeof result?.text !== 'string')) {
+      if (
+        jobData.errorCode === 'transcript_unavailable' ||
+        jobData.error ||
+        (isTextResult && typeof result?.text !== 'string')
+      ) {
         // A missing/unreadable transcript is a failure, never an empty result.
         setError(
-          jobData.error
-            ? presentJobError(t, jobData.error).message
-            : t(
+          jobData.errorCode === 'transcript_unavailable'
+            ? t(
                 'transcript_unavailable',
                 'Transcript could not be loaded. Please try again.'
               )
+            : jobData.error
+              ? presentJobError(t, jobData.error).message
+              : t(
+                  'transcript_unavailable',
+                  'Transcript could not be loaded. Please try again.'
+                )
         );
         setBudgetExceeded(false);
         setRunState('error');

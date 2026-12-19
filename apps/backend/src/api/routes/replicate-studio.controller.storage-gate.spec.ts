@@ -254,7 +254,12 @@ describe('ReplicateStudioController — paid run storage gate', () => {
       'org-1',
       's3-1'
     );
-    expect(runner.runSync).toHaveBeenCalled();
+    expect(runner.runSync).toHaveBeenCalledWith('org-1', 'user-1', {
+      modelId: 'black-forest-labs/flux-dev',
+      input: { prompt: 'a cat' },
+      operation: 'image',
+      folderId: 'byo-folder',
+    });
   });
 
   it('refuses an image run into an unmounted BYO folder before the paid call', async () => {
@@ -459,6 +464,11 @@ describe('ReplicateStudioController — paid run storage gate', () => {
       { forWrite: true }
     );
     expect(storage.assertHostedStorageHeadroom).toHaveBeenCalledWith('org-1', 's3-1');
-    expect(runner.runSync).toHaveBeenCalled();
+    expect(runner.runSync).toHaveBeenCalledWith('org-1', 'user-1', {
+      modelId: 'openai/whisper',
+      input: { audio: 'https://example.com/a.mp3' },
+      operation: 'stt',
+      folderId: 'byo-folder',
+    });
   });
 });

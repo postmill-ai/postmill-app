@@ -81,6 +81,10 @@ export interface GetJobResult {
   // The real failure reason when status is 'failed' — the compact embeds
   // surface this instead of a generic "Generation failed".
   error: string | null;
+  // Stable machine-readable marker for a completed STT job whose transcript
+  // file is missing/unreadable, so clients can render localized copy instead
+  // of the English fallback in `error` (KAN-2579 review).
+  errorCode?: 'transcript_unavailable';
 }
 
 @Injectable()
@@ -570,6 +574,7 @@ export class ReplicateRunnerService {
     modelId: string;
     operation: 'image' | 'stt';
     creditType?: string;
+    folderId?: string | null;
     resolvedInput: Record<string, unknown>;
     providerJobId: string;
   }): Promise<{ id: string }> {
@@ -585,6 +590,7 @@ export class ReplicateRunnerService {
           operation: params.operation,
           status: 'pending',
           creditType: params.creditType,
+          folderId: params.folderId,
           model: params.modelId,
           inputJson: JSON.stringify(params.resolvedInput),
           artifactUrl: `pending://${params.providerJobId}`,
@@ -612,6 +618,7 @@ export class ReplicateRunnerService {
       modelId: string;
       input: Record<string, unknown>;
       operation: 'image' | 'stt';
+      folderId?: string | null;
     },
     opts?: { creditType?: string },
   ): Promise<RunSyncResult> {
@@ -650,6 +657,7 @@ export class ReplicateRunnerService {
             modelId: params.modelId,
             operation,
             creditType: opts?.creditType,
+            folderId: params.folderId,
             resolvedInput,
             providerJobId: pred.id!,
           });
@@ -1008,6 +1016,9 @@ export class ReplicateRunnerService {
           }
         : null,
       error: job.error ?? transcriptError,
+      ...(transcriptError && !job.error
+        ? { errorCode: 'transcript_unavailable' as const }
+        : {}),
     };
   }
 

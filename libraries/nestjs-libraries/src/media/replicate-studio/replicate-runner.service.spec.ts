@@ -687,6 +687,40 @@ describe('ReplicateRunnerService', () => {
       },
     );
 
+    it.each([
+      ['starting', 'pred-stt-folder-starting'],
+      ['processing', 'pred-stt-folder-processing'],
+    ])(
+      'KAN-2579: persists the selected save folder on an accepted %s STT job',
+      async (status, predictionId) => {
+        mockSafeFetch.mockResolvedValue(
+          jsonResponse({ id: predictionId, status }),
+        );
+
+        const result = await runner.runSync('org1', 'user-1', {
+          modelId: 'openai/whisper',
+          input: { audio: 'https://example.com/a.mp3' },
+          operation: 'stt',
+          folderId: 'byo-folder',
+        });
+
+        expect(result).toEqual({
+          status: 'pending',
+          kind: 'text',
+          jobId: 'job-1',
+        });
+        expect(mockAiSettings.createMediaJob).toHaveBeenCalledWith(
+          expect.objectContaining({
+            organizationId: 'org1',
+            operation: 'stt',
+            folderId: 'byo-folder',
+            artifactUrl: `pending://${predictionId}`,
+            status: 'pending',
+          }),
+        );
+      },
+    );
+
     it('KAN-2579: keeps the reservation lease when a pending STT run cannot record spend', async () => {
       mockSafeFetch.mockResolvedValue(
         jsonResponse({ id: 'pred-stt-starting', status: 'starting' }),
@@ -1686,6 +1720,7 @@ describe('ReplicateRunnerService', () => {
         metadata: null,
       });
       expect(result.error).toBe('Transcript could not be loaded. Please try again.');
+      expect(result.errorCode).toBe('transcript_unavailable');
     });
 
     it('KAN-2579: surfaces an explicit error when reading a completed STT transcript fails', async () => {
@@ -1718,6 +1753,7 @@ describe('ReplicateRunnerService', () => {
       expect(result.result?.kind).toBe('text');
       expect(result.result?.text).toBeUndefined();
       expect(result.error).toBe('Transcript could not be loaded. Please try again.');
+      expect(result.errorCode).toBe('transcript_unavailable');
     });
   });
 

@@ -6,8 +6,10 @@ import { SWRConfig } from 'swr';
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
-    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-      vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : fallback,
+    (key: string, fallback: string, vars?: Record<string, unknown>) => {
+      if (key === 'transcript_unavailable') return 'Transcript unavailable (translated)';
+      return vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : fallback;
+    },
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -299,6 +301,33 @@ describe('CompactReplicate', () => {
     expect(callsTo('/media/replicate/save-url')).toHaveLength(0);
   });
 
+  it('KAN-2579: keeps a completed timed-out STT transcript visible after job completion', async () => {
+    syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
+    jobPayload = {
+      status: 'completed',
+      result: {
+        kind: 'text',
+        urls: [],
+        text: 'Slow transcript text',
+        segments: [{ text: 'Slow transcript text', start: 0, end: 2 }],
+      },
+      error: null,
+    };
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={vi.fn()} />);
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    expect(await screen.findByText('Slow transcript text')).toBeTruthy();
+    // Flush the post-completion jobId update and its effects: the transcript
+    // must persist rather than being cleared by the selection-change effect.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(screen.getByText('Slow transcript text')).toBeTruthy();
+    expect(screen.queryByText('No speech was detected.')).toBeNull();
+  });
+
   it('KAN-2579: ignores a timed-out STT transcript when the selection changed while pending', async () => {
     syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
     let resolveJob!: (value: Response) => void;
@@ -357,6 +386,7 @@ describe('CompactReplicate', () => {
       status: 'completed',
       result: { kind: 'text', urls: [] },
       error: 'Transcript could not be loaded. Please try again.',
+      errorCode: 'transcript_unavailable',
     };
     const onError = vi.fn();
     wrap(
@@ -368,11 +398,11 @@ describe('CompactReplicate', () => {
 
     await waitFor(() =>
       expect(screen.getByRole('alert').textContent).toContain(
-        'Transcript could not be loaded. Please try again.'
+        'Transcript unavailable (translated)'
       )
     );
     expect(screen.queryByText('No speech was detected.')).toBeNull();
-    expect(onError).toHaveBeenCalledWith('Transcript could not be loaded. Please try again.');
+    expect(onError).toHaveBeenCalledWith('Transcript unavailable (translated)');
     // The form is no longer busy, keeping the Generate retry path available.
     expect((screen.getByRole('button', { name: 'Generate' }) as HTMLButtonElement).disabled).toBe(false);
   });
