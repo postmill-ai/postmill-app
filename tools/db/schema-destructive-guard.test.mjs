@@ -1872,6 +1872,41 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('flags renames with a keyword split across concatenated EXECUTE literals', () => {
+  // PostgreSQL concatenates adjacent literals with no separator, so expression
+  // syntax (`||`, parentheses, whitespace) must not inject spaces into the
+  // flattened command string (KAN-2657).
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || 'ME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENA') || ('ME TO y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE format('ALTER TABLE x RENA' || 'ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x REN' || 'AME COLUMN a TO b'; END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 4\)/);
+});
+
+test('keeps punctuation-only quoted identifiers separate in EXECUTE expressions', () => {
+  // A quoted identifier supplies a run-time value even when its text has no
+  // letters, digits or non-ASCII characters; it must stay opaque instead of
+  // letting adjacent literals join into a false RENAME finding (KAN-2657).
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"$\" || 'ME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \" \" || 'ME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"+\" || 'ME TO y'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENA') || (\"$\") || ('ME TO y'); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('flags renames built by EXECUTE with every non-ASCII dollar-quote tag form', () => {
   // Regression for KAN-2659: readExecuteExpression used its own Unicode-letter
   // tag pattern, so valid PostgreSQL tags starting with a symbol, emoji,
@@ -2252,6 +2287,47 @@ test('treats qualified and expression-wrapped execute in SQL CASE results as ide
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /no destructive statements found/);
+});
+
+test('flushes a pending EXECUTE operand before a directly adjacent format call', () => {
+  // A quoted identifier or variable directly before format(...) (with no
+  // whitespace) must still flush its placeholder so it stays separate from the
+  // format string (KAN-2657 review).
+  const clean =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"$\"||format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE ('ALTER TABLE x RENA') || (\"$\")||format('ME TO %I', 'y'); END $$;";
+  const cleanResult = runGuard(clean);
+  assert.equal(cleanResult.status, 0, cleanResult.stderr);
+  assert.match(cleanResult.stdout, /no destructive statements found/);
+
+  const splitRename =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"$\" || format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x' || t||format('RENAME TO %I', y); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA'||pg_catalog.format('ME TO %I', 'y'); END $$;";
+  const renameResult = runGuard(splitRename);
+  assert.equal(renameResult.status, 1, renameResult.stderr);
+  assert.match(renameResult.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(renameResult.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.doesNotMatch(renameResult.stderr, /\[RENAME TABLE\] \(line 1\)/);
+});
+
+test('recognizes quoted schema and function qualifiers on format calls', () => {
+  // A quoted schema or function-name segment is call syntax, not a run-time
+  // operand: it must not inject a placeholder that hides a keyword split across
+  // the surrounding literals (KAN-2657 review).
+  const sql =
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"pg_catalog\".format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA'||\"pg_catalog\".format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || pg_catalog.\"format\"('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"pg_catalog\" . format('ME TO %I', 'y'); END $$;\n" +
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENA' || \"pg\"\"catalog\".\"format\"('ME TO %I', 'y'); END $$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  for (let line = 1; line <= 5; line++) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
 });
 
 test('keeps detecting dynamic EXECUTE in plpgsql command contexts', () => {

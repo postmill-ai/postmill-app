@@ -1334,6 +1334,60 @@ function splitArgumentSpans(sql, start, end) {
   return spans;
 }
 
+// Read a double-quoted identifier starting at `start`, undoing doubled-quote
+// escapes. Returns { name, end } or null when the identifier is not closed
+// within `limit`. Used to recognize quoted schema/function qualifiers of a
+// call (`"pg_catalog".format(...)`, `pg_catalog."format"(...)`).
+function readQuotedIdentifierName(sql, start, limit) {
+  if (sql[start] !== '"') return null;
+  let name = '';
+  let i = start + 1;
+  while (i < limit) {
+    if (sql[i] === '"') {
+      if (sql[i + 1] === '"') {
+        name += '"';
+        i += 2;
+      } else {
+        return { name, end: i + 1 };
+      }
+    } else {
+      name += sql[i];
+      i++;
+    }
+  }
+  return null;
+}
+
+// Parse a possibly schema-qualified function name starting at `start`, where
+// each dot-separated segment is an unquoted or double-quoted identifier.
+// Returns the final segment's unescaped name and the offset just after it, or
+// null when no identifier starts at `start`.
+function readQualifiedFunctionName(sql, start, limit) {
+  const readSegment = (at) => {
+    if (at >= limit) return null;
+    if (sql[at] === '"') return readQuotedIdentifierName(sql, at, limit);
+    const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(
+      sql.slice(at, Math.min(limit, at + 128))
+    );
+    return word ? { name: word[0], end: at + word[0].length } : null;
+  };
+  const first = readSegment(start);
+  if (!first) return null;
+  let name = first.name;
+  let end = first.end;
+  for (;;) {
+    const dot = skipWhitespaceAndComments(sql, end);
+    if (dot >= limit || sql[dot] !== '.') break;
+    const segmentStart = skipWhitespaceAndComments(sql, dot + 1);
+    if (segmentStart >= limit) break;
+    const segment = readSegment(segmentStart);
+    if (!segment) break;
+    name = segment.name;
+    end = segment.end;
+  }
+  return { name, end };
+}
+
 // Skip a PostgreSQL type name after a `::` cast operator (from `index`, just
 // after the `::`). A cast's type is expression syntax, not a run-time value: if
 // its words were collected as a pending identifier they would be flattened to
@@ -1601,6 +1655,7 @@ function readExecuteExpression(
   let code = '';
   const map = [];
   let pending = -1;
+  let pendingQuoted = false;
   let unresolved = false;
   let hasPlaceholder = false;
   let hasSqlPlaceholder = false;
@@ -1609,21 +1664,22 @@ function readExecuteExpression(
   const flush = (at = i) => {
     if (pending === -1) return;
     const run = sql.slice(pending, at);
-    if (/[\p{L}\p{N}_]/u.test(run)) {
+    if (pendingQuoted || /[\p{L}\p{N}_\u0080-\u{10FFFF}]/u.test(run)) {
       // A function call, variable or quoted identifier supplies a run-time
       // value (e.g. `format(...)`, `quote_ident(name)`); keep it as one token so
-      // the surrounding literals stay separate words.
+      // the surrounding literals stay separate words. Quoted identifiers stay
+      // opaque even when their text is punctuation-only (`"$"`, `" "`).
       unresolved = true;
       for (const ch of [' ', 'x', ' ']) {
         code += ch;
         map.push(pending);
       }
-    } else {
-      // Punctuation only (`||`, parentheses): a separator.
-      code += ' ';
-      map.push(pending);
     }
+    // Punctuation and concatenation syntax (`||`, parentheses) is not part of
+    // the command string, so emit nothing and let adjacent literals join
+    // exactly as PostgreSQL concatenates them.
     pending = -1;
+    pendingQuoted = false;
   };
   const appendContent = (text, sourceOf) => {
     for (let k = 0; k < text.length; ) {
@@ -1686,6 +1742,108 @@ function readExecuteExpression(
     for (let k = 0; k < result.code.length; k++) {
       code += result.code[k];
       map.push(result.map[k]);
+    }
+  };
+  const handleCall = (callStart, functionName, callOpen, callEnd) => {
+    const upperName = functionName.toUpperCase();
+    if (upperName === 'FORMAT') {
+      // The format string is SQL text with placeholders. `%s` interpolates
+      // its corresponding argument as raw SQL, so compose the argument's
+      // command text at the placeholder position; `%I`/`%L` stay
+      // identifier/value placeholders. Any argument not consumed as raw
+      // `%s` SQL (or any unresolved argument) still scans as its own
+      // execution scope so SQL literals inside it are not dropped. Flush any
+      // pending operand (quoted identifier or variable) first so it stays
+      // separated from the format string; concatenation syntax still emits
+      // nothing.
+      flush();
+      const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
+      const hasFormatArg = args.length > 0 && args[0].start < args[0].end;
+      const argResults = args.slice(1).map((arg) =>
+        arg.start < arg.end
+          ? readExecuteExpression(sql, arg.start, arg.end, { argument: true })
+          : null
+      );
+      if (hasFormatArg) {
+        const formatState = { used: new Set(), nextIndex: 0 };
+        const formatArg = readExecuteExpression(sql, args[0].start, args[0].end, {
+          argument: true,
+          formatString: true,
+          formatArgs: argResults,
+          formatState,
+        });
+        appendResult(formatArg);
+        if (formatArg.unresolved || formatArg.hasSqlPlaceholder) unresolved = true;
+        extraBodies.push(...formatArg.extraBodies);
+        for (let idx = 0; idx < argResults.length; idx++) {
+          const argResult = argResults[idx];
+          if (!argResult) continue;
+          if (argResult.unresolved || argResult.hasSqlPlaceholder) unresolved = true;
+          extraBodies.push(...argResult.extraBodies);
+          if (!formatState.used.has(idx) && argResult.code.trim()) {
+            extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+          }
+        }
+      } else {
+        emitPlaceholder(callStart);
+        for (const argResult of argResults) {
+          if (!argResult) continue;
+          if (argResult.unresolved || argResult.hasSqlPlaceholder) unresolved = true;
+          extraBodies.push(...argResult.extraBodies);
+          if (argResult.code.trim()) {
+            extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+          }
+        }
+      }
+    } else if (upperName === 'CONCAT') {
+      // concat() joins all of its arguments into the command string, so
+      // flatten each argument into the same statement scope (including
+      // pieces split across literals). Flush a pending run-time operand first
+      // so it stays separated from the concatenated text.
+      flush();
+      const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
+      for (const arg of args) {
+        if (arg.start >= arg.end) continue;
+        const argResult = readExecuteExpression(sql, arg.start, arg.end, { argument: true });
+        appendResult(argResult);
+        if (argResult.unresolved) unresolved = true;
+        extraBodies.push(...argResult.extraBodies);
+      }
+    } else if (upperName === 'CAST') {
+      // `CAST(expression AS type)` runs its expression and ignores the type
+      // name; scan only the expression side of the top-level AS.
+      const asIndex = findCastAsIndex(sql, callOpen + 1, callEnd - 1);
+      if (asIndex !== -1) {
+        flush();
+        const castExpression = readExecuteExpression(sql, callOpen + 1, asIndex);
+        appendResult(castExpression);
+        if (castExpression.unresolved || castExpression.hasSqlPlaceholder) {
+          unresolved = true;
+        }
+        extraBodies.push(...castExpression.extraBodies);
+      } else {
+        emitPlaceholder(pending === -1 ? callStart : pending);
+        pending = -1;
+        pendingQuoted = false;
+      }
+    } else {
+      emitPlaceholder(pending === -1 ? callStart : pending);
+      pending = -1;
+      pendingQuoted = false;
+      // Other function arguments supply run-time values, so they do not
+      // belong in the command-string head. A string literal argument can
+      // still contain the executed SQL (a custom builder), so keep each
+      // argument as its own execution scope instead of dropping it.
+      const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
+      for (const arg of args) {
+        if (arg.start >= arg.end) continue;
+        const argResult = readExecuteExpression(sql, arg.start, arg.end, { argument: true });
+        if (argResult.unresolved) unresolved = true;
+        extraBodies.push(...argResult.extraBodies);
+        if (argResult.code.trim()) {
+          extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
+        }
+      }
     }
   };
 
@@ -1775,8 +1933,22 @@ function readExecuteExpression(
       continue;
     }
     if (char === '"') {
+      // A quoted schema or function name can qualify a call
+      // (`"pg_catalog".format(...)`, `"pg_catalog"."format"(...)`). Treat
+      // those quoted segments as call syntax, not as run-time operands.
+      const qualified = readQualifiedFunctionName(sql, i, limit);
+      if (qualified) {
+        const callOpen = skipWhitespaceAndComments(sql, qualified.end);
+        if (callOpen < limit && sql[callOpen] === '(') {
+          const callEnd = Math.min(matchingParenEnd(sql, callOpen), limit);
+          handleCall(i, qualified.name, callOpen, callEnd);
+          i = callEnd;
+          continue;
+        }
+      }
       // A quoted identifier is expression syntax, not command-string text.
       if (pending === -1) pending = i;
+      pendingQuoted = true;
       i++;
       while (i < limit) {
         if (sql[i] === '"') {
@@ -1822,106 +1994,19 @@ function readExecuteExpression(
         }
         // A function call supplies a run-time value. Keep the whole call as one
         // identifier placeholder so its arguments do not split the relation head
-        // (`quote_ident('x')`, `lower('X')`, `pg_catalog.format(...)`).
-        const callOpen = skipWhitespaceAndComments(sql, i + word[0].length);
-        if (callOpen < limit && sql[callOpen] === '(') {
-          const callEnd = Math.min(matchingParenEnd(sql, callOpen), limit);
-          const functionName = word[0].toUpperCase();
-          if (functionName === 'FORMAT') {
-            // The format string is SQL text with placeholders. `%s` interpolates
-            // its corresponding argument as raw SQL, so compose the argument's
-            // command text at the placeholder position; `%I`/`%L` stay
-            // identifier/value placeholders. Any argument not consumed as raw
-            // `%s` SQL (or any unresolved argument) still scans as its own
-            // execution scope so SQL literals inside it are not dropped.
-            pending = -1;
-            const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
-            const hasFormatArg = args.length > 0 && args[0].start < args[0].end;
-            const argResults = args.slice(1).map((arg) =>
-              arg.start < arg.end
-                ? readExecuteExpression(sql, arg.start, arg.end, { argument: true })
-                : null
-            );
-            if (hasFormatArg) {
-              const formatState = { used: new Set(), nextIndex: 0 };
-              const formatArg = readExecuteExpression(sql, args[0].start, args[0].end, {
-                argument: true,
-                formatString: true,
-                formatArgs: argResults,
-                formatState,
-              });
-              appendResult(formatArg);
-              if (formatArg.unresolved || formatArg.hasSqlPlaceholder) unresolved = true;
-              extraBodies.push(...formatArg.extraBodies);
-              for (let idx = 0; idx < argResults.length; idx++) {
-                const argResult = argResults[idx];
-                if (!argResult) continue;
-                if (argResult.unresolved || argResult.hasSqlPlaceholder) unresolved = true;
-                extraBodies.push(...argResult.extraBodies);
-                if (!formatState.used.has(idx) && argResult.code.trim()) {
-                  extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
-                }
-              }
-            } else {
-              emitPlaceholder(i);
-              for (const argResult of argResults) {
-                if (!argResult) continue;
-                if (argResult.unresolved || argResult.hasSqlPlaceholder) unresolved = true;
-                extraBodies.push(...argResult.extraBodies);
-                if (argResult.code.trim()) {
-                  extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
-                }
-              }
-            }
-          } else if (functionName === 'CONCAT') {
-            // concat() joins all of its arguments into the command string, so
-            // flatten each argument into the same statement scope (including
-            // pieces split across literals).
-            pending = -1;
-            const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
-            for (const arg of args) {
-              if (arg.start >= arg.end) continue;
-              const argResult = readExecuteExpression(sql, arg.start, arg.end, { argument: true });
-              appendResult(argResult);
-              if (argResult.unresolved) unresolved = true;
-              extraBodies.push(...argResult.extraBodies);
-            }
-          } else if (functionName === 'CAST') {
-            // `CAST(expression AS type)` runs its expression and ignores the
-            // type name; scan only the expression side of the top-level AS.
-            const asIndex = findCastAsIndex(sql, callOpen + 1, callEnd - 1);
-            if (asIndex !== -1) {
-              flush();
-              const castExpression = readExecuteExpression(sql, callOpen + 1, asIndex);
-              appendResult(castExpression);
-              if (castExpression.unresolved || castExpression.hasSqlPlaceholder) {
-                unresolved = true;
-              }
-              extraBodies.push(...castExpression.extraBodies);
-            } else {
-              emitPlaceholder(pending === -1 ? i : pending);
-              pending = -1;
-            }
-          } else {
-            emitPlaceholder(pending === -1 ? i : pending);
-            pending = -1;
-            // Other function arguments supply run-time values, so they do not
-            // belong in the command-string head. A string literal argument can
-            // still contain the executed SQL (a custom builder), so keep each
-            // argument as its own execution scope instead of dropping it.
-            const args = splitArgumentSpans(sql, callOpen + 1, callEnd - 1);
-            for (const arg of args) {
-              if (arg.start >= arg.end) continue;
-              const argResult = readExecuteExpression(sql, arg.start, arg.end, { argument: true });
-              if (argResult.unresolved) unresolved = true;
-              extraBodies.push(...argResult.extraBodies);
-              if (argResult.code.trim()) {
-                extraBodies.push({ synthetic: true, code: argResult.code, map: argResult.map });
-              }
-            }
+        // (`quote_ident('x')`, `lower('X')`, `pg_catalog.format(...)`). Read a
+        // schema-qualified name (including quoted segments such as
+        // `pg_catalog."format"`) as one call so its qualifier is not mistaken for
+        // a separate run-time operand.
+        const qualified = readQualifiedFunctionName(sql, i, limit);
+        if (qualified) {
+          const callOpen = skipWhitespaceAndComments(sql, qualified.end);
+          if (callOpen < limit && sql[callOpen] === '(') {
+            const callEnd = Math.min(matchingParenEnd(sql, callOpen), limit);
+            handleCall(i, qualified.name, callOpen, callEnd);
+            i = callEnd;
+            continue;
           }
-          i = callEnd;
-          continue;
         }
       }
     }
@@ -1956,9 +2041,9 @@ function readExecuteExpression(
     if (char === '(') depth++;
     else if (char === ')' && depth > 0) depth--;
     if (/\s/.test(char)) {
+      // Whitespace in the EXECUTE expression is not part of the command string;
+      // only whitespace inside its literals contributes to the built SQL.
       flush();
-      code += char === '\n' ? '\n' : ' ';
-      map.push(i);
       i++;
       continue;
     }
@@ -2504,6 +2589,11 @@ function alterTableActionStart(sql, index) {
     if (!isIdentifierToken(name.token)) return null;
     next = tokenAt(sql, name.end);
   }
+  // A flattened EXECUTE expression replaces a run-time operand with an `x`
+  // placeholder. When that operand sits between the relation name and the
+  // action (`'ALTER TABLE x' || t || ' RENAME TO y'`), the placeholder is an
+  // extra token here; skip it so a following RENAME is still recognized.
+  while (next.token === 'X') next = tokenAt(sql, next.end);
   return next.start;
 }
 
