@@ -318,37 +318,42 @@ export class ContentPipelineConductorService {
 
     const timeoutMs = Math.min(this._agentTimeoutMs(), remaining);
     let timer: NodeJS.Timeout | undefined;
+    // Per-stage AbortSignal forwarded to dispatchToAgent (and then to the
+    // in-process handler / LLM call) so a timed-out stage stops working and
+    // spending instead of running detached to completion. The overall
+    // deadline is still checked between stages; each stage's own timeout
+    // covers it while in flight.
+    const dispatchAbort = new AbortController();
     try {
-      // NOTE (4.4): this Promise.race bounds only the CALLER'S WAIT. It does not
-      // abort the in-flight dispatchToAgent work or its spend — no AbortSignal is
-      // plumbed through agent-mesh, so a "timed out" stage keeps running to
-      // completion; only the caller stops awaiting it. The overall-deadline check
-      // (via `remaining`) likewise rejects BETWEEN stages, never mid-stage.
-      // Threading a real AbortSignal is a tracked follow-up.
       const response = await Promise.race([
-        dispatchToAgent(agent, {
-          sessionId: `content-pipeline:${ctx.orgId}:${randomUUID()}`,
-          employeeId: ctx.userId,
-          displayName: 'Content Pipeline User',
-          rawInput: JSON.stringify(payload),
-          intentSummary: `dispatch to ${agentId}`,
-          entities: {},
-          detectedLanguage: 'en',
-          turnHistory: [],
-          workflowState: {},
-          metadata: {
-            orgId: ctx.orgId,
-            userId: ctx.userId,
+        dispatchToAgent(
+          agent,
+          {
+            sessionId: `content-pipeline:${ctx.orgId}:${randomUUID()}`,
+            employeeId: ctx.userId,
+            displayName: 'Content Pipeline User',
+            rawInput: JSON.stringify(payload),
+            intentSummary: `dispatch to ${agentId}`,
+            entities: {},
+            detectedLanguage: 'en',
+            turnHistory: [],
+            workflowState: {},
+            tenantId: ctx.orgId,
+            metadata: {
+              orgId: ctx.orgId,
+              userId: ctx.userId,
+            },
           },
-        }),
+          dispatchAbort.signal
+        ),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () =>
-              reject(
-                new Error(`Agent ${agentId} timed out after ${timeoutMs}ms`)
-              ),
-            timeoutMs
-          );
+          timer = setTimeout(() => {
+            const timeoutError = new Error(
+              `Agent ${agentId} timed out after ${timeoutMs}ms`
+            );
+            reject(timeoutError);
+            dispatchAbort.abort(timeoutError);
+          }, timeoutMs);
         }),
       ]);
       this._breakers.delete(breakerKey);
