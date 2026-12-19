@@ -132,7 +132,7 @@ Convenience senders already on the service — use them when they fit instead of
 notice for an unknown publish outcome; sends no `post.failed` webhook), `notifyPostPublished`
 (digest), `notifyPostRescheduleFailure`, `notifyChannelError`, `notifyFirstCommentUnsupported/Failed`,
 `notifyBudgetThreshold`, `notifyMediaProviderQuota`, `notifyDesignerExportCompleted`,
-`notifyMediaSaved`, `notifyMediaBulkSaveFailed`, `notifyGeneratedImageSaved`, `notifyMediaSaveFailed`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
+`notifyMediaSaved`, `notifyMediaBulkSaveFailed`, `notifyGeneratedImageSaved`, `notifyRecordedVoiceoverSaved`, `notifyMediaSaveFailed`, `notifyMagicGrabBackgroundNotSaved`, `notifyGeneratedImageNotSaved`,
 `notifyAnalyticsAnomaly` (digest),
 `notifyWeeklyAnalyticsSummary`, `notifyCommentDigest` (digest, escapes user content via
 `_escapeHtml`, NOTIF-01), `notifyStreakReminder` (:293-566), `notifySubscriptionCancellation`,
@@ -155,6 +155,12 @@ caller may have left before the response: it addresses its in-app row to the req
 (`inAppTargetUserId`), uses `media`, is in-app only, and links to `/files?fileId=<id>` (the
 Files page resolves that file and opens its preview, even when the file is not on the current
 grid page). Callers treat it as best-effort — the saved file is already the durable result.
+
+`notifyRecordedVoiceoverSaved(orgId, userId, file)` covers microphone voiceover recordings
+uploaded through `POST /files/upload-simple` (form flag `voiceoverRecording`). The Designer can
+unmount or switch designs before the upload completes, suppressing its toasts, so the server
+records an uploader-addressed, in-app-only `media` notice linking to `/files` at save time,
+mirroring the synchronous TTS voiceover notice. Notification failure never fails the upload.
 
 `notifyMediaSaveFallback({ orgId, userId, names, folderId })` is the durable receipt for a paid
 export that could not be copied into the selected folder and was filed at its owning storage root
@@ -311,16 +317,14 @@ in-app only (`email: false`, `push: false`) and addressed to the initiating memb
 `targetUserIds: [job.userId]` and `inAppTargetUserId: job.userId`. Jobs without an initiating user
 skip the notice rather than falling back to an org-wide row. The synchronous `Voiceover ready`
 (`textToSpeechAndSave`) and `Transcript ready` (`storeTranscript`) notices use the same targeting
-for the requesting user and likewise skip when no requester is known. A multi-artifact generation
-keeps siblings silent (`notify: false`) so one batch cannot spam per-file notices, then
-`landExtraArtifacts` sends one aggregate `media` notice (`AI <operation> batch ready`, metadata
-`{ mediaJobId, operation }`) naming how many extra files were stored. It counts only siblings whose
-`completeJob` returned true; a fan-out that stores nothing sends no notice. Every authenticated
-media/render route (`MediaController` generate/edit/video routes, `DesignController.renderVideo`,
-Deepgram transcript save) captures `@GetUserFromRequest()` and threads that requester id through
-the defaults/media/job services into `createPendingJob`; template-store video renders attribute
-their jobs to `submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated
-previews) intentionally have no requester and therefore stay silent.
+for the requesting user and likewise skip when no requester is known. Multi-artifact generations
+send the single aggregate batch-ready notice described in the media-job lifecycle success notices
+above (with all four metadata fields). Every authenticated media/render route (`MediaController`
+generate/edit/video routes, `DesignController.renderVideo`, Deepgram transcript save) captures
+`@GetUserFromRequest()` and threads that requester id through the defaults/media/job services into
+`createPendingJob`; template-store video renders attribute their jobs to
+`submission.submittedByUserId`. Genuinely system-created jobs (e.g. template animated previews)
+intentionally have no requester and therefore stay silent.
 
 ## The 10 categories — three lockstep places
 

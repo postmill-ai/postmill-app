@@ -1457,14 +1457,14 @@ importers:
         specifier: 6.5.0
         version: 6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3)
       '@reaatech/a2a-reference-auth':
-        specifier: ^0.2.0
-        version: 0.2.0
+        specifier: ^0.2.1
+        version: 0.2.1
       '@reaatech/a2a-reference-mcp-bridge':
-        specifier: ^0.1.0
-        version: 0.1.2(@cfworker/json-schema@4.1.1)
-      '@reaatech/a2a-reference-observability':
         specifier: ^0.2.0
-        version: 0.2.0
+        version: 0.2.0(@cfworker/json-schema@4.1.1)
+      '@reaatech/a2a-reference-observability':
+        specifier: ^0.2.1
+        version: 0.2.1
       '@reaatech/agent-auth-proxy-server':
         specifier: ^3.0.0
         version: 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
@@ -9710,20 +9710,25 @@ packages:
   '@radix-ui/rect@1.1.2':
     resolution: {integrity: sha512-xnXE7wG13PI+cxieVssYXlQJuYVRhH9NBoxt3KNwzghDIA69GMm7d4wXRouHIYjE+KvS6U/MsMO73NdS2MH9ZA==}
 
-  '@reaatech/a2a-reference-auth@0.2.0':
-    resolution: {integrity: sha512-4eaOsB4eWMh9UTOCtvfBCnUeO8BHDcsCFkcXW9pfrkUK2MqWR0gOFl5KaUR2B+myp0TIhFI4M3VF01PEP7jnxg==}
+  '@reaatech/a2a-reference-auth@0.2.1':
+    resolution: {integrity: sha512-FfxmXBKMuEyaHmIH6fw0dhhtC5G7E07naGQF8yC86yV/IDishrhlecNUeF1z3Dh8YCG4la6Wp5tWDAwDuu2kGA==}
+    engines: {node: '>=22.19.0'}
 
-  '@reaatech/a2a-reference-client@0.1.1':
-    resolution: {integrity: sha512-8c9WzfjMIGj8po1wP8fv5mvTD0l96AuhQWTAP5Mot01UyiUF0NBkI2NWuDaC0JSDRMgGodZYf08982BEnRS1CA==}
+  '@reaatech/a2a-reference-client@0.2.0':
+    resolution: {integrity: sha512-Pm4w5t8rpSdz263dDhWdQOxtJmT5hdhx3OLOHSM/yyMgvBPo7XV3pXSc64/UYg6Tr6ddQUpAmynbxLdG2HhQKQ==}
+    engines: {node: '>=22.19.0'}
 
-  '@reaatech/a2a-reference-core@0.2.0':
-    resolution: {integrity: sha512-wOwtC6wyz2u7uUVcIN8XX/ZHdfQGWyBT9iiL8A4ZwG5FNb7V3xMPqL9bNjD5kPq6eA+Xhj9Cpj8foAuMbX4Flw==}
+  '@reaatech/a2a-reference-core@0.3.0':
+    resolution: {integrity: sha512-MlV1Au0pAGUOhbFx5jrZSZOJR+EON4TyuS8Cmm/9gSpsdM0WpBMcz1EQbyKZ7ER392f+Onohz4hVRkmo4dMrTg==}
+    engines: {node: '>=22.19.0'}
 
-  '@reaatech/a2a-reference-mcp-bridge@0.1.2':
-    resolution: {integrity: sha512-jCBOXEfD1f5JRfKR0pHJ59pPHu2wSuLmP9uT26gMRXHw2WnZSEYUc1Ykz5SrVjQGhcaU1Cw7DNNxcY4QDZ9B9g==}
+  '@reaatech/a2a-reference-mcp-bridge@0.2.0':
+    resolution: {integrity: sha512-CE658Q1l6dBOkBya0kYXSpfNg+H5oFwR1XCYVkzjLdC7gnOl+OyhC7etZsMtJcHIbQNI25ILkxZnkgk3An7J8A==}
+    engines: {node: '>=22.19.0'}
 
-  '@reaatech/a2a-reference-observability@0.2.0':
-    resolution: {integrity: sha512-wznu5xhmjg81X0+DIq457iitOpevudlT6jbjfvrSOvYSQ1oDieS8tyd0Ewa4CfqcLcyqKasfqn74W/3AC1enyQ==}
+  '@reaatech/a2a-reference-observability@0.2.1':
+    resolution: {integrity: sha512-LNrFrA1Atvw/ZzI55bArbOsN8lbMxnifNjwwOU7u5ZOcgayuSxdbVbhO2LFCmmvhAIYOiTbdjcMZLuSNXlb6vg==}
+    engines: {node: '>=22.19.0'}
 
   '@reaatech/agent-auth-proxy-core@2.0.1':
     resolution: {integrity: sha512-q6QdqJDHqlLdOJ8RYto1uPRmUDFwtxWyDtZ9rSkuhNjvNF5cYZl01xsyYCV3jcoDpxOff1EHEqu0RzY7xgSieQ==}
@@ -16810,6 +16815,9 @@ packages:
   jose@6.2.13:
     resolution: {integrity: sha512-7TIg10ZE1x82YediN+lcrPNvGMKge9yFHQD+Qho/b8y2adfugU3AsvvHfxV0fzyFllT6l9xCjf4RWY9g/Z9PJQ==}
 
+  jose@6.3.1:
+    resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
+
   joycon@3.1.1:
     resolution: {integrity: sha512-34wB/Y7MW7bzjKRjUKTa46I2Z7eV62Rkhva+KkopW7Qvv/OSWBqvkSY7vusOPrNuZcUG3tApvdVgNB8POj3SPw==}
     engines: {node: '>=10'}
@@ -18787,6 +18795,10 @@ packages:
     resolution: {integrity: sha512-ttXRkkOz6WWC95KeY9+xxWL6AtImwbyMHrL1mSwqwW9u+vLp/WIElvHvCSDg0xO/Dzrggz1zv3rN5ovTRVowKg==}
     hasBin: true
 
+  pino-pretty@13.2.0:
+    resolution: {integrity: sha512-jjghD1ML+Di/WxjJDz6j6Y4FT7hIXOlb8h27AyJ+ohtAXJXH4PS/xkv7si+RCCIW59HMgZsMKTDgzdr0RhuRrg==}
+    hasBin: true
+
   pino-std-serializers@7.1.0:
     resolution: {integrity: sha512-BndPH67/JxGExRgiX1dX0w1FvZck5Wa4aal9198SrRhZjH3GxKQUKIBnYJTdj2HDN3UQAS06HlfcSbQj2OHmaw==}
 
@@ -20180,6 +20192,9 @@ packages:
 
   sonic-boom@4.2.1:
     resolution: {integrity: sha512-w6AxtubXa2wTXAUsZMMWERrsIRAdrK0Sc+FUytWvYAhBJLyuI4llrMIC1DtlNSdI99EI86KZum2MMq3EAZlF9Q==}
+
+  sonic-boom@5.0.2:
+    resolution: {integrity: sha512-/JEruzo6yhNVhsLblTRchgTQHIt7SsdJP0YyrfWaNKjIOQDfrdZv9gwYraYCAsmKV39/LAdV31FLL5NCDpoL/A==}
 
   sort-keys-length@1.0.1:
     resolution: {integrity: sha512-GRbEOUqCxemTAk/b32F2xa8wDTs+Z1QHOkbhJDQTvv/6G3ZkbJ+frYWsTcc7cBB3Fu4wy4XlLCuNtJuMn7Gsvw==}
@@ -21897,7 +21912,7 @@ snapshots:
 
   '@a2a-js/sdk@1.0.1(@bufbuild/protobuf@2.13.0)(@grpc/grpc-js@1.14.4)(express@5.2.1)':
     dependencies:
-      jose: 6.2.13
+      jose: 6.3.1
       uuid: 11.1.1
     optionalDependencies:
       '@bufbuild/protobuf': 2.13.0
@@ -26940,7 +26955,7 @@ snapshots:
       '@mastra/core': 1.41.0(@bufbuild/protobuf@2.13.0)(@cfworker/json-schema@4.1.1)(@grpc/grpc-js@1.14.4)(@opentelemetry/api@1.10.0)(ai@6.0.313(zod@4.6.7))(bufferutil@4.1.0)(express@5.2.1)(rxjs@7.8.2)(utf-8-validate@6.0.6)(zod@4.6.7)
       '@mastra/schema-compat': 1.2.11(zod@4.6.7)
       canonicalize: 1.0.8
-      jose: 6.2.13
+      jose: 6.3.1
       json-schema: 0.4.0
       zod: 4.6.7
     transitivePeerDependencies:
@@ -29552,9 +29567,9 @@ snapshots:
       '@opentelemetry/sdk-node': 0.218.0(@opentelemetry/api@1.10.0)
       '@postmill-ai/provider-kernel': file:libraries/providers/kernel(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.219.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(undici@6.29.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       '@prisma/client': 6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3)
-      '@reaatech/a2a-reference-auth': 0.2.0
-      '@reaatech/a2a-reference-mcp-bridge': 0.1.2(@cfworker/json-schema@4.1.1)
-      '@reaatech/a2a-reference-observability': 0.2.0
+      '@reaatech/a2a-reference-auth': 0.2.1
+      '@reaatech/a2a-reference-mcp-bridge': 0.2.0(@cfworker/json-schema@4.1.1)
+      '@reaatech/a2a-reference-observability': 0.2.1
       '@reaatech/agent-auth-proxy-server': 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
       '@reaatech/agent-budget-engine': 0.1.1
       '@reaatech/agent-budget-llm-router-plugin': 0.1.1
@@ -29901,9 +29916,9 @@ snapshots:
       '@opentelemetry/sdk-node': 0.218.0(@opentelemetry/api@1.10.0)
       '@postmill-ai/provider-kernel': file:libraries/providers/kernel(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.219.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(undici@6.29.1)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       '@prisma/client': 6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3)
-      '@reaatech/a2a-reference-auth': 0.2.0
-      '@reaatech/a2a-reference-mcp-bridge': 0.1.2(@cfworker/json-schema@4.1.1)
-      '@reaatech/a2a-reference-observability': 0.2.0
+      '@reaatech/a2a-reference-auth': 0.2.1
+      '@reaatech/a2a-reference-mcp-bridge': 0.2.0(@cfworker/json-schema@4.1.1)
+      '@reaatech/a2a-reference-observability': 0.2.1
       '@reaatech/agent-auth-proxy-server': 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
       '@reaatech/agent-budget-engine': 0.1.1
       '@reaatech/agent-budget-llm-router-plugin': 0.1.1
@@ -30250,9 +30265,9 @@ snapshots:
       '@opentelemetry/sdk-node': 0.218.0(@opentelemetry/api@1.10.0)
       '@postmill-ai/provider-kernel': file:libraries/providers/kernel(@aws-sdk/credential-provider-node@3.973.2)(@opentelemetry/api@1.10.0)(@opentelemetry/exporter-trace-otlp-proto@0.219.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(openai@7.42.0(@aws-sdk/credential-provider-node@3.973.2)(@smithy/hash-node@4.3.6)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7))(undici@8.12.3)(ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       '@prisma/client': 6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3)
-      '@reaatech/a2a-reference-auth': 0.2.0
-      '@reaatech/a2a-reference-mcp-bridge': 0.1.2(@cfworker/json-schema@4.1.1)
-      '@reaatech/a2a-reference-observability': 0.2.0
+      '@reaatech/a2a-reference-auth': 0.2.1
+      '@reaatech/a2a-reference-mcp-bridge': 0.2.0(@cfworker/json-schema@4.1.1)
+      '@reaatech/a2a-reference-observability': 0.2.1
       '@reaatech/agent-auth-proxy-server': 3.0.0(@opentelemetry/api@1.10.0)(@prisma/client@6.5.0(prisma@6.5.0(typescript@5.9.3))(typescript@5.9.3))(@types/pg@8.15.6)(@upstash/redis@1.36.3)(pg@8.23.0)(prisma@6.5.0(typescript@5.9.3))
       '@reaatech/agent-budget-engine': 0.1.1
       '@reaatech/agent-budget-llm-router-plugin': 0.1.1
@@ -34565,38 +34580,38 @@ snapshots:
 
   '@radix-ui/rect@1.1.2': {}
 
-  '@reaatech/a2a-reference-auth@0.2.0':
+  '@reaatech/a2a-reference-auth@0.2.1':
     dependencies:
-      '@reaatech/a2a-reference-core': 0.2.0
-      '@reaatech/a2a-reference-observability': 0.2.0
-      jose: 6.2.13
-      zod: 3.25.76
+      '@reaatech/a2a-reference-core': 0.3.0
+      '@reaatech/a2a-reference-observability': 0.2.1
+      jose: 6.3.1
+      zod: 4.6.7
 
-  '@reaatech/a2a-reference-client@0.1.1':
+  '@reaatech/a2a-reference-client@0.2.0':
     dependencies:
-      '@reaatech/a2a-reference-core': 0.2.0
-      zod: 3.25.76
+      '@reaatech/a2a-reference-core': 0.3.0
+      zod: 4.6.7
 
-  '@reaatech/a2a-reference-core@0.2.0':
+  '@reaatech/a2a-reference-core@0.3.0':
     dependencies:
-      jose: 6.2.13
-      zod: 3.25.76
+      jose: 6.3.1
+      zod: 4.6.7
 
-  '@reaatech/a2a-reference-mcp-bridge@0.1.2(@cfworker/json-schema@4.1.1)':
+  '@reaatech/a2a-reference-mcp-bridge@0.2.0(@cfworker/json-schema@4.1.1)':
     dependencies:
-      '@modelcontextprotocol/sdk': 1.32.2(@cfworker/json-schema@4.1.1)(zod@3.25.76)
-      '@reaatech/a2a-reference-client': 0.1.1
-      '@reaatech/a2a-reference-core': 0.2.0
-      '@reaatech/a2a-reference-observability': 0.2.0
-      zod: 3.25.76
+      '@modelcontextprotocol/sdk': 1.32.2(@cfworker/json-schema@4.1.1)(zod@4.6.7)
+      '@reaatech/a2a-reference-client': 0.2.0
+      '@reaatech/a2a-reference-core': 0.3.0
+      '@reaatech/a2a-reference-observability': 0.2.1
+      zod: 4.6.7
     transitivePeerDependencies:
       - '@cfworker/json-schema'
       - supports-color
 
-  '@reaatech/a2a-reference-observability@0.2.0':
+  '@reaatech/a2a-reference-observability@0.2.1':
     dependencies:
-      pino: 9.14.0
-      pino-pretty: 13.1.3
+      pino: 10.4.0
+      pino-pretty: 13.2.0
 
   '@reaatech/agent-auth-proxy-core@2.0.1':
     dependencies:
@@ -43273,6 +43288,8 @@ snapshots:
 
   jose@6.2.13: {}
 
+  jose@6.3.1: {}
+
   joycon@3.1.1: {}
 
   jpeg-exif@1.1.4: {}
@@ -43503,7 +43520,7 @@ snapshots:
     dependencies:
       '@types/jsonwebtoken': 9.0.10
       debug: 4.4.3(supports-color@5.5.0)
-      jose: 6.2.13
+      jose: 6.3.1
       limiter: 1.1.5
       lru-memoizer: 3.0.0
     transitivePeerDependencies:
@@ -45828,6 +45845,22 @@ snapshots:
       sonic-boom: 4.2.1
       strip-json-comments: 5.0.3
 
+  pino-pretty@13.2.0:
+    dependencies:
+      colorette: 2.0.20
+      dateformat: 4.6.3
+      fast-copy: 4.0.2
+      fast-safe-stringify: 2.1.1
+      help-me: 5.0.0
+      joycon: 3.1.1
+      minimist: 1.2.8
+      on-exit-leak-free: 2.1.2
+      pino-abstract-transport: 3.0.0
+      pump: 3.0.4
+      secure-json-parse: 4.1.0
+      sonic-boom: 5.0.2
+      strip-json-comments: 5.0.3
+
   pino-std-serializers@7.1.0: {}
 
   pino@10.3.1:
@@ -47713,6 +47746,10 @@ snapshots:
       smart-buffer: 4.2.0
 
   sonic-boom@4.2.1:
+    dependencies:
+      atomic-sleep: 1.0.0
+
+  sonic-boom@5.0.2:
     dependencies:
       atomic-sleep: 1.0.0
 

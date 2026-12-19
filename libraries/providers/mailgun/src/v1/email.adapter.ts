@@ -106,7 +106,7 @@ export class MailgunAdapter implements EmailCapability {
       msg['h:Reply-To'] = params.replyTo;
     }
     const body = await client.messages.create(domain, msg);
-    return { providerMessageId: body.id || body.message };
+    return { providerMessageId: body.id };
   }
 
   async verifyWebhook(
