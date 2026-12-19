@@ -53,10 +53,16 @@ export class DashboardBriefService {
     private _redisService: RedisService
   ) {}
 
-  private _cacheKey(orgId: string, date: string, access: DashboardBriefAccess) {
-    // The date already separates members on different calendar days. Do not add
-    // the zone: it arrives from the client, so different spellings of the same
-    // zone would each miss the cache and trigger a paid generation.
+  private _cacheKey(
+    orgId: string,
+    date: string,
+    timezone: string,
+    access: DashboardBriefAccess
+  ) {
+    // Attention and schedule gaps are computed in the member's local zone, so
+    // briefs for different zones cannot share an entry until the user's
+    // midnight. The timezone is canonicalized by _userTimezone so equivalent
+    // spellings of the same zone still share an entry.
     const permissionHash = createHash('sha256')
       .update(
         JSON.stringify({
@@ -65,15 +71,16 @@ export class DashboardBriefService {
         }),
       )
       .digest('hex');
-    return `dashboard:brief:${orgId}:${date}:${permissionHash}`;
+    return `dashboard:brief:${orgId}:${date}:${timezone}:${permissionHash}`;
   }
 
-  private _isValidTimezone(timezone: string) {
+  private _canonicalTimezone(timezone: string) {
     try {
-      new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format();
-      return true;
+      const formatter = new Intl.DateTimeFormat('en-US', { timeZone: timezone });
+      formatter.format();
+      return formatter.resolvedOptions().timeZone;
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -83,12 +90,18 @@ export class DashboardBriefService {
    * that do not send it fall back to the profile zone, then UTC.
    */
   private _userTimezone(user: User, timezone?: string) {
-    if (timezone && this._isValidTimezone(timezone)) {
-      return timezone;
+    if (timezone) {
+      const canonical = this._canonicalTimezone(timezone);
+      if (canonical) {
+        return canonical;
+      }
     }
     const profileTimezone = (user as any).profile?.timezone;
-    if (profileTimezone && this._isValidTimezone(profileTimezone)) {
-      return profileTimezone;
+    if (profileTimezone) {
+      const canonical = this._canonicalTimezone(profileTimezone);
+      if (canonical) {
+        return canonical;
+      }
     }
     return 'UTC';
   }
@@ -113,7 +126,7 @@ export class DashboardBriefService {
   ): Promise<DashboardBriefResponse | DashboardBriefCached> {
     const tz = this._userTimezone(user, timezone);
     const day = this._orgDay(user, tz);
-    const key = this._cacheKey(org.id, day, access);
+    const key = this._cacheKey(org.id, day, tz, access);
     try {
       const cached = await this._redisService.get(key);
       if (cached) {
@@ -147,7 +160,7 @@ export class DashboardBriefService {
 
     const tz = this._userTimezone(user, timezone);
     const day = this._orgDay(user, tz);
-    const key = this._cacheKey(org.id, day, access);
+    const key = this._cacheKey(org.id, day, tz, access);
 
     return singleFlight(key, async () => {
       try {

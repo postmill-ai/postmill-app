@@ -32,6 +32,7 @@ import {
 } from '@postmill-ai/nestjs-libraries/analytics/analytics-aggregation';
 import { stripHtmlTags } from '@postmill-ai/helpers/utils/strip.tags';
 import { decodeHtmlEntities } from '@postmill-ai/helpers/utils/html.to.text';
+import { isAnalyticsIncomplete } from '@postmill-ai/provider-kernel';
 import { ChannelEgressService } from '@postmill-ai/nestjs-libraries/vpn/channel-egress.service';
 
 dayjs.extend(isoWeek);
@@ -240,6 +241,20 @@ export class AnalyticsActivity {
           clientInformation
         )
       );
+
+      if (isAnalyticsIncomplete(data)) {
+        this.logger.warn(
+          `AnalyticsActivity: Skipping incomplete analytics snapshot for ${integration.id}`,
+          {
+            integrationId: integration.id,
+            providerId: integration.providerIdentifier,
+            reason:
+              data.incompleteReason ||
+              'provider returned an incomplete analytics window',
+          }
+        );
+        return;
+      }
 
       for (const entry of data) {
         const canonical = normalizeMetric(
@@ -772,6 +787,20 @@ export class AnalyticsActivity {
               clientInformation
             )
       );
+
+      if (isAnalyticsIncomplete(data)) {
+        this.logger.warn(
+          `AnalyticsActivity: Aborting incomplete analytics backfill for ${integration.id}`,
+          {
+            integrationId: integration.id,
+            providerId: integration.providerIdentifier,
+            reason:
+              data.incompleteReason ||
+              'provider returned an incomplete analytics window',
+          }
+        );
+        return undefined;
+      }
 
       for (const entry of data) {
         const canonical = normalizeMetric(

@@ -104,14 +104,14 @@ describe('OrgShortLinkSettingsRepository', () => {
   });
 
   describe('getActive', () => {
-    it('queries by orgId and isActive = true', async () => {
-      const mockData = { id: 'c1', organizationId: orgId, identifier, isActive: true };
+    it('queries by orgId, isActive = true and enabled = true', async () => {
+      const mockData = { id: 'c1', organizationId: orgId, identifier, isActive: true, enabled: true };
       config.model.orgShortLinkConfig.findFirst.mockResolvedValue(mockData);
 
       const result = await repo.getActive(orgId);
 
       expect(config.model.orgShortLinkConfig.findFirst).toHaveBeenCalledWith({
-        where: { organizationId: orgId, isActive: true },
+        where: { organizationId: orgId, isActive: true, enabled: true },
       });
       expect(result).toEqual(mockData);
     });
