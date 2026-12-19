@@ -33,3 +33,15 @@ export const releaseUrlDestinationLabel = (url: string): string | null => {
 
   return null;
 };
+
+// Render a comma-joined release list for user-facing copy, naming each
+// destination when the permalink encodes one (e.g. `r/selfhosted (https://…)`).
+export const formatReleaseUrlsWithDestinations = (
+  releaseURL?: string | null
+): string =>
+  splitReleaseUrls(releaseURL)
+    .map((url) => {
+      const destination = releaseUrlDestinationLabel(url);
+      return destination ? `${destination} (${url})` : url;
+    })
+    .join(', ');

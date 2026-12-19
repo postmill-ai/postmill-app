@@ -1156,6 +1156,58 @@ describe('NotificationService', () => {
       expect(options.message).toContain('Verify the channel');
       expect(options.title).not.toMatch(/failure|could not be published/i);
       expect(options.message).not.toMatch(/failure|could not be published/i);
+      expect(options.link).toBeUndefined();
+      expect(options.metadata.releaseURLs).toBeUndefined();
+    });
+
+    it('names each already-resolved destination and links its release URL on a partial outcome_unknown', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+      const releaseURL =
+        'https://www.reddit.com/r/one/comments/abc123/a_title/,https://www.reddit.com/r/two/comments/def456/a_title/';
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'Reddit',
+        'post-1',
+        'Publish outcome unknown: verify the channel.',
+        releaseURL
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message).toContain(
+        'r/one (https://www.reddit.com/r/one/comments/abc123/a_title/)'
+      );
+      expect(options.message).toContain(
+        'r/two (https://www.reddit.com/r/two/comments/def456/a_title/)'
+      );
+      expect(options.message).toContain('Verify the channel');
+      expect(options.title).not.toMatch(/failure|could not be published/i);
+      expect(options.message).not.toMatch(/failure|could not be published/i);
+      expect(options.link).toBe(
+        'https://www.reddit.com/r/one/comments/abc123/a_title/'
+      );
+      expect(options.metadata.releaseURL).toBe(releaseURL);
+      expect(options.metadata.releaseURLs).toEqual([
+        'https://www.reddit.com/r/one/comments/abc123/a_title/',
+        'https://www.reddit.com/r/two/comments/def456/a_title/',
+      ]);
+    });
+
+    it('does not repeat resolved URLs already named in the review message', async () => {
+      const notifySpy = vi.spyOn(service, 'notify').mockResolvedValue({ inApp: true });
+      const releaseURL =
+        'https://www.reddit.com/r/one/comments/abc123/a_title/';
+
+      await service.notifyPostPublishOutcomeUnknown(
+        'org-1',
+        'Reddit',
+        'post-1',
+        `Publish outcome unknown: verify the channel. Already published: r/one (${releaseURL}).`,
+        releaseURL
+      );
+
+      const options = notifySpy.mock.calls[0][0];
+      expect(options.message.split(releaseURL)).toHaveLength(2);
     });
   });
 

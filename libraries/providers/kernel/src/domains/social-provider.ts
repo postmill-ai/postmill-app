@@ -221,12 +221,20 @@ export type PostRelease = {
   releaseURL?: string | null; // The URL of that platform object, when known
 };
 
+/**
+ * The provider accepted the publish but could not confirm the resulting
+ * platform post id. The post may already be live, so callers must not treat it
+ * as a definite failure (which invites a duplicate-posting retry); they route
+ * it to the neutral "publish outcome unknown, verify the channel" path.
+ */
+export const SOCIAL_POST_STATUS_OUTCOME_UNKNOWN = 'outcome_unknown';
+
 export type PostResponse = {
   id: string; // The db internal id of the post
   postId: string; // The ID of the scheduled post returned by the platform
   releaseURL: string; // The URL of the post on the platform
-  status: string; // Status of the operation or initial post status
-  error?: string; // Provider rejection reason when status is a failure
+  status: string; // e.g. 'completed', or SOCIAL_POST_STATUS_OUTCOME_UNKNOWN
+  error?: string; // Provider rejection reason when status is a failure, or look-up detail for outcome_unknown
   settings?: Record<string, any>; // Provider-resolved settings to persist with the post
   /**
    * Every other platform object created by this publish, when one local post

@@ -48,26 +48,44 @@ export const Prorate: FC<{
   const [price, setPrice] = useState<number | false>(0);
   const [loading, setLoading] = useState(false);
   const requestId = useRef(0);
+  const [error, setError] = useState(false);
   const calculatePrice = useDebouncedCallback(async () => {
     const request = ++requestId.current;
     setLoading(true);
     setPrice(false);
-    const res = await fetch('/billing/prorate', {
-      method: 'POST',
-      body: JSON.stringify({
-        period,
-        billing: pack,
-      }),
-    });
-    if (request !== requestId.current) {
-      return;
+    setError(false);
+    try {
+      const res = await fetch('/billing/prorate', {
+        method: 'POST',
+        body: JSON.stringify({
+          period,
+          billing: pack,
+        }),
+      });
+      if (request !== requestId.current) {
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(`Prorate request failed with status ${res.status}`);
+      }
+      const body = await res.json();
+      if (request !== requestId.current) {
+        return;
+      }
+      if (typeof body?.price !== 'number') {
+        throw new Error('Prorate response is missing a price');
+      }
+      setPrice(body.price);
+    } catch {
+      if (request !== requestId.current) {
+        return;
+      }
+      setError(true);
+    } finally {
+      if (request === requestId.current) {
+        setLoading(false);
+      }
     }
-    const nextPrice = (await res.json()).price;
-    if (request !== requestId.current) {
-      return;
-    }
-    setPrice(nextPrice);
-    setLoading(false);
   }, 500);
   useEffect(() => {
     calculatePrice();
@@ -83,12 +101,19 @@ export const Prorate: FC<{
       </div>
     );
   }
+  if (error) {
+    return (
+      <div className="text-[12px] flex pt-[12px] text-dangerText">
+        {t('error_occurred', 'An error occurred. Please try again.')}
+      </div>
+    );
+  }
   if (price === false) {
     return null;
   }
   return (
     <div className="text-[12px] flex pt-[12px]">
-      ({t('pay_today', 'Pay Today')} ${(price < 0 ? 0 : price)?.toFixed(1)})
+      ({t('pay_today', 'Pay Today')} ${(price < 0 ? 0 : price).toFixed(1)})
     </div>
   );
 };
@@ -394,9 +419,24 @@ export const MainBillingComponent: FC<{
   }, [sub, subscription?.id]);
 
   const updatePayment = useCallback(async () => {
-    const { portal } = await (await fetch('/billing/portal')).json();
-    window.location.href = portal;
-  }, [fetch]);
+    try {
+      const res = await fetch('/billing/portal');
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.portal) {
+        // A 429 already gets the shared localized rate-limit notice.
+        if (res.status !== 429) {
+          toast.show(
+            billingErrorMessage(t, body, 'error_occurred', 'An error occurred. Please try again.'),
+            'warning'
+          );
+        }
+        return;
+      }
+      window.location.href = body.portal;
+    } catch {
+      toast.show(t('error_occurred', 'An error occurred. Please try again.'), 'warning');
+    }
+  }, [fetch, toast, t]);
   const manageUrl = billingConfig?.org?.manageUrl;
 
   const currentPackage = useMemo(() => {

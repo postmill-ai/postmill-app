@@ -38,6 +38,7 @@ import { DeveloperIconComponent } from '@postmill-ai/frontend/components/develop
 import { Button } from '@postmill-ai/react/form/button';
 import { useToaster } from '@postmill-ai/react/toaster/toaster';
 import { usePermissions } from '@postmill-ai/frontend/components/layout/use-permissions';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
 
 const ModeComponent = dynamic(
   () => import('@postmill-ai/frontend/components/layout/mode.component'),
@@ -173,20 +174,43 @@ export const FirstBillingComponent = () => {
   const [redirecting, setRedirecting] = useState(false);
 
   const loadCheckout = useCallback(async () => {
-    return (
-      await fetch('/billing/embedded', {
-        method: 'POST',
-        body: JSON.stringify({
-          billing: tier,
-          period: period,
-          ...(datafast_visitor_id && datafast_session_id
-            ? { datafast_visitor_id, datafast_session_id }
-            : {}),
-          ...(dub ? { dub } : {}),
-        }),
-      })
-    ).json();
-  }, [fetch, tier, period, datafast_visitor_id, datafast_session_id, dub]);
+    const res = await fetch('/billing/embedded', {
+      method: 'POST',
+      body: JSON.stringify({
+        billing: tier,
+        period: period,
+        ...(datafast_visitor_id && datafast_session_id
+          ? { datafast_visitor_id, datafast_session_id }
+          : {}),
+        ...(dub ? { dub } : {}),
+      }),
+    });
+    if (!res.ok) {
+      // Tag the status so the hook's shouldRetryOnError can skip final 4xx
+      // refusals while keeping 5xx, 408, 429 and network failures retryable.
+      throw Object.assign(
+        new Error(`Checkout request failed with status ${res.status}`),
+        { status: res.status }
+      );
+    }
+    const body = await res.json();
+    if (payments.checkoutMode === 'embedded' && !body?.client_secret) {
+      // A 200 response without a client secret cannot succeed on retry.
+      throw Object.assign(
+        new Error('Checkout response is missing a client secret'),
+        { status: res.status }
+      );
+    }
+    return body;
+  }, [
+    fetch,
+    tier,
+    period,
+    datafast_visitor_id,
+    datafast_session_id,
+    dub,
+    payments.checkoutMode,
+  ]);
 
   // Hosted providers (PayPal, a regional PSP) hand back a vendor page to redirect to
   // instead of an embeddable form; the return URL lands on /posts?check=<id>.
@@ -229,7 +253,7 @@ export const FirstBillingComponent = () => {
   const isEmbedded = payments.checkoutMode === 'embedded' && !!stripe;
   // Only the embedded flow pre-creates a checkout session on plan change; a
   // hosted provider creates its session when the user clicks through.
-  const { data, isLoading } = useSWR(
+  const { data, error, isLoading, isValidating, mutate } = useSWR(
     isEmbedded && permissions.isResolved && canManageBilling ? `/billing-${tier}-${period}` : null,
     loadCheckout,
     {
@@ -238,6 +262,7 @@ export const FirstBillingComponent = () => {
       revalidateIfStale: false,
       refreshWhenOffline: false,
       refreshWhenHidden: false,
+      shouldRetryOnError: shouldRetryReadError,
     }
   );
 
@@ -308,7 +333,26 @@ export const FirstBillingComponent = () => {
               </div>
             </div>
           ) : isEmbedded ? (
-            !isLoading && data ? (
+            error ? (
+              <div className="flex flex-col gap-[16px] rounded-[12px] border border-newColColor p-[24px]">
+                <div className="text-[18px] font-[600]">
+                  {t(
+                    'billing_checkout_failed',
+                    'We could not start the checkout. Please try again.'
+                  )}
+                </div>
+                <div>
+                  <Button
+                    onClick={() => {
+                      void mutate().catch(() => undefined);
+                    }}
+                    loading={isValidating}
+                  >
+                    {t('retry', 'Retry')}
+                  </Button>
+                </div>
+              </div>
+            ) : !isLoading && data?.client_secret ? (
               <EmbeddedBilling
                 stripe={stripe!}
                 secret={data.client_secret}
