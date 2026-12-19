@@ -1,7 +1,7 @@
 'use client';
 
 import { Slider } from '@postmill-ai/react/form/slider';
-import React, { FC, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@postmill-ai/react/form/button';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import type { Subscription } from '@prisma/client';
@@ -48,8 +48,10 @@ export const Prorate: FC<{
   const fetch = useFetch();
   const [price, setPrice] = useState<number | false>(0);
   const [loading, setLoading] = useState(false);
+  const requestId = useRef(0);
   const [error, setError] = useState(false);
   const calculatePrice = useDebouncedCallback(async () => {
+    const request = ++requestId.current;
     setLoading(true);
     setPrice(false);
     setError(false);
@@ -61,22 +63,37 @@ export const Prorate: FC<{
           billing: pack,
         }),
       });
+      if (request !== requestId.current) {
+        return;
+      }
       if (!res.ok) {
         throw new Error(`Prorate request failed with status ${res.status}`);
       }
       const body = await res.json();
+      if (request !== requestId.current) {
+        return;
+      }
       if (typeof body?.price !== 'number') {
         throw new Error('Prorate response is missing a price');
       }
       setPrice(body.price);
     } catch {
+      if (request !== requestId.current) {
+        return;
+      }
       setError(true);
     } finally {
-      setLoading(false);
+      if (request === requestId.current) {
+        setLoading(false);
+      }
     }
   }, 500);
   useEffect(() => {
     calculatePrice();
+    return () => {
+      requestId.current += 1;
+      calculatePrice.cancel();
+    };
   }, [period, pack, calculatePrice]);
   if (loading) {
     return (
