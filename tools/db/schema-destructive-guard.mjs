@@ -28,6 +28,19 @@
  * A table created earlier in the same migration is exempt from the data
  * pre-check findings because it has no existing production rows.
  *
+ * A data pre-check finding can be acknowledged per statement with a comment on
+ * the line immediately before the statement:
+ *
+ *   -- schema-guard: data-precheck <reason>
+ *   CREATE UNIQUE INDEX ...
+ *
+ * The reason is required and must be non-empty. An acknowledged finding is
+ * reported as acknowledged and does not fail the guard. Use it only when the
+ * migration itself deduplicates or cleans orphan rows before the statement, or
+ * when the target table is known to be empty. Destructive findings (DROP,
+ * RENAME, ADD COLUMN ... NOT NULL without DEFAULT, ALTER COLUMN ... SET NOT
+ * NULL) can never be acknowledged this way.
+ *
  * Usage:
  *   node tools/db/schema-destructive-guard.mjs --file path/to/pending.sql
  *   cat pending.sql | node tools/db/schema-destructive-guard.mjs
@@ -3059,6 +3072,71 @@ function expressionHasConditionalFlow(expression) {
   return /\b(?:CASE|WHEN|THEN|ELSE|COALESCE|NULLIF)\b/i.test(scan);
 }
 
+const DATA_PRECHECK_ACKNOWLEDGEMENT = /^schema-guard:\s*data-precheck(?:\s+(.*))?$/i;
+
+// Parse a single comment line as a data pre-check acknowledgement:
+//   -- schema-guard: data-precheck <reason>
+// A one-line block comment (`/* schema-guard: data-precheck <reason> */`) is
+// accepted too. The reason is required and must be non-empty.
+function parseDataPrecheckAcknowledgement(line) {
+  let body = line.trim();
+  if (body.startsWith('--')) {
+    body = body.slice(2).trim();
+  } else if (body.startsWith('/*') && body.endsWith('*/')) {
+    body = body.slice(2, -2).trim();
+  } else {
+    return null;
+  }
+  const match = DATA_PRECHECK_ACKNOWLEDGEMENT.exec(body);
+  if (!match) return null;
+  const reason = (match[1] ?? '').trim();
+  if (reason.length === 0) return { acknowledged: false, invalid: true, reason: '' };
+  return { acknowledged: true, reason };
+}
+
+// The acknowledgement comment immediately before the statement starting at
+// `start` (within [start, end) of `code`). `masked` is `code` with comments
+// and non-executed literals blanked, so the first non-whitespace character is
+// the statement's first executable token. The comment must be on its own line
+// directly above that token.
+function dataPrecheckAcknowledgementForStatement(code, masked, start, end) {
+  let statementStart = start;
+  while (statementStart < end && /\s/.test(masked[statementStart])) statementStart++;
+  if (statementStart >= end) return null;
+
+  let lineStart = statementStart;
+  while (
+    lineStart > 0 &&
+    code[lineStart - 1] !== '\n' &&
+    code[lineStart - 1] !== '\r'
+  ) {
+    lineStart--;
+  }
+  // The statement must begin its line; an acknowledgement does not carry over
+  // to a second statement on the same line.
+  if (code.slice(lineStart, statementStart).trim().length > 0) return null;
+  if (lineStart === 0) return null;
+
+  let previousEnd;
+  if (code[lineStart - 1] === '\n') {
+    previousEnd = code[lineStart - 2] === '\r' ? lineStart - 2 : lineStart - 1;
+  } else {
+    previousEnd = lineStart - 1;
+  }
+  let previousStart = previousEnd;
+  while (
+    previousStart > 0 &&
+    code[previousStart - 1] !== '\n' &&
+    code[previousStart - 1] !== '\r'
+  ) {
+    previousStart--;
+  }
+  const acknowledgement = parseDataPrecheckAcknowledgement(
+    code.slice(previousStart, previousEnd)
+  );
+  return acknowledgement ? { ...acknowledgement, commentOffset: previousStart } : null;
+}
+
 // Statements that can fail on real data even though they are not immediate
 // data-loss statements: creating a unique index over an existing table (fails
 // on duplicates), changing an existing column's type (fails on values that do
@@ -3154,6 +3232,21 @@ function collectDataPrecheckFindings(
     const stmtStart = stmtSpan.start;
     const stmtEnd = stmtSpan.end;
     const statementIsDo = /^\s*DO\b/i.test(stmtScan);
+    const statementFindingStart = findings.length;
+    const acknowledgement = dataPrecheckAcknowledgementForStatement(
+      code,
+      maskedSql,
+      stmtStart,
+      stmtEnd
+    );
+
+    if (acknowledgement?.invalid) {
+      findings.push({
+        line: lineOf(acknowledgement.commentOffset),
+        kind: 'INVALID DATA PRE-CHECK ACKNOWLEDGEMENT (reason required)',
+        text: 'schema-guard: data-precheck requires a non-empty reason',
+      });
+    }
 
     if (stmtScan.trim().length > 0) {
       const createTable =
@@ -3271,6 +3364,18 @@ function collectDataPrecheckFindings(
       const { body } = orderedBodies[nextBody];
       nextBody += 1;
       scanNestedBody(body, statementIsDo);
+    }
+
+    // An acknowledgement applies only to pre-check findings from this
+    // statement (including executed bodies nested in it).
+    if (acknowledgement?.acknowledged) {
+      for (let i = statementFindingStart; i < findings.length; i++) {
+        const finding = findings[i];
+        if (finding.precheck && !finding.acknowledged) {
+          finding.acknowledged = true;
+          finding.acknowledgementReason = acknowledgement.reason;
+        }
+      }
     }
   }
 
@@ -3620,12 +3725,34 @@ if (!sql || sql.trim().length === 0) {
 }
 
 const ignoreDataPrechecks = process.argv.slice(2).includes('--ignore-data-prechecks');
-const findings = findDestructive(sql).filter(
+const allFindings = findDestructive(sql).filter(
   (finding) => !(ignoreDataPrechecks && finding.precheck)
 );
+const acknowledged = allFindings.filter(
+  (finding) => finding.precheck && finding.acknowledged
+);
+const findings = allFindings.filter(
+  (finding) => !(finding.precheck && finding.acknowledged)
+);
+
+if (acknowledged.length > 0) {
+  console.error('schema-destructive-guard: acknowledged data pre-check finding(s):');
+  for (const f of acknowledged) {
+    const where = f.line ? `line ${f.line}` : 'statement';
+    console.error(
+      `  [acknowledged] [${f.kind}] (${where}): ${f.text} — ${f.acknowledgementReason}`
+    );
+  }
+}
 
 if (findings.length === 0) {
-  console.log('schema-destructive-guard: no destructive statements found.');
+  if (acknowledged.length === 0) {
+    console.log('schema-destructive-guard: no destructive statements found.');
+  } else {
+    console.log(
+      `schema-destructive-guard: no destructive statements found (${acknowledged.length} data pre-check finding(s) acknowledged).`
+    );
+  }
   process.exit(0);
 }
 

@@ -3495,6 +3495,135 @@ test('does not exempt conditional or exception-handled CREATE TABLE inside funct
   );
 });
 
+test('acknowledged unique index passes and is reported as acknowledged', () => {
+  const sql =
+    '-- schema-guard: data-precheck the migration deduplicates first\n' +
+    'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /acknowledged data pre-check finding/);
+  assert.match(
+    result.stderr,
+    /\[acknowledged\] \[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+  assert.match(result.stderr, /the migration deduplicates first/);
+  assert.match(result.stdout, /1 data pre-check finding\(s\) acknowledged/);
+});
+
+test('unacknowledged unique index still fails when another statement is acknowledged', () => {
+  const sql =
+    '-- schema-guard: data-precheck known empty table\n' +
+    'CREATE UNIQUE INDEX "a_key" ON "Existing"("a");\n' +
+    'CREATE UNIQUE INDEX "b_key" ON "Existing"("b");';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[acknowledged\].*a_key/);
+  assert.match(
+    result.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 3\): CREATE UNIQUE INDEX "b_key"/
+  );
+});
+
+test('a data pre-check acknowledgement with an empty reason fails', () => {
+  for (const comment of [
+    '-- schema-guard: data-precheck',
+    '-- schema-guard: data-precheck   ',
+    '/* schema-guard: data-precheck */',
+  ]) {
+    const result = runGuard(
+      `${comment}\nCREATE UNIQUE INDEX "User_email_key" ON "User"("email");`
+    );
+    assert.equal(result.status, 1, `${comment}: ${result.stderr}`);
+    assert.match(
+      result.stderr,
+      /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/,
+      comment
+    );
+    assert.match(
+      result.stderr,
+      /\[INVALID DATA PRE-CHECK ACKNOWLEDGEMENT \(reason required\)\] \(line 1\)/,
+      comment
+    );
+    assert.match(result.stderr, /requires a non-empty reason/, comment);
+    assert.doesNotMatch(result.stderr, /\[acknowledged\]/, comment);
+  }
+});
+
+test('a data pre-check acknowledgement has no effect on DROP, RENAME or NOT NULL findings', () => {
+  const drop = runGuard(
+    '-- schema-guard: data-precheck reviewed drop\nDROP TABLE "Gone";'
+  );
+  assert.equal(drop.status, 1, drop.stderr);
+  assert.match(drop.stderr, /\[DROP TABLE\] \(line 2\)/);
+  assert.doesNotMatch(drop.stderr, /\[acknowledged\]/);
+
+  const rename = runGuard(
+    '-- schema-guard: data-precheck reviewed rename\nALTER TABLE "X" RENAME "a" TO "b";'
+  );
+  assert.equal(rename.status, 1, rename.stderr);
+  assert.match(rename.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.doesNotMatch(rename.stderr, /\[acknowledged\]/);
+
+  const notNull = runGuard(
+    '-- schema-guard: data-precheck backfilled\n' +
+      'ALTER TABLE "X" ADD COLUMN "required" TEXT NOT NULL;'
+  );
+  assert.equal(notNull.status, 1, notNull.stderr);
+  assert.match(notNull.stderr, /ADD COLUMN NOT NULL \(no DEFAULT\)/);
+  assert.doesNotMatch(notNull.stderr, /\[acknowledged\]/);
+
+  const mixed = runGuard(
+    '-- schema-guard: data-precheck backfilled\n' +
+      'ALTER TABLE "X" ALTER COLUMN "a" SET DATA TYPE BIGINT, ALTER COLUMN "b" SET NOT NULL;'
+  );
+  assert.equal(mixed.status, 1, mixed.stderr);
+  assert.match(mixed.stderr, /\[acknowledged\].*ALTER COLUMN TYPE/);
+  assert.match(mixed.stderr, /\[ALTER COLUMN SET NOT NULL\]/);
+});
+
+test('a data pre-check acknowledgement covers ALTER TABLE pre-check clauses only for its statement', () => {
+  const acknowledged = runGuard(
+    '-- schema-guard: data-precheck orphans are cleaned first\n' +
+      'ALTER TABLE "Post" ADD CONSTRAINT "Post_user_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id"),\n' +
+      'ALTER COLUMN "age" SET DATA TYPE BIGINT;'
+  );
+  assert.equal(acknowledged.status, 0, acknowledged.stderr);
+  assert.match(acknowledged.stderr, /\[acknowledged\] \[ADD FOREIGN KEY/);
+  assert.match(acknowledged.stderr, /\[acknowledged\] \[ALTER COLUMN TYPE/);
+  assert.match(acknowledged.stdout, /2 data pre-check finding\(s\) acknowledged/);
+
+  const blankLine = runGuard(
+    '-- schema-guard: data-precheck orphans are cleaned first\n\n' +
+      'ALTER TABLE "Post" ADD FOREIGN KEY ("userId") REFERENCES "User"("id");'
+  );
+  assert.equal(blankLine.status, 1, blankLine.stderr);
+  assert.match(blankLine.stderr, /\[ADD FOREIGN KEY \(needs a data pre-check\)\]/);
+
+  const sameLine = runGuard(
+    '-- schema-guard: data-precheck first only\n' +
+      'CREATE UNIQUE INDEX "a_key" ON "Existing"("a"); CREATE UNIQUE INDEX "b_key" ON "Existing"("b");'
+  );
+  assert.equal(sameLine.status, 1, sameLine.stderr);
+  assert.match(sameLine.stderr, /\[acknowledged\].*a_key/);
+  assert.match(sameLine.stderr, /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\]/);
+  assert.match(sameLine.stderr, /b_key/);
+});
+
+test('a data pre-check acknowledgement before a DO block covers pre-checks inside it', () => {
+  const result = runGuard(
+    '-- schema-guard: data-precheck cleanup runs in the DO block\n' +
+      'DO $$ BEGIN\n' +
+      '  CREATE UNIQUE INDEX "a_key" ON "Existing"("a");\n' +
+      'END $$;'
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /\[acknowledged\] \[CREATE UNIQUE INDEX/);
+});
+
 test('--ignore-data-prechecks keeps destructive findings but suppresses pre-checks', () => {
   const precheckOnly = spawnSync(
     process.execPath,
@@ -3544,7 +3673,9 @@ test('optional COLUMN support does not change results for committed migrations',
   // These historical migrations are intentionally destructive and were applied
   // with the override, or contain the data pre-check findings added for
   // KAN-2747 (unique index / foreign key on an existing table). Every other
-  // committed migration must stay clean.
+  // committed migration must stay clean; a migration whose pre-check statement
+  // carries a `-- schema-guard: data-precheck <reason>` acknowledgement passes
+  // the guard and therefore leaves this flagged list.
   assert.deepEqual(flagged.sort(), [
     '20260701000000_drop_exising_plug_data',
     '20260705100000_alert_rule_integration_fk',

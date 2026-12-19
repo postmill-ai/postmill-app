@@ -93,6 +93,22 @@ PostgreSQL also lets `ALTER TABLE` column operations omit the `COLUMN` keyword (
 without mistaking `DROP NOT NULL`, `ADD CONSTRAINT`, `ALTER TABLE`, `ALTER INDEX ... RENAME TO`,
 or `ALTER TYPE ... RENAME VALUE` for a table/column/constraint change. `ALTER TABLE ... DROP type`
 remains a column drop, not a `DROP TYPE` statement.
+Pre-check findings can be acknowledged **per statement** with a SQL comment on the
+line immediately before the statement:
+
+```sql
+-- schema-guard: data-precheck the migration deduplicates before building the index
+CREATE UNIQUE INDEX "User_email_key" ON "User"("email");
+```
+
+The reason is required and must be non-empty. An acknowledged finding is reported as
+acknowledged and does not fail the guard. Use it only when the migration itself dedups
+or cleans up orphan rows before that statement, or when the target table is known to be
+empty (for example, a table created in this migration). Only pre-check findings can be
+acknowledged this way: `DROP`, renames, `ADD COLUMN ... NOT NULL` without `DEFAULT`, and
+`ALTER COLUMN ... SET NOT NULL` findings can never be acknowledged with the comment and
+still require expand/contract (or the reviewed `ALLOW_DESTRUCTIVE_SCHEMA=true` override).
+A comment only covers the statement immediately after it, not later statements.
 `--ignore-data-prechecks` suppresses only the pre-check findings (used for the
 accumulated `origin/main` schema diff; added migration files run with every finding
 enabled). Exit codes: `1` = findings and no override; `0` = clean or
