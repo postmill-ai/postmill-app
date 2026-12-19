@@ -149,11 +149,12 @@ slot:
   Reconnecting a `refreshNeeded` row is not admission-checked (KAN-1396); only a fresh insert or a
   soft-deleted revival is. A token rotation / re-auth of an already-live, already-counted row skips
   the lock via a conditional update restricted to that still-live, non-`refreshNeeded` row; it
-  never clears `deletedAt` or changes `internalId` / `refreshNeeded`. If that conditional update
-  misses (concurrent delete or rename, soft-deleted or `refreshNeeded` row), it falls back to the
-  locked admission path and re-reads the row under the lock before upserting (KAN-2758). The
-  effective cap follows `isSubscriptionLive`, so a `cancelAt` past its slack also falls back to
-  STARTER.
+  never clears `deletedAt` or changes `internalId` / `refreshNeeded`. Background token rotation and
+  extension cookie re-auth pass the target row id and treat a conditional-update miss (concurrent
+  delete or rename, soft-deleted or `refreshNeeded` row) as a no-op — they never insert or revive a
+  row. Fresh connects and explicit OAuth reconnects fall back to the locked admission path on a
+  miss and re-read the row under the lock before upserting (KAN-2758). The effective cap follows
+  `isSubscriptionLive`, so a `cancelAt` past its slack also falls back to STARTER.
 - Charged video renders take the **video_exports** lock (`ai-settings.repository.ts`
   `createMediaJobWithinVideoExportLimit`) and recount recorded credits + in-flight jobs
   before inserting the pending `AIMediaJob`. That pending row is the reservation. An

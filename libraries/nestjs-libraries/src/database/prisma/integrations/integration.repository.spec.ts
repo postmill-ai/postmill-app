@@ -832,6 +832,33 @@ describe('IntegrationRepository', () => {
         'tok'
       );
 
+    const refresh = (
+      internalId = 'existing-channel',
+      integrationId = 'int-existing'
+    ) =>
+      repository.createOrUpdateIntegration(
+        undefined,
+        false,
+        'org-1',
+        'New channel',
+        undefined,
+        'social',
+        internalId,
+        'test',
+        'tok',
+        'rotated-refresh',
+        3600,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        integrationId
+      );
+
     const subscription = (totalChannels = 2) => ({
       subscriptionTier: 'STARTER',
       totalChannels,
@@ -935,6 +962,64 @@ describe('IntegrationRepository', () => {
         mockIntegration.findUnique.mock.invocationCallOrder[0]
       );
       expect(mockIntegration.upsert).toHaveBeenCalled();
+    });
+
+    it('refresh-only: conditionally updates the live target by id without the lock or count', async () => {
+      mockIntegration.update.mockResolvedValue({ id: 'int-existing' });
+
+      await expect(refresh()).resolves.toEqual({ id: 'int-existing' });
+
+      expect(mockIntegration.update).toHaveBeenCalledTimes(1);
+      const updateArgs = mockIntegration.update.mock.calls[0][0];
+      expect(updateArgs.where).toEqual({
+        organizationId_internalId: {
+          organizationId: 'org-1',
+          internalId: 'existing-channel',
+        },
+        id: 'int-existing',
+        deletedAt: null,
+        refreshNeeded: false,
+      });
+      expect(updateArgs.data).not.toHaveProperty('deletedAt');
+      expect(updateArgs.data).not.toHaveProperty('internalId');
+      expect(updateArgs.data).not.toHaveProperty('organizationId');
+      expect(updateArgs.data).not.toHaveProperty('refreshNeeded');
+      expect(mockQueryRaw).not.toHaveBeenCalled();
+      expect(mockIntegration.count).not.toHaveBeenCalled();
+      expect(mockSubscription.findFirst).not.toHaveBeenCalled();
+      expect(mockIntegration.upsert).not.toHaveBeenCalled();
+    });
+
+    it('refresh-only: treats a missed live-row update as a no-op without locked admission', async () => {
+      mockSubscription.findFirst.mockResolvedValue(subscription(2));
+
+      await expect(refresh()).resolves.toBeNull();
+
+      expect(mockIntegration.update).toHaveBeenCalledTimes(1);
+      expect(mockQueryRaw).not.toHaveBeenCalled();
+      expect(mockIntegration.count).not.toHaveBeenCalled();
+      expect(mockIntegration.findUnique).not.toHaveBeenCalled();
+      expect(mockIntegration.upsert).not.toHaveBeenCalled();
+    });
+
+    it('refresh-only: does not revive or recreate a deleted row when billing is disabled', async () => {
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      mockIntegration.update.mockRejectedValue(recordNotFound());
+
+      await expect(refresh()).resolves.toBeNull();
+
+      expect(mockIntegration.update).toHaveBeenCalledTimes(1);
+      expect(mockIntegration.upsert).not.toHaveBeenCalled();
+      expect(mockQueryRaw).not.toHaveBeenCalled();
+    });
+
+    it('refresh-only: propagates unexpected errors from the conditional update', async () => {
+      mockIntegration.update.mockRejectedValueOnce(new Error('write failed'));
+
+      await expect(refresh()).rejects.toThrow('write failed');
+
+      expect(mockIntegration.upsert).not.toHaveBeenCalled();
+      expect(mockQueryRaw).not.toHaveBeenCalled();
     });
 
     it('propagates unexpected errors from the conditional live-row update', async () => {

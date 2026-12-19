@@ -72,6 +72,43 @@ function makePausableTransaction(
   };
 }
 
+
+/**
+ * Token rotation / cookie re-auth path: identifies the existing target row so
+ * a concurrent delete or rename is a no-op instead of a locked upsert.
+ */
+function refreshIntegration(
+  repository: IntegrationRepository,
+  organizationId: string,
+  internalId: string,
+  integrationId: string,
+  token = 'rotated-token',
+  refreshToken = 'rotated-refresh'
+) {
+  return repository.createOrUpdateIntegration(
+    undefined,
+    false,
+    organizationId,
+    internalId,
+    undefined,
+    'social',
+    internalId,
+    'test',
+    token,
+    refreshToken,
+    3600,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    integrationId
+  );
+}
+
 describe('IntegrationRepository channel admission (integration)', () => {
   it('enables at most one of two concurrent channels into the last free slot', async () => {
     process.env.PAYPAL_CLIENT_ID = 'test-client';
@@ -356,24 +393,15 @@ describe('IntegrationRepository channel admission (integration)', () => {
         },
       });
 
-      refreshOutcome = refreshRepository
-        .createOrUpdateIntegration(
-          undefined,
-          false,
-          organizationId,
-          channelId,
-          undefined,
-          'social',
-          channelId,
-          'test',
-          'rotated-token',
-          'rotated-refresh',
-          3600
-        )
-        .then(
-          (value) => ({ value }),
-          (error) => ({ error })
-        );
+      refreshOutcome = refreshIntegration(
+        refreshRepository,
+        organizationId,
+        channelId,
+        channelId
+      ).then(
+        (value) => ({ value }),
+        (error) => ({ error })
+      );
 
       await paused;
 
@@ -395,7 +423,8 @@ describe('IntegrationRepository channel admission (integration)', () => {
       releaseRefresh?.();
 
       const outcome = await refreshOutcome;
-      expect(outcome.error).toBeInstanceOf(QuotaExceededException);
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.value).toBeNull();
 
       const [deletedChannel, liveChannels] = await Promise.all([
         prisma.integration.findUniqueOrThrow({ where: { id: channelId } }),
@@ -474,24 +503,15 @@ describe('IntegrationRepository channel admission (integration)', () => {
         },
       });
 
-      refreshOutcome = refreshRepository
-        .createOrUpdateIntegration(
-          undefined,
-          false,
-          organizationId,
-          channelId,
-          undefined,
-          'social',
-          channelId,
-          'test',
-          'rotated-token',
-          'rotated-refresh',
-          3600
-        )
-        .then(
-          (value) => ({ value }),
-          (error) => ({ error })
-        );
+      refreshOutcome = refreshIntegration(
+        refreshRepository,
+        organizationId,
+        channelId,
+        channelId
+      ).then(
+        (value) => ({ value }),
+        (error) => ({ error })
+      );
 
       await paused;
 
@@ -517,7 +537,8 @@ describe('IntegrationRepository channel admission (integration)', () => {
       releaseRefresh?.();
 
       const outcome = await refreshOutcome;
-      expect(outcome.error).toBeInstanceOf(QuotaExceededException);
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.value).toBeNull();
 
       const [renamedChannel, recreated, liveChannels] = await Promise.all([
         prisma.integration.findUniqueOrThrow({ where: { id: channelId } }),
@@ -544,6 +565,215 @@ describe('IntegrationRepository channel admission (integration)', () => {
       expect(liveChannels.map((channel) => channel.internalId)).toEqual([
         replacementId,
       ]);
+    } finally {
+      releaseRefresh?.();
+      await refreshOutcome;
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      await prisma.organization
+        .delete({ where: { id: organizationId } })
+        .catch(() => undefined);
+      await prisma.$disconnect();
+      await refreshPrisma.$disconnect();
+    }
+  });
+  it('does not revive a concurrently deleted channel during refresh when the org has channel headroom', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const refreshPrisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `channel-refresh-delete-headroom-org-${suffix}`;
+    const channelId = `channel-refresh-headroom-${suffix}`;
+
+    let releaseRefresh: (() => void) | undefined;
+    const resume = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let markPaused: (() => void) | undefined;
+    const paused = new Promise<void>((resolve) => {
+      markPaused = resolve;
+    });
+    const refreshRepository = makeRepository(
+      refreshPrisma,
+      makePausableTransaction(refreshPrisma, () => markPaused?.(), resume)
+    );
+    let refreshOutcome: Promise<{ value?: unknown; error?: unknown }> | undefined;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Refresh delete headroom org' },
+      });
+      await prisma.subscription.create({
+        data: {
+          organizationId,
+          subscriptionTier: 'STARTER',
+          totalChannels: 2,
+        },
+      });
+      await prisma.integration.create({
+        data: {
+          id: channelId,
+          internalId: channelId,
+          organizationId,
+          name: channelId,
+          providerIdentifier: 'test',
+          type: 'social',
+          token: 'old-token',
+          disabled: false,
+          refreshNeeded: false,
+        },
+      });
+
+      refreshOutcome = refreshIntegration(
+        refreshRepository,
+        organizationId,
+        channelId,
+        channelId
+      ).then(
+        (value) => ({ value }),
+        (error) => ({ error })
+      );
+
+      await paused;
+
+      // Delete the channel while the refresh is in flight; the freed slot is
+      // left empty so the org is below its cap when the refresh resumes.
+      await repository.deleteChannel(organizationId, channelId);
+
+      releaseRefresh?.();
+
+      const outcome = await refreshOutcome;
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.value).toBeNull();
+
+      const [deletedChannel, liveChannels, allChannels] = await Promise.all([
+        prisma.integration.findUniqueOrThrow({ where: { id: channelId } }),
+        prisma.integration.findMany({
+          where: {
+            organizationId,
+            deletedAt: null,
+            refreshNeeded: false,
+          },
+        }),
+        prisma.integration.findMany({ where: { organizationId } }),
+      ]);
+      expect(deletedChannel.deletedAt).not.toBeNull();
+      expect(deletedChannel.token).toBe('old-token');
+      expect(liveChannels).toEqual([]);
+      expect(allChannels).toHaveLength(1);
+    } finally {
+      releaseRefresh?.();
+      await refreshOutcome;
+      delete process.env.STRIPE_PUBLISHABLE_KEY;
+      await prisma.organization
+        .delete({ where: { id: organizationId } })
+        .catch(() => undefined);
+      await prisma.$disconnect();
+      await refreshPrisma.$disconnect();
+    }
+  });
+
+  it('does not recreate a concurrently deleted and renamed channel during refresh when the org has channel headroom', async () => {
+    process.env.STRIPE_PUBLISHABLE_KEY = 'pk_test';
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const refreshPrisma = getTestPrisma(inject('dbUrl'));
+    const repository = makeRepository(prisma);
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const organizationId = `channel-refresh-delete-rename-headroom-org-${suffix}`;
+    const channelId = `channel-refresh-headroom-${suffix}`;
+    const renamedInternalId = `channel-renamed-${suffix}`;
+
+    let releaseRefresh: (() => void) | undefined;
+    const resume = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let markPaused: (() => void) | undefined;
+    const paused = new Promise<void>((resolve) => {
+      markPaused = resolve;
+    });
+    const refreshRepository = makeRepository(
+      refreshPrisma,
+      makePausableTransaction(refreshPrisma, () => markPaused?.(), resume)
+    );
+    let refreshOutcome: Promise<{ value?: unknown; error?: unknown }> | undefined;
+
+    try {
+      await prisma.organization.create({
+        data: { id: organizationId, name: 'Refresh delete rename headroom org' },
+      });
+      await prisma.subscription.create({
+        data: {
+          organizationId,
+          subscriptionTier: 'STARTER',
+          totalChannels: 2,
+        },
+      });
+      await prisma.integration.create({
+        data: {
+          id: channelId,
+          internalId: channelId,
+          organizationId,
+          name: channelId,
+          providerIdentifier: 'test',
+          type: 'social',
+          token: 'old-token',
+          disabled: false,
+          refreshNeeded: false,
+        },
+      });
+
+      refreshOutcome = refreshIntegration(
+        refreshRepository,
+        organizationId,
+        channelId,
+        channelId
+      ).then(
+        (value) => ({ value }),
+        (error) => ({ error })
+      );
+
+      await paused;
+
+      // Delete + rename the row while the refresh is in flight, leaving the
+      // freed slot empty (the org is below its cap when the refresh resumes).
+      await repository.deleteChannel(organizationId, channelId);
+      await prisma.integration.update({
+        where: { id: channelId },
+        data: { internalId: renamedInternalId },
+      });
+
+      releaseRefresh?.();
+
+      const outcome = await refreshOutcome;
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.value).toBeNull();
+
+      const [renamedChannel, recreated, liveChannels, allChannels] =
+        await Promise.all([
+          prisma.integration.findUniqueOrThrow({ where: { id: channelId } }),
+          prisma.integration.findUnique({
+            where: {
+              organizationId_internalId: {
+                organizationId,
+                internalId: channelId,
+              },
+            },
+          }),
+          prisma.integration.findMany({
+            where: {
+              organizationId,
+              deletedAt: null,
+              refreshNeeded: false,
+            },
+          }),
+          prisma.integration.findMany({ where: { organizationId } }),
+        ]);
+      expect(renamedChannel.deletedAt).not.toBeNull();
+      expect(renamedChannel.internalId).toBe(renamedInternalId);
+      expect(renamedChannel.token).toBe('old-token');
+      expect(recreated).toBeNull();
+      expect(liveChannels).toEqual([]);
+      expect(allChannels).toHaveLength(1);
     } finally {
       releaseRefresh?.();
       await refreshOutcome;

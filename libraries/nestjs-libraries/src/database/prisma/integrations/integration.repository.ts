@@ -433,7 +433,14 @@ export class IntegrationRepository {
     customInstanceDetails?: string,
     providerConfigId?: string,
     providerVersion?: string,
-    rootInternalId?: string
+    rootInternalId?: string,
+    // Set by refresh/re-auth callers (background token rotation, extension
+    // cookie re-auth) to identify the existing row they are rotating. A
+    // refresh-only call that misses its still-live row (concurrent delete or
+    // rename, soft-delete, refreshNeeded) is a no-op and never falls back to
+    // insert/revive; fresh connects and explicit OAuth reconnects omit it and
+    // keep the locked admission/revival path.
+    refreshIntegrationId?: string
   ) {
     const postTimes = timezone
       ? {
@@ -511,15 +518,22 @@ export class IntegrationRepository {
       // channels lock: waiting on another connect's lock is what risks losing a
       // rotated single-use refresh token. The update is restricted to that live
       // counted row and never clears deletedAt or changes internalId /
-      // refreshNeeded. A miss (new row, soft-deleted row, refreshNeeded row, or
-      // a row deleted/renamed concurrently) falls back to the locked admission
-      // path, which re-reads the target before the full upsert/insert.
+      // refreshNeeded.
+      //
+      // Refresh-only callers also pass the target row id. If that conditional
+      // update misses (the row was deleted/renamed concurrently, is
+      // soft-deleted, or needs re-auth) they return no row and never fall back
+      // to upsert: a token rotation must not revive a user-deleted channel or
+      // recreate a renamed one. Fresh connects and explicit reconnects omit the
+      // id and keep the locked admission path on a miss, re-reading the target
+      // under the lock before the full upsert/insert.
       const enforceCap = billingEnabled();
-      let upsert: Integration | undefined;
+      const refreshOnly = !!refreshIntegrationId;
+      let upsert: Integration | null = null;
       let prior: { deletedAt: Date | null } | null = null;
       let occupiedBefore = 0;
 
-      if (enforceCap) {
+      if (refreshOnly || enforceCap) {
         try {
           upsert = await tx.integration.update({
             where: {
@@ -527,6 +541,7 @@ export class IntegrationRepository {
                 organizationId: org,
                 internalId,
               },
+              ...(refreshOnly ? { id: refreshIntegrationId } : {}),
               deletedAt: null,
               refreshNeeded: false,
             },
@@ -535,6 +550,9 @@ export class IntegrationRepository {
         } catch (error) {
           if ((error as { code?: string })?.code !== 'P2025') {
             throw error;
+          }
+          if (refreshOnly) {
+            return null;
           }
         }
       }
