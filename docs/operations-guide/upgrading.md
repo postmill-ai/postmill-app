@@ -153,14 +153,16 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds seventy-eight migrations since v1.6.0. They are schema-additive or
-  scoped data repairs/backfills; none drops tables or columns, adds a required column without a
-  default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. Migration `20261218130000_lifetime_code_legacy_receipt`
-  itself deletes no rows. The container applies them automatically before it starts serving
-  traffic; if one fails it exits rather than serving the v1.6.x schema.
-  Take a full backup before upgrading, run the duplicate release-id check below, review the data
-  migrations listed here, and see [Verify migrations](#_5-verify-migrations) for the log line and
-  manual recovery commands.
+- **Migrations.** v2.0.0 adds ninety migrations since v1.6.0. They are schema-additive or
+  scoped data repairs/backfills; some data repairs delete rows, as called out in their entries
+  below. None drops tables or columns, adds a required column without a default, or needs
+  `ALLOW_DESTRUCTIVE_SCHEMA`. Migration `20261218130000_lifetime_code_legacy_receipt` itself
+  deletes no rows. The container applies them automatically before it starts serving traffic; if one
+  fails it exits rather than serving the v1.6.x schema.
+  Take a full backup before upgrading, stop the old backend (or its mail sending) before
+  `migrate deploy` as described under `EmailLog` below, run the duplicate release-id check below,
+  review the data migrations listed here, and see [Verify migrations](#_5-verify-migrations) for
+  the log line and manual recovery commands.
   - `20261204172758_template_store_pairing` creates `TemplateStoreRegistration` and
     `TemplateStorePairing` for Template Store pairing.
   - `20261204182512_template_store_submissions` creates `TemplateStoreSubmission` for Sell Design
@@ -332,6 +334,9 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     is persisted before storage objects are deleted.
   - `20261217140200_social_comment_platform_comment_id_idx` builds a concurrent index on
     `SocialComment.platformCommentId` for bot-wide comment queue nested-reply lookups.
+  - `20261218090000_org_portability_export_claim_token` adds nullable
+    `OrgPortabilityJob.claimToken`, fencing organization export claims with a unique owner token so
+    a stale recovery cannot complete, fail, or share temporary files with a live worker.
   - `20261218100000_file_storage_identity_keys_v4_idx` builds the concurrent partial index
     `File_storageIdentityKeys_v4_current_idx` over rows whose `storageIdentityKeys` lack the v4
     marker; `20261218100100_drop_file_storage_identity_keys_legacy_idx` drops the superseded v2
@@ -343,8 +348,38 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     attached receipts on delete and mirror every `UsedCodes` insert into `RedeemedLifetimeCode`,
     so a v2.0.0 organization deletion leaves a legacy-visible `UsedCodes` row for v1.7.0 replicas
     while the permanent tombstone survives cleanup of detached rows.
-  - Fourteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus one concurrent
-    `DROP INDEX`:
+  - `20261218140000_email_log_delivery_identity` normalizes legacy synthetic
+    `EmailLog.providerMessageId` sentinels (`'no-id'` and Mailgun's `'Queued. Thank you.'`) to
+    `NULL`, merges non-null metadata from duplicate rows onto the surviving row for each
+    `(provider, providerMessageId, toAddress)` delivery identity, and **deletes the duplicate
+    `EmailLog` rows** (a row-deleting step). The old backend (or its mail sending) must be stopped
+    before `migrate deploy`: a pre-v2.0.0 backend sending between this cleanup and
+    `20261218150000_email_log_delivery_identity_unique_idx` can insert new sentinel duplicates and
+    make the unique-index build fail.
+  - `20261218150000_email_log_delivery_identity_unique_idx` builds the unique index
+    `EmailLog_provider_providerMessageId_toAddress_key` on
+    `EmailLog(provider, providerMessageId, toAddress)` with
+    `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`. It is a separate single-statement migration
+    from the dedup above; do not merge the two into one transaction.
+  - `20261218170000_subscription_grant_intent` creates `SubscriptionGrantIntent` for durable recovery
+    of operator plan grants, with a unique `organizationId` index and a `status` index.
+  - `20261218180000_media_job_post_completion_state` adds nullable
+    `AIMediaJob.postCompletionState` and a `(postCompletionState, updatedAt)` index for durable
+    reconciliation of post-completion side effects.
+  - `20261218220000_add_payment_event_applied_at` adds nullable `StripeEvent.appliedAt`, marking that
+    a webhook event's side effects have committed.
+  - `20261218230000_add_payment_event_effect` creates `PaymentEventEffect`, a durable ledger of
+    completed webhook side effects keyed by `(paymentEventId, effectKey)`.
+  - `20261218233000_add_payment_event_effect_completed_at` adds nullable
+    `PaymentEventEffect.completedAt`, distinguishing a recorded effect intent from a completed
+    marker.
+  - `20261218234000_email_log_provider_message_idx_drop` drops the old non-unique
+    `EmailLog_provider_providerMessageId_idx` concurrently; the unique index from
+    `20261218150000_email_log_delivery_identity_unique_idx` covers its `(provider, providerMessageId)`
+    prefix lookups. If the unique index is invalid or skipped, keeping this old index is essential
+    until the unique index is rebuilt.
+  - Fifteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus three concurrent
+    `DROP INDEX` migrations:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
     unique index), `20261208120001_file_org_last_used_concurrent_idx`
@@ -358,9 +393,16 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `20261216000000_file_storage_identity_keys_empty_idx` (`File_storageIdentityKeys_empty_idx`),
     `20261217121000_file_storage_identity_keys_current_idx` (`File_storageIdentityKeys_current_idx`),
     `20261217140200_social_comment_platform_comment_id_idx`
-    (`SocialComment_platformCommentId_idx`) and
+    (`SocialComment_platformCommentId_idx`),
     `20261218100000_file_storage_identity_keys_v4_idx`
-    (`File_storageIdentityKeys_v4_current_idx`).
+    (`File_storageIdentityKeys_v4_current_idx`), and
+    `20261218150000_email_log_delivery_identity_unique_idx`
+    (`EmailLog_provider_providerMessageId_toAddress_key`, a unique index). The concurrent drops are
+    `20261218100100_drop_file_storage_identity_keys_legacy_idx`
+    (`File_storageIdentityKeys_current_idx`), `20261218100200_drop_file_storage_identity_keys_v3_idx`
+    (`File_storageIdentityKeys_v3_current_idx`), and
+    `20261218234000_email_log_provider_message_idx_drop`
+    (`EmailLog_provider_providerMessageId_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the
@@ -377,18 +419,20 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   for duplicate release ids, so
   [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
   upgrade.
-- **Concurrent index builds.** The thirteen index migrations do not block writes to `Post`, `File`,
-  `Design` or `SocialComment`, but they take longer on large tables (`Post` is usually the largest),
-  and the new container serves nothing until every migration, including these index builds, has
-  finished, so redeploy in a maintenance window. `CONCURRENTLY` cannot run inside a transaction, so
-  each is a single-statement migration that Prisma runs outside a transaction. If a build fails
-  or is interrupted, Postgres can leave an `INVALID` index behind. List any invalid indexes with:
+- **Concurrent index builds.** The fifteen concurrent `CREATE INDEX` migrations do not block writes
+  to `Post`, `File`, `Design`, `SocialComment` or `EmailLog`, but they take longer on large tables
+  (`Post` and `EmailLog` are usually the largest), and the new container serves nothing until every
+  migration, including these index builds, has finished, so redeploy in a maintenance window.
+  `CONCURRENTLY` cannot run inside a transaction, so each is a single-statement migration that Prisma
+  runs outside a transaction. If a build fails or is interrupted, Postgres can leave an `INVALID`
+  index behind. List any invalid indexes and check `pg_index.indisvalid` with:
   ```sql
-  SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
+  SELECT indexrelid::regclass AS index, indisvalid FROM pg_index WHERE NOT indisvalid;
   ```
-  Ten of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
-  other three fail because the index already exists. In either case, drop the index named above,
-  mark the migration rolled back, then rerun [Verify migrations](#_5-verify-migrations). For example:
+  Twelve of the fifteen `CREATE INDEX CONCURRENTLY` migrations use `IF NOT EXISTS`, so a plain retry
+  would keep the invalid index; the other three fail because the index already exists. In either case,
+  drop the invalid index named above, mark the migration rolled back, then rerun
+  [Verify migrations](#_5-verify-migrations). For example:
   ```bash
   docker exec postmill-postgres psql -U postmill-user postmill-db-local \
     -c 'DROP INDEX CONCURRENTLY IF EXISTS "File_organizationId_lastUsedAt_idx";'
@@ -398,6 +442,30 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     --schema /app/libraries/nestjs-libraries/src/database/prisma/schema.prisma
   docker compose up -d postmill
   ```
+  The `EmailLog` delivery-identity unique index is also in that recovery list. Confirm it is valid
+  with:
+  ```sql
+  SELECT c.relname AS index, ix.indisvalid
+  FROM pg_index ix
+  JOIN pg_class c ON c.oid = ix.indexrelid
+  WHERE c.relname = 'EmailLog_provider_providerMessageId_toAddress_key';
+  ```
+  If it is `INVALID` (or missing after a failed build), drop it concurrently and mark
+  `20261218150000_email_log_delivery_identity_unique_idx` rolled back before retrying:
+  ```bash
+  docker exec postmill-postgres psql -U postmill-user postmill-db-local \
+    -c 'DROP INDEX CONCURRENTLY IF EXISTS "EmailLog_provider_providerMessageId_toAddress_key";'
+  docker compose stop postmill
+  docker compose run --rm --no-deps --entrypoint /app/node_modules/.bin/prisma postmill \
+    migrate resolve --rolled-back 20261218150000_email_log_delivery_identity_unique_idx \
+    --schema /app/libraries/nestjs-libraries/src/database/prisma/schema.prisma
+  docker compose up -d postmill
+  ```
+  The old backend (or its mail sending) must be stopped before `migrate deploy`, because a
+  pre-v2.0.0 backend can write sentinel `EmailLog` rows between `20261218140000` and
+  `20261218150000`, leaving the unique index `INVALID`; if `20261218234000` then drops the old
+  lookup index after `migrate resolve` skips the build, every delivery lookup becomes a sequential
+  scan. After rebuilding the unique index, verify it is valid before relying on it.
   See [Schema rollback](./schema-rollback.md#_2-recover-a-half-applied-failed-migration).
 - **Rolling back to v1.6.x needs dated drafts.** Older images declare `Post.publishDate` and
   `Post.integrationId` as required, so this query must return no rows before you roll back:
