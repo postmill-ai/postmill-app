@@ -50,8 +50,9 @@ function readInput() {
 /**
  * Split `sql` on `delimiter` (',' or ';') at the top level only. Delimiters inside
  * parentheses (e.g. DECIMAL(10,2), VARCHAR(255)), quoted identifiers, string
- * literals, or comments do not split. Returns the start/end offsets so callers
- * can slice a masked copy for parsing and the original text for reporting.
+ * literals (including dollar-quoted ones), or comments do not split. Returns the
+ * start/end offsets so callers can slice a masked copy for parsing and the
+ * original text for reporting.
  */
 function splitTopLevelSpans(sql, delimiter) {
   const spans = [];
@@ -94,6 +95,14 @@ function splitTopLevelSpans(sql, delimiter) {
       inBlockComment = true;
       i++;
       continue;
+    }
+    if (char === '$') {
+      const tag = dollarTagAt(sql, i);
+      if (tag) {
+        const close = sql.indexOf(tag[0], i + tag[0].length);
+        i = close === -1 ? sql.length : close + tag[0].length - 1;
+        continue;
+      }
     }
     if (char === "'" || char === '"') {
       quote = char;
@@ -425,6 +434,157 @@ function quotedIdentifierEnd(sql, quoteAt) {
   return i;
 }
 
+// True when `value` is a valid PostgreSQL `UESCAPE` character: a single
+// character other than a hex digit, `+`, a quote, or whitespace.
+function isValidUescapeValue(value) {
+  return Array.from(value).length === 1 && !/[0-9a-fA-F+'"\s]/u.test(value);
+}
+
+// Decode a PostgreSQL E'...' string body: backslash escapes (`\b`, `\f`, `\n`,
+// `\r`, `\t`, octal `\ooo`, hex `\xhh`, Unicode `\uXXXX`/`\UXXXXXXXX`, and any
+// other escaped character literally) plus doubled single quotes. Used for the
+// UESCAPE value, which must be validated after decoding.
+function decodeEString(text) {
+  let value = '';
+  for (let i = 0; i < text.length; ) {
+    if (text[i] === "'" && text[i + 1] === "'") {
+      value += "'";
+      i += 2;
+      continue;
+    }
+    if (text[i] !== '\\') {
+      value += text[i];
+      i++;
+      continue;
+    }
+    const next = text[i + 1];
+    if (next === undefined) {
+      value += '\\';
+      i++;
+      continue;
+    }
+    if (next === 'b' || next === 'f' || next === 'n' || next === 'r' || next === 't') {
+      value += { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }[next];
+      i += 2;
+      continue;
+    }
+    if (next >= '0' && next <= '7') {
+      let digits = next;
+      let j = i + 2;
+      while (j < text.length && digits.length < 3 && text[j] >= '0' && text[j] <= '7') {
+        digits += text[j++];
+      }
+      value += String.fromCharCode(Number.parseInt(digits, 8));
+      i = j;
+      continue;
+    }
+    if (next === 'x' && /[0-9a-fA-F]/.test(text[i + 2] ?? '')) {
+      let digits = text[i + 2];
+      let j = i + 3;
+      if (/[0-9a-fA-F]/.test(text[j] ?? '')) digits += text[j++];
+      value += String.fromCharCode(Number.parseInt(digits, 16));
+      i = j;
+      continue;
+    }
+    if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) {
+      value += String.fromCodePoint(Number.parseInt(text.slice(i + 2, i + 6), 16));
+      i += 6;
+      continue;
+    }
+    if (next === 'U' && /^[0-9a-fA-F]{8}$/.test(text.slice(i + 2, i + 10))) {
+      const codePoint = Number.parseInt(text.slice(i + 2, i + 10), 16);
+      if (codePoint <= 0x10ffff) {
+        value += String.fromCodePoint(codePoint);
+        i += 10;
+        continue;
+      }
+    }
+    value += next;
+    i += 2;
+  }
+  return value;
+}
+
+// Read a PostgreSQL Sconst starting at `start` (`'...'`, `E'...'`, `U&'...'`,
+// `$$...$$` or `$tag$...$tag$`), returning its decoded value and end offset, or
+// null when it is not a closed string constant.
+function readUescapeString(sql, start) {
+  const char = sql[start];
+  if (char === "'" || (/[Ee]/.test(char ?? '') && sql[start + 1] === "'")) {
+    const escapes = char !== "'";
+    const bodyStart = start + (escapes ? 2 : 1);
+    let j = bodyStart;
+    let closed = false;
+    while (j < sql.length) {
+      if (escapes && sql[j] === '\\') j += 2;
+      else if (sql[j] === "'") {
+        if (sql[j + 1] === "'") j += 2;
+        else {
+          j++;
+          closed = true;
+          break;
+        }
+      } else j++;
+    }
+    if (!closed) return null;
+    const body = sql.slice(bodyStart, j - 1);
+    return { value: escapes ? decodeEString(body) : body.replaceAll("''", "'"), end: j };
+  }
+  if (
+    (char === 'U' || char === 'u') &&
+    sql[start + 1] === '&' &&
+    sql[start + 2] === "'"
+  ) {
+    let raw = '';
+    let j = start + 3;
+    let closed = false;
+    while (j < sql.length) {
+      if (sql[j] === "'") {
+        if (sql[j + 1] === "'") {
+          raw += "'";
+          j += 2;
+        } else {
+          j++;
+          closed = true;
+          break;
+        }
+      } else {
+        raw += sql[j];
+        j++;
+      }
+    }
+    if (!closed) return null;
+    let value = '';
+    for (let k = 0; k < raw.length; ) {
+      if (raw[k] === '\\') {
+        if (raw[k + 1] === '\\') {
+          value += '\\';
+          k += 2;
+          continue;
+        }
+        const hexLen = raw[k + 1] === '+' ? 6 : 4;
+        const hexStart = k + (raw[k + 1] === '+' ? 2 : 1);
+        const hex = raw.slice(hexStart, hexStart + hexLen);
+        if (hex.length === hexLen && /^[0-9a-fA-F]+$/.test(hex)) {
+          value += String.fromCodePoint(parseInt(hex, 16));
+          k = hexStart + hexLen;
+          continue;
+        }
+      }
+      value += raw[k];
+      k++;
+    }
+    return { value, end: j };
+  }
+  const tag = dollarTagAt(sql, start);
+  if (tag) {
+    const close = sql.indexOf(tag[0], start + tag[0].length);
+    if (close === -1) return null;
+    return { value: sql.slice(start + tag[0].length, close), end: close + tag[0].length };
+  }
+  return null;
+}
+
 // The offset just after a PostgreSQL Unicode-escaped quoted identifier
 // `U&"..."` (with an optional `UESCAPE '...'` clause) at `index`, or -1 when
 // no such identifier starts there. The clause is part of the same identifier
@@ -442,24 +602,10 @@ function unicodeEscapedIdentifierEnd(sql, index) {
   const at = skipWhitespaceAndComments(sql, end);
   const word = IDENTIFIER_WORD.exec(sql.slice(at, at + 128));
   if (!word || word[0].toUpperCase() !== 'UESCAPE') return end;
-  let quote = skipWhitespaceAndComments(sql, at + word[0].length);
-  let escapes = false;
-  if (/[Ee]/.test(sql[quote] ?? '') && sql[quote + 1] === "'") {
-    escapes = true;
-    quote++;
-  }
-  if (sql[quote] !== "'") return end;
-  let j = quote + 1;
-  while (j < sql.length) {
-    if (escapes && sql[j] === '\\') j += 2;
-    else if (sql[j] === "'") {
-      if (sql[j + 1] === "'") j += 2;
-      else return j + 1;
-    } else {
-      j++;
-    }
-  }
-  return j;
+  const quote = skipWhitespaceAndComments(sql, at + word[0].length);
+  const constant = readUescapeString(sql, quote);
+  if (constant && isValidUescapeValue(constant.value)) return constant.end;
+  return end;
 }
 
 // The next token at or after `index` in the original SQL, skipping whitespace
