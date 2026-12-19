@@ -18,6 +18,13 @@ const IDEMPOTENCY_LOCK_TTL_MS = 15 * 60 * 1000;
 const IDEMPOTENCY_LOCK_TIMEOUT_MS = 30 * 1000;
 const IDEMPOTENCY_LOCK_POLL_INTERVAL_MS = 100;
 const IDEMPOTENCY_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
+// Matches the upstream default limit for the client-supplied key. The public
+// API namespaces keys with `<orgId>:` before they reach the middleware, so the
+// middleware limit must leave room for that prefix while PublicApiModule
+// enforces this raw-key limit before prefixing.
+export const IDEMPOTENCY_MAX_KEY_LENGTH = 256;
+export const IDEMPOTENCY_MAX_NAMESPACED_KEY_LENGTH =
+  IDEMPOTENCY_MAX_KEY_LENGTH + 64;
 
 // The 2.0 Redis adapter's types target ioredis 6, but its runtime only uses
 // these common commands and never imports ioredis at runtime. Keep our shared
@@ -67,6 +74,7 @@ export class IdempotencyFactory implements OnModuleInit {
         // The body guard below owns payload-mismatch conflicts; the upstream
         // cache key stays method + path + idempotency key.
         includeBodyInKey: false,
+        maxKeyLength: IDEMPOTENCY_MAX_NAMESPACED_KEY_LENGTH,
         lockTimeout: IDEMPOTENCY_LOCK_TIMEOUT_MS,
         lockTtl: IDEMPOTENCY_LOCK_TTL_MS,
         lockPollInterval: IDEMPOTENCY_LOCK_POLL_INTERVAL_MS,
@@ -74,8 +82,23 @@ export class IdempotencyFactory implements OnModuleInit {
           const statusCode = context?.statusCode ?? 200;
           return statusCode >= 200 && statusCode < 400;
         },
-        errorHandler: (_err, _req, res, _next) => {
-          res.status(409).json({ error: 'Idempotency conflict' });
+        errorHandler: (err, _req, res, _next) => {
+          const code = (err as { code?: string })?.code;
+          const statusCode =
+            typeof (err as { getStatusCode?: () => number })?.getStatusCode ===
+            'function'
+              ? (err as { getStatusCode: () => number }).getStatusCode()
+              : code === 'KEY_REQUIRED'
+                ? 400
+                : 409;
+          if (statusCode === 409) {
+            res.status(409).json({ error: 'Idempotency conflict' });
+            return;
+          }
+          res.status(statusCode).json({
+            error: (err as Error)?.message || 'Idempotency error',
+            ...(code ? { code } : {}),
+          });
         },
       });
 

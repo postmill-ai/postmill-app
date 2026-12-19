@@ -29,7 +29,10 @@ import { AnalyticsOverviewService } from '@postmill-ai/nestjs-libraries/analytic
 import { AnalyticsDetailService } from '@postmill-ai/nestjs-libraries/analytics/analytics-detail.service';
 import { AnalyticsInsightsService } from '@postmill-ai/nestjs-libraries/analytics/analytics-insights.service';
 import { AnalyticsExportService } from '@postmill-ai/nestjs-libraries/analytics/analytics-export.service';
-import { IdempotencyFactory } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
+import {
+  IDEMPOTENCY_MAX_KEY_LENGTH,
+  IdempotencyFactory,
+} from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
 
 const authenticatedController = [
   PublicIntegrationsController,
@@ -80,6 +83,17 @@ export class PublicApiModule implements NestModule {
 
     const rawKey = req.headers['idempotency-key'];
     if (!rawKey || typeof rawKey !== 'string') return next();
+
+    // Enforce the length limit on the client-supplied key. The org namespace
+    // below is added after this check, so it cannot turn a valid key into an
+    // overlong one (the middleware's limit leaves room for the prefix).
+    if (rawKey.length > IDEMPOTENCY_MAX_KEY_LENGTH) {
+      res.status(400).json({
+        error: `Idempotency key exceeds maximum length of ${IDEMPOTENCY_MAX_KEY_LENGTH} characters`,
+        code: 'KEY_REQUIRED',
+      });
+      return;
+    }
 
     // Namespace the key per-org (set by PublicAuthMiddleware, which runs first)
     // so one tenant can't replay another tenant's cached response by reusing the

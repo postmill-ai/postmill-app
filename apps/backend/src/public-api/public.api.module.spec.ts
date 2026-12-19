@@ -4,6 +4,10 @@ import { RequestMethod } from '@nestjs/common';
 import { MemoryAdapter } from '@reaatech/idempotency-middleware';
 import { idempotentExpress } from '@reaatech/idempotency-middleware-express';
 import { createIdempotencyBodyGuard } from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.body-guard';
+import {
+  IDEMPOTENCY_MAX_KEY_LENGTH,
+  IDEMPOTENCY_MAX_NAMESPACED_KEY_LENGTH,
+} from '@postmill-ai/nestjs-libraries/ai/governance/idempotency.factory';
 import { PublicApiModule } from './public.api.module';
 
 /**
@@ -45,6 +49,7 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
       ttl: 86_400_000,
       methods: ['POST', 'PUT', 'PATCH', 'DELETE'],
       includeBodyInKey: false,
+      maxKeyLength: IDEMPOTENCY_MAX_NAMESPACED_KEY_LENGTH,
       lockTimeout: 1_000,
       lockTtl: 5_000,
       lockPollInterval: 10,
@@ -52,8 +57,13 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
         const statusCode = context?.statusCode ?? 200;
         return statusCode >= 200 && statusCode < 400;
       },
-      errorHandler: (_err, _req, res) => {
-        res.status(409).json({ error: 'Idempotency conflict' });
+      errorHandler: (err: any, _req, res) => {
+        const statusCode = err?.getStatusCode?.() ?? 409;
+        if (statusCode === 409) {
+          res.status(409).json({ error: 'Idempotency conflict' });
+          return;
+        }
+        res.status(statusCode).json({ error: err?.message, code: err?.code });
       },
     });
     const guard = createIdempotencyBodyGuard(makeFakeRedis(), {
@@ -242,6 +252,44 @@ describe('PublicApiModule — idempotency middleware (J4)', () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(b.res.status).toHaveBeenCalledWith(409);
     expect(b.res.body).toEqual({ error: 'Idempotency conflict' });
+  });
+
+  it('accepts a maximum-length client key after applying the org prefix', async () => {
+    const testModule = new PublicApiModule(makeFakeFactory());
+    const mw = (testModule as any)._idempotency;
+    const handler = vi.fn();
+    const key = 'k'.repeat(IDEMPOTENCY_MAX_KEY_LENGTH);
+
+    const a = makeReqRes(key, '00000000-0000-0000-0000-000000000000');
+    mw(a.req, a.res, () => {
+      handler();
+      a.res.status(201).json({ id: 'ok' });
+    });
+    await flush();
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(a.res.statusCode).toBe(201);
+    expect(a.res.body).toEqual({ id: 'ok' });
+  });
+
+  it('rejects an overlong client key with 400, not a 409 conflict', async () => {
+    const testModule = new PublicApiModule(makeFakeFactory());
+    const mw = (testModule as any)._idempotency;
+    const handler = vi.fn();
+
+    const a = makeReqRes(
+      'k'.repeat(IDEMPOTENCY_MAX_KEY_LENGTH + 1),
+      'org-1',
+    );
+    mw(a.req, a.res, () => handler());
+    await flush();
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(a.res.statusCode).toBe(400);
+    expect(a.res.body).toEqual({
+      error: `Idempotency key exceeds maximum length of ${IDEMPOTENCY_MAX_KEY_LENGTH} characters`,
+      code: 'KEY_REQUIRED',
+    });
   });
 
   it('passes through when no Idempotency-Key header is present', async () => {

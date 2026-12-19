@@ -86,7 +86,7 @@ Mutating v1 endpoints accept an optional **`Idempotency-Key`** header. Repeating
 - `DELETE /public/v1/posts/group/:group`
 - `DELETE /public/v1/integrations/:id`
 
-Only successful (2xx/3xx) responses are replayed. A failed request (4xx/5xx) leaves the key free, so a retry with the same key runs again. A retry that arrives while the first request is still running waits for the first request and replays its completed response; if the first request is still running after 30 seconds, the retry returns `409`. If the client disconnects, the claim is kept and the response is still cached for a later retry. If the server stops while handling a request, the key is usable again after 15 minutes. Reusing a key with a different request body returns `409`. If Redis is unavailable the header is ignored and the request proceeds normally. On `POST /public/v1/posts`, keys longer than 200 characters return `400`.
+Only successful (2xx/3xx) responses are replayed. A failed request (4xx/5xx) leaves the key free, so a retry with the same key runs again. A retry that arrives while the first request is still running waits for the first request and replays its completed response; if the first request is still running after 30 seconds, the retry returns `409`. If the client disconnects, the claim is kept and the response is still cached for a later retry. If the server stops while handling a request, the key is usable again after 15 minutes. Reusing a key with a different request body returns `409`. If Redis is unavailable the header is ignored and the request proceeds normally. On `POST /public/v1/posts`, keys longer than 200 characters return `400`; on the other supported routes, keys longer than 256 characters return `400`.
 
 ## Posts
 

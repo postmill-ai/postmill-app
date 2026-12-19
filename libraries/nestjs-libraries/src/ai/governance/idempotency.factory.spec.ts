@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import {
+  IdempotencyError,
+  IdempotencyErrorCode,
+} from '@reaatech/idempotency-middleware';
 
 const {
   mockConnect,
@@ -29,7 +33,11 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis.service', () => ({
   ioRedis: {},
 }));
 
-import { IdempotencyFactory } from './idempotency.factory';
+import {
+  IDEMPOTENCY_MAX_KEY_LENGTH,
+  IDEMPOTENCY_MAX_NAMESPACED_KEY_LENGTH,
+  IdempotencyFactory,
+} from './idempotency.factory';
 
 function freshFactory() {
   return new IdempotencyFactory();
@@ -84,12 +92,23 @@ describe('IdempotencyFactory', () => {
         ttl: 86_400_000,
         methods: ['POST', 'PUT', 'PATCH', 'DELETE'],
         includeBodyInKey: false,
+        maxKeyLength: IDEMPOTENCY_MAX_NAMESPACED_KEY_LENGTH,
         lockTimeout: 30_000,
         lockTtl: 900_000,
         lockPollInterval: 100,
         shouldCache: expect.any(Function),
         errorHandler: expect.any(Function),
       });
+    });
+
+    it('sets a key limit with room for the per-org prefix on top of the client limit', async () => {
+      const factory = freshFactory();
+      await factory.onModuleInit();
+
+      const [, optionsArg] = mockIdempotentExpress.mock.calls[0];
+      expect(optionsArg.maxKeyLength).toBeGreaterThanOrEqual(
+        IDEMPOTENCY_MAX_KEY_LENGTH + '00000000-0000-0000-0000-000000000000:'.length,
+      );
     });
 
     it('uses a 24-hour TTL in milliseconds, not seconds', async () => {
@@ -131,10 +150,45 @@ describe('IdempotencyFactory', () => {
         }),
         json: vi.fn(),
       };
-      optionsArg.errorHandler(new Error('LOCK_TIMEOUT'), {}, res, vi.fn());
+      optionsArg.errorHandler(
+        new IdempotencyError(
+          IdempotencyErrorCode.LOCK_TIMEOUT,
+          'Lock wait timeout exceeded',
+        ),
+        {},
+        res,
+        vi.fn(),
+      );
       expect(res.status).toHaveBeenCalledWith(409);
       expect(res.json).toHaveBeenCalledWith({
         error: 'Idempotency conflict',
+      });
+    });
+
+    it('maps an upstream KEY_REQUIRED error to 400, not 409', async () => {
+      const factory = freshFactory();
+      await factory.onModuleInit();
+
+      const [, optionsArg] = mockIdempotentExpress.mock.calls[0];
+      const res = {
+        status: vi.fn(function (this: any) {
+          return this;
+        }),
+        json: vi.fn(),
+      };
+      optionsArg.errorHandler(
+        new IdempotencyError(
+          IdempotencyErrorCode.KEY_REQUIRED,
+          'Idempotency key exceeds maximum length',
+        ),
+        {},
+        res,
+        vi.fn(),
+      );
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Idempotency key exceeds maximum length',
+        code: 'KEY_REQUIRED',
       });
     });
 

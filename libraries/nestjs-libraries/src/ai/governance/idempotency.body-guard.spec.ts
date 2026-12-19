@@ -47,6 +47,13 @@ function makeReqRes(key: string | undefined, body: unknown = { a: 1 }, method = 
     this.body = body;
     return this;
   });
+  res.send = vi.fn(function (this: any, body: any) {
+    this.body = body;
+    return this;
+  });
+  res.end = vi.fn(function (this: any) {
+    return this;
+  });
   return { req, res };
 }
 
@@ -64,7 +71,7 @@ describe('createIdempotencyBodyGuard', () => {
     expect(store.size).toBe(1);
     expect([...expiries.values()]).toEqual([900]);
 
-    a.res.emit('finish');
+    a.res.json({ ok: true });
     await flush();
 
     expect([...expiries.values()]).toEqual([86_400]);
@@ -78,7 +85,7 @@ describe('createIdempotencyBodyGuard', () => {
     const a = makeReqRes('same');
     guard(a.req, a.res, next);
     await flush();
-    a.res.emit('finish');
+    a.res.json({ ok: true });
     await flush();
 
     const b = makeReqRes('same');
@@ -99,7 +106,7 @@ describe('createIdempotencyBodyGuard', () => {
     const a = makeReqRes('reuse', { url: 'a' });
     guard(a.req, a.res, next);
     await flush();
-    a.res.emit('finish');
+    a.res.json({ ok: true });
     await flush();
 
     const b = makeReqRes('reuse', { url: 'b' });
@@ -120,8 +127,7 @@ describe('createIdempotencyBodyGuard', () => {
     const a = makeReqRes('retryable', { url: 'a' });
     guard(a.req, a.res, vi.fn());
     await flush();
-    a.res.statusCode = 400;
-    a.res.emit('finish');
+    a.res.status(400).json({ error: 'bad request' });
     await flush();
 
     expect(store.size).toBe(0);
@@ -131,6 +137,73 @@ describe('createIdempotencyBodyGuard', () => {
     guard(b.req, b.res, next);
     await flush();
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('finalizes a disconnected 2xx response at the 24-hour TTL when the handler later writes it', async () => {
+    const { redis, store, expiries } = makeRedis();
+    const guard = createIdempotencyBodyGuard(redis);
+
+    const a = makeReqRes('aborted-success', { url: 'a' });
+    guard(a.req, a.res, vi.fn());
+    await flush();
+
+    // The client disconnects before the handler finishes. A `finish` event will
+    // never fire, but the handler still writes its successful response.
+    a.res.emit('close');
+    a.res.status(201).json({ id: 'created' });
+    await flush();
+
+    expect(store.size).toBe(1);
+    const [recordKey] = [...store.keys()];
+    // Not the 900s pending TTL: a later retry after 15 minutes with a different
+    // payload must still be rejected rather than replaying the cached 201.
+    expect(expiries.get(recordKey)).toBe(86_400);
+
+    const b = makeReqRes('aborted-success', { url: 'b' });
+    const retryNext = vi.fn();
+    guard(b.req, b.res, retryNext);
+    await flush();
+
+    expect(retryNext).not.toHaveBeenCalled();
+    expect(b.res.status).toHaveBeenCalledWith(409);
+    expect(b.res.body).toEqual({ error: 'Idempotency conflict' });
+  });
+
+  it('releases a disconnected failure immediately when the handler later writes it', async () => {
+    const { redis, store } = makeRedis();
+    const guard = createIdempotencyBodyGuard(redis);
+
+    const a = makeReqRes('aborted-failure', { url: 'a' });
+    guard(a.req, a.res, vi.fn());
+    await flush();
+
+    a.res.emit('close');
+    a.res.status(500).json({ error: 'boom' });
+    await flush();
+
+    expect(store.size).toBe(0);
+
+    const b = makeReqRes('aborted-failure', { url: 'b' });
+    const retryNext = vi.fn();
+    guard(b.req, b.res, retryNext);
+    await flush();
+
+    expect(retryNext).toHaveBeenCalledTimes(1);
+  });
+
+  it('finalizes responses written through send() and end()', async () => {
+    for (const write of ['send', 'end'] as const) {
+      const { redis, store, expiries } = makeRedis();
+      const guard = createIdempotencyBodyGuard(redis);
+      const a = makeReqRes(`write-${write}`, { a: 1 });
+      guard(a.req, a.res, vi.fn());
+      await flush();
+      a.res.status(202);
+      a.res[write]({ ok: true });
+      await flush();
+      expect(store.size).toBe(1);
+      expect([...expiries.values()]).toEqual([86_400]);
+    }
   });
 
   it('fails open when Redis is unavailable', async () => {

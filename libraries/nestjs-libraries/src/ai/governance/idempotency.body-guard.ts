@@ -126,7 +126,10 @@ export function createIdempotencyBodyGuard(
       return;
     }
 
-    res.once('finish', () => {
+    let finalized = false;
+    const finalize = () => {
+      if (finalized) return;
+      finalized = true;
       const statusCode = res.statusCode || 200;
       if (statusCode >= 200 && statusCode < 400) {
         void redis
@@ -141,7 +144,30 @@ export function createIdempotencyBodyGuard(
           // pending TTL
         });
       }
-    });
+    };
+
+    // Capture the status at the moment the handler writes its response, not
+    // when the socket emits `finish`: a client can disconnect before the
+    // handler responds, so `finish` may never fire even though the mutation
+    // completed (and its response was cached upstream for retries).
+    const originalJson = res.json.bind(res);
+    res.json = ((body?: unknown) => {
+      finalize();
+      return originalJson(body as any);
+    }) as Response['json'];
+    const originalSend = res.send.bind(res);
+    res.send = ((body?: unknown) => {
+      finalize();
+      return originalSend(body as any);
+    }) as Response['send'];
+    const originalEnd = res.end.bind(res);
+    res.end = ((...args: any[]) => {
+      finalize();
+      return (originalEnd as (...inner: any[]) => Response)(...args);
+    }) as Response['end'];
+
+    // Fallback for responses completed without one of the wrapped writers.
+    res.once('finish', finalize);
     next();
   }
 
