@@ -6,7 +6,7 @@ import { CodesService } from '@postmill-ai/nestjs-libraries/services/codes.servi
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { pricing, ADDONS, addonPackSize } from '@postmill-ai/nestjs-libraries/database/prisma/subscriptions/pricing';
 import { PaymentsUnsupportedOperationError, PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
-import { acquireLockWithOwner } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
+import { acquireLockWithOwner, releaseLock, renewLock } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 
 const lockState = vi.hoisted(() => ({ held: new Map<string, string>() }));
 vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
@@ -15,6 +15,7 @@ vi.mock('@postmill-ai/nestjs-libraries/redis/redis-lock', () => ({
     lockState.held.set(key, key);
     return key;
   }),
+  renewLock: vi.fn(async () => true),
   releaseLock: vi.fn(async (key: string, owner: string) => {
     if (lockState.held.get(key) === owner) lockState.held.delete(key);
   }),
@@ -1661,6 +1662,172 @@ describe('createOrUpdateAddon concurrency', () => {
       expect(capability.upsertAddon).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('renews the lease so a purchase paused past the TTL keeps another replica out', async () => {
+    vi.useFakeTimers();
+    const acquire = vi.mocked(acquireLockWithOwner);
+    const renew = vi.mocked(renewLock);
+    const release = vi.mocked(releaseLock);
+    const acquired = acquire.getMockImplementation();
+    const renewed = renew.getMockImplementation();
+    const released = release.getMockImplementation();
+    const owners = new Map<string, string>();
+    const expiries = new Map<string, number>();
+    acquire.mockImplementation(async (key: string, ttlSec = 120) => {
+      if ((expiries.get(key) ?? 0) > Date.now()) return null;
+      const token = `owner-${owners.size + 1}`;
+      owners.set(key, token);
+      expiries.set(key, Date.now() + ttlSec * 1000);
+      return token;
+    });
+    renew.mockImplementation(async (key: string, owner: string, ttlSec = 120) => {
+      if (owners.get(key) !== owner) return false;
+      expiries.set(key, Date.now() + ttlSec * 1000);
+      return true;
+    });
+    release.mockImplementation(async (key: string, owner: string) => {
+      if (owners.get(key) === owner) {
+        owners.delete(key);
+        expiries.delete(key);
+      }
+    });
+    try {
+      const first = build();
+      const second = build();
+      first.subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', isLifetime: false });
+      second.subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', isLifetime: false });
+      let releasePurchase!: () => void;
+      let purchaseStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        purchaseStarted = resolve;
+      });
+      first.capability.upsertAddon.mockImplementation(async () => {
+        purchaseStarted();
+        await new Promise<void>((resolve) => {
+          releasePurchase = resolve;
+        });
+      });
+
+      const firstRun = first.service.createOrUpdateAddon('org-1', 'storage', 1);
+      await started;
+      // The first purchase is paused beyond the lock's original 120s TTL.
+      await vi.advanceTimersByTimeAsync(125_000);
+      expect(renew).toHaveBeenCalled();
+
+      const secondRun = second.service.createOrUpdateAddon('org-1', 'storage', 1);
+      const rejected = expect(secondRun).rejects.toThrow('already in progress');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await rejected;
+      expect(second.capability.upsertAddon).not.toHaveBeenCalled();
+      expect(first.capability.upsertAddon).toHaveBeenCalledTimes(1);
+
+      releasePurchase();
+      await firstRun;
+      expect(owners.size).toBe(0);
+    } finally {
+      acquire.mockImplementation(acquired!);
+      renew.mockImplementation(renewed!);
+      release.mockImplementation(released!);
+      vi.useRealTimers();
+    }
+  });
+
+  it('fences the local write-through when the lease is lost after the vendor call', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', isLifetime: false });
+    const renew = vi.mocked(renewLock);
+    const original = renew.getMockImplementation();
+    renew
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    try {
+      await expect(service.createOrUpdateAddon('org-1', 'storage', 1)).rejects.toThrow(
+        'lost its lock',
+      );
+      expect(capability.upsertAddon).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+      expect(lockState.held.size).toBe(0);
+    } finally {
+      renew.mockImplementation(original!);
+    }
+  });
+
+  it('fences the local quantity write when the lease is lost during the add-on quantity read', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', isLifetime: false });
+    const renew = vi.mocked(renewLock);
+    const original = renew.getMockImplementation();
+    let leaseLost = false;
+    capability.listAddonQuantities.mockImplementation(async () => {
+      // Another replica takes the expired lease while the vendor read is in flight.
+      leaseLost = true;
+      return { storage: 2 };
+    });
+    renew.mockImplementation(async () => !leaseLost);
+    try {
+      await expect(service.createOrUpdateAddon('org-1', 'storage', 1)).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringContaining('lost its lock'),
+      });
+      expect(capability.listAddonQuantities).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+      expect(lockState.held.size).toBe(0);
+    } finally {
+      renew.mockImplementation(original!);
+    }
+  });
+
+  it('fences the local quantity write when the lease is lost during a cancel resync read', async () => {
+    const { service, capability, subscriptionService } = build();
+    const renew = vi.mocked(renewLock);
+    const original = renew.getMockImplementation();
+    let leaseLost = false;
+    capability.listAddonQuantities.mockImplementation(async () => {
+      leaseLost = true;
+      return { storage: 0 };
+    });
+    renew.mockImplementation(async () => !leaseLost);
+    try {
+      await expect(service.cancelAddon('org-1', 'storage')).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringContaining('lost its lock'),
+      });
+      expect(capability.cancelAddon).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.updateAddonQuantities).not.toHaveBeenCalled();
+      expect(lockState.held.size).toBe(0);
+    } finally {
+      renew.mockImplementation(original!);
+    }
+  });
+
+  it('fences the customer binding write when the lease is lost during ensureCustomer', async () => {
+    const { service, capability, subscriptionService } = build(fakeCapability(), {
+      paymentId: null,
+      paymentProvider: null,
+    });
+    subscriptionService.getSubscription.mockResolvedValue({ provider: 'stripe', isLifetime: false });
+    const renew = vi.mocked(renewLock);
+    const original = renew.getMockImplementation();
+    let leaseLost = false;
+    capability.ensureCustomer.mockImplementation(async () => {
+      leaseLost = true;
+      return 'cus_new';
+    });
+    renew.mockImplementation(async () => !leaseLost);
+    try {
+      await expect(service.createOrUpdateAddon('org-1', 'storage', 1)).rejects.toMatchObject({
+        status: 409,
+        message: expect.stringContaining('lost its lock'),
+      });
+      expect(capability.ensureCustomer).toHaveBeenCalledTimes(1);
+      expect(subscriptionService.updateCustomerId).not.toHaveBeenCalled();
+      expect(capability.upsertAddon).not.toHaveBeenCalled();
+      expect(lockState.held.size).toBe(0);
+    } finally {
+      renew.mockImplementation(original!);
     }
   });
 });

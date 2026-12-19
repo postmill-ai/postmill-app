@@ -57,6 +57,7 @@ import { isWebhookVerificationError } from './payments.errors';
 import {
   acquireLockWithOwner,
   releaseLock,
+  renewLock,
 } from '@postmill-ai/nestjs-libraries/redis/redis-lock';
 
 /** A `Subscription.provider` value that no kernel module answers to (lifetime codes, admin grants). */
@@ -74,6 +75,7 @@ const WEBHOOK_CLAIM_LEASE_MS = 10 * 60_000;
 // check-create/write-through sequence per org+type so two first purchases cannot
 // both observe "none" and each create a separate Stripe subscription.
 const ADDON_LOCK_TTL_SECONDS = 120;
+const ADDON_LOCK_RENEW_MS = Math.floor((ADDON_LOCK_TTL_SECONDS * 1000) / 3);
 const ADDON_LOCK_RETRY_MS = 250;
 const ADDON_LOCK_RETRIES = 20;
 
@@ -82,6 +84,13 @@ interface Binding {
   capability: PaymentsCapability;
   /** `Organization.paymentId` when it was issued by this provider, else null. */
   customerRef: string | null;
+}
+
+interface AddonLease {
+  /** Renew and verify ownership before a side effect; throws if the lease was lost. */
+  assertHeld(): Promise<void>;
+  /** Stop background renewal; does not release the Redis lock. */
+  stop(): void;
 }
 
 interface ReminderSubscription {
@@ -221,8 +230,16 @@ export class PaymentsService {
     return org as Organization;
   }
 
-  /** Customer ref for a web provider, creating the vendor customer on first use and binding the org to it. */
-  private async _ensureCustomer(org: Organization, binding: Binding): Promise<string | null> {
+  /**
+   * Customer ref for a web provider, creating the vendor customer on first use and
+   * binding the org to it. Callers that hold an add-on lease pass it so ownership is
+   * rechecked immediately before the local customer write, after the vendor call.
+   */
+  private async _ensureCustomer(
+    org: Organization,
+    binding: Binding,
+    lease?: AddonLease
+  ): Promise<string | null> {
     if (binding.customerRef) {
       return binding.customerRef;
     }
@@ -239,6 +256,9 @@ export class PaymentsService {
       existingRef: null,
     });
     if (ref) {
+      // The vendor call can outlast the remaining lease and another replica may
+      // already have acquired it, so recheck ownership adjacent to the DB write.
+      await lease?.assertHeld();
       await this._subscriptionService.updateCustomerId(org.id, ref, binding.providerId);
       binding.customerRef = ref;
     }
@@ -1134,15 +1154,69 @@ export class PaymentsService {
   }
 
   /**
+   * Keep an add-on lock alive while a vendor/database sequence may outlast its
+   * TTL, and fence critical side effects with an ownership check. Renewal is
+   * compare-and-expire, so a replica that paused past the TTL and resumes after
+   * another owner took over cannot extend or complete the stale sequence.
+   */
+  private _startAddonLease(lockKey: string, owner: string): AddonLease {
+    let lost = false;
+    let stopped = false;
+    let renewing = false;
+
+    const renew = async (): Promise<boolean> => {
+      try {
+        const renewed = await renewLock(lockKey, owner, ADDON_LOCK_TTL_SECONDS);
+        if (!renewed) {
+          lost = true;
+        }
+        return renewed;
+      } catch (err) {
+        this._logger.warn(
+          `Failed to renew add-on lock ${lockKey}: ${(err as Error)?.message ?? err}`
+        );
+        return false;
+      }
+    };
+
+    const timer = setInterval(() => {
+      if (stopped || lost || renewing) {
+        return;
+      }
+      renewing = true;
+      void renew().finally(() => {
+        renewing = false;
+      });
+    }, ADDON_LOCK_RENEW_MS);
+    timer.unref?.();
+
+    return {
+      assertHeld: async () => {
+        if (stopped || lost || !(await renew())) {
+          throw new ConflictException(
+            'The add-on update lost its lock for this organization; please retry'
+          );
+        }
+      },
+      stop: () => {
+        stopped = true;
+        clearInterval(timer);
+      },
+    };
+  }
+
+  /**
    * Serialize add-on mutations per organization + type across replicas. The
-   * locks are held through the vendor call and the local quantity write-through,
-   * so a duplicate request waits and then converges on the subscription the
-   * winner created instead of creating a second recurring charge.
+   * locks are renewed through the vendor call and the local quantity
+   * write-through, so a duplicate request waits and then converges on the
+   * subscription the winner created instead of creating a second recurring
+   * charge. If ownership is lost anyway (e.g. the process paused past the TTL),
+   * completion is fenced and the stale sequence does not write local state.
    */
   private async _withAddonLock<T>(
     organizationId: string,
     type: AddonType,
-    action: () => Promise<T>
+    action: (lease: AddonLease) => Promise<T>
   ): Promise<T> {
     const lockKey = `billing:addon:${organizationId}:${type}`;
     const releaseLocal = await this._queueAddonLock(lockKey);
@@ -1157,9 +1231,11 @@ export class PaymentsService {
         // subscription is worse than making the client retry.
         throw new ConflictException('An add-on update is already in progress for this organization');
       }
+      const lease = this._startAddonLease(lockKey, owner);
       try {
-        return await action();
+        return await action(lease);
       } finally {
+        lease.stop();
         try {
           await releaseLock(lockKey, owner);
         } catch (err) {
@@ -1175,7 +1251,7 @@ export class PaymentsService {
   }
 
   async createOrUpdateAddon(organizationId: string, type: AddonType, packs: number) {
-    return this._withAddonLock(organizationId, type, async () => {
+    return this._withAddonLock(organizationId, type, async (lease) => {
       const org = await this._org(organizationId);
       // Add-ons are separate vendor subscriptions that ride on a base
       // subscription. Without one (never subscribed, base torn down, or a
@@ -1198,17 +1274,20 @@ export class PaymentsService {
         );
       }
       const binding = await this._bind(org);
-      const customerRef = await this._ensureCustomer(org, binding);
+      await lease.assertHeld();
+      const customerRef = await this._ensureCustomer(org, binding, lease);
+      await lease.assertHeld();
       await this._require(binding, 'upsertAddon')(customerRef!, this._addon(type), packs);
       // Write-through so the purchased capacity reflects immediately; the vendor
       // webhook stays the reconciler. Idempotent.
-      await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability);
+      await lease.assertHeld();
+      await this.syncAddonQuantities(binding.providerId, customerRef!, binding.capability, lease);
       return { ok: true };
     });
   }
 
   async cancelAddon(organizationId: string, type: AddonType) {
-    return this._withAddonLock(organizationId, type, async () => {
+    return this._withAddonLock(organizationId, type, async (lease) => {
       const org = await this._org(organizationId);
       const binding = await this.resolveOrgProvider(org);
       // Cancelling never creates a vendor customer. An org that never subscribed,
@@ -1217,13 +1296,25 @@ export class PaymentsService {
       if (!binding || !customerRef) {
         return { ok: true };
       }
+      await lease.assertHeld();
       await this._require(binding, 'cancelAddon')(customerRef, type);
-      await this.syncAddonQuantities(binding.providerId, customerRef, binding.capability);
+      await lease.assertHeld();
+      await this.syncAddonQuantities(binding.providerId, customerRef, binding.capability, lease);
       return { ok: true };
     });
   }
 
-  async syncAddonQuantities(providerId: string, customerRef: string, capability?: PaymentsCapability) {
+  /**
+   * Reconcile local add-on quantities from the vendor. Callers that hold an add-on
+   * lease pass it so ownership is rechecked immediately before the local write,
+   * after the vendor read; webhook/checkout callers omit it.
+   */
+  async syncAddonQuantities(
+    providerId: string,
+    customerRef: string,
+    capability?: PaymentsCapability,
+    lease?: AddonLease
+  ) {
     const org = await this._organizationService.getOrgByCustomerId(customerRef, providerId);
     if (!org?.id) {
       return { ok: true };
@@ -1237,6 +1328,9 @@ export class PaymentsService {
     for (const type of Object.keys(ADDONS) as AddonType[]) {
       payload[ADDONS[type].column] = (quantities[type] || 0) * addonPackSize(type);
     }
+    // The vendor read is unbounded; if the lease expired or was taken over while
+    // it ran, reject before persisting stale quantities.
+    await lease?.assertHeld();
     await this._subscriptionService.updateAddonQuantities(org.id, payload);
     return { ok: true };
   }
