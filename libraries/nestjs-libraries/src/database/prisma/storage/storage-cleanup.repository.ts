@@ -4,6 +4,11 @@ import { PrismaService } from '@postmill-ai/nestjs-libraries/database/prisma/pri
 
 type CleanupDb = Prisma.TransactionClient | PrismaService;
 
+type PageOptions = {
+  cursor?: string;
+  take: number;
+};
+
 /**
  * Data access for durable storage-object cleanup (KAN-1168).
  *
@@ -16,7 +21,17 @@ type CleanupDb = Prisma.TransactionClient | PrismaService;
 export class StorageCleanupRepository {
   constructor(private readonly _prisma: PrismaService) {}
 
-  findOrganizationFiles(orgId: string, db: CleanupDb = this._prisma) {
+  /**
+   * One keyset page of organization File rows. Callers walk pages by passing
+   * the previous page's last id as `cursor`; the transaction holds all rows
+   * still, so this is a stable snapshot without loading the whole library at
+   * once (KAN-2489).
+   */
+  findOrganizationFiles(
+    orgId: string,
+    db: CleanupDb = this._prisma,
+    { cursor, take }: PageOptions = { take: 200 },
+  ) {
     return db.file.findMany({
       where: { organizationId: orgId },
       select: {
@@ -26,14 +41,42 @@ export class StorageCleanupRepository {
         metadata: true,
         storageProviderId: true,
       },
+      orderBy: { id: 'asc' },
+      take,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
   }
 
-  findOrganizationSubmissions(orgId: string, db: CleanupDb = this._prisma) {
+  findOrganizationSubmissions(
+    orgId: string,
+    db: CleanupDb = this._prisma,
+    { cursor, take }: PageOptions = { take: 100 },
+  ) {
     return db.templateStoreSubmission.findMany({
       where: { organizationId: orgId },
       select: { id: true, archivePath: true, renders: true },
+      orderBy: { id: 'asc' },
+      take,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
+  }
+
+  /**
+   * Resolve which of a bounded page's render file ids still belong to this
+   * organization. Avoids a full-organization file-id Set in memory when
+   * TemplateStoreSubmission rows are paged.
+   */
+  async findExistingOrganizationFileIds(
+    orgId: string,
+    ids: string[],
+    db: CleanupDb = this._prisma,
+  ): Promise<string[]> {
+    if (!ids.length) return [];
+    const rows = await db.file.findMany({
+      where: { organizationId: orgId, id: { in: ids } },
+      select: { id: true },
+    });
+    return rows.map((row) => row.id);
   }
 
   async createTasks(
@@ -61,10 +104,21 @@ export class StorageCleanupRepository {
     });
   }
 
-  findOrganizationTasks(orgId: string) {
+  /**
+   * A bounded batch of an organization's cleanup rows for immediate post-commit
+   * processing. Anything beyond the batch stays queued for the retention sweep.
+   */
+  findOrganizationTasks(orgId: string, limit?: number) {
     return this._prisma.storageCleanupTask.findMany({
       where: { organizationId: orgId },
       orderBy: [{ attempts: 'asc' }, { nextAttemptAt: 'asc' }],
+      ...(limit === undefined ? {} : { take: limit }),
+    });
+  }
+
+  countOrganizationTasks(orgId: string) {
+    return this._prisma.storageCleanupTask.count({
+      where: { organizationId: orgId },
     });
   }
 

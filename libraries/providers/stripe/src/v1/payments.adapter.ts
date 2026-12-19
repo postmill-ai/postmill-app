@@ -985,10 +985,10 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const charges = await this.stripe.charges.list({ customer: customerRef, limit: 100 });
     let hasQualifyingOwnedCharge = false;
     for (const charge of charges.data) {
-      if (charge.amount <= 1000) {
+      if (charge.status !== 'succeeded' || charge.amount <= 1000) {
         continue;
       }
-      if (await this._chargeIsOwned(charge)) {
+      if (await this._chargeIsOwned(charge, true)) {
         hasQualifyingOwnedCharge = true;
         break;
       }
@@ -1036,9 +1036,18 @@ export class StripePaymentsAdapter implements PaymentsCapability {
    * same key automatically). The minute bucket keeps a concurrent first-purchase
    * burst on one key while ensuring a later re-purchase after cancellation is
    * not mistaken for the original attempt (Stripe retains keys for 24h).
+   * Replacing an existing incomplete add-on includes its id so the fresh create
+   * can never replay the prior incomplete create's key.
    */
-  private _addonCreateIdempotencyKey(customerRef: string, type: string): string {
-    return `postmill-addon:${customerRef}:${type}:${Math.floor(Date.now() / 60_000)}`;
+  private _addonCreateIdempotencyKey(
+    customerRef: string,
+    type: string,
+    replacingSubscriptionId?: string,
+  ): string {
+    const bucket = Math.floor(Date.now() / 60_000);
+    return `postmill-addon:${customerRef}:${type}:${bucket}${
+      replacingSubscriptionId ? `:replace:${replacingSubscriptionId}` : ''
+    }`;
   }
 
   async upsertAddon(customerRef: string, addon: PaymentsAddonSpec, packs: number): Promise<void> {
@@ -1050,10 +1059,19 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (base?.cancel_at_period_end || base?.cancel_at) {
       throw new Error('Add-ons cannot be changed while the subscription is scheduled to cancel');
     }
-    const existing = (await this._getAddonSubscriptions(customerRef)).find(
+    // Use the non-terminal lookup: a past_due/unpaid/incomplete add-on still
+    // exists and must be updated or canceled, never duplicated by a create.
+    const existing = (await this._getAddonSubscriptionsForCancellation(customerRef)).find(
       (s) => s.metadata?.addon === addon.type,
     );
-    if (existing) {
+    let replacingIncompleteId: string | undefined;
+    if (existing?.status === 'incomplete') {
+      // `incomplete` subscriptions only accept metadata/default_source updates,
+      // so cancel_at_period_end and item updates are rejected (KAN-711). They
+      // never provided capacity; cancel the stale row and create a fresh one.
+      await this.stripe.subscriptions.cancel(existing.id);
+      replacingIncompleteId = existing.id;
+    } else if (existing) {
       await this.stripe.subscriptions.update(existing.id, {
         cancel_at_period_end: false,
         items: [{ id: existing.items.data[0].id, quantity }],
@@ -1068,20 +1086,28 @@ export class StripePaymentsAdapter implements PaymentsCapability {
         items: [{ price: price.id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
       },
-      { idempotencyKey: this._addonCreateIdempotencyKey(customerRef, addon.type) },
+      {
+        idempotencyKey: this._addonCreateIdempotencyKey(
+          customerRef,
+          addon.type,
+          replacingIncompleteId,
+        ),
+      },
     );
   }
 
   async cancelAddon(customerRef: string, type: string): Promise<void> {
-    const matches = (await this._getAddonSubscriptions(customerRef)).filter(
+    const matches = (await this._getAddonSubscriptionsForCancellation(customerRef)).filter(
       (s) => s.metadata?.addon === type,
     );
     await Promise.all(
       matches.map((s) =>
-        this.stripe.subscriptions.update(s.id, {
-          cancel_at_period_end: true,
-          metadata: { service: SERVICE_TAG, addon: type },
-        }),
+        s.status === 'incomplete'
+          ? this.stripe.subscriptions.cancel(s.id)
+          : this.stripe.subscriptions.update(s.id, {
+              cancel_at_period_end: true,
+              metadata: { service: SERVICE_TAG, addon: type },
+            }),
       ),
     );
   }
@@ -1120,10 +1146,15 @@ export class StripePaymentsAdapter implements PaymentsCapability {
    */
   private async _chargeIsOwned(
     charge: Stripe.Charge,
+    propagateTransient = false,
     cache: ChargeLookupCache = createChargeLookupCache(),
   ): Promise<boolean> {
-    const invoice = await this._resolveInvoice((charge as any).invoice, cache);
-    if (invoice && (await this._invoiceIsOwned(invoice, cache))) {
+    const invoice = await this._resolveInvoice(
+      (charge as any).invoice,
+      cache,
+      propagateTransient,
+    );
+    if (invoice && (await this._invoiceIsOwned(invoice, cache, propagateTransient))) {
       return true;
     }
 
@@ -1131,15 +1162,25 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (!paymentIntentId) {
       return false;
     }
-    const paymentIntent = await this._resolvePaymentIntent((charge as any).payment_intent, cache);
+    const paymentIntent = await this._resolvePaymentIntent(
+      (charge as any).payment_intent,
+      cache,
+      propagateTransient,
+    );
     if (paymentIntent?.metadata?.service === SERVICE_TAG) {
       return true;
     }
 
     // Current API: follow the charge's payment intent to its invoice payment,
     // then apply the subscription ownership rule the webhook path uses.
-    const linkedInvoice = await this._invoiceForPaymentIntent(paymentIntentId, cache);
-    return !!linkedInvoice && (await this._invoiceIsOwned(linkedInvoice, cache));
+    const linkedInvoice = await this._invoiceForPaymentIntent(
+      paymentIntentId,
+      cache,
+      propagateTransient,
+    );
+    return (
+      !!linkedInvoice && (await this._invoiceIsOwned(linkedInvoice, cache, propagateTransient))
+    );
   }
 
   private _chargePaymentIntentId(charge: Stripe.Charge): string | undefined {
@@ -1150,9 +1191,28 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return typeof ref === 'string' ? ref : ref.id;
   }
 
+  /**
+   * Ownership lookups treat a Stripe 404/resource_missing as a proven-absent
+   * resource and fail closed (not ours). Any other failure (timeout, 5xx, auth)
+   * is indeterminate: billing history and discount checks propagate it so the
+   * caller can retry instead of silently dropping owned charges, while refunds
+   * keep failing closed because an unproven charge must never be refunded.
+   */
+  private _ownershipLookupFallback<T>(
+    err: unknown,
+    fallback: T,
+    propagateTransient: boolean,
+  ): T {
+    if (propagateTransient && !this._isStripeNotFound(err)) {
+      throw err;
+    }
+    return fallback;
+  }
+
   private _resolveInvoice(
     ref: unknown,
     cache: ChargeLookupCache,
+    propagateTransient = false,
   ): Promise<Stripe.Invoice | null> {
     if (!ref) {
       return Promise.resolve(null);
@@ -1169,8 +1229,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       try {
         const invoice = await this.stripe.invoices.retrieve(ref);
         return (invoice as any)?.deleted ? null : invoice;
-      } catch {
-        return null;
+      } catch (err) {
+        return this._ownershipLookupFallback(err, null, propagateTransient);
       }
     });
   }
@@ -1178,6 +1238,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   private _resolvePaymentIntent(
     ref: unknown,
     cache: ChargeLookupCache,
+    propagateTransient = false,
   ): Promise<Stripe.PaymentIntent | null> {
     if (!ref) {
       return Promise.resolve(null);
@@ -1191,8 +1252,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return cached(cache.paymentIntents, ref, async () => {
       try {
         return await this.stripe.paymentIntents.retrieve(ref);
-      } catch {
-        return null;
+      } catch (err) {
+        return this._ownershipLookupFallback(err, null, propagateTransient);
       }
     });
   }
@@ -1200,11 +1261,12 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   private _invoiceIsOwned(
     invoice: Stripe.Invoice,
     cache: ChargeLookupCache,
+    propagateTransient = false,
   ): Promise<boolean> {
     const id = (invoice as any).id;
     if (typeof id === 'string') {
       return cached(cache.invoiceOwnership, id, () =>
-        this._resolveInvoiceOwnership(invoice, cache),
+        this._resolveInvoiceOwnership(invoice, cache, propagateTransient),
       );
     }
     const objectKey = invoice as unknown as object;
@@ -1212,7 +1274,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     if (existing) {
       return existing;
     }
-    const promise = this._resolveInvoiceOwnership(invoice, cache);
+    const promise = this._resolveInvoiceOwnership(invoice, cache, propagateTransient);
     cache.invoiceObjectOwnership.set(objectKey, promise);
     return promise;
   }
@@ -1220,6 +1282,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   private async _resolveInvoiceOwnership(
     invoice: Stripe.Invoice,
     cache: ChargeLookupCache,
+    propagateTransient = false,
   ): Promise<boolean> {
     const details = (invoice as any).parent?.subscription_details;
     if (details?.metadata?.service === SERVICE_TAG) {
@@ -1236,8 +1299,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       try {
         const subscription = await this.stripe.subscriptions.retrieve(ref as string);
         return subscription.metadata?.service === SERVICE_TAG;
-      } catch {
-        return false;
+      } catch (err) {
+        return this._ownershipLookupFallback(err, false, propagateTransient);
       }
     });
   }
@@ -1245,6 +1308,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   private _listInvoicePayments(
     paymentIntentId: string,
     cache: ChargeLookupCache,
+    propagateTransient = false,
   ): Promise<any[]> {
     return cached(cache.invoicePayments, paymentIntentId, async () => {
       try {
@@ -1254,10 +1318,8 @@ export class StripePaymentsAdapter implements PaymentsCapability {
           expand: ['data.invoice'],
         });
         return invoicePayments.data ?? [];
-      } catch {
-        // Ownership fails closed; an unknown charge may belong to another app.
-        // A lookup failure is also non-fatal for PDF decoration.
-        return [];
+      } catch (err) {
+        return this._ownershipLookupFallback(err, [], propagateTransient);
       }
     });
   }
@@ -1265,9 +1327,18 @@ export class StripePaymentsAdapter implements PaymentsCapability {
   private async _invoiceForPaymentIntent(
     paymentIntentId: string,
     cache: ChargeLookupCache,
+    propagateTransient = false,
   ): Promise<Stripe.Invoice | null> {
-    for (const invoicePayment of await this._listInvoicePayments(paymentIntentId, cache)) {
-      const invoice = await this._resolveInvoice(invoicePayment.invoice, cache);
+    for (const invoicePayment of await this._listInvoicePayments(
+      paymentIntentId,
+      cache,
+      propagateTransient,
+    )) {
+      const invoice = await this._resolveInvoice(
+        invoicePayment.invoice,
+        cache,
+        propagateTransient,
+      );
       if (invoice) {
         return invoice;
       }
@@ -1302,7 +1373,7 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     const ownedFlags = await this._mapWithConcurrency(
       charges,
       CHARGE_LOOKUP_CONCURRENCY,
-      (charge) => this._chargeIsOwned(charge, cache),
+      (charge) => this._chargeIsOwned(charge, true, cache),
     );
     return charges.filter((_, index) => ownedFlags[index]);
   }

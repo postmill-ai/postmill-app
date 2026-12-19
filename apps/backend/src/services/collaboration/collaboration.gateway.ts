@@ -51,6 +51,12 @@ export interface CollaborationIdentity {
   isSuperAdmin: boolean;
 }
 
+interface CollaborationAuthInputs {
+  token: string;
+  req: http.IncomingMessage;
+  cookies: Record<string, string>;
+}
+
 @Injectable()
 export class CollaborationGateway {
   private readonly logger = new Logger(CollaborationGateway.name);
@@ -186,7 +192,8 @@ export class CollaborationGateway {
             url,
             identity,
             access.canWrite,
-            replay
+            replay,
+            { token, req, cookies }
           );
         })
         .catch(() => {
@@ -292,7 +299,8 @@ export class CollaborationGateway {
     url: URL,
     identity: CollaborationIdentity,
     initialCanWrite: boolean,
-    pendingMessages: RawData[]
+    pendingMessages: RawData[],
+    authInputs: CollaborationAuthInputs
   ) {
       // Defensive: a socket that is already closing/closed must not create or join a
       // room. Callers also check before invoking this, but keeping the guard here
@@ -334,13 +342,37 @@ export class CollaborationGateway {
       this.clientRoom.set(socket, roomName);
 
       if (rawRoom.startsWith('design_')) {
+        let accessRevoked = false;
         reauthzTimer = setInterval(() => {
-          this._authorizeRoom(rawRoom, identity)
-            .then((access) => {
-              if (!access) {
+          this._authenticate(
+            authInputs.token,
+            authInputs.req,
+            authInputs.cookies
+          )
+            .then(async (freshIdentity) => {
+              if (accessRevoked) return;
+              if (
+                !freshIdentity ||
+                freshIdentity.userId !== identity.userId
+              ) {
                 // Revoke write access before starting the close handshake so
                 // frames the peer sends while the socket is CLOSING are dropped
                 // rather than applied to the room.
+                accessRevoked = true;
+                canWrite = false;
+                socket.close(4002, 'Invalid token');
+                return;
+              }
+              if (freshIdentity.orgId !== identity.orgId) {
+                accessRevoked = true;
+                canWrite = false;
+                socket.close(4003, 'Design access denied');
+                return;
+              }
+              const access = await this._authorizeRoom(rawRoom, freshIdentity);
+              if (accessRevoked) return;
+              if (!access) {
+                accessRevoked = true;
                 canWrite = false;
                 socket.close(4003, 'Design access denied');
                 return;

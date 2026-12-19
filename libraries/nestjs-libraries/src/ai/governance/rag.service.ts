@@ -237,7 +237,7 @@ class EmbeddingUnavailableError extends Error {
 }
 
 interface RagQueueJob {
-  kind?: 'index' | 'delete-source';
+  kind?: 'index' | 'delete-source' | 'prune-source';
   organizationId: string;
   sourceType: string;
   sourceId: string;
@@ -255,7 +255,7 @@ interface RagDeadLetterEntry {
   sourceType: string;
   sourceId: string;
   brandProfileId?: string;
-  kind: 'index' | 'delete-source';
+  kind: 'index' | 'delete-source' | 'prune-source';
   indexVersion?: string;
   attempts: number;
   lastError: string;
@@ -476,10 +476,32 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         brandProfileId: params.brandProfileId,
       });
       if (!deadLettered) {
-        if (
-          !isPlainHash ||
-          (await this._hasStoredVectors(params.organizationId, params.sourceType, sourceId))
-        ) {
+        if (!isPlainHash) {
+          // A text-only row has no external points of its own. Reconcile any
+          // older external generation left behind by the previous text-only
+          // replacement path before taking the unchanged-content skip. This is
+          // a request-path save/API call, so on failure queue a durable retry
+          // for the prune fence before surfacing the error to the caller.
+          try {
+            await this._reconcileTextOnlyExternal(
+              params.organizationId,
+              params.sourceType,
+              sourceId,
+              indexVersion,
+            );
+          } catch (err) {
+            await this._enqueueSourcePrune(
+              params.organizationId,
+              params.sourceType,
+              sourceId,
+              indexVersion,
+            );
+            throw err;
+          }
+          this._logger.debug(`Content unchanged for ${params.sourceType}:${sourceId}, skipping re-index`);
+          return;
+        }
+        if (await this._hasStoredVectors(params.organizationId, params.sourceType, sourceId)) {
           this._logger.debug(`Content unchanged for ${params.sourceType}:${sourceId}, skipping re-index`);
           return;
         }
@@ -644,29 +666,46 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       }));
     }
 
-    if (useExternal && embeddings.length === created.length) {
-      const points = created
-        .map((idx, i) => ({
-          // Deterministic per (org, source, version, chunk) so a retry of the
-          // same job overwrites any partially written attempt instead of
-          // leaving duplicate points behind. These are also the local row ids,
-          // so the self-removal check can identify this job's own generation.
-          id: idx.id,
-          vector: embeddings[i],
-          text: idx.chunk,
-          sourceType,
-          sourceId,
-          brandProfileId,
-          indexVersion: Number(version),
-        }))
-        .filter((p) => Array.isArray(p.vector) && p.vector.length > 0);
+    if (useExternal) {
+      const hasVectors = embeddings.length > 0 && embeddings.length === created.length;
       try {
-        await store.adapter.upsertBatch(organizationId, points);
-        // External stores do not know about the local delete above, so prune the
-        // previous generation by version filter once the new batch is written.
-        // Failures throw: the worker requeues the job and the retry prunes again
-        // by filter rather than depending on remembered point ids.
-        if (points.length > 0) {
+        if (hasVectors) {
+          const points = created
+            .map((idx, i) => ({
+              // Deterministic per (org, source, version, chunk) so a retry of the
+              // same job overwrites any partially written attempt instead of
+              // leaving duplicate points behind. These are also the local row ids,
+              // so the self-removal check can identify this job's own generation.
+              id: idx.id,
+              vector: embeddings[i],
+              text: idx.chunk,
+              sourceType,
+              sourceId,
+              brandProfileId,
+              indexVersion: Number(version),
+            }))
+            .filter((p) => Array.isArray(p.vector) && p.vector.length > 0);
+          await store.adapter.upsertBatch(organizationId, points);
+          // External stores do not know about the local delete above, so prune the
+          // previous generation by version filter once the new batch is written.
+          // Failures throw: the worker requeues the job and the retry prunes again
+          // by filter rather than depending on remembered point ids.
+          if (points.length > 0) {
+            await this._pruneExternalSource(
+              store.adapter,
+              organizationId,
+              sourceType,
+              sourceId,
+              version,
+              created.map((row) => row.id),
+            );
+          }
+        } else {
+          // A text-only replacement writes no external points, but the older
+          // generations still live in the external store and would be returned
+          // by vector search once query embedding works again. Prune them with
+          // the same generation-safe filter instead of skipping cleanup just
+          // because there is no new batch to upsert.
           await this._pruneExternalSource(
             store.adapter,
             organizationId,
@@ -832,6 +871,36 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  // Text-only rows have no external points of their own, so any points still in
+  // the external store belong to an older generation left behind by the pre-fix
+  // text-only replacement path (or a legacy unversioned write). Prune below the
+  // current source version without allocating a new submission version, so a
+  // concurrent save that already owns a newer version is never invalidated and
+  // its points are preserved. Strict resolution makes a configured external
+  // store fail cleanup when unreachable instead of silently falling back to
+  // local; only search/indexing keep the non-strict fallback. Returns true when
+  // an external store is active and cleanup ran.
+  private async _reconcileTextOnlyExternal(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    fenceVersion?: bigint,
+  ): Promise<boolean> {
+    const store = await this._resolveStore(true);
+    if (store.kind !== 'external') return false;
+    const indexVersion =
+      fenceVersion ??
+      (await this._aiRagRepository.getCurrentSourceVersion(
+        organizationId,
+        sourceType,
+        sourceId,
+      ));
+    await store.adapter.removeSource(organizationId, sourceType, sourceId, {
+      below: indexVersion,
+    });
+    return true;
+  }
+
   private async _computeEmbeddings(
     chunks: string[],
     organizationId: string,
@@ -854,10 +923,31 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
 
       const batchSize = 20;
       const allEmbeddings: number[][] = [];
+      // Batches whose provider reported usage were already charged by the AI
+      // facade under the serving provider. Estimate only the batches where the
+      // provider omitted usage, grouped by the provider/model that served them.
+      const estimatedBatches = new Map<
+        string,
+        { providerId?: string; modelId?: string; chunks: string[] }
+      >();
 
       for (let i = 0; i < chunks.length; i += batchSize) {
         const batch = chunks.slice(i, i + batchSize);
         const result = await (model as any).doEmbed({ values: batch });
+
+        if (!result?.usage) {
+          // Read the identity after the call: a deferred fallback can switch
+          // providers for this batch, and the facade updates it on success.
+          const providerId = (model as any)?.providerId;
+          const modelId = (model as any)?.modelId;
+          const key = `${providerId ?? ''}\u0000${modelId ?? ''}`;
+          let group = estimatedBatches.get(key);
+          if (!group) {
+            group = { providerId, modelId, chunks: [] };
+            estimatedBatches.set(key, group);
+          }
+          group.chunks.push(...batch);
+        }
 
         if (result?.embeddings && Array.isArray(result.embeddings)) {
           for (const emb of result.embeddings) {
@@ -872,14 +962,17 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       // scope='backfill' (exempt from the interactive hard cap by BudgetService) and
       // attributed to the initiating admin (userId). Best-effort: a failed ledger write
       // must never fail indexing.
-      await this._recordEmbeddingSpend(
-        chunks,
-        organizationId,
-        scope,
-        userId,
-        allEmbeddings.length,
-        (model as any)?.modelId,
-      );
+      for (const group of estimatedBatches.values()) {
+        await this._recordEmbeddingSpend(
+          group.chunks,
+          organizationId,
+          scope,
+          userId,
+          allEmbeddings.length,
+          group.modelId,
+          group.providerId,
+        );
+      }
 
       // The vector column has one fixed width. A provider whose catalog entry
       // does not declare a dimension (hubs, custom endpoints) can still return
@@ -937,6 +1030,7 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     userId: string | undefined,
     embeddedCount: number,
     embeddingModelId?: string,
+    embeddingProviderId?: string,
   ): Promise<void> {
     if (embeddedCount === 0) return;
     try {
@@ -944,11 +1038,16 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
       const tokens = chunks.reduce((sum, c) => sum + Math.ceil((c?.length ?? 0) / 4), 0);
       // Embedding pricing ~ $0.00002 / 1k tokens (text-embedding-3-small order of magnitude).
       const costUsd = (tokens / 1000) * 0.00002;
-      const cfg = await this._aiModelProvider.resolveConfigForScope('utility', organizationId);
+      // Only resolve the active config when the serving model did not carry its
+      // own provider identity. Re-resolving here charged fallback work to the
+      // active provider, which may be text-only and never served the call.
+      const cfg = embeddingProviderId
+        ? undefined
+        : await this._aiModelProvider.resolveConfigForScope('utility', organizationId);
       await this._budget.recordSpend({
         organizationId,
         userId,
-        provider: cfg?.providerId,
+        provider: embeddingProviderId ?? cfg?.providerId,
         model:
           embeddingModelId ??
           cfg?.modelId ??
@@ -1344,14 +1443,17 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         brandProfileId,
       });
       if (!retryingDeadLetter) {
+        if (!isPlainHash) {
+          // Reconcile an older external generation left behind by a pre-fix
+          // text-only replacement before taking the unchanged-content skip.
+          await this._reconcileTextOnlyExternal(organizationId, sourceType, storedSourceId);
+          return 0;
+        }
         // Legacy rows were hashed while embedding resolution was broken, so a
         // matching plain hash can still have no vectors. Re-embed those once; a
-        // source that already has vectors (or whose store cannot be checked), and
-        // an unchanged text-only row under the same configuration, keep the skip.
-        if (
-          !isPlainHash ||
-          (await this._hasStoredVectors(organizationId, sourceType, storedSourceId))
-        ) {
+        // source that already has vectors (or whose store cannot be checked)
+        // keeps the skip.
+        if (await this._hasStoredVectors(organizationId, sourceType, storedSourceId)) {
           return 0;
         }
         this._logger.log(
@@ -1819,10 +1921,10 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     // the processing copy back to the queue and the job simply runs twice.
     await this._workerRedis.zadd(this._DELAYED_KEY, Date.now() + delay, next);
     await this._workerRedis.lrem(this._PROCESSING_KEY, 1, item);
-    // Removal jobs retry until the store accepts the delete and never
-    // dead-letter, so they have no attempt cap to report.
+    // Removal and reconciliation-prune jobs retry until the store accepts the
+    // delete and never dead-letter, so they have no attempt cap to report.
     const attemptLabel =
-      job.kind === 'delete-source'
+      job.kind === 'delete-source' || job.kind === 'prune-source'
         ? `attempt ${attempt}`
         : `attempt ${attempt}/${RAG_MAX_JOB_ATTEMPTS}`;
     this._logger.warn(
@@ -1878,11 +1980,12 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     err: Error,
   ): Promise<void> {
     const attempt = Number(job?.attempts ?? 0) + 1;
-    // A removal job must never be dropped: the local rows are already gone and
-    // the external store still holds the source's points (and their text
-    // payload), so dropping it keeps deleted content searchable. It costs no
-    // embeddings, so it retries at the capped backoff indefinitely.
-    if (job?.kind === 'delete-source') {
+    // A removal or reconciliation-prune job must never be dropped: the local
+    // rows are already gone or point at text-only content while the external
+    // store still holds orphaned points with their text payload, so dropping it
+    // keeps deleted or replaced content searchable. It costs no embeddings, so
+    // it retries at the capped backoff indefinitely.
+    if (job?.kind === 'delete-source' || job?.kind === 'prune-source') {
       await this._scheduleRetry(item, job, attempt, err);
       return;
     }
@@ -2064,6 +2167,20 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
             job.sourceId,
             deleteVersion,
           );
+        } else if (job.kind === 'prune-source') {
+          // Reconciliation prune retries only remove points older than the
+          // fixed fence version captured by the failed unchanged-save path, so
+          // newer generations written while retries are pending are preserved.
+          const pruneVersion =
+            job.indexVersion !== undefined && job.indexVersion !== null
+              ? BigInt(job.indexVersion)
+              : BigInt(0);
+          await this._pruneSourceVectorsBelow(
+            job.organizationId,
+            job.sourceType,
+            job.sourceId,
+            pruneVersion,
+          );
         } else {
           // Jobs queued before this fix have no captured version. Treat them as
           // the oldest possible submission (version 0) instead of allocating a
@@ -2228,15 +2345,17 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         (await this._isContentUnchanged(organizationId, contentHash, existing.contentHash))
       ) {
         const isPlainHash = existing.contentHash === contentHash;
+        if (!isPlainHash) {
+          // Reconcile an older external generation left behind by a pre-fix
+          // text-only replacement before taking the unchanged-content skip.
+          await this._reconcileTextOnlyExternal(organizationId, 'brand_memory', post.id);
+          continue;
+        }
         // Legacy brand-memory rows were hashed while embeddings always failed,
         // so a matching plain hash can still have no vectors. Re-embed those on
         // an explicit reindex; a source with vectors (or whose store cannot be
-        // checked), and an unchanged text-only row under the same configuration,
-        // keep the skip.
-        if (
-          !isPlainHash ||
-          (await this._hasStoredVectors(organizationId, 'brand_memory', post.id))
-        ) {
+        // checked) keeps the skip.
+        if (await this._hasStoredVectors(organizationId, 'brand_memory', post.id)) {
           continue;
         }
         this._logger.log(
@@ -2405,48 +2524,31 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
     const parsedOffset = Math.max(0, params.offset ?? 0);
     const parsedLimit = Math.min(100, Math.max(1, params.limit ?? 20));
 
-    const entries = await this._aiRagRepository.getOrgContentIndexEntries(
-      organizationId,
-      params.brandProfileId,
-      params.unassigned,
-    );
+    const filter = {
+      sourceType: params.sourceType,
+      brandProfileId: params.brandProfileId,
+      unassigned: params.unassigned,
+    };
+    const [rows, total] = await Promise.all([
+      this._aiRagRepository.getOrgContentIndexItemsPage(organizationId, {
+        ...filter,
+        offset: parsedOffset,
+        limit: parsedLimit,
+      }),
+      this._aiRagRepository.countOrgContentIndexItems(organizationId, filter),
+    ]);
 
-    const filtered = params.sourceType
-      ? entries.filter((e) => e.sourceType === params.sourceType)
-      : entries;
-
-    const grouped = new Map<
-      string,
-      { sourceId: string; sourceType: string; indexedDate: string; chunkCount: number; charCount: number }
-    >();
-
-    for (const entry of filtered) {
-      const key = `${entry.sourceType}:${entry.sourceId}`;
-      if (!grouped.has(key)) {
-        grouped.set(key, {
-          sourceId: entry.sourceId,
-          sourceType: entry.sourceType,
-          indexedDate: entry.createdAt.toISOString(),
-          chunkCount: 0,
-          charCount: 0,
-        });
-      }
-      const group = grouped.get(key)!;
-      group.chunkCount++;
-      group.charCount += entry.chunk?.length || 0;
-      if (new Date(entry.createdAt) > new Date(group.indexedDate)) {
-        group.indexedDate = entry.createdAt.toISOString();
-      }
-    }
-
-    const items = Array.from(grouped.values());
-    const total = items.length;
-    const paged = items.slice(parsedOffset, parsedOffset + parsedLimit).map((item) => ({
-      ...item,
-      sourceId: this._publicSourceId(item.sourceId, params.brandProfileId),
+    const items = rows.map((row) => ({
+      sourceId: this._publicSourceId(row.sourceId, params.brandProfileId),
+      sourceType: row.sourceType,
+      indexedDate: (row.indexedDate instanceof Date
+        ? row.indexedDate
+        : new Date(row.indexedDate)).toISOString(),
+      chunkCount: Number(row.chunkCount),
+      charCount: Number(row.charCount),
     }));
 
-    return { items: paged, total, offset: parsedOffset, limit: parsedLimit };
+    return { items, total: Number(total), offset: parsedOffset, limit: parsedLimit };
   }
 
   async deleteItem(
@@ -2515,6 +2617,44 @@ export class RagService implements OnModuleInit, OnModuleDestroy {
         sourceType,
         sourceId,
         atOrBelow !== undefined ? { atOrBelow } : undefined,
+      );
+    }
+  }
+
+  private async _pruneSourceVectorsBelow(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    below: bigint,
+  ): Promise<void> {
+    const store = await this._resolveStore(true);
+    if (store.kind === 'external') {
+      await store.adapter.removeSource(organizationId, sourceType, sourceId, {
+        below,
+      });
+    }
+  }
+
+  private async _enqueueSourcePrune(
+    organizationId: string,
+    sourceType: string,
+    sourceId: string,
+    indexVersion: bigint,
+  ): Promise<void> {
+    const job = JSON.stringify({
+      kind: 'prune-source',
+      organizationId,
+      sourceType,
+      sourceId,
+      indexVersion: indexVersion.toString(),
+    });
+    try {
+      await ioRedis.lpush(this._QUEUE_KEY, job);
+    } catch (err) {
+      // Keep the reconciliation error as the caller's failure; the queue outage
+      // is surfaced in logs so the orphaned points are diagnosable.
+      this._logger.error(
+        `[RAG] failed to queue reconciliation prune for ${sourceType}:${sourceId}: ${(err as Error).message}`,
       );
     }
   }

@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { AIMediaJob } from '@prisma/client';
 import { OrgMediaProviderSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/org-media-provider-settings.service';
-import { MediaJobLifecycleService } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
+import { MediaJobLifecycleService, UnknownCompletionError } from '@postmill-ai/nestjs-libraries/database/prisma/media-providers/media-job-lifecycle.service';
 import { AiSettingsService } from '@postmill-ai/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import {
   StorageService,
@@ -364,6 +364,14 @@ export class MediaStudioService {
         preserveCharge = true;
         return { jobId: job.id };
       } catch (err) {
+        if (err instanceof UnknownCompletionError) {
+          // The terminal completion is ambiguous; the row is parked for stale
+          // reconciliation or already completed. Never fail/refund it here.
+          this._logger.warn(
+            `Media studio job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
+          );
+          return { jobId: job.id };
+        }
         const original = err as Error;
         // completeJob already failed the job before rethrowing the storage 402;
         // failing it again would only overwrite the same row.
@@ -480,6 +488,25 @@ export class MediaStudioService {
     // then map back to jobs.
     const fileMap = await this._resolveFileMap(orgId, jobs);
     return jobs.map((j) => this._presentJob(j, fileMap));
+  }
+
+  // Org-scoped single-job read for the agent polling path. Like listJobs, it drives
+  // completion on read so polling advances a pending/processing job even where no
+  // public webhook can reach this instance (local dev / private deploys). The
+  // refreshed row is then presented through the same File resolution as the queue,
+  // so a completed job exposes the stored File id rather than a bare status.
+  async getJob(orgId: string, jobId: string) {
+    let job = await this._lifecycle.getJob(jobId, orgId);
+    if (!job) return null;
+    if (job.status === 'pending' || job.status === 'processing') {
+      await singleFlight(`media-job:${job.id}`, () => this._lifecycle.processJob(job.id))
+        .catch(() => undefined);
+      const refreshed = await this._lifecycle.getJob(jobId, orgId);
+      if (!refreshed) return null;
+      job = refreshed;
+    }
+    const fileMap = await this._resolveFileMap(orgId, [job]);
+    return this._presentJob(job, fileMap);
   }
 
   private async _resolveFileMap(
