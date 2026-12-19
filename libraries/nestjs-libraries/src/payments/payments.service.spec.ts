@@ -55,6 +55,7 @@ function fakeCapability(overrides: Record<string, any> = {}) {
     commitPendingTier: vi.fn().mockResolvedValue(undefined),
     setCancelAtPeriodEnd: vi.fn(),
     cancelNow: vi.fn().mockResolvedValue(undefined),
+    cancelSubscription: vi.fn().mockResolvedValue({ canceled: true }),
     cancelAddons: vi.fn().mockResolvedValue(undefined),
     finishTrial: vi.fn().mockResolvedValue(undefined),
     manageUrl: vi.fn().mockResolvedValue('https://portal'),
@@ -722,6 +723,64 @@ describe('applyEvent — stale subscription refs (KAN-1376)', () => {
     ).toEqual({ ok: false });
     expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
     expect(audit.record).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
+    warn.mockRestore();
+  });
+
+  it('cancels a second live subscription for the same org at the vendor and logs it (KAN-2712)', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_A',
+      identifier: 'A',
+      subscriptionTier: 'TEAM',
+      cancelAt: null,
+      pendingTier: null,
+    });
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ providerSubscriptionRef: 'sub_B', identifier: 'B', status: 'active' })
+    );
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const duplicate = activated(
+      { type: 'subscription.updated' },
+      { providerSubscriptionRef: 'sub_B', identifier: 'B', tier: 'PRO' }
+    );
+    expect(await service.applyEvent('stripe', duplicate)).toEqual({ ok: false });
+    expect(capability.fetchSubscriptionState).toHaveBeenCalledWith({
+      customerRef: 'cus_1',
+      providerSubscriptionRef: 'sub_B',
+    });
+    expect(capability.cancelSubscription).toHaveBeenCalledWith('cus_1', 'sub_B');
+    expect(capability.cancelNow).not.toHaveBeenCalled();
+    expect(subscriptionService.createOrUpdateSubscription).not.toHaveBeenCalled();
+    expect(subscriptionService.deleteSubscription).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/duplicate[\s\S]*sub_B[\s\S]*sub_A/i)
+    );
+    warn.mockRestore();
+  });
+
+  it('does not cancel a delayed subscription the vendor reports canceled — only ignores it', async () => {
+    const { service, capability, subscriptionService } = build();
+    subscriptionService.getSubscription.mockResolvedValue({
+      provider: 'stripe',
+      providerSubscriptionRef: 'sub_B',
+      identifier: 'B',
+      cancelAt: null,
+      pendingTier: null,
+    });
+    capability.fetchSubscriptionState.mockResolvedValue(
+      state({ providerSubscriptionRef: 'sub_A', identifier: 'A', status: 'canceled' })
+    );
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const stale = activated(
+      { type: 'subscription.updated' },
+      { providerSubscriptionRef: 'sub_A', identifier: 'A' }
+    );
+    expect(await service.applyEvent('stripe', stale)).toEqual({ ok: false });
+    expect(capability.cancelSubscription).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale[\s\S]*sub_A[\s\S]*sub_B/));
     warn.mockRestore();
   });

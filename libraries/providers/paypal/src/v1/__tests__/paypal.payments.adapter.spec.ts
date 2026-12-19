@@ -199,6 +199,13 @@ describe('plan change + cancel', () => {
     });
   });
 
+  it('cancelSubscription cancels the named subscription ref (KAN-2712)', async () => {
+    f.routes.set('POST /v1/billing/subscriptions/I-B/cancel', () => ({ status: 204 }));
+    expect(await adapter.cancelSubscription('I-A', 'I-B')).toEqual({ canceled: true });
+    expect(f.calls.some((c) => c.method === 'POST' && c.url.endsWith('/v1/billing/subscriptions/I-B/cancel'))).toBe(true);
+    expect(f.calls.some((c) => c.url.includes('I-A'))).toBe(false);
+  });
+
   it('cancelNow reports canceled, and treats a 404 as an already-cancelled subscription', async () => {
     f.routes.set('POST /v1/billing/subscriptions/I-ABC/cancel', () => ({ status: 204 }));
     expect(await adapter.cancelNow('I-ABC')).toEqual({ canceled: true });

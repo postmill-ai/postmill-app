@@ -1333,6 +1333,19 @@ export class PaymentsService {
           !this._eventSupersedesSubscription(dbSub, event.previousCustomerRef) &&
           this._isStaleSubscriptionEvent(dbSub, state.providerSubscriptionRef, state.identifier)
         ) {
+          if (
+            await this._cancelDuplicateSubscription(
+              providerId,
+              cap,
+              event.type,
+              event.customerRef,
+              org.id,
+              state,
+              dbSub!
+            )
+          ) {
+            return { ok: false };
+          }
           this._warnStaleSubscriptionEvent(
             providerId,
             event.type,
@@ -1933,6 +1946,54 @@ export class PaymentsService {
     }
     const storedRef = subscription.providerSubscriptionRef ?? subscription.identifier;
     return !!storedRef && previousCustomerRef === storedRef;
+  }
+
+  /**
+   * A mismatched subscription event is either a delayed snapshot of a replaced
+   * subscription (vendor reports it canceled/gone) or a second live subscription
+   * created by a duplicate checkout (vendor confirms it active/trialing). Only
+   * the latter is cancelled at the vendor; the local row stays on the stored
+   * subscription, and a delayed event for a replaced row is still ignored.
+   */
+  private async _cancelDuplicateSubscription(
+    providerId: string,
+    cap: PaymentsCapability,
+    eventType: string,
+    customerRef: string,
+    orgId: string,
+    state: NormalizedSubscriptionState,
+    subscription: { providerSubscriptionRef?: string | null; identifier?: string | null }
+  ): Promise<boolean> {
+    const eventRef = state.providerSubscriptionRef;
+    if (!eventRef || !cap.cancelSubscription || !cap.fetchSubscriptionState) {
+      return false;
+    }
+    let live: NormalizedSubscriptionState | null;
+    try {
+      live = await cap.fetchSubscriptionState({
+        customerRef,
+        providerSubscriptionRef: eventRef,
+      });
+    } catch (err) {
+      this._logger.warn(
+        `Could not verify duplicate ${providerId} ${eventType} subscription ${eventRef} for customer ${customerRef}: ${
+          (err as Error)?.message ?? err
+        }`
+      );
+      // Indeterminate lookup: leave the event unapplied so the vendor redelivers.
+      throw err;
+    }
+    if (!live || (live.status !== 'active' && live.status !== 'trialing')) {
+      return false;
+    }
+    const storedRef = subscription.providerSubscriptionRef ?? subscription.identifier ?? 'unknown';
+    const result = await cap.cancelSubscription(customerRef, eventRef);
+    this._logger.warn(
+      result.canceled
+        ? `Cancelled duplicate ${providerId} ${eventType} for customer ${customerRef}: event subscription ${eventRef} is ${live.status} at the vendor while org ${orgId} is on ${storedRef} — the extra subscription was cancelled`
+        : `Duplicate ${providerId} ${eventType} for customer ${customerRef}: event subscription ${eventRef} is ${live.status} at the vendor while org ${orgId} is on ${storedRef}, but the vendor reported nothing left to cancel`
+    );
+    return result.canceled;
   }
 
   private _warnStaleSubscriptionEvent(

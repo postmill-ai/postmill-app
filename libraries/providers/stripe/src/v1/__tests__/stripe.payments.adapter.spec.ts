@@ -1044,6 +1044,65 @@ describe('cancel', () => {
     expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalledWith('sub_foreign');
   });
 
+  it('cancelSubscription cancels only the named Postmill subscription on that customer (KAN-2712)', async () => {
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_B',
+      customer: 'cus_1',
+      status: 'active',
+      metadata: { service: 'postmill' },
+    });
+    expect(await adapter.cancelSubscription('cus_1', 'sub_B')).toEqual({ canceled: true });
+    expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledWith('sub_B');
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledTimes(1);
+    expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('sub_B');
+    expect(mockStripe.subscriptions.list).not.toHaveBeenCalled();
+  });
+
+  it('cancelSubscription refuses a foreign, cross-customer, terminal or missing subscription', async () => {
+    mockStripe.subscriptions.retrieve.mockResolvedValueOnce({
+      id: 'sub_foreign',
+      customer: 'cus_1',
+      status: 'active',
+      metadata: { service: 'other-app' },
+    });
+    expect(await adapter.cancelSubscription('cus_1', 'sub_foreign')).toEqual({ canceled: false });
+
+    mockStripe.subscriptions.retrieve.mockResolvedValueOnce({
+      id: 'sub_other_customer',
+      customer: 'cus_2',
+      status: 'active',
+      metadata: { service: 'postmill' },
+    });
+    expect(await adapter.cancelSubscription('cus_1', 'sub_other_customer')).toEqual({ canceled: false });
+
+    mockStripe.subscriptions.retrieve.mockResolvedValueOnce({
+      id: 'sub_canceled',
+      customer: 'cus_1',
+      status: 'canceled',
+      metadata: { service: 'postmill' },
+    });
+    expect(await adapter.cancelSubscription('cus_1', 'sub_canceled')).toEqual({ canceled: false });
+
+    mockStripe.subscriptions.retrieve.mockRejectedValueOnce(
+      Object.assign(new Error('No such subscription'), { statusCode: 404, code: 'resource_missing' })
+    );
+    expect(await adapter.cancelSubscription('cus_1', 'sub_gone')).toEqual({ canceled: false });
+    expect(mockStripe.subscriptions.cancel).not.toHaveBeenCalled();
+  });
+
+  it('cancelSubscription propagates a vendor auth failure', async () => {
+    mockStripe.subscriptions.retrieve.mockResolvedValue({
+      id: 'sub_B',
+      customer: 'cus_1',
+      status: 'active',
+      metadata: { service: 'postmill' },
+    });
+    mockStripe.subscriptions.cancel.mockRejectedValueOnce(
+      Object.assign(new Error('Invalid API Key'), { statusCode: 401, code: 'api_key_invalid' })
+    );
+    await expect(adapter.cancelSubscription('cus_1', 'sub_B')).rejects.toThrow('Invalid API Key');
+  });
+
   it('toggle schedules a period-end cancel for base and add-ons', async () => {
     mockStripe.subscriptions.list.mockResolvedValue({ data: [base(), { id: 'sub_a', status: 'active', metadata: { service: 'postmill', addon: 'storage' } }] });
     mockStripe.subscriptions.update.mockResolvedValue({ cancel_at: 1_800_000_000 });

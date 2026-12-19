@@ -468,6 +468,15 @@ export class PaypalPaymentsAdapter implements PaymentsCapability {
     return { canceled: true };
   }
 
+  async cancelSubscription(
+    _customerRef: string,
+    providerSubscriptionRef: string,
+  ): Promise<PaymentsCancelResult> {
+    // PayPal identifies a subscription by its id alone; the customer ref is the
+    // subscription ref on this provider, so cancelling the named one is exact.
+    return this.cancelNow(providerSubscriptionRef);
+  }
+
   async finishTrial(_customerRef: string): Promise<void> {
     // A PayPal trial cycle cannot be shortened after approval.
     throw new PaymentsUnsupportedOperationError(this.name, 'finishTrial');
