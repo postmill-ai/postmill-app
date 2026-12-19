@@ -3087,3 +3087,50 @@ test('empty input exits 2', () => {
   assert.equal(result.status, 2);
   assert.match(result.stderr, /empty input/);
 });
+
+test('stops CR-only line comments before destructive ALTER TABLE and DROP statements', () => {
+  const sql = [
+    'ALTER TABLE "x" --c\rRENAME TO y;',
+    'ALTER TABLE "x" DROP --c\rCOLUMN a;',
+    'DROP --c\rTABLE "x";',
+    '--c\rDROP TABLE "y";',
+    'ALTER TABLE "x" ADD COLUMN a TEXT --c\rNOT NULL;',
+    'ALTER TABLE "x" ALTER COLUMN a --c\rSET NOT NULL;',
+    'ALTER TABLE "x" ADD COLUMN a TEXT, --c\rADD COLUMN b TEXT NOT NULL;',
+  ].join('\n');
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[ADD COLUMN NOT NULL \(no DEFAULT\)\]/);
+  assert.match(result.stderr, /\[ALTER COLUMN SET NOT NULL\]/);
+  assert.match(result.stderr, /\bADD COLUMN b TEXT NOT NULL\b/);
+});
+
+test('stops CR-only line comments inside EXECUTE expressions', () => {
+  const sql = [
+    "DO $$ BEGIN EXECUTE 'DROP' --c\r || ' TABLE x'; END $$;",
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || --c\r ' TO y'; END $$;",
+    "DO $$ BEGIN EXECUTE 'SELECT 1' || --c\r ' DROP TABLE z'; END $$;",
+  ].join('\n');
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
+test('keeps LF and CRLF line comments terminating before renames', () => {
+  for (const separator of ['\n', '\r\n']) {
+    const result = runGuard(`ALTER TABLE "x" --c${separator}RENAME TO y;`);
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  }
+});
