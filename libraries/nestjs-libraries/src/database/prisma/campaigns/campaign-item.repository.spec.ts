@@ -82,6 +82,35 @@ describe('CampaignItemRepository.setPostCampaign', () => {
     });
   });
 
+  it.each([
+    ['PUBLISHED', 'a published post'],
+    ['QUEUE', 'a queued post'],
+    ['ERROR', 'a failed post'],
+  ] as const)(
+    'clears approval state without setting pending when tagging %s onto another campaign',
+    async (state) => {
+      const { repo, findFirst, updateMany } = makeRepo();
+      findFirst.mockResolvedValue({ campaignId: 'c1', state });
+
+      await repo.setPostCampaign('org1', 'p1', 'c2');
+
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 'p1', organizationId: 'org1', deletedAt: null },
+        data: {
+          campaignId: 'c2',
+          approvalStatus: null,
+          approvedById: null,
+          approvedAt: null,
+          clientApprovedBy: null,
+          clientApprovedAt: null,
+          clientChangesRequestedBy: null,
+          clientChangesRequestedAt: null,
+          clientChangeNote: null,
+        },
+      });
+    }
+  );
+
   it('keeps approval state when tagging the same campaign', async () => {
     const { repo, findFirst, updateMany } = makeRepo();
     findFirst.mockResolvedValue({ campaignId: 'c1', state: 'DRAFT' });
@@ -95,7 +124,8 @@ describe('CampaignItemRepository.setPostCampaign', () => {
   });
 
   it('returns the match count so callers can detect missing/foreign/deleted targets', async () => {
-    const { repo, updateMany } = makeRepo();
+    const { repo, findFirst, updateMany } = makeRepo();
+    findFirst.mockResolvedValue(null);
     updateMany.mockResolvedValue({ count: 0 });
 
     const result = await repo.setPostCampaign('org1', 'foreign-p', 'c1');
