@@ -4871,6 +4871,134 @@ describe('MediaJobLifecycleService durable post-completion reconciliation', () =
     expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(2);
   });
 
+  it('reconciles an owed video thumbnail without resending the notice when its marker is already delivered', async () => {
+    const { service, jobs, storedFiles, notificationService, videoThumbnailService } =
+      makeService();
+    storedFiles.set('media-1', {
+      id: 'media-1',
+      organizationId: 'org-1',
+      path: '/uploads/org-1/artifact.mp4',
+      metadata: { readyNoticePending: false },
+      createdAt: new Date(),
+    });
+    jobs.set(
+      'job-1',
+      makeJob({
+        status: 'completed',
+        artifactUrl: '/uploads/org-1/artifact.mp4',
+        postCompletionState: JSON.stringify({
+          notify: true,
+          mediaId: 'media-1',
+          path: '/uploads/org-1/artifact.mp4',
+          mediaType: 'video',
+          finalizing: true,
+        }),
+      }),
+    );
+
+    expect(await service.reconcilePendingPostCompletions()).toBe(1);
+
+    expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+    expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
+    expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
+  });
+
+  it('keeps durable state while another worker holds a fresh ready-notice claim and finishes after lease expiry', async () => {
+    const { service, jobs, storedFiles, notificationService, videoThumbnailService } =
+      makeService();
+    const marker = `claimed:${Date.now()}:other-worker`;
+    storedFiles.set('media-1', {
+      id: 'media-1',
+      organizationId: 'org-1',
+      path: '/uploads/org-1/artifact.mp4',
+      metadata: { readyNoticePending: marker },
+      createdAt: new Date(),
+    });
+    jobs.set(
+      'job-1',
+      makeJob({
+        status: 'completed',
+        artifactUrl: '/uploads/org-1/artifact.mp4',
+        postCompletionState: JSON.stringify({
+          notify: true,
+          mediaId: 'media-1',
+          path: '/uploads/org-1/artifact.mp4',
+          mediaType: 'video',
+          finalizing: true,
+        }),
+      }),
+    );
+
+    expect(await service.reconcilePendingPostCompletions()).toBe(0);
+    expect(jobs.get('job-1')!.postCompletionState).not.toBeNull();
+    expect(notificationService.notify).not.toHaveBeenCalled();
+    expect(videoThumbnailService.enqueueGenerate).not.toHaveBeenCalled();
+
+    storedFiles.get('media-1')!.metadata.readyNoticePending =
+      `claimed:${Date.now() - 11 * 60 * 1000}:expired-worker`;
+    expect(await service.reconcilePendingPostCompletions()).toBe(1);
+
+    expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
+    expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledWith('org-1', 'media-1');
+  });
+
+  it('retries only the video thumbnail when the notice was sent but progress persistence failed', async () => {
+    const {
+      service,
+      jobs,
+      aiSettings,
+      storedFiles,
+      notificationService,
+      videoThumbnailService,
+    } = makeService();
+    storedFiles.set('media-1', {
+      id: 'media-1',
+      organizationId: 'org-1',
+      path: '/uploads/org-1/artifact.mp4',
+      metadata: { readyNoticePending: true },
+      createdAt: new Date(),
+    });
+    jobs.set(
+      'job-1',
+      makeJob({
+        status: 'completed',
+        artifactUrl: '/uploads/org-1/artifact.mp4',
+        postCompletionState: JSON.stringify({
+          notify: true,
+          mediaId: 'media-1',
+          path: '/uploads/org-1/artifact.mp4',
+          mediaType: 'video',
+          finalizing: true,
+        }),
+      }),
+    );
+    videoThumbnailService.enqueueGenerate.mockImplementationOnce(() => {
+      throw new Error('inngest unavailable');
+    });
+    aiSettings.claimPostCompletionState.mockRejectedValueOnce(
+      new Error('database write unavailable'),
+    );
+
+    expect(await service.reconcilePendingPostCompletions()).toBe(0);
+    expect(jobs.get('job-1')!.postCompletionState).not.toBeNull();
+    expect(JSON.parse(jobs.get('job-1')!.postCompletionState!)).toMatchObject({
+      notify: true,
+      finalizing: true,
+    });
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(storedFiles.get('media-1')!.metadata.readyNoticePending).toBe(false);
+    expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(1);
+
+    expect(await service.reconcilePendingPostCompletions()).toBe(1);
+
+    expect(jobs.get('job-1')!.postCompletionState).toBeNull();
+    expect(notificationService.notify).toHaveBeenCalledTimes(1);
+    expect(videoThumbnailService.enqueueGenerate).toHaveBeenCalledTimes(2);
+  });
+
   it('does not replay an already-delivered uncertain completion from the process-local fallback', async () => {
     const {
       service,

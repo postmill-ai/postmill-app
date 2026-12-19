@@ -380,6 +380,11 @@ function extFromStoredPath(path: string): string | null {
 interface ReadyNoticeClaim {
   owned: boolean;
   managed: boolean;
+  // Why the claim was (or was not) granted. 'done' means the durable File marker
+  // is already finalized (the ready notice was delivered); 'busy' means another
+  // worker holds a live lease on the marker. Only 'owned' grants the notice and
+  // ancillary side effects to this caller.
+  outcome: 'owned' | 'done' | 'busy';
   token?: string;
 }
 
@@ -1519,7 +1524,7 @@ export class MediaJobLifecycleService {
     fileId?: string,
   ): Promise<BufferCompletionResult> {
     const shouldNotify = options?.notify !== false;
-    let claim: ReadyNoticeClaim = { owned: true, managed: false };
+    let claim: ReadyNoticeClaim = { owned: true, managed: false, outcome: 'owned' };
     if (shouldNotify && fileId) {
       claim = await this._claimReadyNotice(job.organizationId, fileId);
       if (!claim.owned) {
@@ -2053,15 +2058,20 @@ export class MediaJobLifecycleService {
     plan: PostCompletionPlan,
   ): Promise<{ plan: PostCompletionPlan; complete: boolean }> {
     const next: PostCompletionPlan = { ...plan };
-    let claim: ReadyNoticeClaim = { owned: true, managed: false };
+    let claim: ReadyNoticeClaim = { owned: true, managed: false, outcome: 'owned' };
     if (this.needsPostCompletionNotice(plan) && plan.mediaId) {
       claim = await this._claimReadyNotice(job.organizationId, plan.mediaId);
       if (!claim.owned) {
-        // Another instance/sweep already owns (or delivered) this artifact's notice
-        // and ancillary setup. Do not replay either side effect.
+        if (claim.outcome === 'busy') {
+          // Another instance/sweep holds a live claim on this artifact's marker and
+          // owns its remaining notice + ancillary setup. Leave the durable state
+          // (including thumbnailDone) intact so that owner or a later sweep after
+          // lease expiry finishes it instead of clearing it from under them.
+          return { plan: next, complete: false };
+        }
+        // The marker is already finalized: the ready notice was delivered, so
+        // suppress only the notice and still reconcile any owed video thumbnail.
         next.notify = false;
-        next.thumbnailDone = true;
-        return { plan: next, complete: true };
       }
     }
     if (this.needsPostCompletionThumbnail(plan)) {
@@ -3196,7 +3206,7 @@ export class MediaJobLifecycleService {
     organizationId: string,
     fileId?: string,
   ): Promise<ReadyNoticeClaim> {
-    if (!fileId) return { owned: true, managed: false };
+    if (!fileId) return { owned: true, managed: false, outcome: 'owned' };
     const claimPending = (
       this._fileService as unknown as {
         claimGeneratedMediaReadyNoticePending?: (
@@ -3211,21 +3221,32 @@ export class MediaJobLifecycleService {
     if (typeof claimPending === 'function') {
       try {
         const result = await claimPending.call(this._fileService, organizationId, fileId);
-        if (typeof result === 'boolean') return { owned: result, managed: true };
-        if (!result) return { owned: true, managed: true };
+        if (typeof result === 'boolean') {
+          // Legacy boolean contract cannot distinguish delivered from busy; false
+          // historically meant "not pending" (already handled), so treat it as done
+          // while still allowing outstanding thumbnail reconciliation.
+          return result
+            ? { owned: true, managed: true, outcome: 'owned' }
+            : { owned: false, managed: true, outcome: 'done' };
+        }
+        if (!result) return { owned: true, managed: true, outcome: 'owned' };
         if (result.claimed) {
-          return { owned: true, token: result.token, managed: true };
+          return { owned: true, token: result.token, managed: true, outcome: 'owned' };
         }
         if (result.state === 'missing') {
           // Artifact stored before the durable marker existed: deliver once.
-          return { owned: true, managed: true };
+          return { owned: true, managed: true, outcome: 'owned' };
         }
-        return { owned: false, managed: true };
+        return {
+          owned: false,
+          managed: true,
+          outcome: result.state === 'busy' ? 'busy' : 'done',
+        };
       } catch (err) {
         this._logger.warn(
           `Failed to claim ready-notice ownership for media ${fileId}: ${(err as Error).message}`,
         );
-        return { owned: true, managed: false };
+        return { owned: true, managed: false, outcome: 'owned' };
       }
     }
     // Compatibility for lightweight FileService doubles that only implement the
@@ -3243,7 +3264,12 @@ export class MediaJobLifecycleService {
       try {
         const pending = await findPending.call(this._fileService, 1000);
         if (Array.isArray(pending)) {
-          return { owned: pending.some((file) => file.id === fileId), managed: false };
+          const stillPending = pending.some((file) => file.id === fileId);
+          return {
+            owned: stillPending,
+            managed: false,
+            outcome: stillPending ? 'owned' : 'done',
+          };
         }
       } catch (err) {
         this._logger.warn(
@@ -3251,7 +3277,7 @@ export class MediaJobLifecycleService {
         );
       }
     }
-    return { owned: true, managed: false };
+    return { owned: true, managed: false, outcome: 'owned' };
   }
 
   private async _completeReadyNoticeClaim(
