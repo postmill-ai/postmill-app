@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import {
   TIFF_CONVERSION_LIMIT_INPUT_PIXELS,
   convertTiffToPng,
+  getTiffPageCount,
 } from './tiff-conversion';
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -63,6 +64,14 @@ describe('convertTiffToPng', () => {
       width: 3,
       height: 2,
     });
+  });
+
+  it('reports the page count without decoding the raster', async () => {
+    expect(await getTiffPageCount(await makeTiff())).toBe(1);
+    expect(await getTiffPageCount(MULTI_PAGE_TIFF)).toBe(2);
+    await expect(getTiffPageCount(Buffer.from('not a tiff'))).rejects.toThrow(
+      /unsupported image format/i,
+    );
   });
 
   it('rejects a TIFF above the shared pixel limit', async () => {

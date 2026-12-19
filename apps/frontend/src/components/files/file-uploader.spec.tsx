@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 
 const uppyProps = vi.hoisted(() => ({
   current: null as any,
@@ -33,7 +33,7 @@ vi.mock('@postmill-ai/frontend/components/ui/icons', () => ({
   PlusIcon: () => <span data-testid="plus-icon" />,
 }));
 
-import { FileUploader } from './file-uploader';
+import { FileUploader, type FileUploaderHandle } from './file-uploader';
 
 beforeEach(() => {
   uppyProps.current = null;
@@ -112,6 +112,19 @@ describe('FileUploader', () => {
       destinations: [{ folderId: 'folder-a', fileCount: 2 }],
     });
     expect(onUploadComplete).not.toHaveBeenCalled();
+  });
+
+  it('opens its file picker through the imperative handle', () => {
+    const ref = React.createRef<FileUploaderHandle>();
+    render(<FileUploader ref={ref} folderId={null} onUploadComplete={vi.fn()} />);
+
+    const input = screen.getByRole('button', { name: /Upload/ }).parentElement!
+      .querySelector('input[type="file"]') as HTMLInputElement;
+    const click = vi.spyOn(input, 'click').mockImplementation(() => {});
+    act(() => ref.current?.open());
+
+    expect(click).toHaveBeenCalledTimes(1);
+    click.mockRestore();
   });
 
   it('adds every chosen file to the uploader from the hidden input', () => {

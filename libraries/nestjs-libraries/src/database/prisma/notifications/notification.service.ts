@@ -26,7 +26,10 @@ import {
   redactSecrets,
   redactSecretsDeep,
 } from '@postmill-ai/provider-kernel';
-import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
+import {
+  formatReleaseUrlsWithDestinations,
+  splitReleaseUrls,
+} from '@postmill-ai/helpers/utils/release.urls';
 import type { MetricFormat } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import {
   BroadcastNotificationDto,
@@ -748,20 +751,41 @@ export class NotificationService {
     orgId: string,
     integrationName: string,
     postId: string,
-    errMessage?: string
+    errMessage?: string,
+    releaseURL?: string
   ) {
     const safeErrMessage = errMessage
       ? redactError(errMessage, 500)
       : errMessage;
+    const releaseUrls = splitReleaseUrls(releaseURL);
+    const resolvedSummary = formatReleaseUrlsWithDestinations(releaseURL);
+    const resolvedAlreadyMentioned =
+      releaseUrls.length > 0 &&
+      releaseUrls.every((url) => (safeErrMessage || '').includes(url));
+    const resolvedSentence =
+      resolvedSummary && !resolvedAlreadyMentioned
+        ? ` Already published: ${resolvedSummary}.`
+        : '';
     const detail = safeErrMessage ? ` ${safeErrMessage}` : '';
+    const baseMessage = releaseUrls.length
+      ? `The publish outcome for your post on ${integrationName} is unknown for at least one destination.${resolvedSentence} ` +
+        `Verify the channel to confirm whether the remaining destination was published before you retry or reschedule it.`
+      : `The publish outcome for your post on ${integrationName} is unknown. ` +
+        `Verify the channel to confirm whether it was published before you retry or reschedule it.`;
     await this.notify({
       orgId,
       category: 'post_failed',
       title: 'Post publish status needs verification',
-      message:
-        `The publish outcome for your post on ${integrationName} is unknown. ` +
-        `Verify the channel to confirm whether it was published before you retry or reschedule it.${detail}`,
-      metadata: { postId, integrationName, errMessage: safeErrMessage },
+      message: `${baseMessage}${detail}`,
+      ...(releaseUrls[0] ? { link: releaseUrls[0] } : {}),
+      metadata: {
+        postId,
+        integrationName,
+        errMessage: safeErrMessage,
+        ...(releaseUrls.length
+          ? { releaseURL, releaseURLs: releaseUrls }
+          : {}),
+      },
       channels: { email: true, push: true, inApp: true },
     });
   }

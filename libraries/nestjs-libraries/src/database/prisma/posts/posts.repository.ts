@@ -31,6 +31,7 @@ import {
   decodePublicPostsCursor,
   parseLegacyPublicPostsOffset,
   publicPostsKey,
+  PUBLIC_POSTS_LEGACY_CHUNK_SIZE,
   PUBLIC_POSTS_MAX_LIMIT,
   PublicPostsCursor,
 } from './public.posts.cursor';
@@ -516,7 +517,12 @@ export class PostsRepository {
       ? new Date(Math.max(startDate.getTime(), afterCursor.publishDateMs))
       : startDate;
 
-    const chunkSize = limit + 1;
+    // Legacy numeric offsets discard entries one at a time; fetch them in
+    // larger fixed chunks so a deep offset cannot trigger one query per row.
+    const chunkSize =
+      legacyOffset > 0
+        ? Math.max(limit + 1, PUBLIC_POSTS_LEGACY_CHUNK_SIZE)
+        : limit + 1;
     const needed = limit + 1;
     const heap = new OccurrenceHeap();
     const results: any[] = [];
@@ -1032,6 +1038,41 @@ export class PostsRepository {
     });
 
     return { count, post: posts[0] ?? null, posts };
+  }
+
+  /**
+   * Soft-delete every active group for a channel in a single statement and
+   * return all parent (channel-root) post ids so the caller can cancel their
+   * pending publish runs. Parent ids are read before the soft-delete, matching
+   * deletePost's ordering.
+   */
+  async deletePostsForGroups(orgId: string, groups: string[]) {
+    if (!groups.length) {
+      return { count: 0, posts: [] as Array<{ id: string }> };
+    }
+
+    const posts = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        group: { in: groups },
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        organizationId: orgId,
+        group: { in: groups },
+      },
+      data: {
+        deletedAt: new Date(),
+      },
+    });
+
+    return { count, posts };
   }
 
   /**

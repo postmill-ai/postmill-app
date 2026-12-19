@@ -2,6 +2,7 @@ import { PrismaRepository, PrismaService } from '@postmill-ai/nestjs-libraries/d
 import { Injectable } from '@nestjs/common';
 import { PARENT_COMMENT_ANALYTICS_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
 import { Prisma } from '@prisma/client';
+import { METRIC_REGISTRY } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 
 @Injectable()
 export class AnalyticsRepository {
@@ -481,7 +482,13 @@ export class AnalyticsRepository {
     });
   }
 
-  getMetricDetailTopPosts(
+  // Ranks the metric drill-down's top posts IN SQL and returns only the ten
+  // winners with their post content. Post snapshots are cumulative lifetime
+  // LEVELS, so the rank value is the latest in-window level minus the latest
+  // pre-window baseline (clamped at 0); percent metrics rank by latest level.
+  // LIMIT 10 happens before the content join so non-winners never load content
+  // (or even leave the database) — see KAN-2757.
+  async getMetricDetailTopPosts(
     orgId: string,
     integrationIds: string[],
     metric: string,
@@ -489,31 +496,106 @@ export class AnalyticsRepository {
     to: Date,
     campaignIds?: string[],
   ) {
-    return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
-      where: {
-        organizationId: orgId,
-        integrationId: { in: integrationIds },
-        metric,
-        date: { gte: from, lte: to },
-        // Drill-down rows are clickable, and the post detail read filters
-        // deletedAt — keep soft-deleted posts out of the list instead of
-        // rendering links that 404. Also keeps the weekly digest top post clean.
-        // Campaign metric drill-downs share channels across campaigns, so a
-        // channel/window/metric read alone leaks sibling-campaign posts. Scope
-        // the rows through Post.campaignId when campaign-scoped.
-        post: {
-          deletedAt: null,
-          ...(campaignIds ? { campaignId: { in: campaignIds } } : {}),
-        },
+    if (integrationIds.length === 0) return [];
+    if (campaignIds !== undefined && campaignIds.length === 0) return [];
+    const isPercent = METRIC_REGISTRY[metric]?.format === 'percent';
+    const campaignFilter =
+      campaignIds !== undefined
+        ? Prisma.sql`AND p."campaignId" IN (${Prisma.join(campaignIds)})`
+        : Prisma.empty;
+    const rows = await this._prisma.$queryRaw<
+      Array<{
+        id: string;
+        organizationId: string;
+        postId: string;
+        integrationId: string;
+        metric: string;
+        value: number;
+        date: Date;
+        createdAt: Date;
+        postContent: string | null;
+        postPublishDate: Date | null;
+      }>
+    >`
+      WITH latest AS (
+        SELECT DISTINCT ON (pas."postId")
+          pas."id",
+          pas."organizationId",
+          pas."postId",
+          pas."integrationId",
+          pas."metric",
+          pas."value",
+          pas."date",
+          pas."createdAt"
+        FROM "PostAnalyticsSnapshot" pas
+        JOIN "Post" p ON p."id" = pas."postId"
+        WHERE pas."organizationId" = ${orgId}
+          AND pas."integrationId" IN (${Prisma.join(integrationIds)})
+          AND pas."metric" = ${metric}
+          AND pas."date" >= ${from}
+          AND pas."date" <= ${to}
+          AND p."deletedAt" IS NULL
+          ${campaignFilter}
+        ORDER BY pas."postId", pas."date" DESC
+      ),
+      baseline AS (
+        SELECT DISTINCT ON (pas."postId")
+          pas."postId",
+          pas."value"
+        FROM "PostAnalyticsSnapshot" pas
+        JOIN latest l ON l."postId" = pas."postId"
+        WHERE pas."organizationId" = ${orgId}
+          AND pas."integrationId" IN (${Prisma.join(integrationIds)})
+          AND pas."metric" = ${metric}
+          AND pas."date" < ${from}
+        ORDER BY pas."postId", pas."date" DESC
+      ),
+      ranked AS (
+        SELECT
+          l.*,
+          ${
+            isPercent
+              ? Prisma.sql`l."value"`
+              : Prisma.sql`GREATEST(0, l."value" - COALESCE(b."value", 0))`
+          } AS contribution
+        FROM latest l
+        LEFT JOIN baseline b ON b."postId" = l."postId"
+      ),
+      winners AS (
+        SELECT *
+        FROM ranked
+        ORDER BY contribution DESC, "postId" ASC
+        LIMIT 10
+      )
+      SELECT
+        w."id",
+        w."organizationId",
+        w."postId",
+        w."integrationId",
+        w."metric",
+        w."value",
+        w."date",
+        w."createdAt",
+        p."content" AS "postContent",
+        p."publishDate" AS "postPublishDate"
+      FROM winners w
+      JOIN "Post" p ON p."id" = w."postId"
+      ORDER BY w.contribution DESC, w."postId" ASC
+    `;
+    return rows.map((row) => ({
+      id: row.id,
+      organizationId: row.organizationId,
+      postId: row.postId,
+      integrationId: row.integrationId,
+      metric: row.metric,
+      value: row.value,
+      date: row.date,
+      createdAt: row.createdAt,
+      post: {
+        content: row.postContent,
+        publishDate: row.postPublishDate,
       },
-      include: {
-        post: { select: { content: true, publishDate: true } },
-      },
-      // Full-window rows, not a value-desc page: callers rank distinct posts
-      // by in-window contribution against a pre-window baseline, so ordering
-      // by raw lifetime value and truncating would drop true top contributors.
-      orderBy: { date: 'asc' },
-    });
+    }));
   }
 
   getDayAnalyticsSnapshots(
@@ -618,29 +700,109 @@ export class AnalyticsRepository {
     });
   }
 
-  getChannelPostSnapshots(
+  // Channel-scoped variant of getMetricDetailTopPosts: rank in SQL by the
+  // in-window contribution against the pre-window baseline, LIMIT 10, and only
+  // then join Post for the winners' content (KAN-2757).
+  async getChannelPostSnapshots(
     orgId: string,
     integrationId: string,
     metric: string,
     from: Date,
     to: Date,
   ) {
-    return this._postAnalyticsSnapshot.model.postAnalyticsSnapshot.findMany({
-      where: {
-        organizationId: orgId,
-        integrationId,
-        metric,
-        date: { gte: from, lte: to },
-        // Channel drill-down rows are clickable; the post detail read filters
-        // deletedAt, so a soft-deleted post would render a 404 link.
-        post: { deletedAt: null },
+    const isPercent = METRIC_REGISTRY[metric]?.format === 'percent';
+    const rows = await this._prisma.$queryRaw<
+      Array<{
+        id: string;
+        organizationId: string;
+        postId: string;
+        integrationId: string;
+        metric: string;
+        value: number;
+        date: Date;
+        createdAt: Date;
+        postContent: string | null;
+        postPublishDate: Date | null;
+      }>
+    >`
+      WITH latest AS (
+        SELECT DISTINCT ON (pas."postId")
+          pas."id",
+          pas."organizationId",
+          pas."postId",
+          pas."integrationId",
+          pas."metric",
+          pas."value",
+          pas."date",
+          pas."createdAt"
+        FROM "PostAnalyticsSnapshot" pas
+        JOIN "Post" p ON p."id" = pas."postId"
+        WHERE pas."organizationId" = ${orgId}
+          AND pas."integrationId" = ${integrationId}
+          AND pas."metric" = ${metric}
+          AND pas."date" >= ${from}
+          AND pas."date" <= ${to}
+          AND p."deletedAt" IS NULL
+        ORDER BY pas."postId", pas."date" DESC
+      ),
+      baseline AS (
+        SELECT DISTINCT ON (pas."postId")
+          pas."postId",
+          pas."value"
+        FROM "PostAnalyticsSnapshot" pas
+        JOIN latest l ON l."postId" = pas."postId"
+        WHERE pas."organizationId" = ${orgId}
+          AND pas."integrationId" = ${integrationId}
+          AND pas."metric" = ${metric}
+          AND pas."date" < ${from}
+        ORDER BY pas."postId", pas."date" DESC
+      ),
+      ranked AS (
+        SELECT
+          l.*,
+          ${
+            isPercent
+              ? Prisma.sql`l."value"`
+              : Prisma.sql`GREATEST(0, l."value" - COALESCE(b."value", 0))`
+          } AS contribution
+        FROM latest l
+        LEFT JOIN baseline b ON b."postId" = l."postId"
+      ),
+      winners AS (
+        SELECT *
+        FROM ranked
+        ORDER BY contribution DESC, "postId" ASC
+        LIMIT 10
+      )
+      SELECT
+        w."id",
+        w."organizationId",
+        w."postId",
+        w."integrationId",
+        w."metric",
+        w."value",
+        w."date",
+        w."createdAt",
+        p."content" AS "postContent",
+        p."publishDate" AS "postPublishDate"
+      FROM winners w
+      JOIN "Post" p ON p."id" = w."postId"
+      ORDER BY w.contribution DESC, w."postId" ASC
+    `;
+    return rows.map((row) => ({
+      id: row.id,
+      organizationId: row.organizationId,
+      postId: row.postId,
+      integrationId: row.integrationId,
+      metric: row.metric,
+      value: row.value,
+      date: row.date,
+      createdAt: row.createdAt,
+      post: {
+        content: row.postContent,
+        publishDate: row.postPublishDate,
       },
-      include: { post: { select: { content: true, publishDate: true } } },
-      // Full-window rows, not a value-desc page — callers rank distinct posts
-      // by in-window contribution against a pre-window baseline (see
-      // getMetricDetailTopPosts).
-      orderBy: { date: 'asc' },
-    });
+    }));
   }
 
   getBestTimeIntegrations(orgId: string) {
