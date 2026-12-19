@@ -1,6 +1,9 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi } from 'vitest';
+import { RequestContext } from '@mastra/core/di';
 import { CommentReplyTool } from './comments.reply.tool';
+import { CommsConfirmationGate } from './comms-confirmation.gate';
+import { ToolFirewallService } from '@postmill-ai/nestjs-libraries/ai/governance/tool-firewall.service';
 import { executeTool, makeOrganization, makeUser } from './__tests__/tool-test.harness';
 
 function makeReplyDto(overrides: Record<string, any> = {}) {
@@ -343,5 +346,191 @@ describe('CommentReplyTool', () => {
         access: { mode: 'user' },
       })
     ).rejects.toThrow('Comment not found');
+  });
+});
+
+describe('CommentReplyTool comms approval preparation', () => {
+  const makeRedis = () => {
+    const store = new Map<string, string>();
+    return {
+      store,
+      get: vi.fn(async (k: string) => store.get(k) ?? null),
+      set: vi.fn(async (k: string, v: string) => {
+        store.set(k, v);
+        return 'OK';
+      }),
+      del: vi.fn(async (k: string) => (store.delete(k) ? 1 : 0)),
+      compareAndDelete: vi.fn(async (k: string, expected: string) => {
+        if (store.get(k) !== expected) return false;
+        return store.delete(k);
+      }),
+    };
+  };
+
+  const commsCtx = (overrides: Record<string, any> = {}) => {
+    const rc = new RequestContext<any>();
+    rc.set('organization', JSON.stringify({ id: 'org-1' }));
+    rc.set('user', JSON.stringify({ id: 'user-1' }));
+    rc.set('ui', 'false');
+    rc.set('thread', 'comms:link-1:D1');
+    rc.set('linkId', 'link-1');
+    rc.set(
+      'access',
+      JSON.stringify({ mode: 'comms', permissions: ['comments:create'], ...overrides }),
+    );
+    return { requestContext: rc };
+  };
+
+  const makeTool = (checkOutput = vi.fn(async (c: string) => c.replace('RAW', 'SAFE'))) => {
+    const replyDto = makeReplyDto({ content: 'SAFE comment' });
+    const socialCommentsService = {
+      getCommentReplyCapability: vi
+        .fn()
+        .mockResolvedValue({ canReply: true, channelName: 'X' }),
+      replyToComment: vi.fn(),
+      replyToPost: vi.fn().mockResolvedValue(replyDto),
+    };
+    const guardrailService = { checkOutput };
+    const rawTool = new CommentReplyTool(
+      socialCommentsService as any,
+      guardrailService as any,
+    ).run();
+    const tool = new ToolFirewallService().wrap('commentReply', rawTool);
+    return { tool, socialCommentsService, guardrailService };
+  };
+
+  it('summarizes, stores, approves, and posts the exact guardrailed reply text', async () => {
+    const redis = makeRedis();
+    const gate = new CommsConfirmationGate(redis as any);
+    const { tool, socialCommentsService, guardrailService } = makeTool();
+    const wrapped = gate.wrap('commentReply', tool);
+    const input = { postId: 'p1', message: 'RAW comment' };
+
+    const parked = await wrapped.execute(input, commsCtx());
+    expect(parked.summary).toContain('SAFE comment');
+    expect(parked.summary).not.toContain('RAW comment');
+    expect(guardrailService.checkOutput).toHaveBeenCalledTimes(1);
+    expect(socialCommentsService.replyToPost).not.toHaveBeenCalled();
+
+    const key = `comms:pending:${parked.confirmationId}`;
+    const stored = JSON.parse(redis.store.get('comms:pending:comms:link-1:D1')!);
+    expect(stored.summary).toBe(parked.summary);
+    expect(stored.approvalPrepared).toBe(true);
+    expect(stored.args).toEqual({ postId: 'p1', message: 'SAFE comment' });
+    expect(key).toContain(parked.confirmationId);
+
+    await gate.clearPending('comms:link-1:D1');
+    const rc = commsCtx({ confirmed: parked.confirmationId }).requestContext;
+    await gate.executeConfirmed(stored, rc);
+
+    expect(guardrailService.checkOutput).toHaveBeenCalledTimes(1);
+    expect(socialCommentsService.replyToPost).toHaveBeenCalledTimes(1);
+    expect(socialCommentsService.replyToPost).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'p1',
+      'SAFE comment',
+    );
+  });
+
+  it('still guardrails a legacy parked reply that was not prepared before parking', async () => {
+    const redis = makeRedis();
+    const gate = new CommsConfirmationGate(redis as any);
+    const { tool, socialCommentsService, guardrailService } = makeTool();
+    gate.wrap('commentReply', tool);
+    const pending = {
+      confirmationId: 'abc123def456',
+      toolId: 'commentReply',
+      args: { postId: 'p1', message: 'RAW comment' },
+      orgId: 'org-1',
+      userId: 'user-1',
+      linkId: 'link-1',
+      threadId: 'comms:link-1:D1',
+      summary: 'Reply as a new comment on post p1: "RAW comment"',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    };
+
+    await gate.executeConfirmed(
+      pending,
+      commsCtx({ confirmed: pending.confirmationId }).requestContext,
+    );
+
+    expect(guardrailService.checkOutput).toHaveBeenCalledTimes(1);
+    expect(socialCommentsService.replyToPost).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'p1',
+      'SAFE comment',
+    );
+  });
+
+  it('leaves args unprepared when the channel cannot reply and re-guards on confirmation', async () => {
+    const redis = makeRedis();
+    const gate = new CommsConfirmationGate(redis as any);
+    const { tool, socialCommentsService, guardrailService } = makeTool();
+    socialCommentsService.getCommentReplyCapability.mockResolvedValue({
+      canReply: false,
+      channelName: 'Dev.to',
+    });
+    const wrapped = gate.wrap('commentReply', tool);
+    const input = { postId: 'p1', message: 'RAW comment' };
+
+    const parked = await wrapped.execute(input, commsCtx());
+    expect(guardrailService.checkOutput).not.toHaveBeenCalled();
+    const stored = JSON.parse(redis.store.get('comms:pending:comms:link-1:D1')!);
+    expect(stored.approvalPrepared).toBe(false);
+    expect(stored.args).toEqual(input);
+
+    // The channel becomes reply-capable before the user confirms.
+    socialCommentsService.getCommentReplyCapability.mockResolvedValue({
+      canReply: true,
+      channelName: 'X',
+    });
+    await gate.clearPending('comms:link-1:D1');
+    const rc = commsCtx({ confirmed: parked.confirmationId }).requestContext;
+    await gate.executeConfirmed(stored, rc);
+
+    expect(guardrailService.checkOutput).toHaveBeenCalledTimes(1);
+    expect(socialCommentsService.replyToPost).toHaveBeenCalledWith(
+      'org-1',
+      'user-1',
+      'p1',
+      'SAFE comment',
+    );
+  });
+
+  it('marks malformed comment reply preparation as unprepared', async () => {
+    const { tool } = makeTool();
+    const input = { postId: 'p1', message: 42 };
+
+    const prepared = await (tool as any).prepareApprovalArgs(
+      input,
+      commsCtx().requestContext,
+    );
+
+    expect(prepared).toEqual({ args: input, approvalPrepared: false });
+  });
+
+  it('clears an older parked reply when a replacement reply is refused during preparation', async () => {
+    const redis = makeRedis();
+    const gate = new CommsConfirmationGate(redis as any);
+    const checkOutput = vi.fn(async (content: string) => {
+      if (content.includes('BLOCK')) throw new Error('Content blocked');
+      return content.replace('RAW', 'SAFE');
+    });
+    const { tool, socialCommentsService } = makeTool(checkOutput);
+    const wrapped = gate.wrap('commentReply', tool);
+
+    await wrapped.execute({ postId: 'p1', message: 'RAW comment' }, commsCtx());
+    expect(await gate.getPending('comms:link-1:D1')).not.toBeNull();
+
+    await expect(
+      wrapped.execute({ postId: 'p1', message: 'BLOCK comment' }, commsCtx()),
+    ).rejects.toThrow('Content blocked');
+
+    expect(await gate.getPending('comms:link-1:D1')).toBeNull();
+    expect(redis.store.has('comms:pending:comms:link-1:D1')).toBe(false);
+    expect(socialCommentsService.replyToPost).not.toHaveBeenCalled();
   });
 });
