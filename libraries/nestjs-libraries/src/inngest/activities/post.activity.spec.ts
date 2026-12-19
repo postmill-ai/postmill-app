@@ -601,11 +601,114 @@ describe('postSocial streak/start best-effort after publish (KAN-912)', () => {
     ).resolves.toBe(publishResult);
 
     expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(sendMock).toHaveBeenCalledTimes(1);
     expect(sendMock).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'streak/start' })
     );
     expect(Logger.prototype.warn).toHaveBeenCalledWith(
       expect.stringContaining('streak/start')
+    );
+  });
+});
+
+describe('postSocial streak tracker event ids (KAN-2759)', () => {
+  const buildActivity = (over: any = {}) => {
+    const postSpy = vi.fn().mockResolvedValue([{ postId: 'x1', id: 'p1' }]);
+    const { activity } = build({
+      _postService: {
+        updateTags: vi.fn(async (_orgId: string, posts: any[]) => posts),
+        updateMedia: vi.fn().mockResolvedValue([]),
+      },
+      _integrationManager: {
+        getSocialIntegration: vi
+          .fn()
+          .mockResolvedValue({ editor: 'normal', post: postSpy }),
+        requireClientInformation: vi.fn().mockResolvedValue({}),
+      },
+      ...over,
+    });
+    return { activity, postSpy };
+  };
+  const integration = {
+    id: 'int-1',
+    organizationId: 'org-1',
+    providerIdentifier: 'x',
+    internalId: 'x-1',
+    token: 'TOKEN',
+  } as any;
+  const post = (id: string) => ({
+    id,
+    content: 'Hello',
+    campaignId: null,
+    image: '[]',
+    settings: '{}',
+  });
+
+  it('emits one streak/start event with a unique id after publish', async () => {
+    const { activity } = buildActivity();
+
+    await activity.postSocial(integration, [post('p1') as any]);
+
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    const event = sendMock.mock.calls[0][0] as any;
+    expect(Array.isArray(event)).toBe(false);
+    expect(event.name).toBe('streak/start');
+    expect(event.data).toEqual({ organizationId: 'org-1' });
+    expect(event.id).toBeTruthy();
+    expect(event.id).not.toBe('streak_org-1');
+    expect(event.id).toMatch(/^streak_org-1_p1_[0-9a-f-]{36}$/);
+  });
+
+  it('never emits a separate streak/cancel event from publish', async () => {
+    const { activity } = buildActivity();
+
+    await activity.postSocial(integration, [post('p1') as any]);
+    await activity.postSocial(integration, [post('p2') as any]);
+
+    const events = sendMock.mock.calls
+      .map(([payload]) => payload)
+      .flatMap((payload) => (Array.isArray(payload) ? payload : [payload])) as any[];
+    expect(events.map((event) => event.name)).toEqual([
+      'streak/start',
+      'streak/start',
+    ]);
+  });
+
+  it('uses distinct start ids for every publish, including consecutive-day repeats of one post', async () => {
+    const { activity } = buildActivity();
+
+    await activity.postSocial(
+      integration,
+      [post('p1') as any],
+      '2026-12-01T09:00:00.000Z'
+    );
+    await activity.postSocial(
+      integration,
+      [post('p1') as any],
+      '2026-12-02T09:00:00.000Z'
+    );
+
+    expect(sendMock).toHaveBeenCalledTimes(2);
+    const events = sendMock.mock.calls.map(([event]) => event as any);
+    expect(events.map((event) => event.name)).toEqual([
+      'streak/start',
+      'streak/start',
+    ]);
+    expect(events[0].id).toMatch(/^streak_org-1_p1_[0-9a-f-]{36}$/);
+    expect(events[1].id).toMatch(/^streak_org-1_p1_[0-9a-f-]{36}$/);
+    expect(events[0].id).not.toBe(events[1].id);
+  });
+
+  it('sends only one request and returns the publish result when the send rejects', async () => {
+    const { activity } = buildActivity();
+    sendMock.mockRejectedValueOnce(new Error('Inngest event API unavailable'));
+
+    await expect(
+      activity.postSocial(integration, [post('p1') as any])
+    ).resolves.toEqual([{ postId: 'x1', id: 'p1' }]);
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(sendMock.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ name: 'streak/start' })
     );
   });
 });
@@ -1111,6 +1214,31 @@ describe('PostActivity.notifyPostPublishOutcomeUnknown', () => {
     const notifiedMessage = notifyPostPublishOutcomeUnknown.mock.calls[0][3];
     expect(notifiedMessage).not.toContain('live-secret');
     expect(notifiedMessage).toContain('access_token=[REDACTED]');
+  });
+
+  it('forwards resolved release URLs to the outcome-unknown notice', async () => {
+    const notifyPostPublishOutcomeUnknown = vi.fn().mockResolvedValue(undefined);
+    const { activity } = build({
+      _notificationService: { notifyPostPublishOutcomeUnknown },
+    });
+    const releaseURL =
+      'https://www.reddit.com/r/one/comments/abc123/a_title/';
+
+    await activity.notifyPostPublishOutcomeUnknown(
+      'org-1',
+      'Reddit',
+      'p1',
+      `Publish outcome unknown: verify the channel. Already published: r/one (${releaseURL}).`,
+      releaseURL
+    );
+
+    expect(notifyPostPublishOutcomeUnknown).toHaveBeenCalledWith(
+      'org-1',
+      'Reddit',
+      'p1',
+      expect.stringContaining(releaseURL),
+      releaseURL
+    );
   });
 });
 

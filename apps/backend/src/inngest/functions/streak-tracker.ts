@@ -10,12 +10,14 @@ export const createStreakTracker = (
   inngest.createFunction(
     {
       id: 'streak-tracker',
-      cancelOn: [
-        {
-          event: 'streak/cancel',
-          if: 'async.data.organizationId == event.data.organizationId',
-        },
-      ],
+      // A new start supersedes any earlier tracker for the same org without
+      // relying on cross-event cancel rules or event delivery order. This
+      // keeps exactly one active tracker per org (one reminder/end write) and
+      // prevents a late cancel from terminating the newly started run.
+      singleton: {
+        key: 'event.data.organizationId',
+        mode: 'cancel',
+      },
       triggers: [streakStartEvent],
     },
     async ({ step, event }) => {

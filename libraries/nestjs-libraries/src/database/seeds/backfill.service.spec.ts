@@ -4,11 +4,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
+import { Readable } from 'node:stream';
 import sharp from 'sharp';
 import { Prisma } from '@prisma/client';
 import { BackfillService } from './backfill.service';
 import { AuthService } from '@postmill-ai/helpers/auth/auth.service';
 import { accountFingerprint } from '@postmill-ai/nestjs-libraries/utils/account-fingerprint';
+import { UPLOAD_LIMITS } from '@postmill-ai/nestjs-libraries/upload/upload-limits';
 
 const TEST_JWT_SECRET = 'test-jwt-secret-for-backfill-fingerprints';
 
@@ -26,6 +28,7 @@ vi.mock('@postmill-ai/nestjs-libraries/dtos/webhooks/safe.fetch', () => ({
 
 type Tx = {
   appRole: { findMany: ReturnType<typeof vi.fn> };
+  user: { updateMany: ReturnType<typeof vi.fn> };
   userOrganization: {
     groupBy: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
@@ -84,8 +87,13 @@ type Tx = {
     updateMany: ReturnType<typeof vi.fn>;
     deleteMany: ReturnType<typeof vi.fn>;
   };
-  migrationLedger: { create: ReturnType<typeof vi.fn> };
+  migrationLedger: {
+    create: ReturnType<typeof vi.fn>;
+    createMany: ReturnType<typeof vi.fn>;
+    findUnique: ReturnType<typeof vi.fn>;
+  };
   $queryRaw: ReturnType<typeof vi.fn>;
+  $executeRaw: ReturnType<typeof vi.fn>;
   file: {
     findMany: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
@@ -107,6 +115,7 @@ type Tx = {
 
 const makeTx = (): Tx => ({
   appRole: { findMany: vi.fn().mockResolvedValue([]) },
+  user: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
   userOrganization: {
     groupBy: vi.fn().mockResolvedValue([]),
     findMany: vi.fn().mockResolvedValue([]),
@@ -158,8 +167,15 @@ const makeTx = (): Tx => ({
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
   },
-  migrationLedger: { create: vi.fn().mockResolvedValue({}) },
+  migrationLedger: {
+    create: vi.fn().mockResolvedValue({}),
+    createMany: vi.fn().mockResolvedValue({ count: 1 }),
+    findUnique: vi.fn().mockResolvedValue({
+      appliedAt: new Date('2026-12-12T12:00:00Z'),
+    }),
+  },
   $queryRaw: vi.fn().mockResolvedValue([{ now: new Date('2026-12-12T12:00:00Z') }]),
+  $executeRaw: vi.fn().mockResolvedValue(0),
   integration: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
   orgProviderConfiguration: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
   contentPackConfig: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
@@ -204,6 +220,22 @@ const makeService = (tx: Tx) => {
   };
   return new BackfillService(prisma as never);
 };
+
+describe('BackfillService — blank provider identity reconciliation (KAN-2740)', () => {
+  it('normalizes blank providerId rows to NULL and re-scans every boot', async () => {
+    const tx = makeTx();
+    tx.user.updateMany.mockResolvedValue({ count: 2 });
+
+    await makeService(tx).backfill();
+    await makeService(tx).backfill();
+
+    expect(tx.user.updateMany).toHaveBeenCalledTimes(2);
+    expect(tx.user.updateMany).toHaveBeenCalledWith({
+      where: { providerId: '' },
+      data: { providerId: null },
+    });
+  });
+});
 
 describe('BackfillService — ragSettings.mediaProviders migration', () => {
   let tx: Tx;
@@ -442,115 +474,130 @@ describe('BackfillService — legacy double-encoded File.metadata', () => {
 
 describe('BackfillService — Pinterest pin click rate percent migration', () => {
   const cutoff = new Date('2026-12-12T12:00:00Z');
-  const before = new Date('2026-12-01T00:00:00Z');
-  const after = new Date('2026-12-12T13:00:00Z');
+  const later = new Date('2026-12-19T12:00:00Z');
+  const cutoffKey = 'backfill:Pinterest pin click rate percent:cutoff';
+  const markerKey = 'backfill:Pinterest pin click rate percent';
 
   const makeLedger = (applied = false) => ({
     wasApplied: vi.fn().mockResolvedValue(applied),
     markApplied: vi.fn().mockResolvedValue(undefined),
   });
 
-  const runBackfill = (tx: Tx, ledger = makeLedger()) => {
-    const prisma = {
+  const runBackfill = (
+    tx: Tx,
+    ledger = makeLedger(),
+    options: { recordedCutoff?: Date | null } = {},
+  ) => {
+    const recordedCutoff =
+      options.recordedCutoff === undefined ? cutoff : options.recordedCutoff;
+    const db = {
       ...makeTx(),
+      migrationLedger: {
+        create: vi.fn().mockResolvedValue({}),
+        createMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUnique: vi.fn().mockResolvedValue(
+          recordedCutoff ? { appliedAt: recordedCutoff } : null,
+        ),
+      },
       $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
+      $queryRaw: vi.fn().mockResolvedValue([{ now: later }]),
     };
-    return new BackfillService(prisma as never, ledger as never).backfill();
+    return {
+      db,
+      run: () =>
+        new BackfillService(db as never, ledger as never).backfill(),
+    };
   };
 
-  it('multiplies legacy rows by 100, including a weekly flow sum above 1', async () => {
+  const sqlOf = (arg: unknown) => {
+    const q = arg as { sql?: string; strings?: string[] };
+    return q.sql ?? (q.strings ? q.strings.join('?') : '');
+  };
+  const valuesOf = (arg: unknown) => (arg as { values?: unknown[] }).values ?? [];
+
+  it('converts all four tables with set-based updates using the cutoff', async () => {
     const tx = makeTx();
-    tx.$queryRaw.mockResolvedValue([{ now: cutoff }]);
-    tx.analyticsSnapshot.findMany.mockResolvedValue([
-      { id: 'daily', value: 0.15, createdAt: before },
-      { id: 'weekly', value: 1.05, createdAt: before },
-    ]);
-    tx.postAnalyticsSnapshot.findMany.mockResolvedValue([
-      { id: 'post', value: 0.2, createdAt: before },
-    ]);
-    tx.analyticsAnomaly.findMany.mockResolvedValue([
-      { id: 'anomaly', value: 0.15, baseline: 0.1, createdAt: before },
-    ]);
-    tx.analyticsAlertRule.findMany.mockResolvedValue([
-      { id: 'gte-rule', comparator: 'gte', threshold: 0.1, updatedAt: before },
-      {
-        id: 'change-rule',
-        comparator: 'change_pct',
-        threshold: 30,
-        updatedAt: before,
-      },
-    ]);
+    const { db, run } = runBackfill(tx);
 
-    await runBackfill(tx);
+    await run();
 
-    expect(tx.analyticsSnapshot.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ id: 'daily' }), data: { value: 15 } }),
+    expect(db.migrationLedger.createMany).toHaveBeenCalledWith({
+      data: [{ key: cutoffKey }],
+      skipDuplicates: true,
+    });
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(4);
+    const calls = tx.$executeRaw.mock.calls.map(([sql]) => ({
+      sql: sqlOf(sql),
+      values: valuesOf(sql),
+    }));
+    expect(calls.map((call) => call.sql)).toEqual([
+      expect.stringContaining('UPDATE "AnalyticsSnapshot"'),
+      expect.stringContaining('UPDATE "PostAnalyticsSnapshot"'),
+      expect.stringContaining('UPDATE "AnalyticsAnomaly"'),
+      expect.stringContaining('UPDATE "AnalyticsAlertRule"'),
+    ]);
+    for (const call of calls) {
+      expect(call.values).toEqual([cutoff]);
+    }
+    expect(calls[0].sql).toContain('"value" = "value" * 100');
+    expect(calls[2].sql).toContain('"baseline" = "baseline" * 100');
+    expect(calls[3].sql).toContain(
+      `"comparator" IN ('gte', 'lte')`,
     );
-    expect(tx.analyticsSnapshot.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ id: 'weekly' }), data: { value: 105 } }),
-    );
-    expect(tx.postAnalyticsSnapshot.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ id: 'post' }), data: { value: 20 } }),
-    );
-    expect(tx.analyticsAnomaly.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ id: 'anomaly' }),
-        data: { value: 15, baseline: 10 },
-      }),
-    );
-    expect(tx.analyticsAlertRule.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ id: 'gte-rule' }),
-        data: { threshold: 10 },
-      }),
-    );
-    // change_pct thresholds are week-over-week percentages, not metric units.
-    expect(tx.analyticsAlertRule.updateMany).not.toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ id: 'change-rule' }) }),
-    );
+    expect(calls[3].sql).toContain('"updatedAt" <');
   });
 
-  it('leaves a corrected row written after the cutoff untouched', async () => {
+  it('uses the first-attempt cutoff row instead of a later now() so v2 rows are not rescaled', async () => {
     const tx = makeTx();
-    tx.$queryRaw.mockResolvedValue([{ now: cutoff }]);
-    tx.analyticsSnapshot.findMany.mockResolvedValue([
-      { id: 'new-daily', value: 0.45, createdAt: after },
-    ]);
-    tx.postAnalyticsSnapshot.findMany.mockResolvedValue([
-      { id: 'new-post', value: 0.45, createdAt: after },
-    ]);
-    tx.analyticsAnomaly.findMany.mockResolvedValue([
-      { id: 'new-anomaly', value: 0.45, baseline: 0.4, createdAt: after },
-    ]);
-    tx.analyticsAlertRule.findMany.mockResolvedValue([
-      { id: 'new-rule', comparator: 'gte', threshold: 0.45, updatedAt: after },
-    ]);
+    const { db, run } = runBackfill(tx, makeLedger(), {
+      recordedCutoff: cutoff,
+    });
 
-    await runBackfill(tx);
+    await run();
 
-    expect(tx.analyticsSnapshot.updateMany).not.toHaveBeenCalled();
-    expect(tx.postAnalyticsSnapshot.updateMany).not.toHaveBeenCalled();
-    expect(tx.analyticsAnomaly.updateMany).not.toHaveBeenCalled();
-    expect(tx.analyticsAlertRule.updateMany).not.toHaveBeenCalled();
+    // A later boot must not pick a fresh cutoff from the database clock.
+    expect(
+      tx.$queryRaw.mock.calls.some(([sql]) => sqlOf(sql).includes('SELECT now()')),
+    ).toBe(false);
+    for (const [sql] of tx.$executeRaw.mock.calls) {
+      expect(valuesOf(sql)).toEqual([cutoff]);
+      expect(valuesOf(sql)).not.toContain(later);
+    }
+    // The recorded cutoff row already existed: skipDuplicates keeps it.
+    expect(db.migrationLedger.createMany).toHaveBeenCalledWith({
+      data: [{ key: cutoffKey }],
+      skipDuplicates: true,
+    });
   });
 
   it('writes the ledger marker in the same transaction so a second run is a no-op', async () => {
     const tx = makeTx();
     const ledger = makeLedger();
+    const { run } = runBackfill(tx, ledger);
 
-    await runBackfill(tx, ledger);
+    await run();
 
     expect(tx.migrationLedger.create).toHaveBeenCalledWith({
-      data: { key: 'backfill:Pinterest pin click rate percent' },
+      data: { key: markerKey },
     });
-    expect(ledger.markApplied).not.toHaveBeenCalledWith(
-      'backfill:Pinterest pin click rate percent',
-    );
+    expect(ledger.markApplied).not.toHaveBeenCalledWith(markerKey);
 
-    tx.analyticsSnapshot.findMany.mockClear();
+    tx.$executeRaw.mockClear();
     ledger.wasApplied.mockResolvedValue(true);
-    await runBackfill(tx, ledger);
-    expect(tx.analyticsSnapshot.findMany).not.toHaveBeenCalled();
+    await run();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('skips the conversion when the cutoff row cannot be persisted', async () => {
+    const tx = makeTx();
+    const { db, run } = runBackfill(tx, makeLedger(), {
+      recordedCutoff: null,
+    });
+
+    await run();
+
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+    expect(tx.migrationLedger.create).not.toHaveBeenCalled();
   });
 });
 
@@ -1536,6 +1583,8 @@ describe('BackfillService — agent design preview visibility', () => {
         name: { startsWith: 'design-preview-' },
       },
       select: { id: true, name: true, originalName: true, metadata: true },
+      orderBy: { id: 'asc' },
+      take: 100,
     });
   });
 
@@ -1630,6 +1679,12 @@ describe('BackfillService — TIFF media rows', () => {
     ...overrides,
   });
 
+  // Two 3×2 grayscale pages, same fixture as tiff-conversion.spec.ts.
+  const MULTI_PAGE_TIFF = Buffer.from(
+    'SUkqAAgAAAAKAAABAwABAAAAAwAAAAEBAwABAAAAAgAAAAIBAwABAAAACAAAAAMBAwABAAAAAQAAAAYBAwABAAAAAQAAABEBBAABAAAABAEAABUBAwABAAAAAQAAABYBAwABAAAAAgAAABcBBAABAAAABgAAABwBAwABAAAAAQAAAIYAAAAKAAABAwABAAAAAwAAAAEBAwABAAAAAgAAAAIBAwABAAAACAAAAAMBAwABAAAAAQAAAAYBAwABAAAAAQAAABEBBAABAAAACgEAABUBAwABAAAAAQAAABYBAwABAAAAAgAAABcBBAABAAAABgAAABwBAwABAAAAAQAAAAAAAAAAQIDA4P8KFB4oMjw=',
+    'base64'
+  );
+
   const makeTiff = (width = 37, height = 21) =>
     sharp({
       create: { width, height, channels: 3, background: { r: 255, g: 0, b: 0 } },
@@ -1647,6 +1702,11 @@ describe('BackfillService — TIFF media rows', () => {
         const bytes = objects.get(path);
         if (!bytes) throw new Error(`missing object ${path}`);
         return bytes;
+      }),
+      readFileStream: vi.fn(async (path: string) => {
+        const bytes = objects.get(path);
+        if (!bytes) throw new Error(`missing object ${path}`);
+        return Readable.from([bytes]);
       }),
       writeBuffer: vi.fn(async (buffer: Buffer, contentType?: string) => {
         const path = `https://cdn.example.com/converted-${++writes}.png`;
@@ -1820,9 +1880,108 @@ describe('BackfillService — TIFF media rows', () => {
       fileSize: written[0].buffer.length,
       storageIdentityKeys: expect.any(Array),
     });
-    expect(removed).toEqual(['/uploads/scan.tif']);
-    expect(objects.has('/uploads/scan.tif')).toBe(false);
+    // The original TIFF object is kept so the customer's bytes stay recoverable.
+    expect(removed).toEqual([]);
+    expect(objects.has('/uploads/scan.tif')).toBe(true);
+    expect(objects.get('/uploads/scan.tif')).toBe(tiff);
     expect(objects.get(written[0].path)).toHaveLength(written[0].buffer.length);
+  });
+
+  it('leaves a multi-page TIFF untouched as a document', async () => {
+    const objects = new Map([['/uploads/scan.tif', MULTI_PAGE_TIFF]]);
+    const { storage, written, removed, adapter } = makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: '/uploads/scan.tif',
+        type: 'document',
+        fileSize: MULTI_PAGE_TIFF.length,
+      }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(adapter.readFileStream).toHaveBeenCalledWith('/uploads/scan.tif');
+    expect(written).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    expect(data[0].type).toBe('document');
+    expect(data[0].path).toBe('/uploads/scan.tif');
+    expect(objects.get('/uploads/scan.tif')).toBe(MULTI_PAGE_TIFF);
+  });
+
+  it('skips a file above the size cap before reading it', async () => {
+    const objects = new Map([['/uploads/huge.tif', await makeTiff()]]);
+    const { storage, written, removed, adapter, resolveAdapterForFile } =
+      makeStorage(objects);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: '/uploads/huge.tif',
+        type: 'document',
+        fileSize: UPLOAD_LIMITS.image.maxBytes + 1,
+      }),
+    ]);
+
+    await runStep(tx, storage);
+
+    expect(adapter.readFile).not.toHaveBeenCalled();
+    expect(adapter.readFileStream).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).not.toHaveBeenCalled();
+    expect(written).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    expect(data[0].type).toBe('document');
+    expect(objects.has('/uploads/huge.tif')).toBe(true);
+  });
+
+  it('skips metadata-declared oversize TIFFs and caps unknown-size streams', async () => {
+    const tiff = await makeTiff();
+    const oversized = new Map([
+      ['/uploads/meta-huge.tif', tiff],
+      ['/uploads/stream-huge.tif', tiff],
+    ]);
+    const { storage, written, removed, adapter } = makeStorage(oversized);
+    const { tx, data } = makeFileTx([
+      row({
+        id: 'file-1',
+        path: '/uploads/meta-huge.tif',
+        type: 'document',
+        metadata: { fileSize: UPLOAD_LIMITS.image.maxBytes + 1 },
+      }),
+      row({
+        id: 'file-2',
+        path: '/uploads/stream-huge.tif',
+        type: 'document',
+        fileSize: 0,
+      }),
+    ]);
+    const originalStream = adapter.readFileStream.getMockImplementation()!;
+    adapter.readFileStream.mockImplementation(async (path: string) => {
+      const bytes = oversized.get(path);
+      if (!bytes) throw new Error(`missing object ${path}`);
+      if (path === '/uploads/stream-huge.tif') {
+        return Readable.from([
+          Buffer.alloc(UPLOAD_LIMITS.image.maxBytes + 1, 1),
+        ]);
+      }
+      return originalStream(path);
+    });
+
+    await runStep(tx, storage);
+
+    expect(adapter.readFile).not.toHaveBeenCalled();
+    // Only the stream row was read; the metadata-declared row was skipped.
+    expect(adapter.readFileStream).toHaveBeenCalledTimes(1);
+    expect(adapter.readFileStream).toHaveBeenCalledWith(
+      '/uploads/stream-huge.tif',
+    );
+    expect(written).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+    expect(tx.file.updateMany).not.toHaveBeenCalled();
+    expect(data.map((row) => row.type)).toEqual(['document', 'document']);
+    expect(oversized.get('/uploads/meta-huge.tif')).toBe(tiff);
+    expect(oversized.get('/uploads/stream-huge.tif')).toBe(tiff);
   });
 
   it('resolves the adapter from File.storageProviderId when the row is unfiled', async () => {
@@ -1912,7 +2071,8 @@ describe('BackfillService — TIFF media rows', () => {
     expect(data.map((row) => row.type)).toEqual(['document', 'image']);
     expect(data[1].metadata?.mimeType).toBe('image/png');
     expect(written).toHaveLength(1);
-    expect(removed).toEqual(['/uploads/good.tif']);
+    expect(removed).toEqual([]);
+    expect(objects.has('/uploads/good.tif')).toBe(true);
   });
 
   it('keeps the TIFF object when a live post still references it', async () => {
@@ -1942,7 +2102,7 @@ describe('BackfillService — TIFF media rows', () => {
     expect(objects.has('/uploads/scan.tif')).toBe(true);
   });
 
-  it('removes the TIFF when only deleted posts or other media reference it', async () => {
+  it('keeps the original TIFF even when no live post references it', async () => {
     const tiff = await makeTiff();
     const objects = new Map([['/uploads/scan.tif', tiff]]);
     const { storage, removed } = makeStorage(objects);
@@ -1965,8 +2125,8 @@ describe('BackfillService — TIFF media rows', () => {
     await runStep(tx, storage);
 
     expect(data[0].type).toBe('image');
-    expect(removed).toEqual(['/uploads/scan.tif']);
-    expect(objects.has('/uploads/scan.tif')).toBe(false);
+    expect(removed).toEqual([]);
+    expect(objects.get('/uploads/scan.tif')).toBe(tiff);
   });
 
   it('is a no-op on a second run', async () => {
@@ -1982,7 +2142,7 @@ describe('BackfillService — TIFF media rows', () => {
 
     expect(tx.file.updateMany).toHaveBeenCalledTimes(1);
     expect(written).toHaveLength(1);
-    expect(removed).toEqual(['/uploads/scan.tif']);
+    expect(removed).toEqual([]);
     expect(data[0].type).toBe('image');
   });
 
@@ -2370,6 +2530,37 @@ describe('BackfillService — inline TIFF design assets', () => {
       'org-1'
     );
     expect(resolveAdapterForFolder).not.toHaveBeenCalled();
+  });
+
+  it('skips an inline TIFF above the size cap before reading it', async () => {
+    const oldPath = '/uploads/2026/01/01/design-asset.tif';
+    const objects = new Map([[oldPath, await makeTiff()]]);
+    const { storage, written, removed, adapter, resolveAdapterForFile } =
+      makeStorage(objects);
+    const { db, data, docData } = makeDb(
+      [
+        row({
+          id: 'file-1',
+          path: oldPath,
+          fileSize: UPLOAD_LIMITS.image.maxBytes + 1,
+        }),
+      ],
+      {
+        design: [{ id: 'design-1', doc: designDoc(oldPath) }],
+        designVersion: [],
+        designTemplate: [],
+      },
+    );
+
+    await runStep(db, storage);
+
+    expect(adapter.readFile).not.toHaveBeenCalled();
+    expect(resolveAdapterForFile).not.toHaveBeenCalled();
+    expect(written).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+    expect(data[0]).toMatchObject({ id: 'file-1', path: oldPath });
+    expect(docData.design[0].doc).toEqual(designDoc(oldPath));
+    expect(objects.has(oldPath)).toBe(true);
   });
 
   it('converts a stored inline TIFF to PNG and repoints design references', async () => {
@@ -2985,6 +3176,7 @@ describe('BackfillService — Mastodon favourites into post lastLikes', () => {
 
   const makeServiceWithLedger = () => {
     const prisma = {
+      ...tx,
       $transaction: vi.fn(async (fn: (t: Tx) => Promise<void>) => fn(tx)),
     };
     return new BackfillService(
