@@ -5724,7 +5724,13 @@ describe('_dispatchAgent abort signal', () => {
   // a cancel/timeout stops the underlying LLM/image call.
   const AGENT_ID = 'abort-test-agent';
 
-  const wireAgent = (handler: (context: any) => Promise<any>) => {
+  const wireAgent = (
+    handler: (
+      context: any,
+      agent?: any,
+      signal?: AbortSignal
+    ) => Promise<any>
+  ) => {
     registerInProcessAgent(AGENT_ID, handler as any);
     registryState.swap([
       { agent_id: AGENT_ID, type: 'inprocess', is_default: false } as any,
@@ -5737,20 +5743,18 @@ describe('_dispatchAgent abort signal', () => {
     vi.unstubAllEnvs();
   });
 
-  it('threads a per-dispatch AbortSignal into the metadata, aborted when the session cancels mid-dispatch', async () => {
+  it('threads a per-dispatch AbortSignal to the in-process handler, aborted when the session cancels mid-dispatch', async () => {
     const { conductor } = makeConductor();
-    let seenMetadata: any;
+    let seenSignal: AbortSignal | undefined;
     // Settles only when the abort lands — mirroring an agent whose LLM call
     // honours the signal.
     wireAgent(
-      (context) =>
+      (_context, _agent, signal) =>
         new Promise((resolve, reject) => {
-          seenMetadata = context.metadata;
-          context.metadata.signal.addEventListener(
-            'abort',
-            () => reject(new Error('Cancelled')),
-            { once: true }
-          );
+          seenSignal = signal;
+          signal!.addEventListener('abort', () => reject(new Error('Cancelled')), {
+            once: true,
+          });
         })
     );
     const sessionAbort = new AbortController();
@@ -5759,43 +5763,43 @@ describe('_dispatchAgent abort signal', () => {
     const dispatch = (conductor as any)._dispatchAgent(ctx, AGENT_ID, {});
     // The budget check precedes the dispatch — let the handler start first.
     await new Promise((resolve) => setImmediate(resolve));
-    expect(seenMetadata.signal).toBeInstanceOf(AbortSignal);
-    expect(seenMetadata.signal.aborted).toBe(false);
+    expect(seenSignal).toBeInstanceOf(AbortSignal);
+    expect(seenSignal!.aborted).toBe(false);
     // Linked, not the session signal itself: a session cancel aborts what the
     // handler holds, while the session signal stays the pipeline's own gate.
     sessionAbort.abort();
-    expect(seenMetadata.signal.aborted).toBe(true);
+    expect(seenSignal!.aborted).toBe(true);
     await expect(dispatch).rejects.toThrow('Pipeline cancelled');
   });
 
-  it('works without a session abort controller (metadata signal simply never aborts)', async () => {
+  it('works without a session abort controller (dispatch signal simply never aborts)', async () => {
     const { conductor } = makeConductor();
-    let seenMetadata: any;
-    wireAgent(async (context) => {
-      seenMetadata = context.metadata;
+    let seenSignal: AbortSignal | undefined;
+    wireAgent(async (_context, _agent, signal) => {
+      seenSignal = signal;
       return { content: '{}', workflow_complete: false };
     });
 
     await (conductor as any)._dispatchAgent(ctx, AGENT_ID, {});
 
-    expect(seenMetadata.signal).toBeInstanceOf(AbortSignal);
-    expect(seenMetadata.signal.aborted).toBe(false);
+    expect(seenSignal).toBeInstanceOf(AbortSignal);
+    expect(seenSignal!.aborted).toBe(false);
   });
 
   it('aborts the dispatch signal when the dispatch times out', async () => {
     vi.stubEnv('AI_DESIGNER_AGENT_TIMEOUT_MS', '50');
     const { conductor } = makeConductor();
-    let seenMetadata: any;
+    let seenSignal: AbortSignal | undefined;
     // Never settles — the timeout must be what ends the dispatch.
-    wireAgent((context) => {
-      seenMetadata = context.metadata;
+    wireAgent((_context, _agent, signal) => {
+      seenSignal = signal;
       return new Promise(() => {});
     });
 
     await expect(
       (conductor as any)._dispatchAgent(ctx, AGENT_ID, {})
     ).rejects.toThrow(/timed out/);
-    expect(seenMetadata.signal.aborted).toBe(true);
+    expect(seenSignal!.aborted).toBe(true);
   });
 });
 
