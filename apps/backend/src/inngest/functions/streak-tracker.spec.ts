@@ -83,9 +83,9 @@ describe('createStreakTracker', () => {
       }
     };
 
-    // Minimal model of Inngest's 24h event-id dedupe, cancelOn (matching both
-    // the streak/cancel and streak/start rules keyed by organizationId), and
-    // durable sleep steps, driven by the events the real PostActivity emits.
+    // Minimal model of Inngest's 24h event-id dedupe, org-scoped singleton
+    // (mode: 'cancel'), and durable sleep steps, driven by the events the
+    // real PostActivity emits.
     const deliverEvent = (event: any) => {
       const now = Date.now();
       if (event.id) {
@@ -96,17 +96,12 @@ describe('createStreakTracker', () => {
         seenIds.set(event.id, now);
       }
 
-      if (event.name === 'streak/cancel') {
-        cancelRuns(event.data.organizationId);
-        return;
-      }
-
       if (event.name !== 'streak/start') {
         return;
       }
 
       // A new start supersedes any earlier tracker for the same org (the
-      // function's streak/start cancelOn rule).
+      // function's singleton { key: 'event.data.organizationId', mode: 'cancel' }).
       cancelRuns(event.data.organizationId);
 
       const run: ActiveRun = {
@@ -195,24 +190,20 @@ describe('createStreakTracker', () => {
     return { publishActivity, publishSpy, integration, post };
   };
 
-  it('registers a streak/start event handler with cancelOn for cancel and start', () => {
+  it('registers an org-scoped singleton streak/start handler without order-dependent cancelOn rules', () => {
     expect(inngest.createFunction).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'streak-tracker',
-        cancelOn: [
-          {
-            event: 'streak/cancel',
-            if: 'async.data.organizationId == event.data.organizationId',
-          },
-          {
-            event: 'streak/start',
-            if: 'async.data.organizationId == event.data.organizationId',
-          },
-        ],
+        singleton: {
+          key: 'event.data.organizationId',
+          mode: 'cancel',
+        },
         triggers: [streakStartEvent],
       }),
       expect.any(Function)
     );
+    const options = vi.mocked(inngest.createFunction).mock.calls[0][0] as any;
+    expect(options.cancelOn).toBeUndefined();
   });
 
   it('sets streak start, waits 22h, sends reminders, waits 2h, then sets streak end', async () => {
@@ -282,7 +273,7 @@ describe('createStreakTracker', () => {
     }
   });
 
-  it('leaves the previous tracker intact when a publish batch is rejected (KAN-2759)', async () => {
+  it('leaves the previous tracker intact when a publish event send is rejected (KAN-2759)', async () => {
     const day1 = Date.parse('2026-12-01T09:00:00.000Z');
     vi.useFakeTimers();
     vi.setSystemTime(day1);
@@ -301,7 +292,7 @@ describe('createStreakTracker', () => {
       );
       expect(runtime.activeRuns.size).toBe(1);
 
-      // Next day publish: the single cancel/start batch request fails, so the
+      // Next day publish: the single streak/start request fails, so the
       // day-1 tracker must remain active and still close the streak.
       await vi.advanceTimersByTimeAsync(21 * HOUR);
       sendMock.mockRejectedValueOnce(new Error('Inngest event API unavailable'));
@@ -327,74 +318,82 @@ describe('createStreakTracker', () => {
     }
   });
 
-  it('leaves one active tracker and one reminder when channel publishes run concurrently (KAN-2759)', async () => {
-    const day1 = Date.parse('2026-12-01T09:00:00.000Z');
-    vi.useFakeTimers();
-    vi.setSystemTime(day1);
+  it.each([
+    ['forward', [0, 1]],
+    ['reverse', [1, 0]],
+  ])(
+    'leaves one active tracker and one reminder when concurrent channel publishes are delivered in %s order (KAN-2759)',
+    async (_label, deliveryOrder) => {
+      const day1 = Date.parse('2026-12-01T09:00:00.000Z');
+      vi.useFakeTimers();
+      vi.setSystemTime(day1);
 
-    try {
-      const runtime = buildRuntime();
-      const { publishActivity, integration, post } = buildPublishActivity();
-      const sendMock = vi.mocked(inngest.send);
-      sendMock.mockImplementation(((payload: any) =>
-        runtime.deliver(payload)) as any);
+      try {
+        const runtime = buildRuntime();
+        const { publishActivity, integration, post } = buildPublishActivity();
+        const sendMock = vi.mocked(inngest.send);
+        sendMock.mockImplementation(((payload: any) =>
+          runtime.deliver(payload)) as any);
 
-      // Day 1 starts the org's tracker.
-      await publishActivity.postSocial(
-        integration,
-        [post('p1') as any],
-        new Date(day1).toISOString()
-      );
-      expect(runtime.activeRuns.size).toBe(1);
-
-      // Two channels publish concurrently: capture both batch requests and
-      // then deliver them in the worst-case interleaved order (all cancels
-      // before all starts) to prove cross-request ordering cannot strand two
-      // active trackers.
-      const captured: any[][] = [];
-      sendMock.mockImplementation(((payload: any) => {
-        captured.push(payload);
-        return Promise.resolve();
-      }) as any);
-      await Promise.all([
-        publishActivity.postSocial(
+        // Day 1 starts the org's tracker.
+        await publishActivity.postSocial(
           integration,
-          [post('p2') as any],
-          new Date(day1 + 10 * HOUR).toISOString()
-        ),
-        publishActivity.postSocial(
-          integration,
-          [post('p3') as any],
-          new Date(day1 + 10 * HOUR).toISOString()
-        ),
-      ]);
-      expect(captured).toHaveLength(2);
-      const events = captured.flat();
-      expect(events.filter((e) => e.name === 'streak/cancel')).toHaveLength(2);
-      expect(events.filter((e) => e.name === 'streak/start')).toHaveLength(2);
-      const cancels = events.filter((e) => e.name === 'streak/cancel');
-      const starts = events.filter((e) => e.name === 'streak/start');
-      for (const event of [...cancels, ...starts]) {
-        runtime.deliverEvent(event);
+          [post('p1') as any],
+          new Date(day1).toISOString()
+        );
+        expect(runtime.activeRuns.size).toBe(1);
+
+        // Two channels publish concurrently: capture both event sends and
+        // deliver the two starts in either order. With no separate cancel
+        // event, no delivery order can cancel the newly started tracker or
+        // leave duplicate active trackers.
+        const captured: any[] = [];
+        sendMock.mockImplementation(((payload: any) => {
+          captured.push(payload);
+          return Promise.resolve();
+        }) as any);
+        await Promise.all([
+          publishActivity.postSocial(
+            integration,
+            [post('p2') as any],
+            new Date(day1 + 10 * HOUR).toISOString()
+          ),
+          publishActivity.postSocial(
+            integration,
+            [post('p3') as any],
+            new Date(day1 + 10 * HOUR).toISOString()
+          ),
+        ]);
+        expect(captured).toHaveLength(2);
+        const events = captured.flatMap((payload) =>
+          Array.isArray(payload) ? payload : [payload]
+        );
+        expect(events.map((e) => e.name)).toEqual([
+          'streak/start',
+          'streak/start',
+        ]);
+        for (const index of deliveryOrder) {
+          runtime.deliverEvent(events[index]);
+        }
+        await runtime.flush();
+
+        expect(runtime.activeRuns.size).toBe(1);
+        expect(runtime.getStreakSince()?.getTime()).toBe(day1);
+
+        // Only the surviving latest tracker sends one reminder and one end.
+        await vi.advanceTimersByTimeAsync(22 * HOUR);
+        expect(postActivity.notifyStreakReminder).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(2 * HOUR);
+        await runtime.flush();
+        expect(
+          emailActivity.setStreak.mock.calls.filter(([, type]) => type === 'end')
+        ).toHaveLength(1);
+        expect(runtime.getStreakSince()).toBeNull();
+        expect(runtime.activeRuns.size).toBe(0);
+      } finally {
+        vi.useRealTimers();
+        vi.mocked(inngest.send).mockReset();
       }
-      await runtime.flush();
-
-      expect(runtime.activeRuns.size).toBe(1);
-      expect(runtime.getStreakSince()?.getTime()).toBe(day1);
-
-      // Only the surviving latest tracker sends one reminder and one end.
-      await vi.advanceTimersByTimeAsync(22 * HOUR);
-      expect(postActivity.notifyStreakReminder).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(2 * HOUR);
-      await runtime.flush();
-      expect(
-        emailActivity.setStreak.mock.calls.filter(([, type]) => type === 'end')
-      ).toHaveLength(1);
-      expect(runtime.getStreakSince()).toBeNull();
-      expect(runtime.activeRuns.size).toBe(0);
-    } finally {
-      vi.useRealTimers();
-      vi.mocked(inngest.send).mockReset();
     }
-  });
+  );
 });
