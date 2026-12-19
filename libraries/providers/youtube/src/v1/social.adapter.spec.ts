@@ -911,7 +911,9 @@ describe('YoutubeProvider.createComment', () => {
       .createComment('id', 'access-token', 'video-1', 'hello', {} as any)
       .catch((err) => err);
     expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
-    expect(error.message).toContain('Check YouTube before retrying');
+    expect(error.message).toBe(
+      'YouTube may have posted the comment, but the response could not be confirmed. Check YouTube before retrying to avoid posting a duplicate.'
+    );
     expect(logSpy).toHaveBeenCalledWith(
       expect.stringContaining('missing comment id')
     );
@@ -1192,7 +1194,9 @@ describe('YoutubeProvider.replyToComment', () => {
       .catch((err) => err);
 
     expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
-    expect(error.message).toContain('Check YouTube before retrying');
+    expect(error.message).toBe(
+      'YouTube may have posted the comment, but the response could not be confirmed. Check YouTube before retrying to avoid posting a duplicate.'
+    );
     expect(logSpy).toHaveBeenCalledWith(
       expect.stringContaining('missing comment id')
     );
