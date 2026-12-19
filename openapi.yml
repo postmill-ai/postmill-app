@@ -3179,7 +3179,14 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque keyset cursor returned by a previous page (public API). Numeric offsets from older clients are still accepted.
+          description: Legacy numeric offset cursor for the next page (public API). Start of the next slice; up to 10,000.
+          schema:
+            minimum: 0
+            type: number
+        - name: nextCursor
+          required: false
+          in: query
+          description: Opaque keyset cursor returned as `nextCursor` by a previous page (public API).
           schema:
             type: string
         - name: display
@@ -10420,7 +10427,14 @@ paths:
         - name: cursor
           required: false
           in: query
-          description: Opaque keyset cursor returned by a previous page (public API). Numeric offsets from older clients are still accepted.
+          description: Legacy numeric offset cursor for the next page (public API). Start of the next slice; up to 10,000.
+          schema:
+            minimum: 0
+            type: number
+        - name: nextCursor
+          required: false
+          in: query
+          description: Opaque keyset cursor returned as `nextCursor` by a previous page (public API).
           schema:
             type: string
         - name: display
@@ -10430,7 +10444,7 @@ paths:
             type: string
       responses:
         "200":
-          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is an opaque keyset cursor for the next page; it is null when the last page is reached.
+          description: Posts in the requested publish-date window, capped at `limit` (default/max 100). `cursor` is the legacy numeric offset for the next page and is null on the last page or when paging with `nextCursor`; `nextCursor` is the opaque keyset cursor for the next page and is null on the last page.
       security:
         - bearer: []
         - api-key: []

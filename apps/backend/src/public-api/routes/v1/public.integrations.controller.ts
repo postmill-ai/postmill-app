@@ -37,7 +37,10 @@ import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/pe
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
-import { encodePublicPostsCursor } from '@postmill-ai/nestjs-libraries/database/prisma/posts/public.posts.cursor';
+import {
+  encodePublicPostsCursor,
+  parseLegacyPublicPostsOffset,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/public.posts.cursor';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -304,7 +307,8 @@ export class PublicIntegrationsController {
     status: 200,
     description:
       'Posts in the requested publish-date window, capped at `limit` (default/max 100). ' +
-      '`cursor` is an opaque keyset cursor for the next page; it is null when the last page is reached.',
+      '`cursor` is the legacy numeric offset for the next page and is null on the last page or when paging with `nextCursor`; ' +
+      '`nextCursor` is the opaque keyset cursor for the next page and is null on the last page.',
   })
   async getPosts(
     @GetOrgFromRequest() org: Organization,
@@ -331,7 +335,15 @@ export class PublicIntegrationsController {
     });
 
     const hasMore = all.length > limit;
+    // Keep the v1.6.0 numeric offset in `cursor` for existing clients and
+    // expose the opaque keyset position additively as `nextCursor`. A page
+    // fetched with `nextCursor` has no reliable offset, so leave `cursor` null
+    // rather than returning a misleading page-size value.
     const cursor =
+      query.nextCursor == null && hasMore && page.length
+        ? (parseLegacyPublicPostsOffset(query.cursor) ?? 0) + page.length
+        : null;
+    const nextCursor =
       hasMore && page.length
         ? encodePublicPostsCursor(page[page.length - 1])
         : null;
@@ -339,6 +351,7 @@ export class PublicIntegrationsController {
     return {
       posts,
       cursor,
+      nextCursor,
       // comments,
     };
   }
