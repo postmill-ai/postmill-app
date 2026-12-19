@@ -1057,8 +1057,10 @@ function readExecuteExpression(
       }
       appendDecoded(sql.slice(quote + 1, Math.min(j, limit)), quote + 1, false);
       i = Math.min(j + 1, limit);
-      // The optional `UESCAPE '...'` (or `UESCAPE E'...'`) clause belongs to
-      // the literal, so skip it without contributing its escape string.
+      // The optional `UESCAPE '...'` clause belongs to the literal, so skip it
+      // without contributing its escape string. PostgreSQL accepts any string
+      // constant here: single-quoted, E'...', or dollar-quoted (`$$!$$`,
+      // `$q$!$q$`). Use the same dollar-quote tokenizer as the main scanner.
       const uescapeAt = skipWhitespaceAndComments(sql, i);
       if (uescapeAt < limit) {
         const word = IDENTIFIER_WORD.exec(
@@ -1080,6 +1082,15 @@ function readExecuteExpression(
               else k++;
             }
             if (k < limit) i = k + 1;
+          } else {
+            const escapeTag = dollarTagAt(sql, escapeQuote);
+            if (escapeTag) {
+              const bodyStart = escapeQuote + escapeTag[0].length;
+              const close = sql.indexOf(escapeTag[0], bodyStart);
+              if (close !== -1 && close + escapeTag[0].length <= limit) {
+                i = close + escapeTag[0].length;
+              }
+            }
           }
         }
       }

@@ -649,6 +649,38 @@ test('blocks DROP and RENAME statements split across U& literals with UESCAPE cl
   assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
 });
 
+test('blocks split statements with dollar-quoted UESCAPE escape strings', () => {
+  // Regression for the KAN-2690 review: PostgreSQL accepts dollar-quoted
+  // string literals after UESCAPE (`UESCAPE $$!$$`, `UESCAPE $q$!$q$`). They
+  // are part of the U&'...' literal syntax, not runtime operands, so they must
+  // not leave a placeholder between adjacent command-string fragments.
+  const sql =
+    `DO $do$ BEGIN EXECUTE 'DROP' || U&' TAB' UESCAPE $$!$$ || 'LE z'; END $do$;\n` +
+    `DO $$ BEGIN EXECUTE 'DROP' || U&' TAB' UESCAPE $q$!$q$ || 'LE z'; END $$;\n` +
+    `DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' || U&' TO y' UESCAPE $q$!$q$; END $do$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  const tables = result.stderr.match(/\[DROP TABLE\]/g) ?? [];
+  const renames = result.stderr.match(/\[RENAME TABLE\]/g) ?? [];
+  assert.equal(tables.length, 2, result.stderr);
+  assert.equal(renames.length, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
+});
+
+test('does not treat clean dollar-quoted UESCAPE clauses as destructive', () => {
+  const sql =
+    `DO $do$ BEGIN EXECUTE 'SELECT 1' || U&' AS t' UESCAPE $$!$$; END $do$;\n` +
+    `DO $$ BEGIN EXECUTE 'SELECT ' || u&'1' uescape $q$!$q$; END $$;`;
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no destructive statements found/);
+});
+
 test('does not treat clean U& EXECUTE literals and UESCAPE clauses as destructive', () => {
   const sql =
     `DO $$ BEGIN EXECUTE 'SELECT 1' || U&' AS t' UESCAPE '!'; END $$;\n` +
