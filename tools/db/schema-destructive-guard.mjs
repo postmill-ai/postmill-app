@@ -2446,6 +2446,10 @@ function maskForRenameScan(sql, inCodeBody = false) {
           if (expression.code.trim() || expression.unresolved || expression.hasPlaceholder) {
             bodies.push({
               synthetic: true,
+              commandExpression: true,
+              conditional: expressionHasConditionalFlow(
+                sql.slice(i + word[0].length, expression.end)
+              ),
               code: expression.code,
               map: expression.map,
               end: expression.end,
@@ -3044,6 +3048,17 @@ function codeBodyHasConditionalFlow(code) {
   return flowControl.test(maskQuotedIdentifiers(nestedScan));
 }
 
+// True when a plpgsql EXECUTE command expression itself selects its command
+// conditionally (CASE/COALESCE/NULLIF) rather than evaluating to one
+// unconditional SQL string. `maskForRenameScan` blanks the EXECUTE expression
+// in the enclosing body, so conditional flow inside the expression has to be
+// checked against the expression text directly.
+function expressionHasConditionalFlow(expression) {
+  const { masked } = maskForRenameScan(expression, false);
+  const scan = maskQuotedIdentifiers(maskSqlStandardFunctionBodies(masked));
+  return /\b(?:CASE|WHEN|THEN|ELSE|COALESCE|NULLIF)\b/i.test(scan);
+}
+
 // Statements that can fail on real data even though they are not immediate
 // data-loss statements: creating a unique index over an existing table (fails
 // on duplicates), changing an existing column's type (fails on values that do
@@ -3076,6 +3091,63 @@ function collectDataPrecheckFindings(
     }))
     .sort((a, b) => a.position - b.position || a.order - b.order);
   let nextBody = 0;
+
+  const scanNestedBody = (body, shareCreatedTables) => {
+    if (body.synthetic) {
+      if (body.code.trim().length === 0) return;
+      const last = body.map.length - 1;
+      // Only a provably unconditional, fully known EXECUTE command string can
+      // create a row-free table. Conditional expressions (CASE/COALESCE),
+      // unresolved concatenations and format placeholders may target an
+      // existing table or populate rows, and extra synthetic scopes are not
+      // themselves executed migration command text.
+      const syntheticAllowCreate =
+        allowCreate &&
+        body.commandExpression === true &&
+        !body.unresolved &&
+        !body.hasPlaceholder &&
+        !body.unresolvedEscapeClause &&
+        !body.conditional;
+      collectDataPrecheckFindings(
+        body.code,
+        body.map.length === 0
+          ? lineOf
+          : (index) => lineOf(body.map[Math.min(index, last)]),
+        true,
+        findings,
+        createdTables,
+        syntheticAllowCreate
+      );
+      return;
+    }
+
+    const text = code.slice(body.start, body.end);
+    const decoded = body.stringLiteral
+      ? decodeStringBodyWithMap(text, body)
+      : null;
+    const bodyCode = decoded ? decoded.code : text;
+    if (bodyCode.length === 0) return;
+    const bodyLineOf = decoded
+      ? (index) =>
+          lineOf(body.start + decoded.map[Math.min(index, decoded.map.length - 1)])
+      : (index) => lineOf(body.start + index);
+    // A conditional, looped or exception-handled body may not execute its
+    // CREATE TABLE on every path, so its tables must not inherit or add the
+    // row-free exemption. DO bodies share the migration's created-table set;
+    // non-DO (function) bodies use a private set.
+    const bodyAllowCreate =
+      allowCreate &&
+      !body.unresolvedEscapeClause &&
+      !codeBodyHasConditionalFlow(bodyCode);
+    collectDataPrecheckFindings(
+      bodyCode,
+      bodyLineOf,
+      true,
+      findings,
+      shareCreatedTables ? createdTables : new Set(),
+      bodyAllowCreate
+    );
+  };
 
   for (const stmtSpan of splitTopLevelSpans(scan, ';')) {
     const stmtScan = scan.slice(stmtSpan.start, stmtSpan.end);
@@ -3198,48 +3270,7 @@ function collectDataPrecheckFindings(
     ) {
       const { body } = orderedBodies[nextBody];
       nextBody += 1;
-      if (body.synthetic) {
-        if (body.code.trim().length === 0) continue;
-        const last = body.map.length - 1;
-        collectDataPrecheckFindings(
-          body.code,
-          body.map.length === 0
-            ? lineOf
-            : (index) => lineOf(body.map[Math.min(index, last)]),
-          true,
-          findings,
-          createdTables,
-          allowCreate
-        );
-        continue;
-      }
-
-      const text = code.slice(body.start, body.end);
-      const decoded = body.stringLiteral
-        ? decodeStringBodyWithMap(text, body)
-        : null;
-      const bodyCode = decoded ? decoded.code : text;
-      if (bodyCode.length === 0) continue;
-      const bodyLineOf = decoded
-        ? (index) =>
-            lineOf(body.start + decoded.map[Math.min(index, decoded.map.length - 1)])
-        : (index) => lineOf(body.start + index);
-      // A conditional, looped or exception-handled DO body may not execute its
-      // CREATE TABLE on every path, so its tables must not inherit or add the
-      // row-free exemption. Non-DO (function) bodies already use a private set.
-      const bodyAllowCreate = statementIsDo
-        ? allowCreate &&
-          !body.unresolvedEscapeClause &&
-          !codeBodyHasConditionalFlow(bodyCode)
-        : allowCreate;
-      collectDataPrecheckFindings(
-        bodyCode,
-        bodyLineOf,
-        true,
-        findings,
-        statementIsDo ? createdTables : new Set(),
-        bodyAllowCreate
-      );
+      scanNestedBody(body, statementIsDo);
     }
   }
 
@@ -3248,43 +3279,7 @@ function collectDataPrecheckFindings(
   while (nextBody < orderedBodies.length) {
     const { body } = orderedBodies[nextBody];
     nextBody += 1;
-    if (body.synthetic) {
-      if (body.code.trim().length === 0) continue;
-      const last = body.map.length - 1;
-      collectDataPrecheckFindings(
-        body.code,
-        body.map.length === 0
-          ? lineOf
-          : (index) => lineOf(body.map[Math.min(index, last)]),
-        true,
-        findings,
-        createdTables,
-        allowCreate
-      );
-      continue;
-    }
-    const text = code.slice(body.start, body.end);
-    const decoded = body.stringLiteral
-      ? decodeStringBodyWithMap(text, body)
-      : null;
-    const bodyCode = decoded ? decoded.code : text;
-    if (bodyCode.length === 0) continue;
-    const bodyLineOf = decoded
-      ? (index) =>
-          lineOf(body.start + decoded.map[Math.min(index, decoded.map.length - 1)])
-      : (index) => lineOf(body.start + index);
-    const bodyAllowCreate =
-      allowCreate &&
-      !body.unresolvedEscapeClause &&
-      !codeBodyHasConditionalFlow(bodyCode);
-    collectDataPrecheckFindings(
-      bodyCode,
-      bodyLineOf,
-      true,
-      findings,
-      createdTables,
-      bodyAllowCreate
-    );
+    scanNestedBody(body, true);
   }
 
   return findings;

@@ -3409,6 +3409,92 @@ test('does not register tables created in conditional or exception-handled DO/EX
   assert.equal(unconditionalExecute.status, 0, unconditionalExecute.stderr);
 });
 
+test('does not exempt tables created by conditional or unresolved EXECUTE expressions', () => {
+  const caseExecute = runGuard(
+    "DO $$ BEGIN EXECUTE CASE WHEN (SELECT count(*) FROM pg_tables WHERE tablename = 'User') = 0 " +
+      "THEN 'CREATE TABLE \"User\" (\"id\" text)' ELSE 'SELECT 1' END; END $$;\n" +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");'
+  );
+  assert.equal(caseExecute.status, 1, caseExecute.stderr);
+  assert.match(
+    caseExecute.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+
+  const coalesceExecute = runGuard(
+    "DO $$ BEGIN EXECUTE COALESCE('CREATE TABLE \"User\" (\"id\" text)', 'SELECT 1'); END $$;\n" +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");'
+  );
+  assert.equal(coalesceExecute.status, 1, coalesceExecute.stderr);
+  assert.match(
+    coalesceExecute.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+
+  const unresolvedExecute = runGuard(
+    'DO $$ DECLARE def text; BEGIN EXECUTE \'CREATE TABLE "User" \' || def; END $$;\n' +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");'
+  );
+  assert.equal(unresolvedExecute.status, 1, unresolvedExecute.stderr);
+  assert.match(
+    unresolvedExecute.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+
+  const unconditionalExecute = runGuard(
+    "DO $$ BEGIN EXECUTE 'CREATE TABLE \"New\" (\"id\" text, \"a\" text)'; END $$;\n" +
+      'CREATE UNIQUE INDEX "n_a_key" ON "New"("a");'
+  );
+  assert.equal(unconditionalExecute.status, 0, unconditionalExecute.stderr);
+});
+
+test('does not exempt conditional or exception-handled CREATE TABLE inside function bodies', () => {
+  const conditionalFunction = runGuard(
+    'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$\n' +
+      "BEGIN IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = 'User') THEN\n" +
+      'CREATE TABLE "User" ("id" text, "email" text); END IF;\n' +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email"); END $$;'
+  );
+  assert.equal(conditionalFunction.status, 1, conditionalFunction.stderr);
+  assert.match(
+    conditionalFunction.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 4\)/
+  );
+
+  const exceptionFunction = runGuard(
+    'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$\n' +
+      'BEGIN BEGIN CREATE TABLE "User" ("id" text, "email" text);\n' +
+      'EXCEPTION WHEN duplicate_table THEN NULL; END;\n' +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email"); END $$;'
+  );
+  assert.equal(exceptionFunction.status, 1, exceptionFunction.stderr);
+  assert.match(
+    exceptionFunction.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 4\)/
+  );
+
+  const existingTableFunction = runGuard(
+    'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$\n' +
+      'BEGIN CREATE UNIQUE INDEX "User_email_key" ON "User"("email"); END $$;'
+  );
+  assert.equal(existingTableFunction.status, 1, existingTableFunction.stderr);
+  assert.match(
+    existingTableFunction.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+
+  const unconditionalCreatedTableFunction = runGuard(
+    'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$\n' +
+      'BEGIN CREATE TABLE "New" ("id" text, "a" text);\n' +
+      'CREATE UNIQUE INDEX "n_a_key" ON "New"("a"); END $$;'
+  );
+  assert.equal(
+    unconditionalCreatedTableFunction.status,
+    0,
+    unconditionalCreatedTableFunction.stderr
+  );
+});
+
 test('--ignore-data-prechecks keeps destructive findings but suppresses pre-checks', () => {
   const precheckOnly = spawnSync(
     process.execPath,

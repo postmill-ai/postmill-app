@@ -229,7 +229,7 @@ jobs:
           echo "Checking migrations relative to $base"
           node tools/db/migration-timestamp-guard.mjs --base-ref "$base"
           mapfile -t added < <(
-            git diff --name-only --diff-filter=A "$base"...HEAD -- \
+            git diff --no-renames --name-only --diff-filter=A "$base"...HEAD -- \
               libraries/nestjs-libraries/src/database/prisma/migrations \
               | grep -E '/migration\.sql$' || true
           )
