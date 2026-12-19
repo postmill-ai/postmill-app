@@ -1261,6 +1261,39 @@ test('treats E and U& string literal prefixes as literal syntax in EXECUTE', () 
   assert.match(controlResult.stderr, /\[RENAME COLUMN\] \(line 2\)/);
 });
 
+test('treats N-prefixed string literals as literal syntax in EXECUTE and code bodies', () => {
+  // PostgreSQL accepts N/n-prefixed string constants as ordinary (non-escape)
+  // strings. The prefix is part of the literal token, not a runtime operand:
+  // it must not inject a placeholder between adjacent EXECUTE command-string
+  // fragments, and must not stop a DO/function body literal opening code
+  // (KAN-2701).
+  const renames =
+    "DO $$ BEGIN EXECUTE N'ALTER TABLE x RENAME a' || N' TO b'; END $$;\n" +
+    "DO $$ BEGIN EXECUTE n'ALTER TABLE x ' || n'RENAME TO y'; END $$;\n" +
+    "DO N'BEGIN ALTER TABLE x RENAME TO y; END';\n" +
+    "CREATE FUNCTION f() RETURNS void AS N'BEGIN ALTER TABLE x RENAME TO y; END' LANGUAGE plpgsql;";
+
+  const renameResult = runGuard(renames);
+
+  assert.equal(renameResult.status, 1, renameResult.stderr);
+  assert.match(renameResult.stderr, /\[RENAME COLUMN\] \(line 1\)/);
+  assert.match(renameResult.stderr, /\[RENAME TABLE\] \(line 2\)/);
+  assert.match(renameResult.stderr, /\[RENAME TABLE\] \(line 3\)/);
+  assert.match(renameResult.stderr, /\[RENAME TABLE\] \(line 4\)/);
+
+  const drops =
+    "DO $$ BEGIN EXECUTE N'DROP' || N' TABLE z'; END $$;\n" +
+    "DO n'BEGIN DROP TABLE w; END';";
+  const dropResult = runGuard(drops);
+  assert.equal(dropResult.status, 1, dropResult.stderr);
+  assert.match(dropResult.stderr, /\[DROP TABLE\] \(line 1\)/);
+  assert.match(dropResult.stderr, /\[DROP TABLE\] \(line 2\)/);
+
+  const clean = "DO $$ BEGIN EXECUTE N'SELECT 1' || N' FROM t'; END $$;";
+  const cleanResult = runGuard(clean);
+  assert.equal(cleanResult.status, 0, cleanResult.stderr);
+});
+
 test('flags renames whose EXECUTE literals carry COLLATE clauses', () => {
   // A COLLATE clause and its collation name are expression syntax, not a
   // runtime value; they must not leave a placeholder that splits the command
