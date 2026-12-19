@@ -1,14 +1,19 @@
 import {
   AnalyticsData,
   AuthTokenDetails,
+  BadBody,
   ChannelSetupDescriptor,
   DeletePostDetails,
+  isRefreshTokenError,
   PostDetails,
   PostResponse,
+  redactError,
+  SocialCommentAmbiguousError,
   SocialCommentDTO,
   SocialCommentReplyContext,
   SocialCommentUpdatesResult,
   SocialProvider,
+  SocialRateLimitError,
 } from '@postmill-ai/provider-kernel';
 import { makeId, makeOauthState } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
@@ -754,6 +759,35 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     return accessToken;
   }
 
+  private telegramErrorStatus(err: unknown): number | undefined {
+    if (err && typeof err === 'object') {
+      const candidate = err as {
+        status?: unknown;
+        statusCode?: unknown;
+        response?: { status?: unknown; statusCode?: unknown };
+      };
+      for (const value of [
+        candidate.status,
+        candidate.statusCode,
+        candidate.response?.status,
+        candidate.response?.statusCode,
+      ]) {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          return value;
+        }
+      }
+    }
+    const message = err instanceof Error ? err.message : String(err ?? '');
+    const match = /ETELEGRAM:\s*(\d{3})\b/.exec(message);
+    return match ? Number(match[1]) : undefined;
+  }
+
+  private telegramErrorMessage(err: unknown): string {
+    const message =
+      err instanceof Error ? err.message : String(err ?? 'Unknown Error');
+    return redactError(message.replace(/\s+/g, ' ').trim(), 240) || 'Unknown Error';
+  }
+
   async replyToComment(
     id: string,
     accessToken: string,
@@ -766,41 +800,88 @@ export class TelegramProvider extends SocialAbstract implements SocialProvider {
     replyContext?: SocialCommentReplyContext
   ): Promise<SocialCommentDTO> {
     const bot = this.createBot(this.botToken(clientInformation));
+    const ambiguousMessage =
+      'Telegram did not confirm whether the reply was posted. Check the comment on Telegram before trying again.';
+
+    let response: any;
     try {
       const chatId = this.resolveReplyChatId(accessToken, replyContext);
-      const response = await bot.sendMessage(chatId, message, {
+      response = await bot.sendMessage(chatId, message, {
         reply_to_message_id: parseInt(parentCommentId, 10),
         parse_mode: 'HTML',
       });
-
-      return {
-        platformCommentId: String(response.message_id),
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration.internalId,
-          name: integration.name,
-          username: integration.profile,
-          picture: integration.picture,
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-        // Keep the sent message (with its `chat.id`): the bot never receives
-        // its own messages through getUpdates, so this is the only record of
-        // the chat a reply to this reply belongs in.
-        raw: response,
-      };
     } catch (err) {
-      return {
-        platformCommentId: '',
-        parentPlatformCommentId: parentCommentId,
-        author: {
-          id: integration?.internalId || '',
-          name: integration?.name || '',
-        },
-        content: message,
-        createdAt: new Date().toISOString(),
-      };
+      if (
+        isRefreshTokenError(err) ||
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError
+      ) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousMessage,
+            status
+          );
+        }
+        throw err;
+      }
+      const status = this.telegramErrorStatus(err);
+      if (status === 429) {
+        throw new SocialRateLimitError(
+          this.identifier,
+          429,
+          `Telegram is rate-limiting requests: ${this.telegramErrorMessage(err)}`
+        );
+      }
+      if (typeof status === 'number' && status >= 400 && status < 500) {
+        const detail = this.telegramErrorMessage(err);
+        throw new BadBody(
+          this.identifier,
+          JSON.stringify({ error: detail }),
+          '{}',
+          `Telegram rejected the reply: ${detail}`,
+          status
+        );
+      }
+      if (typeof status === 'number' && status >= 500) {
+        throw new SocialCommentAmbiguousError(
+          this.identifier,
+          ambiguousMessage,
+          status
+        );
+      }
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
     }
+
+    const messageId = response?.message_id;
+    if (
+      messageId === undefined ||
+      messageId === null ||
+      String(messageId).trim() === ''
+    ) {
+      throw new SocialCommentAmbiguousError(this.identifier, ambiguousMessage);
+    }
+
+    return {
+      platformCommentId: String(messageId),
+      parentPlatformCommentId: parentCommentId,
+      author: {
+        id: integration.internalId,
+        name: integration.name,
+        username: integration.profile,
+        picture: integration.picture,
+      },
+      content: message,
+      createdAt: new Date().toISOString(),
+      // Keep the sent message (with its `chat.id`): the bot never receives
+      // its own messages through getUpdates, so this is the only record of
+      // the chat a reply to this reply belongs in.
+      raw: response,
+    };
   }
 
   // Channel-level analytics: subscriber (member) count via the Bot API's

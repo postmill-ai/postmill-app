@@ -275,6 +275,20 @@ describe('proxy native invite-outcome page', () => {
   });
 });
 
+describe('proxy email verification link', () => {
+  it('lets a signed-in user open the emailed verification link instead of redirecting', async () => {
+    const request = new NextRequest(
+      'https://app.example.com/auth/verify-email/token-1'
+    );
+    request.cookies.set('auth', 'session');
+
+    const response = await proxy(request);
+
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('x-middleware-rewrite')).toBeNull();
+  });
+});
+
 describe('proxy template-store callback', () => {
   it.each([undefined, 'true'])(
     'preserves the callback through login without a login provider when generic OAuth is %s',

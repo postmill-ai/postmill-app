@@ -227,7 +227,11 @@ export class BillingController {
     @Body() body: RefundChargesDto
   ) {
     this._assertSuperAdmin(user);
-    return this._payments.refundCharges(org.id, body.chargeIds);
+    return this._payments.refundCharges(
+      org.id,
+      body.chargeIds,
+      body.cancelSubscription ?? true
+    );
   }
 
   @Post('/cancel-subscription')

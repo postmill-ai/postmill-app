@@ -174,11 +174,18 @@ slot:
 - `POST /integrations/enable` takes the **channels** lock and recounts enabled, non-deleted
   channels before flipping `disabled` (`integration.repository.ts` `enableChannel`).
 - Connecting a channel — the OAuth callback upsert (`createOrUpdateIntegration`) and the
-  page-selection save (`updateIntegration`, which can revive a deleted row) — takes the same
-  **channels** lock. It counts live, non-`refreshNeeded` rows before and after the write and rolls
-  back with 402 if the write increases the count past the effective cap. Reconnecting a live row —
-  including one flagged `refreshNeeded` — is not a new channel and is not admission-checked; only a
-  fresh insert or a soft-deleted revival is (KAN-1396). The effective cap follows
+  page-selection save (`updateIntegration`, which can revive a deleted row) — keeps admission
+  atomic under the same **channels** lock. Fresh inserts, soft-deleted revivals and reconnects of
+  `refreshNeeded` rows acquire the lock, count live, non-`refreshNeeded` rows before and after the
+  write, and roll back with 402 if the write increases the count past the effective cap.
+  Reconnecting a `refreshNeeded` row is not admission-checked (KAN-1396); only a fresh insert or a
+  soft-deleted revival is. A token rotation / re-auth of an already-live, already-counted row skips
+  the lock via a conditional update restricted to that still-live, non-`refreshNeeded` row; it
+  never clears `deletedAt` or changes `internalId` / `refreshNeeded`. Background token rotation and
+  extension cookie re-auth pass the target row id and treat a conditional-update miss (concurrent
+  delete or rename, soft-deleted or `refreshNeeded` row) as a no-op — they never insert or revive a
+  row. Fresh connects and explicit OAuth reconnects fall back to the locked admission path on a
+  miss and re-read the row under the lock before upserting (KAN-2758). The effective cap follows
   `isSubscriptionLive`, so a `cancelAt` past its slack also falls back to STARTER.
 - Charged video renders take the **video_exports** lock (`ai-settings.repository.ts`
   `createMediaJobWithinVideoExportLimit`) and recount recorded credits + in-flight jobs
@@ -258,6 +265,7 @@ super-admin branch to the billing path.
 | `SubscriptionTier` (enum) | `STARTER`, `PRO`, `TEAM`, `AGENCY` |
 | `PaymentEvent` (table `StripeEvent`) | `id` = the vendor event id or a deterministic synthetic expiry/reminder id, `type`, `provider`, `processedAt`, `leaseUntil?` (webhook processing lease: a future timestamp means in flight, `null` means done), `appliedAt?` (durable marker written after the event's apply commits). Webhooks claim their id with a lease **before** side effects: a completed event is acknowledged; a duplicate that finds an unexpired lease answers a retryable 409 and runs nothing; an expired lease is taken over atomically; success writes `appliedAt` then clears the lease; a failed apply releases the claim so redelivery retries; a completion failure after `appliedAt` keeps the claim/marker and redelivery only retries completion instead of replaying side effects. Upcoming reminders claim with a null (done) lease |
 | `PaymentEventEffect` | `(paymentEventId, effectKey)` PK, `result?`, `completedAt?`, `createdAt` — durable per-event side-effect ledger. Each repeatable apply effect (purchase tracking, cancellation/dunning notifications, vendor card check/pending-tier/add-on transitions) claims a durable pending intent **before** running and marks it completed with `completedAt` + result after; a commit marker (`applied`) is recorded after the event's apply. A redelivery after a crash or a post-effect marker-write failure sees the pending intent and skips the effect instead of repeating it (at-most-once); an effect that itself throws discards its pending intent so redelivery retries it. A pending card-check intent is an **indeterminate** outcome, never the definitive `false` rejection: redelivery does not repeat the `$1` authorization and instead cancels the vendor subscription via `cancelNow` before denying the trial, keeping the event retryable if that cancellation fails. Rows are cleared when the event completes; no FK so markers survive a failed apply's released claim |
+| `PaymentRefundDecision` | `(provider, chargeId)` unique, `organizationId?`, `cancelSubscription`, `pending`, `attemptId?`, `cancelled`, `cancellationError?`, `subscriptionId?`, `providerSubscriptionRef?`, `subscriptionIdentifier?`, `createdAt`, `updatedAt` — durable record of the operator refund path's per-charge cancellation choice. After verifying the provider has a refund capability, `refundCharges` inserts an attempt-scoped pending row before calling the vendor refund (aborting before any money moves if that write fails) and deletes only rows inserted by that attempt for charges not actually refunded: a finalized decision or a pending row left by an earlier attempt (including a completed refund whose finalization write failed) is never overwritten or deleted by a failed or partial retry. `cancelSubscription: false` suppresses the webhook's automatic revocation even for an in-flight refund webhook, while a completed default-path cancellation lets the webhook alert accurately instead of reporting the subscription as left active. The recorded `subscriptionId`/`providerSubscriptionRef`/`subscriptionIdentifier` identify the cancelled local row (legacy rows with a null vendor ref must keep a null ref and unchanged purchase identifier) so a delayed webhook cannot tear down a later resubscription |
 | `SubscriptionCancellationFeedback` | `organizationId`, `userId`, `plan`, stable `reason` code, optional `feedback`, `createdAt` — optional feedback submitted during cancellation or through the email deep link |
 | `SubscriptionGrantIntent` | `organizationId @unique`, `userId`, `tier`, `status`, `previousPaymentId?`, `previousPaymentProvider?`, `previousTier?`, `previousProvider?`, `vendorProvider?`, `vendorCustomerRef?`, `vendorCanceledAt?`, `lastError?` — durable recovery intent for an operator plan grant, written before vendor cancellation and cleared after the local manual write succeeds |
 | `Credits` | `organizationId`, `credits Int`, `type`, `jobId?` — the only live credit dimension is **`video_export`**; `jobId` is the optional per-job idempotency key (unique with `type`, NULL for legacy/non-job rows); a regression guard (`no-ai-credits.invariant.spec.ts`) fails the build if removed AI-credit types (`ai_images`, …) resurface in app source |
@@ -268,10 +276,10 @@ super-admin branch to the billing path.
 |---|---|---|
 | `libraries/nestjs-libraries/src/database/prisma/subscriptions/pricing.ts` | `pricing`, `PlanInterface`, `SELF_HOST_PLAN`, `ADDONS`, `AddonType`, `addonPackSize`, `addonPriceCents` | The plan table (channels, posts/month, seats, brand kits, campaigns/api/mcp flags, webhooks, competitors, analytics retention, video exports, storage GB, byo_storage). **8 add-on types** (`storage`, `video_exports`, `channels`, `team_seats`, `posts`, `brand_kits`, `webhooks`, `competitors`), data-driven: each `ADDONS[type]` entry carries `column` (the `Subscription` `extra*` column), `limitKey` (the `PlanInterface` key it raises), `packSizeEnv`+`defaultPackSize`, `priceCentsEnv`+`defaultPriceCents` — sync and merge are generic loops over `ADDONS`, no per-type branches. `addonPackSize()`/`addonPriceCents()` are server-side only (dynamic `process.env` reads return defaults in the browser; the frontend uses statically-referenced `NEXT_PUBLIC_ADDON_*` mirrors) |
 | `…/subscriptions/subscription.service.ts` | `SubscriptionService`, `BillingTier` | `createOrUpdateSubscription`, `modifySubscription(ByOrg)`, `setPendingTier`/`clearPendingTier`, `updateAddonQuantities`, `_pruneToPlanLimits` (downgrade teardown), `getCreditsFrom`, `recordCredit(orgOrId, 'video_export', jobId?)` |
-| `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency claims: `claim` (reminders, terminal) and `claimForProcessing` (webhook lease → `claimed`/`applied`/`in_progress`/`done`, with expired-lease takeover and applied-marker completion retry), `markApplied`, effect-ledger reads/writes (`hasEffect`, `getEffectResult`, `beginEffect`, `discardEffect`, `recordEffect`), `completeProcessing` (clears effect markers), conditional `release`; plus grace reads (scoped by `paymentId` + `paymentProvider`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
+| `…/subscriptions/payment-event.repository.ts` | `PaymentEventRepository` | Idempotency claims: `claim` (reminders, terminal) and `claimForProcessing` (webhook lease → `claimed`/`applied`/`in_progress`/`done`, with expired-lease takeover and applied-marker completion retry), `markApplied`, effect-ledger reads/writes (`hasEffect`, `getEffectResult`, `beginEffect`, `discardEffect`, `recordEffect`), `completeProcessing` (clears effect markers), conditional `release`; plus grace reads (scoped by `paymentId` + `paymentProvider`) and the durable operator-refund decision reads/writes (`getRefundDecision`, `beginRefundDecision`, `recordRefundDecision`, `markRefundDecisionCancelled`, `deletePendingRefundDecisions`); injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
 | `…/subscriptions/subscription-grant-intent.repository.ts` | `SubscriptionGrantIntentRepository` | Org-scoped durable grant intent: `get`, `begin` (upsert snapshot before vendor cancellation), `markVendorCanceled`, `recordFailure`, `clear`; injected into `PaymentsService` as a `// layering: sanctioned leaf-read` |
 | `libraries/nestjs-libraries/src/services/codes.service.ts` | `CodesService` | Lifetime-code minting: `mintLifetimeCodes(count)` creates a random seed, encrypts each `<seed>:<index>` with `AuthService.fixedEncryption`, and returns the `v2:` codes; `generateCodes(encryptedSeed, count)` is the lower-level batch helper. Never returns or logs the seed. |
-| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + approved pending tier/period apply, add-on sync), `handleWebhook` (verify → lease claim → apply → durable applied marker → complete; 409 while another delivery holds the lease, expired-lease takeover, release on apply failure, completion-only retry after applied), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds, `lifetimeDeal`, `grantSubscription` (operator plan grant: persists a `SubscriptionGrantIntent`, cancels a live vendor subscription, writes the local manual grant atomically, clears the intent, then records a `billing.subscription.granted` audit row; retries reconcile an interrupted intent), `verifyNativePurchase`, `expireCanceledSubscriptions` |
+| `libraries/nestjs-libraries/src/payments/payments.service.ts` | `PaymentsService` | The provider-agnostic orchestrator: resolves the org's provider (`resolveOrgProvider`), drives the adapter (`PaymentsCapability`), and owns every DB transition — `applyEvent` (single sink for normalized vendor events: activation/update with the trial card check, dunning grace with the **live**-status guard, cancel teardown of the base **and its add-ons**, `payment.succeeded` → purchase tracking + approved pending tier/period apply, `payment.refunded`/`payment.disputed` → full-refund/dispute revocation + operator alert honoring the operator refund decision, add-on sync), `handleWebhook` (verify → lease claim → apply → durable applied marker → complete; 409 while another delivery holds the lease, expired-lease takeover, release on apply failure, completion-only retry after applied), `startCheckout` (first purchase → vendor checkout; existing subscription → rank-aware plan change: immediate upgrade, deferred downgrade), `changePlan`, explicit `cancelAtPeriodEnd`/`resumeSubscription`, `prorate`, charges/refunds (default immediate cancel after a successful refund; prewrites and finalizes the per-charge cancellation choice and cancelled subscription identity in `PaymentRefundDecision`), `lifetimeDeal`, `grantSubscription` (operator plan grant: persists a `SubscriptionGrantIntent`, cancels a live vendor subscription, writes the local manual grant atomically, clears the intent, then records a `billing.subscription.granted` audit row; retries reconcile an interrupted intent), `verifyNativePurchase`, `expireCanceledSubscriptions` |
 | `libraries/nestjs-libraries/src/payments/billing-cancellation.service.ts` | `BillingCancellationService` | Cancel-first orchestration for the HTTP surface: persists optional feedback and sends the operator notice best-effort after cancellation; resume has no cancellation side effects. Also handles feedback-only email-link submissions |
 | `libraries/nestjs-libraries/src/payments/payments-config.service.ts` | `PaymentsConfigService` | Env-table wrapper + kernel resolution; boot log of the configured providers and the resolved `PAYMENTS_PROVIDER` |
 | `libraries/providers/stripe/src/v1/payments.adapter.ts` | `StripePaymentsAdapter` (`payments/stripe@v1`) | Every Stripe API call: webhook verification + event translation, catalog get-or-create, embedded/hosted checkout, plan change, cancel, discounts, portal, add-ons, charges, refunds, the `$1` card check |
@@ -297,6 +305,32 @@ super-admin branch to the billing path.
   `POST /stripe` (`stripe.controller.ts`) is a **deprecated alias** kept for
   dashboards configured before the payments domain; remove once every deployment has
   re-pointed its Stripe webhook.
+  **Required Stripe webhook events** (keep in sync with `StripePaymentsAdapter.receiveWebhook`
+  and `docs/operations-guide/subscriptions.md`): `customer.subscription.created`,
+  `customer.subscription.updated`, `customer.subscription.deleted`,
+  `customer.subscription.trial_will_end`, `invoice.upcoming`,
+  `invoice.payment_succeeded`, `invoice.payment_failed`, `charge.refunded`, and
+  `charge.dispute.created`.
+- **Refunds, chargebacks, and operator alerts:** `StripePaymentsAdapter` translates
+  `charge.refunded` → `payment.refunded` (`fullRefund` distinguishes full from partial) and
+  `charge.dispute.created` → `payment.disputed`; both resolve ownership through the charge's
+  invoice subscription or payment intent and return `skipRecord` for another app's charge on a
+  shared Stripe customer. In `PaymentsService.applyEvent`, a **full refund** or an **opened
+  dispute** immediately cancels the provider subscription (`cancelNow`) and tears down the local
+  row before alerting; a partial refund only alerts. A `payment.refunded` event first checks the
+  durable `PaymentRefundDecision` recorded by the operator HTTP refund path for that
+  `(provider, chargeId)`: `cancelSubscription: false` suppresses automatic revocation (the alert
+  and audit still record the operator's keep-active choice), and a completed default-path
+  cancellation is recognized so the alert reports it as already cancelled rather than left
+  active; a delayed webhook only finishes local teardown when the live row matches the recorded
+  cancelled subscription identity (including the purchase identifier for legacy rows whose vendor
+  ref was null), leaving a later resubscription untouched. Every refund/dispute
+  event logs a warning, writes a `billing.charge.refunded` /
+  `billing.charge.disputed` audit row when the org resolves, and emails
+  `ADMIN_NOTIFICATIONS_EMAIL` when set. If vendor cancellation throws, the alert is sent and the
+  error is rethrown so the webhook stays retryable. The operator refund HTTP path follows the
+  same immediate-revocation policy by default and records that decision before returning (see
+  the operator-only billing actions above).
 - **Billing API:** `apps/backend/src/api/routes/billing.controller.ts` —
   `@Controller('/billing')`: `GET /config` (deployment + org payment config for the UI, incl. `org.lockedTo`),
   `GET /` (current billing), `GET /check/:id?ref=`, `GET /check-discount`,
@@ -319,6 +353,12 @@ super-admin branch to the billing path.
   `User.isSuperAdmin` (the separate admin app authenticates with the super-admin JWT in the
   custom `auth` header). Never re-open these by removing the guard or relying on RBAC alone.
   Regression: `billing.controller.operator-only.spec.ts`.
+  `POST /billing/refund-charges` takes `{ chargeIds, cancelSubscription? }`; `cancelSubscription`
+  defaults to `true` so a successful refund immediately calls the adapter's `cancelNow` and tears
+  down the local subscription (a vendor cancellation failure reports a 400 with the partial
+  outcome, since the refund itself already succeeded). Pass `cancelSubscription: false` only for a
+  goodwill/partial refund that should leave the subscription active. Response:
+  `{ refunded, failed, cancelled }`.
 - **Usage read:** `GET /dashboard/usage` (`dashboard.controller.ts`), consumed by
   `apps/frontend/src/components/settings/subscription/use-subscription.ts`
   (`USAGE_KEY = '/dashboard/usage'`; subscription from `GET /billing/`).

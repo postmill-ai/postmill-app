@@ -1,14 +1,16 @@
 // Shared by the composer's link detection, the short-linking service, and the
 // post-publish text sanitizers so they all recognize the same destinations.
 //
-// The default pattern deliberately stops at whitespace, quotes and the
-// punctuation that separates adjacent text (`,` `;` `!`), then trims the
-// punctuation that belongs to the surrounding sentence. That keeps balanced
-// parentheses inside a URL (Wikipedia-style links) while leaving an unbalanced
-// closing bracket, full stop, etc. in the text. It is also ReDoS-safe: the only
-// quantifier is a single greedy character class, and trimming is a linear scan
-// of the matched candidate.
-export const linkRegex = () => /https?:\/\/[^\s<>"',;!]+/g;
+// The default pattern deliberately stops at whitespace, quotes, non-ASCII
+// characters (which cannot appear unescaped in a URL — CJK text and emoji
+// commonly follow a link without a space) and the punctuation that separates
+// adjacent text (`,` `;` `!`), then trims the punctuation that belongs to the
+// surrounding sentence. That keeps balanced parentheses inside a URL
+// (Wikipedia-style links) while leaving an unbalanced closing bracket, full
+// stop, etc. in the text. It is also ReDoS-safe: the only quantifier is a
+// single greedy character class, and trimming is a linear scan of the matched
+// candidate.
+export const linkRegex = () => /https?:\/\/[^\s<>"',;!\u0080-\uFFFF]+/g;
 
 // Short-link providers must receive the complete destination URL: `,`, `;` and
 // `!` are valid inside paths and query strings (for example `?ids=1,2`). Keep
@@ -17,7 +19,7 @@ export const linkRegex = () => /https?:\/\/[^\s<>"',;!]+/g;
 // consumes one character (or one separator plus a lookahead), so matching stays
 // linear and ReDoS-safe.
 export const permissiveLinkRegex = () =>
-  /https?:\/\/(?:[^\s<>"',;!]|[,;!](?!https?:\/\/))+/g;
+  /https?:\/\/(?:[^\s<>"',;!\u0080-\uFFFF]|[,;!](?!https?:\/\/))+/g;
 
 const TRAILING_URL_PUNCTUATION = /[)\]}>.,;:!?'"<]$/;
 

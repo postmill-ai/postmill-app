@@ -25,8 +25,9 @@ export const POSTMILL_FEEDBACK_THEME = {
 // OAuth, activation and reset callbacks land as full page loads that carry a
 // one-time secret. Query-borne secrets: /integrations/social/<provider>, /auth,
 // /settings and /settings/templates/callback all use ?code=…&state=…. Path-borne
-// secrets: the activation link `/auth/activate/<jwt>` and the password-reset
-// link `/auth/forgot/<token>` (see auth.service.ts). Replay's rrweb meta event
+// secrets: the activation link `/auth/activate/<jwt>`, the password-reset link
+// `/auth/forgot/<token>`, and the email-verification link
+// `/auth/verify-email/<jwt>` (see auth.service.ts). Replay's rrweb meta event
 // and `replay_event.urls` carry that raw URL without passing through
 // `beforeAddRecordingEvent`, so skip recording the page load entirely. Reuse
 // the shared credential list via `scrubUrl` rather than keeping a second list.
@@ -35,7 +36,7 @@ export const shouldRecordSentryReplay = (
   pathname: string,
   search = ''
 ): boolean =>
-  !/^\/(?:integrations\/social|auth\/(?:activate|forgot))\//.test(pathname) &&
+  !/^\/(?:integrations\/social|auth\/(?:activate|forgot|verify-email))\//.test(pathname) &&
   scrubUrl(search) === search;
 
 export const initializeSentryClient = (environment: string, dsn: string) => {

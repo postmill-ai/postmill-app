@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MainBillingComponent } from './main.billing.component';
+import { MainBillingComponent, Prorate } from './main.billing.component';
 
 const { mockFetch, mockOpenFeedback, mockDeleteDialog, mockToast, mockEvents, mockOpenModal, mockCloseAll, mockBillingConfig, mockTranslations, mockHasPermission, mockIsResolved, mockSearchParam, mockCapabilities } = vi.hoisted(() => ({
   mockFetch: vi.fn(),
@@ -672,6 +672,131 @@ describe('MainBillingComponent plan changes with a scheduled cancellation', () =
     expect(screen.queryByRole('button', { name: 'Purchase' })).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(mockFetch).not.toHaveBeenCalledWith('/billing/prorate', expect.anything());
+  });
+});
+
+describe('Prorate stale responses (KAN-2772)', () => {
+  type ProrateResponse = {
+    ok: boolean;
+    status?: number;
+    json: () => Promise<{ price?: number; message?: string }>;
+  };
+  const deferred = () => {
+    let resolve!: (value: ProrateResponse) => void;
+    const promise = new Promise<ProrateResponse>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  };
+  const response = (price: number): ProrateResponse => ({
+    ok: true,
+    json: vi.fn().mockResolvedValue({ price }),
+  });
+  const errorResponse = (): ProrateResponse => ({
+    ok: false,
+    status: 500,
+    json: vi.fn().mockResolvedValue({ message: 'Internal server error' }),
+  });
+
+  it('ignores an older period response that resolves after the newer response', async () => {
+    const monthly = deferred();
+    const yearly = deferred();
+    mockFetch.mockReturnValueOnce(monthly.promise).mockReturnValueOnce(yearly.promise);
+
+    const { rerender } = render(<Prorate period="MONTHLY" pack="TEAM" />);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1), { timeout: 1500 });
+
+    rerender(<Prorate period="YEARLY" pack="TEAM" />);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2), { timeout: 1500 });
+
+    await act(async () => {
+      yearly.resolve(response(5));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/Pay Today \$5\.0/)).toBeTruthy();
+
+    await act(async () => {
+      monthly.resolve(response(10));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Pay Today \$5\.0/)).toBeTruthy());
+    expect(screen.queryByText(/\$10\.0/)).toBeNull();
+  });
+
+  it('ignores an older in-flight response even before the newer request starts', async () => {
+    const monthly = deferred();
+    const yearly = deferred();
+    mockFetch.mockReturnValueOnce(monthly.promise).mockReturnValueOnce(yearly.promise);
+
+    const { rerender } = render(<Prorate period="MONTHLY" pack="TEAM" />);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1), { timeout: 1500 });
+
+    rerender(<Prorate period="YEARLY" pack="TEAM" />);
+    await act(async () => {
+      monthly.resolve(response(10));
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/\$10\.0/)).toBeNull();
+
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2), { timeout: 1500 });
+    await act(async () => {
+      yearly.resolve(response(5));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/Pay Today \$5\.0/)).toBeTruthy();
+    expect(screen.queryByText(/\$10\.0/)).toBeNull();
+  });
+
+  it('ignores an older failed response that resolves after the newer response', async () => {
+    const monthly = deferred();
+    const yearly = deferred();
+    mockFetch.mockReturnValueOnce(monthly.promise).mockReturnValueOnce(yearly.promise);
+
+    const { rerender } = render(<Prorate period="MONTHLY" pack="TEAM" />);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1), { timeout: 1500 });
+
+    rerender(<Prorate period="YEARLY" pack="TEAM" />);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2), { timeout: 1500 });
+
+    await act(async () => {
+      yearly.resolve(response(5));
+      await Promise.resolve();
+    });
+    expect(await screen.findByText(/Pay Today \$5\.0/)).toBeTruthy();
+
+    await act(async () => {
+      monthly.resolve(errorResponse());
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText(/Pay Today \$5\.0/)).toBeTruthy());
+    expect(screen.queryByText('An error occurred. Please try again.')).toBeNull();
+  });
+
+  it('keeps the newer error when an older response resolves later', async () => {
+    const monthly = deferred();
+    const yearly = deferred();
+    mockFetch.mockReturnValueOnce(monthly.promise).mockReturnValueOnce(yearly.promise);
+
+    const { rerender } = render(<Prorate period="MONTHLY" pack="TEAM" />);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1), { timeout: 1500 });
+
+    rerender(<Prorate period="YEARLY" pack="TEAM" />);
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2), { timeout: 1500 });
+
+    await act(async () => {
+      yearly.resolve(errorResponse());
+      await Promise.resolve();
+    });
+    expect(await screen.findByText('An error occurred. Please try again.')).toBeTruthy();
+
+    await act(async () => {
+      monthly.resolve(response(10));
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(screen.getByText('An error occurred. Please try again.')).toBeTruthy()
+    );
+    expect(screen.queryByText(/\$10\.0/)).toBeNull();
   });
 });
 
