@@ -125,7 +125,18 @@ describe('BillingController — operator-only plan grants and refunds', () => {
       );
 
       expect(response.status).toBe(201);
-      expect(payments.refundCharges).toHaveBeenCalledWith(org.id, ['ch_1']);
+      expect(payments.refundCharges).toHaveBeenCalledWith(org.id, ['ch_1'], true);
+    });
+
+    it('lets a super-admin keep the subscription active with cancelSubscription=false', async () => {
+      const response = await post(
+        '/billing/refund-charges',
+        { chargeIds: ['ch_1'], cancelSubscription: false },
+        true
+      );
+
+      expect(response.status).toBe(201);
+      expect(payments.refundCharges).toHaveBeenCalledWith(org.id, ['ch_1'], false);
     });
   });
 });
@@ -170,7 +181,7 @@ describe('BillingController — in-handler super-admin backstop', () => {
       superAdmin.id,
       'PRO'
     );
-    expect(payments.refundCharges).toHaveBeenCalledWith(org.id, ['ch_2']);
+    expect(payments.refundCharges).toHaveBeenCalledWith(org.id, ['ch_2'], true);
   });
 });
 
