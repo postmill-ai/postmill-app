@@ -784,4 +784,122 @@ describe('FileRepository guard scoping (integration)', () => {
       await prisma.$disconnect();
     }
   });
+
+  it('keeps failing closed for an unresolved legacy row with NULL provenance in another org on the same shared bucket', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const endpoint = 'https://acct.r2.cloudflarestorage.com';
+    const bucket = 'shared-bucket';
+    const storageRepository = new StorageRepository(
+      new PrismaRepository<'storageProviderConfig'>(
+        prisma as unknown as PrismaService,
+      ),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'organization'>(
+        prisma as unknown as PrismaService,
+      ),
+    );
+    const repository = new FileRepository(
+      new PrismaRepository<'file'>(prisma as unknown as PrismaService),
+      new PrismaRepository<'fileFolder'>(prisma as unknown as PrismaService),
+      new PrismaTransaction(prisma as unknown as PrismaService),
+      storageRepository,
+    );
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const orgA = `shared-bucket-guard-org-a-${suffix}`;
+    const orgB = `shared-bucket-guard-org-b-${suffix}`;
+    const fileA = `shared-bucket-guard-file-a-${suffix}`;
+    const fileB = `shared-bucket-guard-file-b-${suffix}`;
+    const configA = `shared-bucket-guard-cfg-a-${suffix}`;
+    const configB = `shared-bucket-guard-cfg-b-${suffix}`;
+    const pathA = `${endpoint}/${bucket}/dir-a/ambiguous.png`;
+    const pathB = `${endpoint}/${bucket}/dir-b/target.png`;
+    const configMetadata = {
+      type: StorageProviderType.S3,
+      bucket,
+      endpoint,
+    };
+
+    try {
+      await prisma.organization.createMany({
+        data: [
+          { id: orgA, name: 'Shared bucket guard org A' },
+          { id: orgB, name: 'Shared bucket guard org B' },
+        ],
+      });
+      await prisma.storageProviderConfig.createMany({
+        data: [
+          {
+            id: configA,
+            organizationId: orgA,
+            type: StorageProviderType.S3,
+            name: 'Shared bucket A',
+            bucket,
+            endpoint,
+          },
+          {
+            id: configB,
+            organizationId: orgB,
+            type: StorageProviderType.S3,
+            name: 'Shared bucket B',
+            bucket,
+            endpoint,
+          },
+        ],
+      });
+      await prisma.file.createMany({
+        data: [
+          {
+            id: fileA,
+            organizationId: orgA,
+            name: 'ambiguous.png',
+            path: pathA,
+            storageProviderId: null,
+            storageIdentityKeys: ['storage-identity:v4', 'unresolved'],
+          },
+          {
+            id: fileB,
+            organizationId: orgB,
+            name: 'target.png',
+            path: pathB,
+            storageProviderId: configB,
+            storageIdentityKeys: storedFileStorageIdentityKeys(
+              orgB,
+              pathB,
+              null,
+              null,
+              { storageProviderId: configB, storageConfig: configMetadata },
+            ),
+          },
+        ],
+      });
+
+      const removeFile = vi.fn().mockResolvedValue(undefined);
+      const storageService = {
+        resolveAdapterForFile: vi.fn().mockResolvedValue({
+          adapter: { type: 'S3', removeFile },
+          configId: configB,
+        }),
+        resolveStorageConfigIdsForPaths: vi.fn().mockResolvedValue(new Map()),
+        getStorageIdentityMetadataForConfigs: vi
+          .fn()
+          .mockResolvedValue(new Map([[configB, configMetadata]])),
+      };
+      const service = new FileService(repository, storageService as any);
+
+      await expect(service.deleteFile(orgB, fileB)).rejects.toMatchObject({
+        status: 503,
+      });
+
+      expect(removeFile).not.toHaveBeenCalled();
+      await expect(
+        prisma.file.findUnique({ where: { id: fileB } })
+      ).resolves.toMatchObject({ id: fileB });
+    } finally {
+      await prisma.organization.deleteMany({
+        where: { id: { in: [orgA, orgB] } },
+      });
+      await prisma.$disconnect();
+    }
+  });
 });

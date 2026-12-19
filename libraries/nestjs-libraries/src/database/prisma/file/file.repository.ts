@@ -1101,7 +1101,11 @@ export class FileRepository {
     organizationId?: string | null;
     storageProviderId?: string | null;
     storageConfig?: StorageConfigIdentityMetadata | null;
-  }): Promise<{ organizationId: string | null; providerIds: string[] } | null> {
+  }): Promise<{
+    organizationId: string | null;
+    providerIds: string[];
+    legacyOrganizationIds: string[];
+  } | null> {
     const organizationId =
       typeof candidate.organizationId === 'string' &&
       candidate.organizationId.length > 0
@@ -1134,8 +1138,38 @@ export class FileRepository {
         }
       }
     }
-    if (!organizationId && !providerIds.size) return null;
-    return { organizationId, providerIds: [...providerIds] };
+    // Rows with NULL provenance in an organization that shares the bucket may
+    // still alias the candidate object (legacy rows, or rows a pre-v2 replica
+    // wrote before provenance was repaired).
+    const legacyOrganizationIds = new Set<string>();
+    if (candidate.storageConfig) {
+      const orgFinder = (
+        this._storageRepository as unknown as
+          | {
+              findOrganizationIdsSharingBucketScope?: (
+                metadata: StorageConfigIdentityMetadata,
+              ) => Promise<string[]>;
+            }
+          | undefined
+      )?.findOrganizationIdsSharingBucketScope;
+      if (typeof orgFinder === 'function') {
+        const ids = await orgFinder.call(
+          this._storageRepository,
+          candidate.storageConfig,
+        );
+        for (const id of ids ?? []) {
+          if (typeof id === 'string' && id) legacyOrganizationIds.add(id);
+        }
+      }
+    }
+    if (!organizationId && !providerIds.size && !legacyOrganizationIds.size) {
+      return null;
+    }
+    return {
+      organizationId,
+      providerIds: [...providerIds],
+      legacyOrganizationIds: [...legacyOrganizationIds],
+    };
   }
 
   /**
@@ -1223,6 +1257,14 @@ export class FileRepository {
             ...(guardScope.providerIds.length
               ? [{ storageProviderId: { in: guardScope.providerIds } }]
               : []),
+            ...(guardScope.legacyOrganizationIds.length
+              ? [
+                  {
+                    storageProviderId: null,
+                    organizationId: { in: guardScope.legacyOrganizationIds },
+                  },
+                ]
+              : []),
           ],
         }
       : null;
@@ -1242,6 +1284,13 @@ export class FileRepository {
                   Prisma.sql`"storageProviderId" IN (${Prisma.join(
                     guardScope.providerIds,
                   )})`,
+                ]
+              : []),
+            ...(guardScope.legacyOrganizationIds.length
+              ? [
+                  Prisma.sql`("storageProviderId" IS NULL AND "organizationId" IN (${Prisma.join(
+                    guardScope.legacyOrganizationIds,
+                  )}))`,
                 ]
               : []),
           ],

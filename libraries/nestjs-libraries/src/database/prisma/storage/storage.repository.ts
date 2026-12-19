@@ -69,6 +69,40 @@ export class StorageRepository {
       .map((config) => config.id);
   }
 
+  /**
+   * Organizations that own a provider config resolving to the same bucket
+   * scope as `metadata`. Their rows with NULL provenance (written before
+   * File.storageProviderId existed, or by a pre-v2 replica) may still point
+   * into the shared bucket, so the identity guard must treat them as possible
+   * aliases until provenance is repaired.
+   */
+  async findOrganizationIdsSharingBucketScope(
+    metadata: StorageConfigIdentityMetadata,
+  ): Promise<string[]> {
+    const bucketScope = bucketFlatKeyScope(metadata);
+    const bucket = metadata.bucket?.trim();
+    if (!bucketScope || !bucket) return [];
+    const configs = await this._storage.model.storageProviderConfig.findMany({
+      where: { bucket },
+      select: {
+        organizationId: true,
+        type: true,
+        bucket: true,
+        endpoint: true,
+        publicUrl: true,
+        region: true,
+      },
+    });
+    return [
+      ...new Set(
+        configs
+          .filter((config) => bucketFlatKeyScope(config) === bucketScope)
+          .map((config) => config.organizationId)
+          .filter((id): id is string => typeof id === 'string' && !!id),
+      ),
+    ];
+  }
+
   create(data: {
     organizationId: string;
     type: StorageProviderType;
