@@ -1232,6 +1232,7 @@ const DesignerContent: FC<
     try {
       const outcome = await runPdesignExport({
         designId,
+        revision: state.designUpdatedAt ?? state.lastSaved?.toISOString() ?? null,
         fetchImpl: fetch,
         download: (artifactUrl) => downloadPdesignArtifact(artifactUrl, state.designName || 'design'),
       });

@@ -73,6 +73,55 @@ describe('runPdesignExport', () => {
     expect(recallPdesignExportJob('d1', 2000, storage)).toBeNull();
   });
 
+  it('starts a new export after the design revision changed instead of resuming the old job', async () => {
+    const fetchImpl = vi.fn(async () => response(200, { id: 'job-new' }));
+    const { storage, download } = setup(fetchImpl);
+    rememberPdesignExportJob('d1', 'job-old', 1000, storage, 'rev-1');
+    const poll = vi.fn(async () => '/uploads/new.pdesign');
+
+    await expect(
+      runPdesignExport({
+        designId: 'd1',
+        revision: 'rev-2',
+        fetchImpl,
+        download,
+        poll,
+        storage,
+        now: () => 2000,
+      })
+    ).resolves.toBe('downloaded');
+
+    expect(fetchImpl).toHaveBeenCalledWith('/media/designs/d1/export', { method: 'POST' });
+    expect(poll).toHaveBeenCalledWith({ jobId: 'job-new', fetchImpl });
+    expect(poll).not.toHaveBeenCalledWith({ jobId: 'job-old', fetchImpl });
+    expect(download).toHaveBeenCalledWith('/uploads/new.pdesign');
+    expect(recallPdesignExportJob('d1', 2000, storage)).toBeNull();
+  });
+
+  it('resumes a remembered job when the design revision is unchanged', async () => {
+    const fetchImpl = vi.fn(async () => response(500, {}));
+    const { storage, download } = setup(fetchImpl);
+    rememberPdesignExportJob('d1', 'job-old', 1000, storage, 'rev-1');
+    const poll = vi.fn(async () => '/uploads/old.pdesign');
+
+    await expect(
+      runPdesignExport({
+        designId: 'd1',
+        revision: 'rev-1',
+        fetchImpl,
+        download,
+        poll,
+        storage,
+        now: () => 2000,
+      })
+    ).resolves.toBe('downloaded');
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(poll).toHaveBeenCalledWith({ jobId: 'job-old', fetchImpl });
+    expect(download).toHaveBeenCalledWith('/uploads/old.pdesign');
+    expect(recallPdesignExportJob('d1', 2000, storage)).toBeNull();
+  });
+
   it('keeps a resumed completed job remembered when the artifact download fails', async () => {
     const fetchImpl = vi.fn(async () => response(500, {}));
     const { storage, download } = setup(fetchImpl);

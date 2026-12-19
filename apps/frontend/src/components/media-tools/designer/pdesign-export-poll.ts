@@ -6,8 +6,9 @@
  * the user it finished. This helper keeps polling through transient failures
  * and only gives up with a typed `DesignExportPollError` the caller can turn
  * into a "still running in the background" notice. A successfully enqueued job
- * is also remembered per design so a retry resumes it instead of creating a
- * second artifact in Files.
+ * is also remembered per design (with the saved revision it was built from) so
+ * a retry of the same revision resumes it instead of creating a second
+ * artifact in Files.
  */
 
 import { readErrorMessage } from './read-error-message';
@@ -150,6 +151,8 @@ export const waitForDesignExport = async ({
 interface PendingExportJob {
   jobId: string;
   startedAt: number;
+  /** Saved design revision when the job was enqueued. Missing on older entries. */
+  revision?: string | null;
 }
 
 const STORAGE_KEY = 'postmill:pdesign-export-jobs';
@@ -203,10 +206,13 @@ export const rememberPdesignExportJob = (
   designId: string,
   jobId: string,
   now = Date.now(),
-  storage: Storage | null = browserStorage()
+  storage: Storage | null = browserStorage(),
+  revision: string | null = null
 ): void => {
   const jobs = pruneExpired(readJobs(storage), now);
-  jobs[designId] = { jobId, startedAt: now };
+  const entry: PendingExportJob = { jobId, startedAt: now };
+  if (revision != null) entry.revision = revision;
+  jobs[designId] = entry;
   writeJobs(storage, jobs);
 };
 
