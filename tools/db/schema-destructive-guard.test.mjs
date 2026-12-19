@@ -2703,7 +2703,7 @@ test('recognizes Unicode-escaped quoted schema and function qualifiers on format
   assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
 });
 
-test('recognizes nested U& UESCAPE, N-prefixed and newline-concatenated UESCAPE clauses', () => {
+test('recognizes nested U& UESCAPE, N-prefixed and newline-concatenated UESCAPE clauses on format qualifiers', () => {
   // PostgreSQL accepts any Sconst as the UESCAPE value: a U& string constant
   // with its own UESCAPE clause, an N-prefixed constant, or adjacent literals
   // separated by a newline. Consume the whole clause so the Unicode-escaped
@@ -2982,6 +2982,40 @@ test('flags renames after Unicode-escaped identifiers with dollar-quoted UESCAPE
     /\[(?:RENAME (?:TABLE|COLUMN|CONSTRAINT)|DROP COLUMN)\]/g
   );
   assert.equal(findings?.length, 8, result.stderr);
+});
+
+test('stops CR-only line comments before UESCAPE clauses', () => {
+  // PostgreSQL ends a `--` line comment at either CR or LF. A nested U&
+  // string constant may carry its own UESCAPE clause after such a comment;
+  // the clause reader must not swallow the rest of the migration. Simple
+  // UESCAPE clauses (directly after a U& identifier or literal) must also
+  // resume after the CR.
+  const sql = [
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\rUESCAPE \'!\' RENAME TO y;',
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\rUESCAPE \'!\' DROP a;',
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\rUESCAPE \'!\' DROP COLUMN a;',
+    "DO $$ BEGIN EXECUTE U&'ALTER TABLE x RENAME!0020' UESCAPE U&'!0021' --c\rUESCAPE '!' || 'TO y'; END $$;",
+    "DO $$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE U&'!0021' --c\rUESCAPE '!' || ' TO y'; END $$;",
+    'ALTER TABLE U&"x" --c\rUESCAPE \'!\' RENAME TO y;',
+    // LF, CRLF, and clean controls keep their existing behavior.
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\nUESCAPE \'!\' RENAME TO y;',
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\r\nUESCAPE \'!\' RENAME TO y;',
+    'ALTER TABLE U&"x" UESCAPE U&\'!0021\' --c\rUESCAPE \'!\' OWNER TO app;',
+  ].join('\n');
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 6\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 8\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 10\)/);
+  assert.doesNotMatch(result.stderr, /\(line 11\)/);
+  assert.doesNotMatch(result.stderr, /\[RENAME COLUMN\]/);
 });
 
 test('decodes Unicode escapes and UESCAPE clauses in U& EXECUTE literals', () => {

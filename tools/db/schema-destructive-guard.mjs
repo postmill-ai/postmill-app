@@ -1203,8 +1203,10 @@ function skipWhitespaceAndComments(sql, index, limit = sql.length) {
   for (;;) {
     while (i < limit && /\s/.test(sql[i])) i++;
     if (i < limit && sql[i] === '-' && sql[i + 1] === '-') {
-      const newline = sql.indexOf('\n', i);
-      i = newline === -1 || newline >= limit ? limit : newline;
+      // PostgreSQL ends a `--` line comment at either a CR or an LF, so stop
+      // at the first one and let the whitespace loop resume after it.
+      i += 2;
+      while (i < limit && sql[i] !== '\n' && sql[i] !== '\r') i++;
     } else if (
       i + 1 < limit &&
       sql[i] === '/' &&
