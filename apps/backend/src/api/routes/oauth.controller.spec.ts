@@ -7,7 +7,11 @@ vi.mock('@postmill-ai/nestjs-libraries/database/prisma/oauth/oauth.service', () 
   OAuthService: class {},
 }));
 
-import { OAuthController } from './oauth.controller';
+vi.mock('@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service', () => ({
+  RolesService: class {},
+}));
+
+import { OAuthAuthorizedController, OAuthController } from './oauth.controller';
 
 describe('OAuthController.token', () => {
   let oauthService: {
@@ -93,6 +97,116 @@ describe('OAuthController.authorize', () => {
       } as any)
     ).rejects.toMatchObject({ status: 400 });
     expect(oauthService.validateAuthorizationRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe('OAuthAuthorizedController.approveOrDeny', () => {
+  const app = {
+    id: 'app-1',
+    redirectUrl: 'https://client.example/callback',
+  };
+  const org = { id: 'org-1' } as any;
+
+  const makeController = (effective: unknown) => {
+    const oauthService = {
+      validateAuthorizationRequest: vi.fn().mockResolvedValue(app),
+      createAuthorizationCode: vi.fn().mockResolvedValue('code-1'),
+    };
+    const rolesService = {
+      getEffectivePermissions: vi.fn().mockResolvedValue(effective),
+    };
+    const controller = new OAuthAuthorizedController(
+      oauthService as any,
+      rolesService as any,
+    );
+    return { controller, oauthService, rolesService };
+  };
+
+  const approveBody = (scope: string) => ({
+    client_id: 'client-1',
+    action: 'approve' as const,
+    redirect_uri: app.redirectUrl,
+    code_challenge: 'challenge-1',
+    code_challenge_method: 'S256' as const,
+    scope,
+  });
+
+  it('trims a viewer-organized write scope before persisting the authorization code', async () => {
+    const { controller, oauthService, rolesService } = makeController({
+      role: 'viewer',
+      isSystem: true,
+      permissions: ['posts:read'],
+    });
+
+    await controller.approveOrDeny(
+      approveBody('mcp:read mcp:posts:write'),
+      { id: 'user-viewer', isSuperAdmin: false } as any,
+      org,
+    );
+
+    expect(rolesService.getEffectivePermissions).toHaveBeenCalledWith(
+      'org-1',
+      'user-viewer',
+    );
+    expect(oauthService.createAuthorizationCode).toHaveBeenCalledWith(
+      'app-1',
+      'user-viewer',
+      'org-1',
+      expect.objectContaining({ scope: 'mcp:read' }),
+    );
+  });
+
+  it('keeps mcp:posts:write for a system owner', async () => {
+    const { controller, oauthService } = makeController({
+      role: 'owner',
+      isSystem: true,
+      permissions: ['posts:manage'],
+    });
+
+    await controller.approveOrDeny(
+      approveBody('mcp:read mcp:posts:write'),
+      { id: 'user-owner', isSuperAdmin: false } as any,
+      org,
+    );
+
+    expect(oauthService.createAuthorizationCode).toHaveBeenCalledWith(
+      'app-1',
+      'user-owner',
+      'org-1',
+      expect.objectContaining({ scope: 'mcp:read mcp:posts:write' }),
+    );
+  });
+
+  it('never persists an unenforced mcp:admin scope', async () => {
+    const { controller, oauthService } = makeController({
+      role: 'owner',
+      isSystem: true,
+      permissions: ['posts:manage'],
+    });
+
+    await controller.approveOrDeny(
+      approveBody('mcp:admin mcp:posts:write'),
+      { id: 'user-owner', isSuperAdmin: false } as any,
+      org,
+    );
+
+    const persisted = oauthService.createAuthorizationCode.mock.calls[0][3].scope;
+    expect(persisted).not.toContain('mcp:admin');
+    expect(persisted).toContain('mcp:posts:write');
+    expect(persisted).toContain('mcp:read');
+  });
+
+  it('fails closed when the approving user has no enabled membership', async () => {
+    const { controller, oauthService } = makeController(null);
+
+    await expect(
+      controller.approveOrDeny(
+        approveBody('mcp:read mcp:posts:write'),
+        { id: 'user-removed', isSuperAdmin: false } as any,
+        org,
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(oauthService.createAuthorizationCode).not.toHaveBeenCalled();
   });
 });
 

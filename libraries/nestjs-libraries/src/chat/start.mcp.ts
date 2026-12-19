@@ -31,6 +31,23 @@ import {
 import type { AuthStrategy, AuthResult, AuthContext } from '@reaatech/a2a-reference-auth';
 import { billingEnabled } from '@postmill-ai/helpers/billing/payments.env';
 import { stripBearerScheme } from '@postmill-ai/helpers/utils/bearer.scheme';
+import {
+  DEFAULT_MCP_SCOPES,
+  KNOWN_MCP_SCOPES,
+  ORG_API_KEY_MCP_SCOPES,
+  clampMcpScopesToRole,
+  mapPersistedScopes,
+  orgApiKeyMcpScopes,
+} from './mcp-scopes';
+
+export {
+  DEFAULT_MCP_SCOPES,
+  KNOWN_MCP_SCOPES,
+  ORG_API_KEY_MCP_SCOPES,
+  clampMcpScopesToRole,
+  mapPersistedScopes,
+  orgApiKeyMcpScopes,
+};
 // Two-layer auth:
 // 1. Custom middleware resolves pos_/api-key tokens (backward compatible)
 // 2. @reaatech/a2a-reference-auth AuthStrategy enforces scopes on the resolved identity
@@ -322,33 +339,6 @@ interface ResolvedMcpAuth {
   callerId: string;
 }
 
-const DEFAULT_MCP_SCOPES = ['mcp:read'];
-const ORG_API_KEY_MCP_SCOPES = ['mcp:read', 'mcp:posts:write'];
-
-export function orgApiKeyMcpScopes(
-  role: { key?: string; isSystem?: boolean } | null | undefined,
-  isSuperAdmin: boolean,
-): string[] {
-  const privileged = (!role && isSuperAdmin) ||
-    (role?.isSystem === true && (role.key === 'owner' || role.key === 'admin'));
-  return privileged ? ORG_API_KEY_MCP_SCOPES : DEFAULT_MCP_SCOPES;
-}
-
-const KNOWN_MCP_SCOPES = ['mcp:read', 'mcp:posts:write', 'mcp:admin'];
-
-// Map a persisted OAuth `scope` string (space/comma separated) to the MCP scope
-// set, intersecting with the known scopes and flooring at DEFAULT_MCP_SCOPES so
-// legacy rows (empty/absent scope) keep working. Without this, granted write
-// scopes were ignored and every pos_ token was read-only.
-export function mapPersistedScopes(scope: string | null | undefined): string[] {
-  const granted = (scope ?? '')
-    .split(/[\s,]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .filter((s) => KNOWN_MCP_SCOPES.includes(s));
-  return Array.from(new Set([...DEFAULT_MCP_SCOPES, ...granted]));
-}
-
 // `mcpsettings.allowedScopes` is an allow-list CEILING, not a requirement: a
 // token's scopes outside it are stripped before any per-tool scope check
 // (tool.helpers reads `access.scopes`). `mcp:read` is always within the ceiling
@@ -469,14 +459,23 @@ export const startMcp = async (app: INestApplication) => {
       // an OAuth token maps to the user's ACTUAL role in the organization —
       // media MCP RBAC needs that role (KAN-1165). No membership (e.g. a legacy
       // row without the relation) falls back to the least-privileged role.
-      const userOrg = (authorization as any).user?.organizations?.find(
+      const user = (authorization as any).user;
+      const userOrg = user?.organizations?.find(
         (o: any) => o.organizationId === authorization.organization.id,
+      );
+      // Apply the same CURRENT-role ceiling as API keys: a consented scope can
+      // never grant write tools above the granting member's role, and a role
+      // change/demotion applies on the next request without re-consent.
+      const scopes = clampMcpScopesToRole(
+        mapPersistedScopes((authorization as any).scope),
+        userOrg?.roleRef,
+        user?.isSuperAdmin === true,
       );
       return {
         auth: authorization.organization,
-        userId: (authorization as any).user?.id,
+        userId: user?.id,
         role: userOrg?.roleRef?.key ?? 'member',
-        scopes: mapPersistedScopes((authorization as any).scope),
+        scopes,
         callerId: authorization.id,
       };
     }

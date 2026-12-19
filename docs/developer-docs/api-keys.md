@@ -137,8 +137,10 @@ Response:
 
 When an API key is used with the MCP server, the resolved scopes depend on the user's org role:
 
-- `owner`, `admin`, or a **super-admin with no membership in the target org** (resolved to `owner`, `orgApiKeyMcpScopes` in `start.mcp.ts`): `mcp:read`, `mcp:posts:write`
+- `owner`, `admin`, or a **super-admin with no membership in the target org** (resolved to `owner`, `orgApiKeyMcpScopes` in `chat/mcp-scopes.ts`): `mcp:read`, `mcp:posts:write`
 - `editor`, `member`, `viewer`: `mcp:read`
+
+OAuth `pos_` tokens use the same current-role ceiling on every request (and at consent time), so both credential types behave identically.
 
 Admin-configured `mcpsettings.allowedScopes` is an allow-list **ceiling**, not a requirement: every request must hold only `mcp:read`, and any scope a token carries outside `allowedScopes` is stripped before per-tool scope checks (so a write tool still needs `mcp:posts:write`, and only when `allowedScopes` permits it). `mcp:read` is always within the ceiling; when `allowedScopes` is unset there is no ceiling.
 

@@ -110,7 +110,13 @@ const adminOAuth = {
   organization: { id: 'org-admin' },
   user: {
     id: 'user-admin',
-    organizations: [{ organizationId: 'org-admin', roleRef: { key: 'admin' } }],
+    isSuperAdmin: false,
+    organizations: [
+      {
+        organizationId: 'org-admin',
+        roleRef: { key: 'admin', isSystem: true },
+      },
+    ],
   },
   scope: 'mcp:read mcp:posts:write',
 };
