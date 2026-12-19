@@ -1872,6 +1872,20 @@ test('flags renames built by a dynamic EXECUTE expression', () => {
   assert.equal(findings.length, 4, result.stderr);
 });
 
+test('flags renames built by EXECUTE with every non-ASCII dollar-quote tag form', () => {
+  // Regression for KAN-2659: readExecuteExpression used its own Unicode-letter
+  // tag pattern, so valid PostgreSQL tags starting with a symbol, emoji,
+  // combining mark or non-ASCII digit were flattened to placeholders.
+  for (const [kind, tag] of NON_ASCII_TAGS) {
+    const sql = `DO $$ BEGIN EXECUTE ${tag}ALTER TABLE x RENAME TO y${tag}; END $$;`;
+
+    const result = runGuard(sql);
+
+    assert.equal(result.status, 1, `${kind} tag: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /\[RENAME TABLE\]/, `${kind} tag`);
+  }
+});
+
 test('flags renames whose EXECUTE literals carry type casts', () => {
   // A cast's type name is expression syntax, not a runtime value; it must not
   // leave a ` x ` placeholder between concatenated literals (KAN-2658).
