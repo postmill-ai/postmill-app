@@ -14,9 +14,9 @@ export const DETACHED_CAMPAIGN_APPROVAL_RESET = {
   clientChangeNote: null,
 } satisfies Prisma.PostUpdateManyMutationInput;
 
-// Attaching a detached draft to a campaign starts a fresh review for the
-// destination campaign. Any approval state from before the draft was detached
-// is historical and must not satisfy the destination's approval gate.
+// Attaching a detached draft (or moving one to another campaign) starts a fresh
+// review for the destination campaign. Any approval state from the previous
+// campaign is historical and must not satisfy the destination's approval gate.
 export const ATTACHED_CAMPAIGN_APPROVAL_RESET = {
   ...DETACHED_CAMPAIGN_APPROVAL_RESET,
   approvalStatus: 'pending',
@@ -24,9 +24,10 @@ export const ATTACHED_CAMPAIGN_APPROVAL_RESET = {
 
 /**
  * Approval-field reset for a campaign assignment write. Detaching clears the
- * whole approval state; attaching a detached draft (null -> campaign) returns
- * it to pending and clears its reviewer fields. Attaching a non-draft post and
- * saving the same campaign keep the current state.
+ * whole approval state; assigning a draft to a different campaign (including
+ * from detached) returns it to pending and clears its reviewer fields. Saving
+ * the same campaign and moving/attaching a non-draft post keep the current
+ * state.
  */
 export function campaignAssignmentApprovalReset(
   previousCampaignId: string | null | undefined,
@@ -36,7 +37,7 @@ export function campaignAssignmentApprovalReset(
   if (nextCampaignId === null) {
     return DETACHED_CAMPAIGN_APPROVAL_RESET;
   }
-  if (previousCampaignId === null && state === 'DRAFT') {
+  if (state === 'DRAFT' && previousCampaignId !== nextCampaignId) {
     return ATTACHED_CAMPAIGN_APPROVAL_RESET;
   }
   return {};

@@ -5,6 +5,7 @@ import {
   PrismaTransaction,
 } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
 import { getTestPrisma } from '@postmill-ai/nestjs-libraries/testing/test-db';
+import { CampaignItemRepository } from '@postmill-ai/nestjs-libraries/database/prisma/campaigns/campaign-item.repository';
 import { PostsRepository } from './posts.repository';
 
 describe('PostsRepository metadata (integration)', () => {
@@ -402,6 +403,195 @@ describe('PostsRepository metadata (integration)', () => {
       });
       await prisma.organization.deleteMany({
         where: { id: 'metadata-mixed-org' },
+      });
+      await prisma.$disconnect();
+    }
+  });
+
+  it('returns drafts moved between campaigns to pending approval through every campaign assignment path', async () => {
+    const prisma = getTestPrisma(inject('dbUrl'));
+    const prismaService = prisma as unknown as PrismaService;
+    const repository = new PostsRepository(
+      new PrismaRepository<'post'>(prismaService),
+      {} as any,
+      {} as any,
+      new PrismaRepository<'tags'>(prismaService),
+      new PrismaRepository<'tagsPosts'>(prismaService),
+      {} as any,
+      {} as any,
+      {} as any,
+      new PrismaTransaction(prismaService)
+    );
+    const campaignItemRepository = new CampaignItemRepository(
+      new PrismaRepository<'campaignItem'>(prismaService),
+      new PrismaRepository<'post'>(prismaService)
+    );
+    const approvedAt = new Date('2026-02-01T10:00:00.000Z');
+    const clientApprovedAt = new Date('2026-02-02T10:00:00.000Z');
+    const clientChangesRequestedAt = new Date('2026-02-03T10:00:00.000Z');
+    const approvedPost = (
+      id: string,
+      campaignId: string,
+      group: string,
+      state: 'DRAFT' | 'QUEUE' = 'DRAFT'
+    ) => ({
+      id,
+      organizationId: 'metadata-move-org',
+      campaignId,
+      group,
+      content: 'Approved content',
+      state,
+      approvalStatus: 'approved',
+      approvedById: 'user-1',
+      approvedAt,
+      clientApprovedBy: 'Client One',
+      clientApprovedAt,
+      clientChangesRequestedBy: 'Client Two',
+      clientChangesRequestedAt,
+      clientChangeNote: 'Requested changes',
+    });
+    const clearedApproval = {
+      approvalStatus: 'pending',
+      approvedById: null,
+      approvedAt: null,
+      clientApprovedBy: null,
+      clientApprovedAt: null,
+      clientChangesRequestedBy: null,
+      clientChangesRequestedAt: null,
+      clientChangeNote: null,
+    };
+
+    try {
+      await prisma.organization.create({
+        data: { id: 'metadata-move-org', name: 'Metadata move test org' },
+      });
+      await prisma.campaign.createMany({
+        data: [
+          {
+            id: 'metadata-move-campaign-a',
+            organizationId: 'metadata-move-org',
+            name: 'Source campaign',
+          },
+          {
+            id: 'metadata-move-campaign-b',
+            organizationId: 'metadata-move-org',
+            name: 'Destination campaign',
+          },
+        ],
+      });
+      await prisma.post.createMany({
+        data: [
+          approvedPost(
+            'metadata-move-metadata-draft',
+            'metadata-move-campaign-a',
+            'metadata-move-metadata-group'
+          ),
+          approvedPost(
+            'metadata-move-assignment-draft',
+            'metadata-move-campaign-a',
+            'metadata-move-assignment-group'
+          ),
+          approvedPost(
+            'metadata-move-tag-draft',
+            'metadata-move-campaign-a',
+            'metadata-move-tag-group'
+          ),
+          approvedPost(
+            'metadata-move-same-campaign-draft',
+            'metadata-move-campaign-b',
+            'metadata-move-same-campaign-group'
+          ),
+          approvedPost(
+            'metadata-move-mixed-queue',
+            'metadata-move-campaign-a',
+            'metadata-move-mixed-group',
+            'QUEUE'
+          ),
+          approvedPost(
+            'metadata-move-mixed-draft',
+            'metadata-move-campaign-a',
+            'metadata-move-mixed-group'
+          ),
+        ],
+      });
+
+      await repository.updatePostMetadata(
+        'metadata-move-org',
+        'metadata-move-metadata-draft',
+        'metadata-move-campaign-b'
+      );
+      await repository.setPostCampaign(
+        'metadata-move-assignment-draft',
+        'metadata-move-org',
+        'metadata-move-campaign-b'
+      );
+      await campaignItemRepository.setPostCampaign(
+        'metadata-move-org',
+        'metadata-move-tag-draft',
+        'metadata-move-campaign-b'
+      );
+      await repository.updatePostMetadata(
+        'metadata-move-org',
+        'metadata-move-same-campaign-draft',
+        'metadata-move-campaign-b'
+      );
+      await repository.updatePostMetadata(
+        'metadata-move-org',
+        'metadata-move-mixed-queue',
+        'metadata-move-campaign-b'
+      );
+
+      const rows = await prisma.post.findMany({
+        where: { organizationId: 'metadata-move-org' },
+      });
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      expect(rows).toHaveLength(6);
+
+      for (const id of [
+        'metadata-move-metadata-draft',
+        'metadata-move-assignment-draft',
+        'metadata-move-tag-draft',
+        'metadata-move-mixed-draft',
+      ]) {
+        expect(byId.get(id)).toMatchObject({
+          campaignId: 'metadata-move-campaign-b',
+          state: 'DRAFT',
+          ...clearedApproval,
+        });
+      }
+      expect(byId.get('metadata-move-same-campaign-draft')).toMatchObject({
+        campaignId: 'metadata-move-campaign-b',
+        state: 'DRAFT',
+        approvalStatus: 'approved',
+        approvedById: 'user-1',
+        approvedAt,
+        clientApprovedBy: 'Client One',
+        clientApprovedAt,
+        clientChangesRequestedBy: 'Client Two',
+        clientChangesRequestedAt,
+        clientChangeNote: 'Requested changes',
+      });
+      expect(byId.get('metadata-move-mixed-queue')).toMatchObject({
+        campaignId: 'metadata-move-campaign-b',
+        state: 'QUEUE',
+        approvalStatus: 'approved',
+        approvedById: 'user-1',
+        approvedAt,
+        clientApprovedBy: 'Client One',
+        clientApprovedAt,
+        clientChangesRequestedBy: 'Client Two',
+        clientChangesRequestedAt,
+        clientChangeNote: 'Requested changes',
+      });
+    } finally {
+      await prisma.post.deleteMany({
+        where: { organizationId: 'metadata-move-org' },
+      });
+      await prisma.campaign.deleteMany({
+        where: { organizationId: 'metadata-move-org' },
+      });
+      await prisma.organization.deleteMany({
+        where: { id: 'metadata-move-org' },
       });
       await prisma.$disconnect();
     }

@@ -60,6 +60,28 @@ describe('CampaignItemRepository.setPostCampaign', () => {
     });
   });
 
+  it('returns an approved draft to pending approval when moving it to another campaign', async () => {
+    const { repo, findFirst, updateMany } = makeRepo();
+    findFirst.mockResolvedValue({ campaignId: 'c1', state: 'DRAFT' });
+
+    await repo.setPostCampaign('org1', 'p1', 'c2');
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', organizationId: 'org1', deletedAt: null },
+      data: {
+        campaignId: 'c2',
+        approvalStatus: 'pending',
+        approvedById: null,
+        approvedAt: null,
+        clientApprovedBy: null,
+        clientApprovedAt: null,
+        clientChangesRequestedBy: null,
+        clientChangesRequestedAt: null,
+        clientChangeNote: null,
+      },
+    });
+  });
+
   it('keeps approval state when tagging the same campaign', async () => {
     const { repo, findFirst, updateMany } = makeRepo();
     findFirst.mockResolvedValue({ campaignId: 'c1', state: 'DRAFT' });

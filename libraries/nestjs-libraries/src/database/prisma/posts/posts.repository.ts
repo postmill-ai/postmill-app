@@ -2981,9 +2981,10 @@ export class PostsRepository {
         group: root.group,
         deletedAt: null,
       };
-      if (campaignId !== null && root.campaignId === null) {
+      if (campaignId !== null && root.campaignId !== campaignId) {
         // A group can mix DRAFT and non-draft rows. Only DRAFT rows start a
-        // fresh destination-campaign review; non-draft siblings just move.
+        // fresh destination-campaign review when the group moves to another
+        // campaign; non-draft siblings just move.
         operations.push(
           this._post.model.post.updateMany({
             where: { ...groupWhere, state: 'DRAFT' },
