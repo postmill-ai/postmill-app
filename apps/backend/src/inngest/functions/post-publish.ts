@@ -511,6 +511,24 @@ const runPostPublish = (postActivity: PostActivity) =>
         if (!claimed) {
           return;
         }
+      } else if (i > 0 && !repeat) {
+        // KAN-2773: every other follow-up child (including the trailing
+        // children after a resumed thread retry) must claim itself right
+        // before its provider call, so a crash after the call leaves it
+        // PUBLISHING for stale recovery instead of an unreachable QUEUE. A
+        // memoized step keeps the claim idempotent across Inngest retries.
+        // Repeat occurrences keep their existing root-only claim/repost
+        // behaviour.
+        const childClaimed = await step.run(`claim-comment-child-${i}`, () =>
+          postActivity.claimForPublish(
+            postsList[i].id,
+            organizationId,
+            runId
+          )
+        );
+        if (!childClaimed && postsList[i].state !== 'PUBLISHED') {
+          break postItems;
+        }
       }
 
       // Publish only. Once this succeeds the provider has accepted the post, so
@@ -550,20 +568,19 @@ const runPostPublish = (postActivity: PostActivity) =>
             const commentStep = await step.run(
               'post-comment',
               async (): Promise<any> => {
-                if (isResumedChildRetry && i === resumeIndex) {
-                  // KAN-2756: a retried thread child was just claimed
-                  // PUBLISHING by this run. Stamp the attempt immediately
-                  // before the provider call, inside the existing step id so
-                  // in-flight runs replay their memo. A run that dies before
-                  // this point never reached the provider and is safe for
-                  // stale recovery to re-queue; one that dies after is flagged
-                  // ERROR for review, not reset to a QUEUE the finder never
-                  // re-dispatches.
-                  await postActivity.markPublishAttempt(
-                    postsList[i].id,
-                    organizationId
-                  );
-                }
+                // KAN-2756 / KAN-2773: stamp the attempt for every child whose
+                // provider call may execute, immediately before that call. A
+                // retried child is claimed PUBLISHING by this run, and every
+                // follow-up child claims itself just above; keeping the stamp
+                // inside the existing step id lets in-flight runs replay their
+                // memo instead of re-stamping. A run that dies before this
+                // point never reached the provider and is safe to re-queue;
+                // one that dies after is flagged ERROR by stale recovery for
+                // review, not reset to a QUEUE the finder never re-dispatches.
+                await postActivity.markPublishAttempt(
+                  postsList[i].id,
+                  organizationId
+                );
                 try {
                   return {
                     ok: true as const,
