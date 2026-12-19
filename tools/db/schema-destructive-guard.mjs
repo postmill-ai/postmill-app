@@ -538,6 +538,10 @@ function skipIfExistsClause(sql, index) {
 function relationSegmentAt(sql, index) {
   const token = tokenAt(sql, index);
   if (!isIdentifierToken(token.token)) return null;
+  // tokenAt consumes `U&"..."` (and its optional UESCAPE clause) as one quoted
+  // identifier token starting at `U`, so detect it from the raw prefix rather
+  // than from the token kind alone.
+  if (token.token === '"' && sql[token.start] !== '"') return null;
   if (token.token === 'U' && tokenAt(sql, token.end).token === '&') return null;
   return { parts: [normalizedIdentifier(sql, token)], end: token.end };
 }
@@ -2412,14 +2416,37 @@ function unicodeEscapeClauseAfter(sql, afterQuote) {
   const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 16));
   if (!word || word[0].toUpperCase() !== 'UESCAPE') return null;
   i = skipWhitespaceAndComments(sql, i + word[0].length);
+  let escapes = false;
+  if (
+    (sql[i] === 'E' || sql[i] === 'e') &&
+    sql[i + 1] === "'" &&
+    !IDENTIFIER_CHAR.test(sql[i - 1] ?? '')
+  ) {
+    escapes = true;
+    i++;
+  }
   if (sql[i] !== "'") return null;
-  if (sql[i + 1] === "'" && sql[i + 2] === "'") return null;
-  const cp = sql.codePointAt(i + 1);
-  if (cp === undefined) return null;
-  const escapeChar = String.fromCodePoint(cp);
-  const charEnd = i + 1 + escapeChar.length;
-  if (sql[charEnd] !== "'") return null;
-  return { escapeChar, end: charEnd + 1 };
+  let j = i + 1;
+  while (j < sql.length) {
+    if (escapes && sql[j] === '\\') {
+      j += 2;
+      continue;
+    }
+    if (sql[j] === "'") {
+      if (sql[j + 1] === "'") {
+        j += 2;
+        continue;
+      }
+      break;
+    }
+    j++;
+  }
+  if (sql[j] !== "'") return null;
+  const raw = sql.slice(i + 1, j);
+  const decoded = escapes ? decodeEWithMap(raw).code : raw.replaceAll("''", "'");
+  const chars = Array.from(decoded);
+  if (chars.length !== 1) return null;
+  return { escapeChar: chars[0], end: j + 1 };
 }
 
 // Decode a PostgreSQL E'...' string body. Returns the decoded text plus a map

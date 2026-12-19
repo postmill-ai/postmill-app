@@ -652,6 +652,13 @@ test('does not register a U&-escaped temporary table under a misparsed name', ()
   assert.equal(created.status, 1, created.stderr);
   assert.match(created.stderr, /\[DROP TABLE\] \(line 2\)/);
 
+  const misparsed = runGuard(
+    'CREATE TEMP TABLE U&"foo" (id int);\n' +
+    'DROP TABLE "&""foo";'
+  );
+  assert.equal(misparsed.status, 1, misparsed.stderr);
+  assert.match(misparsed.stderr, /\[DROP TABLE\] \(line 2\)/);
+
   const dropped = runGuard(
     'CREATE TEMP TABLE u (id int);\n' +
     'DROP TABLE U&"foo";'
@@ -928,9 +935,13 @@ test('decodes U& Unicode escape string bodies and UESCAPE clauses in DO blocks',
     String.raw`DO U&'BEGIN EXECUTE ''DROP\0020TABLE gone''; END';`,
     String.raw`DO U&'BEGIN EXECUTE ''DROP\+000020TABLE gone''; END';`,
     String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE '!';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE E'!';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE E'\041';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE E'\x21';`,
     String.raw`DO U&'BEGIN EXECUTE ''DISCARD\0020TEMP''; END';`,
     String.raw`DO U&'BEGIN EXECUTE ''DISCARD\+000020TEMP''; END';`,
     String.raw`DO U&'BEGIN EXECUTE ''DISCARD!0020TEMP''; END' UESCAPE '!';`,
+    String.raw`DO U&'BEGIN EXECUTE ''DISCARD!0020TEMP''; END' UESCAPE e'!';`,
   ];
   for (const statement of variants) {
     const result = runGuard(
