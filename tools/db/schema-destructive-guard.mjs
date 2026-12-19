@@ -683,6 +683,66 @@ function isValidCollationUescapeValue(value) {
   return Array.from(value).length === 1 && !/[0-9a-fA-F+'"\s]/u.test(value);
 }
 
+// Decode the body of a PostgreSQL `E'...'` string constant into its value.
+// `raw` has doubled single quotes collapsed and backslash escapes preserved.
+// Implements the full C-style escape grammar (`\b`, `\f`, `\n`, `\r`, `\t`,
+// octal `\o`/`\oo`/`\ooo`, hex `\xh`/`\xhh`, Unicode `\uXXXX`/`\UXXXXXXXX`,
+// and literal fallback for any other escaped character). Returns null for
+// values PostgreSQL rejects (NUL or an out-of-range Unicode escape).
+function decodePostgresEscapeString(raw) {
+  const simple = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+  let value = '';
+  for (let i = 0; i < raw.length; ) {
+    if (raw[i] !== '\\') {
+      value += raw[i];
+      i++;
+      continue;
+    }
+    const next = raw[i + 1];
+    if (next === undefined) return null;
+    if (next >= '0' && next <= '7') {
+      let j = i + 1;
+      while (j < raw.length && j < i + 4 && raw[j] >= '0' && raw[j] <= '7') j++;
+      const code = parseInt(raw.slice(i + 1, j), 8);
+      if (code === 0) return null;
+      value += String.fromCodePoint(code);
+      i = j;
+      continue;
+    }
+    if (next === 'x') {
+      let j = i + 2;
+      while (j < raw.length && j < i + 4 && /[0-9a-fA-F]/.test(raw[j])) j++;
+      if (j === i + 2) {
+        value += 'x';
+        i += 2;
+        continue;
+      }
+      const code = parseInt(raw.slice(i + 2, j), 16);
+      if (code === 0) return null;
+      value += String.fromCodePoint(code);
+      i = j;
+      continue;
+    }
+    if (next === 'u' || next === 'U') {
+      const length = next === 'u' ? 4 : 8;
+      const digits = raw.slice(i + 2, i + 2 + length);
+      if (digits.length === length && /^[0-9a-fA-F]+$/.test(digits)) {
+        const code = parseInt(digits, 16);
+        if (code === 0 || code > 0x10ffff) return null;
+        value += String.fromCodePoint(code);
+        i += 2 + length;
+        continue;
+      }
+      value += next;
+      i += 2;
+      continue;
+    }
+    value += simple[next] ?? next;
+    i += 2;
+  }
+  return value;
+}
+
 // Read a PostgreSQL Sconst starting at `start` within `limit` (`'...'`,
 // `E'...'`, `U&'...'`, `$$...$$` or `$tag$...$tag$`) for a collation
 // identifier's `UESCAPE` clause, returning its value and end offset.
@@ -712,7 +772,9 @@ function readCollationUescapeString(sql, start, limit) {
       }
     }
     if (!closed) return null;
-    return { value: escapes ? unescapeE(raw) : raw, end: i };
+    if (!escapes) return { value: raw, end: i };
+    const value = decodePostgresEscapeString(raw);
+    return value === null ? null : { value, end: i };
   }
   if (
     (char === 'U' || char === 'u') &&

@@ -1245,6 +1245,32 @@ test('recognizes dollar-quoted UESCAPE clauses on Unicode-escaped COLLATE names'
   assert.doesNotMatch(result.stderr, /\[RENAME TABLE\] \(line 2\)/);
 });
 
+test('recognizes E-string escaped UESCAPE clauses on Unicode-escaped COLLATE names', () => {
+  // PostgreSQL decodes E-string escapes before validating the UESCAPE value as
+  // a single character. Hex, octal and Unicode escapes that decode to `!` must
+  // consume the clause so split EXECUTE renames stay visible (KAN-2693 review).
+  const sql =
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE E'\\x21' || ' TO y'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE pg_catalog.U&\"C\" UESCAPE E'\\x21' || ' TO b'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE \"pg_catalog\".U&\"C\" UESCAPE E'\\041' || ' TO y'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE U&\"C\" UESCAPE E'\\041' || ' TO b'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE E'\\u0021' || ' TO y'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME a' COLLATE U&\"C\" UESCAPE E'\\u0021' || ' TO b'; END $do$;\n" +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE x RENAME' COLLATE U&\"C\" UESCAPE E'\\U00000021' || ' TO y'; END $do$;";
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  for (const line of [1, 3, 5, 7]) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME TABLE\\] \\(line ${line}\\)`));
+  }
+  for (const line of [2, 4, 6]) {
+    assert.match(result.stderr, new RegExp(`\\[RENAME COLUMN\\] \\(line ${line}\\)`));
+  }
+  const findings = result.stderr.match(/\[RENAME (?:TABLE|COLUMN|CONSTRAINT)\]/g) ?? [];
+  assert.equal(findings.length, 7, result.stderr);
+});
+
 test('does not treat clean Unicode-escaped EXECUTE COLLATE expressions as destructive', () => {
   const sql =
     "DO $$ BEGIN EXECUTE 'SELECT 1' COLLATE U&\"C\"; END $$;\n" +
