@@ -273,6 +273,105 @@ describe('PublicIntegrationsController.changePostStatus — imported post guard'
   });
 });
 
+describe('PublicIntegrationsController.changePostStatus — KAN-2754 public scheduling', () => {
+  const make = (post: any) => {
+    const postRepository = {
+      getPostById: vi.fn().mockResolvedValue(post),
+      getPostsByGroup: vi.fn().mockResolvedValue([]),
+      changePostStatus: vi.fn().mockResolvedValue(1),
+    };
+    const postsService = new PostsService(
+      postRepository as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    const startWorkflow = vi
+      .spyOn(postsService, 'startWorkflow')
+      .mockResolvedValue(undefined);
+    const validatePosts = vi
+      .spyOn(postsService, 'validatePosts')
+      .mockResolvedValue([]);
+    const ctrl = new PublicIntegrationsController(
+      {} as any,
+      postsService,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    return { ctrl, postRepository, startWorkflow, validatePosts };
+  };
+
+  it('re-queues a failed ERROR post whose publishDate has passed', async () => {
+    const { ctrl, postRepository, startWorkflow, validatePosts } = make({
+      id: 'failed-1',
+      state: 'ERROR',
+      publishDate: new Date('2020-01-01T00:00:00.000Z'),
+      integration: {
+        id: 'int-1',
+        providerIdentifier: 'youtube',
+        providerVersion: 'v1',
+      },
+    });
+
+    await expect(
+      ctrl.changePostStatus({ id: 'org-1' } as any, 'failed-1', {
+        status: 'schedule',
+      })
+    ).resolves.toEqual({ id: 'failed-1', state: 'QUEUE' });
+    expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+      'failed-1',
+      'QUEUE',
+      'org-1'
+    );
+    expect(validatePosts).not.toHaveBeenCalled();
+    expect(startWorkflow).toHaveBeenCalledWith(
+      'youtube',
+      'failed-1',
+      'org-1',
+      'QUEUE',
+      'v1'
+    );
+  });
+
+  it('still returns 400 for a DRAFT with a past publishDate', async () => {
+    const { ctrl, postRepository, startWorkflow } = make({
+      id: 'draft-1',
+      state: 'DRAFT',
+      publishDate: new Date('2020-01-01T00:00:00.000Z'),
+      integration: { id: 'int-1', providerIdentifier: 'youtube' },
+    });
+
+    await expect(
+      ctrl.changePostStatus({ id: 'org-1' } as any, 'draft-1', {
+        status: 'schedule',
+      })
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        'Cannot schedule a post in the past. Choose a future date before scheduling.',
+    });
+    expect(postRepository.changePostStatus).not.toHaveBeenCalled();
+    expect(startWorkflow).not.toHaveBeenCalled();
+  });
+});
+
 describe('PublicIntegrationsController.deleteChannel', () => {
   const org = { id: 'org-1' } as any;
 
