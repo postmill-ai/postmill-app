@@ -153,7 +153,7 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds ninety migrations since v1.6.0. They are schema-additive or
+- **Migrations.** v2.0.0 adds ninety-two migrations since v1.6.0. They are schema-additive or
   scoped data repairs/backfills; some data repairs delete rows, as called out in their entries
   below. None drops tables or columns, adds a required column without a default, or needs
   `ALLOW_DESTRUCTIVE_SCHEMA`. Migration `20261218130000_lifetime_code_legacy_receipt` itself
@@ -311,9 +311,10 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261216000001_media_job_extra_artifact_batch` adds nullable `AIMediaJob.extraArtifactsJson`,
     `extraBatchPending` (default `false`) and an `(extraBatchPending, updatedAt)` index for
     crash-recovery of extra-artifact fan-out.
-  - `20261217000000_file_save_attempt_key` adds nullable `File.saveAttemptKey` and a unique
-    `(organizationId, saveAttemptKey)` index so a retried save-media request reconciles to the same
-    row. Existing rows keep `NULL` (multiple `NULL` values are allowed) and are unaffected.
+  - `20261217000000_file_save_attempt_key` adds nullable `File.saveAttemptKey` so a retried
+    save-media request reconciles to the same row; the unique `(organizationId, saveAttemptKey)`
+    index is built concurrently by `20261219000000_file_save_attempt_key_concurrent_idx`. Existing
+    rows keep `NULL` (multiple `NULL` values are allowed) and are unaffected.
   - `20261217120000_subscription_pending_approval_period` adds nullable
     `Subscription.pendingPeriod`, `pendingApprovalTier` and `pendingApprovalPeriod` so PayPal plan
     revisions wait for the next billing cycle and an abandoned approval is not applied at renewal.
@@ -378,7 +379,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `20261218150000_email_log_delivery_identity_unique_idx` covers its `(provider, providerMessageId)`
     prefix lookups. If the unique index is invalid or skipped, keeping this old index is essential
     until the unique index is rebuilt.
-  - Fifteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus three concurrent
+  - `20261219100000_file_ready_notice_pending_idx` builds the concurrent partial index
+    `File_readyNoticePending_createdAt_idx` on `File(createdAt)` for rows whose
+    `metadata.readyNoticePending` is `true` or a `'claimed:…'` lease, so the minutely ready-notice
+    sweep scans the index instead of the whole `File` table.
+  - Seventeen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus three concurrent
     `DROP INDEX` migrations:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
@@ -395,9 +400,13 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `20261217140200_social_comment_platform_comment_id_idx`
     (`SocialComment_platformCommentId_idx`),
     `20261218100000_file_storage_identity_keys_v4_idx`
-    (`File_storageIdentityKeys_v4_current_idx`), and
+    (`File_storageIdentityKeys_v4_current_idx`),
     `20261218150000_email_log_delivery_identity_unique_idx`
-    (`EmailLog_provider_providerMessageId_toAddress_key`, a unique index). The concurrent drops are
+    (`EmailLog_provider_providerMessageId_toAddress_key`, a unique index),
+    `20261219000000_file_save_attempt_key_concurrent_idx`
+    (`File_organizationId_saveAttemptKey_key`, a unique index), and
+    `20261219100000_file_ready_notice_pending_idx`
+    (`File_readyNoticePending_createdAt_idx`). The concurrent drops are
     `20261218100100_drop_file_storage_identity_keys_legacy_idx`
     (`File_storageIdentityKeys_current_idx`), `20261218100200_drop_file_storage_identity_keys_v3_idx`
     (`File_storageIdentityKeys_v3_current_idx`), and
@@ -419,19 +428,19 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   for duplicate release ids, so
   [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
   upgrade.
-- **Concurrent index builds.** The fifteen concurrent `CREATE INDEX` migrations do not block writes
-  to `Post`, `File`, `Design`, `SocialComment` or `EmailLog`, but they take longer on large tables
-  (`Post` and `EmailLog` are usually the largest), and the new container serves nothing until every
-  migration, including these index builds, has finished, so redeploy in a maintenance window.
+- **Concurrent index builds.** The seventeen concurrent `CREATE INDEX` migrations do not block
+  writes to `Post`, `File`, `Design`, `SocialComment` or `EmailLog`, but they take longer on large
+  tables (`Post` and `EmailLog` are usually the largest), and the new container serves nothing until
+  every migration, including these index builds, has finished, so redeploy in a maintenance window.
   `CONCURRENTLY` cannot run inside a transaction, so each is a single-statement migration that Prisma
   runs outside a transaction. If a build fails or is interrupted, Postgres can leave an `INVALID`
   index behind. List any invalid indexes and check `pg_index.indisvalid` with:
   ```sql
   SELECT indexrelid::regclass AS index, indisvalid FROM pg_index WHERE NOT indisvalid;
   ```
-  Twelve of the fifteen `CREATE INDEX CONCURRENTLY` migrations use `IF NOT EXISTS`, so a plain retry
-  would keep the invalid index; the other three fail because the index already exists. In either case,
-  drop the invalid index named above, mark the migration rolled back, then rerun
+  Fourteen of the seventeen `CREATE INDEX CONCURRENTLY` migrations use `IF NOT EXISTS`, so a plain
+  retry would keep the invalid index; the other three fail because the index already exists. In
+  either case, drop the invalid index named above, mark the migration rolled back, then rerun
   [Verify migrations](#_5-verify-migrations). For example:
   ```bash
   docker exec postmill-postgres psql -U postmill-user postmill-db-local \

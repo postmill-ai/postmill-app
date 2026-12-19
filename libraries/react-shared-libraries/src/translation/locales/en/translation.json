@@ -9115,5 +9115,8 @@
   "generator_thread_storage_unavailable": "Your browser blocked saving this generated thread. Allow site storage for this tab, then try again.",
   "comment_inbox.mark_handled_failed": "Couldn't mark this comment as handled — please try again",
   "comment_inbox.status_update_failed": "Couldn't update the comment status — please try again",
-  "comment_inbox.assign_failed": "Couldn't update the comment assignment — please try again"
+  "comment_inbox.assign_failed": "Couldn't update the comment assignment — please try again",
+  "re_enable_member": "Re-enable",
+  "re_enable_team_member_failed": "Failed to re-enable team member",
+  "team_member_reenabled": "Team member re-enabled"
 }

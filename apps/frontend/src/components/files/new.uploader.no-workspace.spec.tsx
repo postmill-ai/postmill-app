@@ -903,17 +903,16 @@ describe('useUppyUploader local upload NO_WORKSPACE handling', () => {
     expect(isNoWorkspaceSaveBatchActive()).toBe(false);
   });
 
-  it('does not send a lost-workspace upload four times', async () => {
+  it('does not retry a 403 or lost-workspace upload', async () => {
     await renderLocalUploader();
 
     const localOptions = h.pluginArgs[4];
     expect(h.pluginArgs[0]).toBe('local');
     expect(localOptions.shouldRetry(noWorkspaceXhr())).toBe(false);
-    // Other failures keep Uppy's default retry behaviour.
-    expect(localOptions.shouldRetry(otherForbiddenXhr())).toBe(true);
+    expect(localOptions.shouldRetry(otherForbiddenXhr())).toBe(false);
     expect(
       localOptions.shouldRetry({
-        status: 500,
+        status: 502,
         responseText: '{}',
       } as unknown as XMLHttpRequest),
     ).toBe(true);

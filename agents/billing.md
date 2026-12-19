@@ -35,6 +35,38 @@ Stripe adapter.
   section on `billingEnabled && isGeneral` (`components/settings/settings-nav.config.tsx`).
 - Which provider serves web checkout: `PAYMENTS_PROVIDER` (see `agents/providers/payments.md`).
 
+## Enabling billing on an existing deployment (rollout)
+
+Production ran with billing off through v1.6, so every pre-existing organization has no
+`Subscription` row. Once a payment provider is configured, `billingEnabled()` flips on and a
+missing or non-live row falls back to STARTER (3 channels, no API/MCP access, 1 seat): public API
+credentials return 401, invites are refused, and scheduled posts fail with `This workspace has no
+active plan`. Before setting the first payment-provider key (KAN-2334 step 6), grant the plan
+Rick decides on to the existing organizations:
+
+```bash
+# Dry run — review the organizations and count, no writes:
+DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER>
+# Apply the exact same tier:
+DATABASE_URL=postgresql://... node tools/db/backfill-existing-org-subscriptions.mjs --tier <TIER> --apply
+```
+
+`--tier` (`STARTER`, `PRO`, `TEAM`, `AGENCY`) is required; there is deliberately no default because
+the plan for existing organizations is a product decision, not something the tool guesses. The
+backfill mirrors `SubscriptionService.addSubscription`: it inserts a `manual`-provider MONTHLY
+subscription with the tier's channel cap and binds the org to `manual:<orgId>` (clearing
+`isTrailing`/`allowTrial`) in one transaction per organization. It selects only organizations with
+no `Subscription` row at all, so it is idempotent (a re-run reports 0 planned) and never overwrites a
+paid, lifetime or soft-deleted row; an insert that loses a race to a concurrent subscription is
+reported skipped without touching the org binding. `--json` prints the machine-readable report.
+Do not set a payment-provider key until the dry-run count of organizations without a row is zero.
+
+The publish worker enforces the same liveness rule as every other billing gate (`isSubscriptionLive`,
+not merely “a row exists”): a soft-deleted row, a lapsed dunning grace window, or a row more than 24 h
+past `cancelAt` stops publishing. A scheduled post that fails this gate is marked ERROR with the
+workspace-no-active-plan message (`NO_ACTIVE_PLAN_MESSAGE` in `post.activity.ts`), and the message
+is stored on the failed post (`Post.error`) so the calendar/post detail shows why it failed.
+
 ## The 402 gate
 
 | Piece | Path | Notes |
@@ -165,7 +197,10 @@ self-host deployments skip the lock and the cap.
 immediate teardown; `getPackageOptions` (through `resolvePlanOptions`) treats a lapsed grace
 window, or a row more than a day past `cancelAt`, as no subscription (downgrade to `STARTER`)
 via `isSubscriptionLive`. Failed add-on invoices notify the billing contact without changing the
-organization's grace state or tier. Recovery clears the marker in `PaymentsService.applyEvent`: an
+organization's grace state or tier. Any non-null grace marker means the episode is already in
+dunning, even after its timestamp lapses — a later failed-payment retry does not extend the window
+or re-notify; only a null marker (after recovery) opens a new window. Recovery clears the marker in
+`PaymentsService.applyEvent`: an
 `active` update clears it only after `fetchSubscriptionState` confirms the live vendor subscription
 is still `active`/`trialing` — an older `active` update redelivered after a newer failure must not
 restore access — while a re-bind (a lapsed org's fresh purchase on a new ref) clears it outright. A
@@ -519,14 +554,18 @@ super-admin branch to the billing path.
   then targets that id. The `20261212120007_manual_org_customer_ids` migration rewrites
   pre-existing manual `paymentId` values (which held the granting user's id) to the same
   org-unique form.
-- **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity.
+- **Add-ons require an existing non-manual subscription** — organizations with no `Subscription` row and lifetime/manual grants have no base vendor subscription for add-on items to ride on. The frontend hides the section and the backend rejects the purchase, so an add-on can never be created without a local row to hold its `extra*` capacity. `POST /billing/addons` accepts `packs` from 1 through `MAX_ADDON_PACKS` (1000); above that is a 400.
+- **Add-on decreases prune immediately and use provider-appropriate proration.** Every `syncAddonQuantities` pass calls `SubscriptionService.pruneToPlanLimits` after writing the `extra*` values (it is idempotent and re-reads stored extras, so a retry after a partial failure converges) so excess channels and members are disabled to the new effective limits right away instead of waiting for a base-plan event. Pruning applies the same liveness rule as every entitlement gate: a lapsed subscription row prunes to STARTER with no add-ons or overrides. Stripe `upsertAddon` invoices an increase up front (`proration_behavior: 'always_invoice'`) and defers a decrease's proration credit to period end (`proration_behavior: 'create_prorations'`).
 - **Cancelling an add-on never creates a vendor customer.** `cancelAddon` uses only the
   org's existing customer ref; an org with none (never subscribed, manual/lifetime grant)
   is a no-op `{ ok: true }` and the provider is not called.
-- **Manual/lifetime rows are not in-place upgrade targets.** `startCheckout` treats a subscription
-  row with `provider = 'manual'` (admin grants, lifetime codes) as a first purchase and starts a
-  fresh vendor checkout; only a row billed by the resolved provider takes the in-place `changePlan`
-  path, and that path requires an existing customer ref (it never mints one).
+- **Manual/lifetime rows are not in-place upgrade targets.** `startCheckout` treats only a
+  `provider = 'manual'` admin-granted row as a first purchase and starts a fresh vendor checkout;
+  lifetime rows (`isLifetime`) are refused with a **400** before binding the provider, creating a
+  customer, or making any vendor call. Only a row billed by the resolved provider takes the
+  in-place `changePlan` path, and that path requires an existing customer ref (it never mints one).
+  Vendor cancellation (`deleteSubscriptionByCustomerId`) filters on `isLifetime: false`, so a
+  lifetime row is left in place.
 - **Every existing-subscription plan selection is rank-aware** — both
   `POST /billing/subscribe` (the `/billing` page) and `POST /billing/change-plan`
   (Settings) defer lower tiers through `pendingTier` to the renewal payment; only
@@ -559,7 +598,11 @@ super-admin branch to the billing path.
   in-process FIFO + Redis, bounded wait → 409). Never call `upsertAddon`/`cancelAddon` outside
   that lock: two concurrent first purchases would each create a recurring vendor subscription.
   Stripe creates also carry an idempotency key. Duplicate add-on subscriptions left by the old
-  race are never cancelled automatically — an operator reconciles them and any refund.
+  race are never cancelled automatically — an operator reconciles them and any refund. A first
+  Stripe add-on create inherits the base subscription's `default_payment_method` (Checkout can
+  leave the card on the base subscription rather than the customer default), and an add-on
+  subscription that does not land `active` raises an error instead of returning `{ ok: true }`
+  and granting nothing.
 - **Scheduled cancellations** (`Subscription.cancelAt`) are informational for providers with
   `periodEndCancel: true` (Stripe keeps the vendor subscription alive and sends the terminal
   webhook). For providers without it the row stays and the Inngest cron

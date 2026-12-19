@@ -9115,5 +9115,8 @@
   "generator_thread_storage_unavailable": "Je browser heeft het opslaan van deze gegenereerde thread geblokkeerd. Sta siteopslag toe voor dit tabblad en probeer het opnieuw.",
   "comment_inbox.mark_handled_failed": "Kon deze reactie niet als behandeld markeren — probeer het opnieuw",
   "comment_inbox.status_update_failed": "Kon de reactiestatus niet bijwerken — probeer het opnieuw",
-  "comment_inbox.assign_failed": "Kon de reactietoewijzing niet bijwerken — probeer het opnieuw"
+  "comment_inbox.assign_failed": "Kon de reactietoewijzing niet bijwerken — probeer het opnieuw",
+  "re_enable_member": "Lid opnieuw inschakelen",
+  "re_enable_team_member_failed": "Kan teamlid niet opnieuw inschakelen",
+  "team_member_reenabled": "Teamlid opnieuw ingeschakeld"
 }

@@ -9115,5 +9115,8 @@
   "generator_thread_storage_unavailable": "ブラウザがこの生成されたスレッドの保存をブロックしました。このタブでサイトストレージを許可してから、もう一度お試しください。",
   "comment_inbox.mark_handled_failed": "このコメントを対応済みにできませんでした — もう一度お試しください",
   "comment_inbox.status_update_failed": "コメントのステータスを更新できませんでした — もう一度お試しください",
-  "comment_inbox.assign_failed": "コメントの担当者を更新できませんでした — もう一度お試しください"
+  "comment_inbox.assign_failed": "コメントの担当者を更新できませんでした — もう一度お試しください",
+  "re_enable_member": "メンバーを再有効化",
+  "re_enable_team_member_failed": "チームメンバーの再有効化に失敗しました",
+  "team_member_reenabled": "チームメンバーを再有効化しました"
 }
