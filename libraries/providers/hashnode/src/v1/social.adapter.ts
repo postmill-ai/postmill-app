@@ -13,6 +13,7 @@ import { HashnodeSettingsDto } from '@postmill-ai/provider-kernel';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import {
+  BadBody,
   isRefreshTokenError,
   makeId,
   makeOauthState,
@@ -248,18 +249,23 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
       );
     }
 
-    if (Array.isArray(json?.errors) && json.errors.length > 0) {
-      const detail = json.errors
+    const graphqlErrors = Array.isArray(json?.errors) ? json.errors : [];
+    const commentPayload = json?.data?.addComment;
+    if (graphqlErrors.length > 0 && commentPayload == null) {
+      const detail = graphqlErrors
         .map((entry: any) => (typeof entry?.message === 'string' ? entry.message : ''))
         .filter(Boolean)
         .join('; ');
-      throw new SocialCommentAmbiguousError(
+      throw new BadBody(
         this.identifier,
-        `Hashnode did not confirm whether the comment was posted${detail ? ` (${detail})` : ''}. Check the post on Hashnode before trying again.`
+        JSON.stringify(json ?? {}),
+        '{}',
+        `Hashnode rejected the comment${detail ? `: ${detail}` : ''}`,
+        400
       );
     }
 
-    const comment = json?.data?.addComment?.comment;
+    const comment = commentPayload?.comment;
     const commentId = typeof comment?.id === 'string' ? comment.id.trim() : '';
     if (!commentId) {
       throw new SocialCommentAmbiguousError(
@@ -362,18 +368,23 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
       );
     }
 
-    if (Array.isArray(json?.errors) && json.errors.length > 0) {
-      const detail = json.errors
+    const graphqlErrors = Array.isArray(json?.errors) ? json.errors : [];
+    const replyPayload = json?.data?.addReply;
+    if (graphqlErrors.length > 0 && replyPayload == null) {
+      const detail = graphqlErrors
         .map((entry: any) => (typeof entry?.message === 'string' ? entry.message : ''))
         .filter(Boolean)
         .join('; ');
-      throw new SocialCommentAmbiguousError(
+      throw new BadBody(
         this.identifier,
-        `Hashnode did not confirm whether the reply was posted${detail ? ` (${detail})` : ''}. Check the comment on Hashnode before trying again.`
+        JSON.stringify(json ?? {}),
+        '{}',
+        `Hashnode rejected the reply${detail ? `: ${detail}` : ''}`,
+        400
       );
     }
 
-    const reply = json?.data?.addReply?.reply;
+    const reply = replyPayload?.reply;
     const replyId = typeof reply?.id === 'string' ? reply.id.trim() : '';
     if (!replyId) {
       throw new SocialCommentAmbiguousError(

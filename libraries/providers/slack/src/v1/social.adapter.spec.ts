@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NotEnoughScopes, setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import {
+  NotEnoughScopes,
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
+  setSocialFetchPorts,
+} from '@postmill-ai/provider-kernel';
 import { SlackProvider } from './social.adapter';
 
 const integration = { name: 'Postmill', picture: '' } as any;
@@ -15,6 +20,7 @@ class TestRefreshTokenError extends Error {
   }
 }
 class TestBadBodyError extends Error {
+  override name = 'BadBodyError';
   constructor(
     readonly identifier: string,
     readonly json: string,
@@ -665,13 +671,11 @@ describe('SlackProvider.fetchComments', () => {
 });
 
 describe('SlackProvider.replyToComment', () => {
-  it('posts to the stored conversation id instead of the team id', async () => {
-    const provider = new SlackProvider();
-    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue({
-      json: async () => ({ ok: true, ts: '1700000000.000200' }),
-    } as Response);
-
-    await provider.replyToComment(
+  const reply = (
+    provider: SlackProvider,
+    postSettings: { channel?: string } | undefined = { channel: 'C_STORED' },
+  ) =>
+    provider.replyToComment(
       'T_TEAM',
       'token',
       '1700000000.000100',
@@ -679,9 +683,18 @@ describe('SlackProvider.replyToComment', () => {
       'Thanks!',
       { name: 'Postmill', picture: '' } as any,
       undefined,
-      { channel: 'C_STORED' },
+      postSettings,
     );
 
+  it('posts to the stored conversation id instead of the team id', async () => {
+    const provider = new SlackProvider();
+    const fetchMock = vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => ({ ok: true, ts: '1700000000.000200' }),
+    } as Response);
+
+    const result = await reply(provider);
+
+    expect(result.platformCommentId).toBe('1700000000.000200');
     expect(fetchMock).toHaveBeenCalledWith(
       'https://slack.com/api/chat.postMessage',
       expect.objectContaining({
@@ -694,6 +707,128 @@ describe('SlackProvider.replyToComment', () => {
         }),
       }),
     );
+  });
+
+  it('rejects ok:false permanently with a definite BadBody error instead of an empty id', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse({ ok: false, error: 'channel_not_found' }),
+    );
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.status).toBe(400);
+    expect(error.message).toBe('Slack reply failed: channel_not_found');
+    expect(error.message).not.toContain('xoxb-secret-token');
+  });
+
+  it.each(['invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive'])(
+    'classifies %s as a refresh-token error',
+    async (code) => {
+      const provider = new SlackProvider();
+      vi.spyOn(provider, 'fetch').mockResolvedValue(
+        jsonResponse({ ok: false, error: code }),
+      );
+
+      const error = await reply(provider).catch((err) => err);
+
+      expect(error).toBeInstanceOf(TestRefreshTokenError);
+      expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+      expect(error.message).toBe(`Slack reply failed: ${code}`);
+    },
+  );
+
+  it.each(['ratelimited', 'rate_limited'])(
+    'classifies %s as a retriable typed rate limit',
+    async (code) => {
+      const provider = new SlackProvider();
+      vi.spyOn(provider, 'fetch').mockResolvedValue(
+        jsonResponse({ ok: false, error: code }),
+      );
+
+      const error = await reply(provider).catch((err) => err);
+
+      expect(error).toBeInstanceOf(SocialRateLimitError);
+      expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+      expect((error as SocialRateLimitError).status).toBe(429);
+      expect(error.message).toBe(`Slack reply failed: ${code}`);
+    },
+  );
+
+  it('rethrows a definite 4xx transport BadBody error unchanged', async () => {
+    const provider = new SlackProvider();
+    const rejection = new TestBadBodyError(
+      'slack',
+      '{}',
+      '{}',
+      'Slack rejected the reply',
+      422,
+    );
+    vi.spyOn(provider, 'fetch').mockRejectedValue(rejection);
+
+    await expect(reply(provider)).rejects.toBe(rejection);
+  });
+
+  it('treats a 5xx transport BadBody error as ambiguous and preserves the status', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockRejectedValue(
+      new TestBadBodyError('slack', '{}', '{}', 'Unknown Error', 503),
+    );
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.status).toBe(503);
+    expect(error.message).toContain('Slack did not confirm whether the reply was posted');
+    expect(error.message).toContain('Check the comment on Slack before trying again');
+  });
+
+  it('treats a lost response as ambiguous', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockRejectedValue(new Error('socket hang up'));
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check the comment on Slack before trying again');
+  });
+
+  it('treats a malformed ok response as ambiguous', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue({
+      json: async () => {
+        throw new SyntaxError('Unexpected end of JSON input');
+      },
+    } as Response);
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+  });
+
+  it('treats a success response without a timestamp as ambiguous', async () => {
+    const provider = new SlackProvider();
+    vi.spyOn(provider, 'fetch').mockResolvedValue(
+      jsonResponse({ ok: true, ts: '   ' }),
+    );
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+  });
+
+  it('rejects a missing conversation id before calling Slack', async () => {
+    const provider = new SlackProvider();
+    const fetchMock = vi.spyOn(provider, 'fetch');
+
+    const error = await reply(provider, {}).catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.status).toBe(400);
+    expect(error.message).toContain('conversation id is missing');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

@@ -4863,6 +4863,111 @@ describe('reply idempotency across a post-dispatch persistence failure (KAN-1155
     expect(replyRepository.upsertComment).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      'reddit',
+      'Reddit rejected the post: The thread is locked',
+      () =>
+        new BadBody(
+          'reddit',
+          '{}',
+          '{}',
+          'Reddit rejected the post: The thread is locked',
+          400,
+        ),
+    ],
+    [
+      'slack',
+      'Slack reply failed: channel_not_found',
+      () =>
+        new BadBody(
+          'slack',
+          '{}',
+          '{}',
+          'Slack reply failed: channel_not_found',
+          400,
+        ),
+    ],
+    [
+      'telegram',
+      'Telegram rejected the reply: chat not found',
+      () =>
+        new BadBody(
+          'telegram',
+          '{}',
+          '{}',
+          'Telegram rejected the reply: chat not found',
+          400,
+        ),
+    ],
+    [
+      'hashnode',
+      'Hashnode rejected the reply: Comment not found',
+      () =>
+        new BadBody(
+          'hashnode',
+          '{}',
+          '{}',
+          'Hashnode rejected the reply: Comment not found',
+          400,
+        ),
+    ],
+  ])(
+    'releases the claim for a definite %s rejection so a same-key retry reaches the provider again',
+    async (providerId, message, makeError) => {
+      const key = `definite-${providerId}`;
+      replyRepository.upsertComment = vi.fn().mockResolvedValue(undefined);
+      replyProvider.replyToComment
+        .mockRejectedValueOnce(makeError())
+        .mockResolvedValueOnce(reply);
+
+      // Emulate Redis SET NX: only a released key can be claimed a second time.
+      let claimed = false;
+      mockRedisSet.mockImplementation(async () => {
+        if (claimed) return null;
+        claimed = true;
+        return 'OK';
+      });
+      mockRedisDel.mockImplementation(async () => {
+        claimed = false;
+        return 1;
+      });
+
+      const failure = await replyService
+        .replyToCommentGuarded(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'hi',
+          org,
+          user,
+          key,
+        )
+        .catch((err) => err);
+
+      expect(failure).toBeInstanceOf(BadBody);
+      expect((failure as Error).message).toBe(message);
+      expect(mockRedisDel).toHaveBeenCalledWith(`idem:org-1:${key}`);
+      expect(replyProvider.replyToComment).toHaveBeenCalledTimes(1);
+
+      await expect(
+        replyService.replyToCommentGuarded(
+          'org-1',
+          'user-1',
+          'post-1',
+          'comment-1',
+          'hi',
+          org,
+          user,
+          key,
+        ),
+      ).resolves.toEqual(reply);
+      expect(replyProvider.replyToComment).toHaveBeenCalledTimes(2);
+      expect(replyRepository.upsertComment).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps the claim and replays the check-before-retrying guidance after an ambiguous write', async () => {
     const ambiguous = new SocialCommentAmbiguousError(
       'x',

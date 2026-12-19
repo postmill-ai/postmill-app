@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { setSocialFetchPorts } from '@postmill-ai/provider-kernel';
+import {
+  setSocialFetchPorts,
+  SocialCommentAmbiguousError,
+  SocialRateLimitError,
+} from '@postmill-ai/provider-kernel';
 import { clearAllCredentials, setCredentials } from '@postmill-ai/provider-kernel';
 import { TelegramProvider } from './social.adapter';
 import { resetTelegramUpdateReaders } from './update-reader';
@@ -1350,11 +1354,54 @@ describe('TelegramProvider queue-backed comments', () => {
 });
 
 describe('TelegramProvider.replyToComment', () => {
+  class TestRefreshTokenError extends Error {
+    override name = 'RefreshTokenError';
+    constructor(
+      _identifier?: string,
+      _json?: string,
+      _body?: unknown,
+      message = '',
+    ) {
+      super(message);
+    }
+  }
+
+  class TestBadBodyError extends Error {
+    override name = 'BadBodyError';
+    constructor(
+      _identifier: string,
+      _json: string,
+      _body: unknown,
+      message = '',
+      public status?: number,
+    ) {
+      super(message);
+    }
+  }
+
   const makeProvider = (sendMessage: ReturnType<typeof vi.fn>) => {
     const provider = new TelegramProvider();
     (provider as any).createBot = vi.fn(() => ({ sendMessage }));
     return provider;
   };
+
+  const reply = (provider: TelegramProvider) =>
+    provider.replyToComment(
+      'chat-id',
+      '-1001234567890',
+      '42',
+      '501',
+      'Thanks!',
+      {} as any,
+      { client_id: 'bot-token' } as any,
+    );
+
+  beforeEach(() => {
+    setSocialFetchPorts({
+      RefreshTokenError: TestRefreshTokenError,
+      BadBodyError: TestBadBodyError,
+    } as any);
+  });
 
   it('replies in the discussion group the comment came from, not the channel', async () => {
     const sendMessage = vi.fn(async () => ({ message_id: 900 }));
@@ -1483,6 +1530,122 @@ describe('TelegramProvider.replyToComment', () => {
       reply_to_message_id: 501,
       parse_mode: 'HTML',
     });
+  });
+
+  it('maps a definite Telegram 4xx rejection to a BadBody error, not an empty id', async () => {
+    const sdkError = Object.assign(
+      new Error('ETELEGRAM: 400 Bad Request: chat not found'),
+      { code: 'ETELEGRAM', response: { statusCode: 400 } },
+    );
+    const sendMessage = vi.fn(async () => {
+      throw sdkError;
+    });
+    const provider = makeProvider(sendMessage);
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.status).toBe(400);
+    expect(error.message).toContain('Telegram rejected the reply');
+    expect(error.message).toContain('chat not found');
+  });
+
+  it('reads the Telegram status from the SDK error text when no response status is present', async () => {
+    const sendMessage = vi.fn(async () => {
+      throw new Error('ETELEGRAM: 403 Forbidden: not enough rights to send text messages');
+    });
+    const provider = makeProvider(sendMessage);
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(TestBadBodyError);
+    expect(error.status).toBe(403);
+  });
+
+  it('maps Telegram 429 to a retriable typed rate-limit error', async () => {
+    const sendMessage = vi.fn(async () => {
+      throw Object.assign(
+        new Error('ETELEGRAM: 429 Too Many Requests: retry after 5'),
+        { response: { statusCode: 429 } },
+      );
+    });
+    const provider = makeProvider(sendMessage);
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialRateLimitError);
+    expect(error).not.toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.status).toBe(429);
+  });
+
+  it('rethrows a typed RefreshToken error unchanged', async () => {
+    const refreshError = new TestRefreshTokenError(
+      'telegram',
+      '{}',
+      '{}',
+      'refresh required',
+    );
+    const sendMessage = vi.fn(async () => {
+      throw refreshError;
+    });
+    const provider = makeProvider(sendMessage);
+
+    await expect(reply(provider)).rejects.toBe(refreshError);
+  });
+
+  it('rethrows a definite 4xx BadBody error unchanged', async () => {
+    const rejection = new TestBadBodyError(
+      'telegram',
+      '{}',
+      '{}',
+      'Telegram rejected the reply',
+      403,
+    );
+    const sendMessage = vi.fn(async () => {
+      throw rejection;
+    });
+    const provider = makeProvider(sendMessage);
+
+    await expect(reply(provider)).rejects.toBe(rejection);
+  });
+
+  it('treats a 5xx Telegram rejection as ambiguous and preserves the status', async () => {
+    const sendMessage = vi.fn(async () => {
+      throw Object.assign(
+        new Error('ETELEGRAM: 502 Bad Gateway'),
+        { response: { statusCode: 502 } },
+      );
+    });
+    const provider = makeProvider(sendMessage);
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.status).toBe(502);
+    expect(error.message).toContain('Telegram did not confirm whether the reply was posted');
+    expect(error.message).toContain('Check the comment on Telegram before trying again');
+  });
+
+  it('treats a lost response or timeout as ambiguous', async () => {
+    const sendMessage = vi.fn(async () => {
+      throw new Error('socket hang up');
+    });
+    const provider = makeProvider(sendMessage);
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
+    expect(error.message).toContain('Check the comment on Telegram before trying again');
+  });
+
+  it('treats a success response without a message id as ambiguous', async () => {
+    const sendMessage = vi.fn(async () => ({}));
+    const provider = makeProvider(sendMessage);
+
+    const error = await reply(provider).catch((err) => err);
+
+    expect(error).toBeInstanceOf(SocialCommentAmbiguousError);
   });
 });
 
