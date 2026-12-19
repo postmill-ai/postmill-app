@@ -117,6 +117,47 @@ describe('OrgProviderConfigManager', () => {
 
       expect(await manager.getClientInfo('org-1', 'facebook')).toBeUndefined();
     });
+
+    it('resolves a token-only config stored in clientId without a clientSecret', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          identifier: 'telegram',
+          clientId: '123456:bot-token',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      const info = await manager.getClientInfo('org-1', 'telegram');
+      expect(info).toEqual({
+        client_id: '123456:bot-token',
+        client_secret: '',
+        instanceUrl: '',
+      });
+    });
+
+    it('still rejects an OAuth config missing clientSecret', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          identifier: 'facebook',
+          clientId: 'app-123',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      expect(await manager.getClientInfo('org-1', 'facebook')).toBeUndefined();
+    });
+
+    it('rejects a token-only config missing clientId', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          identifier: 'telegram',
+          clientId: undefined,
+          clientSecret: 'orphan-secret',
+        }),
+      ]);
+
+      expect(await manager.getClientInfo('org-1', 'telegram')).toBeUndefined();
+    });
   });
 
   describe('getClientInfoById', () => {
@@ -132,6 +173,37 @@ describe('OrgProviderConfigManager', () => {
       const info = await manager.getClientInfoById('org-1', 'cfg-9');
       expect(info?.configId).toBe('fb-config-789');
       expect(info?.client_id).toBe('app-123');
+    });
+
+    it('returns the stored bot token as client_id for a token-only named config', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          id: 'cfg-line',
+          identifier: 'line',
+          enabled: false,
+          clientId: 'line-channel-access-token',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      const info = await manager.getClientInfoById('org-1', 'cfg-line');
+      expect(info).toEqual({
+        client_id: 'line-channel-access-token',
+        client_secret: '',
+        instanceUrl: '',
+      });
+    });
+
+    it('still rejects an OAuth named config missing clientSecret', async () => {
+      mockOrgProviderConfigService.getDecryptedConfigs.mockResolvedValue([
+        makeConfig({
+          id: 'cfg-9',
+          clientId: 'app-123',
+          clientSecret: undefined,
+        }),
+      ]);
+
+      expect(await manager.getClientInfoById('org-1', 'cfg-9')).toBeUndefined();
     });
   });
 

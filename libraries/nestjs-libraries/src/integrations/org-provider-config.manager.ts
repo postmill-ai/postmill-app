@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service';
 import { replaceCredentialsMap, clearOrgCredentials, type CredentialEntry } from '@postmill-ai/nestjs-libraries/integrations/credentials';
-import { CHANNEL_ENV_MAPPINGS, getEnvClientInfo } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
+import { CHANNEL_ENV_MAPPINGS, getEnvClientInfo, isTokenOnlyChannel } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
 
 type DecryptedConfig = {
   id: string;
@@ -194,6 +194,10 @@ export class OrgProviderConfigManager {
     }
     if (!config.clientId && !config.clientSecret) {
       if (!token) return undefined;
+    } else if (isTokenOnlyChannel(config.identifier)) {
+      // Token-only channels (Telegram, LINE, …) store their sole credential
+      // (the bot token) in clientId — there is no clientSecret to pair with it.
+      if (!config.clientId) return undefined;
     } else if (!config.clientId || !config.clientSecret) {
       return undefined;
     }
