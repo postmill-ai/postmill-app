@@ -120,6 +120,124 @@ describe('useGenerate timed-out STT polling', () => {
   });
 });
 
+describe('useGenerate overlapping attempts', () => {
+  const deferredFetch = () => {
+    const resolvers: Array<(value: Response) => void> = [];
+    const rejecters: Array<(reason?: unknown) => void> = [];
+    fetchMock.mockImplementation(
+      () =>
+        new Promise<Response>((resolve, reject) => {
+          resolvers.push(resolve);
+          rejecters.push(reject);
+        })
+    );
+    return { resolvers, rejecters };
+  };
+
+  it('ignores an older same-model success after a newer attempt already resolved', async () => {
+    const { resolvers } = deferredFetch();
+    const { result } = renderHook(() => useGenerate());
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+
+    act(() => {
+      first = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    act(() => {
+      second = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      resolvers[1](
+        ok({ status: 'succeeded', jobId: 'job-new', kind: 'image', urls: ['/new.png'] })
+      );
+      await second;
+    });
+    expect(useReplicateStore.getState().result).toMatchObject({ jobId: 'job-new' });
+    expect(useReplicateStore.getState().runState).toBe('success');
+
+    await act(async () => {
+      resolvers[0](
+        ok({ status: 'succeeded', jobId: 'job-old', kind: 'image', urls: ['/old.png'] })
+      );
+      await first;
+    });
+
+    expect(useReplicateStore.getState().result).toMatchObject({ jobId: 'job-new' });
+    expect(useReplicateStore.getState().runState).toBe('success');
+  });
+
+  it('ignores an older same-model success while a newer attempt is still pending', async () => {
+    const { resolvers } = deferredFetch();
+    const { result } = renderHook(() => useGenerate());
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+
+    act(() => {
+      first = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    act(() => {
+      second = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      resolvers[0](
+        ok({ status: 'succeeded', jobId: 'job-old', kind: 'image', urls: ['/old.png'] })
+      );
+      await first;
+    });
+
+    expect(useReplicateStore.getState().result).toBeNull();
+    expect(useReplicateStore.getState().runState).toBe('running');
+
+    await act(async () => {
+      resolvers[1](
+        ok({ status: 'succeeded', jobId: 'job-new', kind: 'image', urls: ['/new.png'] })
+      );
+      await second;
+    });
+    expect(useReplicateStore.getState().result).toMatchObject({ jobId: 'job-new' });
+    expect(useReplicateStore.getState().runState).toBe('success');
+  });
+
+  it('ignores an older same-model failure after a newer attempt starts', async () => {
+    const { resolvers, rejecters } = deferredFetch();
+    const { result } = renderHook(() => useGenerate());
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+
+    act(() => {
+      first = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    act(() => {
+      second = result.current();
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      rejecters[0](new Error('old failure'));
+      await first;
+    });
+    expect(useReplicateStore.getState().error).toBeNull();
+    expect(useReplicateStore.getState().runState).toBe('running');
+
+    await act(async () => {
+      resolvers[1](
+        ok({ status: 'succeeded', jobId: 'job-new', kind: 'image', urls: ['/new.png'] })
+      );
+      await second;
+    });
+    expect(useReplicateStore.getState().result).toMatchObject({ jobId: 'job-new' });
+    expect(useReplicateStore.getState().runState).toBe('success');
+    expect(useReplicateStore.getState().error).toBeNull();
+  });
+});
+
 describe('useGenerate budget refusal', () => {
   it('maps a 429 BudgetExceeded body to translated budget copy, not the raw code', async () => {
     fetchMock.mockResolvedValue({
