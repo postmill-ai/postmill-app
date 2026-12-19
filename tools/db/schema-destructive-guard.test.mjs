@@ -1044,6 +1044,39 @@ test('flags renames on Unicode-escaped quoted identifiers', () => {
   assert.equal(findings.length, 8, result.stderr);
 });
 
+test('flags renames after Unicode-escaped identifiers with dollar-quoted UESCAPE', () => {
+  // KAN-2698: UESCAPE takes any PostgreSQL Sconst, including dollar-quoted
+  // strings. The dollar-quoted clause belongs to the U&"..." identifier token,
+  // so consuming it must not stop tokenAt/masking from seeing the action.
+  const sql =
+    'ALTER TABLE U&"x" UESCAPE $$!$$ RENAME TO y;\n' +
+    'ALTER TABLE U&"x" UESCAPE $$!$$ RENAME COLUMN a TO b;\n' +
+    'ALTER TABLE U&"x" UESCAPE $$!$$ RENAME a TO b;\n' +
+    'ALTER TABLE public.U&"x" UESCAPE $q$!$q$ RENAME TO y;\n' +
+    'DO $do$ BEGIN ALTER TABLE U&"x" UESCAPE $$!$$ RENAME TO y; END $do$;\n' +
+    "DO $do$ BEGIN EXECUTE 'ALTER TABLE U&\"x\" UESCAPE $$!$$ RENAME COLUMN a TO b'; END $do$;\n" +
+    'CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN ALTER TABLE U&"x" UESCAPE $esc$!$esc$ RENAME TO y; END $fn$ LANGUAGE plpgsql;\n' +
+    'ALTER TABLE U&"x" UESCAPE $$!$$ DROP a;\n' +
+    'ALTER TABLE U&"x" UESCAPE $$!$$ OWNER TO app;';
+
+  const result = runGuard(sql);
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 1\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 2\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 3\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 4\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 5\)/);
+  assert.match(result.stderr, /\[RENAME COLUMN\] \(line 6\)/);
+  assert.match(result.stderr, /\[RENAME TABLE\] \(line 7\)/);
+  assert.match(result.stderr, /\[DROP COLUMN\] \(line 8\)/);
+  assert.doesNotMatch(result.stderr, /\(line 9\)/);
+  const findings = result.stderr.match(
+    /\[(?:RENAME (?:TABLE|COLUMN|CONSTRAINT)|DROP COLUMN)\]/g
+  );
+  assert.equal(findings?.length, 8, result.stderr);
+});
+
 test('flags bare column drops after Unicode-escaped quoted table names', () => {
   const sql =
     'ALTER TABLE U&"x" DROP a;\n' +

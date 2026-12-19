@@ -426,9 +426,11 @@ function quotedIdentifierEnd(sql, quoteAt) {
 }
 
 // The offset just after a PostgreSQL Unicode-escaped quoted identifier
-// `U&"..."` (with an optional `UESCAPE '...'` clause) at `index`, or -1 when
-// no such identifier starts there. The clause is part of the same identifier
-// token, just as PostgreSQL's parser consumes it after UIDENT.
+// `U&"..."` (with an optional UESCAPE clause) at `index`, or -1 when no such
+// identifier starts there. UESCAPE takes any PostgreSQL Sconst, so the value
+// may be a single-quoted / E-prefixed string or a dollar-quoted literal
+// (`$$!$$`, `$tag$!$tag$`). The clause is part of the same identifier token,
+// just as PostgreSQL's parser consumes it after UIDENT.
 function unicodeEscapedIdentifierEnd(sql, index) {
   if (
     (sql[index] !== 'U' && sql[index] !== 'u') ||
@@ -443,6 +445,11 @@ function unicodeEscapedIdentifierEnd(sql, index) {
   const word = IDENTIFIER_WORD.exec(sql.slice(at, at + 128));
   if (!word || word[0].toUpperCase() !== 'UESCAPE') return end;
   let quote = skipWhitespaceAndComments(sql, at + word[0].length);
+  const dollarTag = dollarTagAt(sql, quote);
+  if (dollarTag) {
+    const close = sql.indexOf(dollarTag[0], quote + dollarTag[0].length);
+    return close === -1 ? sql.length : close + dollarTag[0].length;
+  }
   let escapes = false;
   if (/[Ee]/.test(sql[quote] ?? '') && sql[quote + 1] === "'") {
     escapes = true;
