@@ -3347,6 +3347,68 @@ test('shares created tables in order across executed DO and EXECUTE scopes', () 
   );
 });
 
+test('does not register tables created in conditional or exception-handled DO/EXECUTE bodies', () => {
+  const conditionalDo = runGuard(
+    'DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = \'User\') ' +
+      'THEN CREATE TABLE "User" ("id" text); END IF; END $$;\n' +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");'
+  );
+  assert.equal(conditionalDo.status, 1, conditionalDo.stderr);
+  assert.match(
+    conditionalDo.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+
+  const exceptionDo = runGuard(
+    'DO $$ BEGIN CREATE TABLE "User" ("id" text); ' +
+      'EXCEPTION WHEN duplicate_table THEN NULL; END $$;\n' +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");'
+  );
+  assert.equal(exceptionDo.status, 1, exceptionDo.stderr);
+  assert.match(
+    exceptionDo.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+
+  const conditionalExecute = runGuard(
+    'DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_tables WHERE tablename = \'User\') ' +
+      "THEN EXECUTE 'CREATE TABLE \"User\" (\"id\" text)'; END IF; END $$;\n" +
+      'CREATE UNIQUE INDEX "User_email_key" ON "User"("email");'
+  );
+  assert.equal(conditionalExecute.status, 1, conditionalExecute.stderr);
+  assert.match(
+    conditionalExecute.stderr,
+    /\[CREATE UNIQUE INDEX \(needs a data pre-check\)\] \(line 2\)/
+  );
+
+  const loopDo = runGuard(
+    'DO $$ BEGIN LOOP CREATE TABLE "User" ("id" text); EXIT; END LOOP; END $$;\n' +
+      'ALTER TABLE "User" ALTER COLUMN "id" SET DATA TYPE BIGINT;'
+  );
+  assert.equal(loopDo.status, 1, loopDo.stderr);
+  assert.match(
+    loopDo.stderr,
+    /\[ALTER COLUMN TYPE \(needs a data pre-check\)\] \(line 2\)/
+  );
+
+  const exceptionForeignKey = runGuard(
+    'DO $$ BEGIN CREATE TABLE "User" ("id" text); ' +
+      'EXCEPTION WHEN duplicate_table THEN NULL; END $$;\n' +
+      'ALTER TABLE "User" ADD CONSTRAINT "fk" FOREIGN KEY ("id") REFERENCES "Other"("id");'
+  );
+  assert.equal(exceptionForeignKey.status, 1, exceptionForeignKey.stderr);
+  assert.match(
+    exceptionForeignKey.stderr,
+    /\[ADD FOREIGN KEY \(needs a data pre-check\)\] \(line 2\)/
+  );
+
+  const unconditionalExecute = runGuard(
+    "DO $$ BEGIN EXECUTE 'CREATE TABLE \"New\" (\"id\" text, \"a\" text)'; END $$;\n" +
+      'CREATE UNIQUE INDEX "n_a_key" ON "New"("a");'
+  );
+  assert.equal(unconditionalExecute.status, 0, unconditionalExecute.stderr);
+});
+
 test('--ignore-data-prechecks keeps destructive findings but suppresses pre-checks', () => {
   const precheckOnly = spawnSync(
     process.execPath,

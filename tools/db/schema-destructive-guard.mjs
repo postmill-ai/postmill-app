@@ -3029,6 +3029,21 @@ function unconditionalEmptyCreatedTableKey(sql, keywordEnd, statementEnd) {
   return JSON.stringify(name.parts);
 }
 
+// True when an executable code body contains conditional, loop, exception or
+// dynamic control flow. A CREATE TABLE inside such a body may not run on every
+// path (and may therefore hit an existing table), so its table is not safe to
+// register as row-free for data pre-check exemptions. Mirrors the conservative
+// flow-control check used for temporary-table drop exemptions.
+function codeBodyHasConditionalFlow(code) {
+  const nested = maskForRenameScan(code, true);
+  const nestedScan = maskSqlStandardFunctionBodies(nested.masked);
+  // Dynamic EXECUTE itself is unconditional when it is not nested in another
+  // control-flow construct; its command string is scanned as its own body.
+  const flowControl =
+    /\b(?:IF|ELSIF|ELSE|CASE|WHEN|LOOP|FOR|FOREACH|WHILE|EXCEPTION|RETURN|RAISE|PERFORM)\b/i;
+  return flowControl.test(maskQuotedIdentifiers(nestedScan));
+}
+
 // Statements that can fail on real data even though they are not immediate
 // data-loss statements: creating a unique index over an existing table (fails
 // on duplicates), changing an existing column's type (fails on values that do
@@ -3036,13 +3051,16 @@ function unconditionalEmptyCreatedTableKey(sql, keywordEnd, statementEnd) {
 // rows). A table created earlier in the same migration has no production rows
 // yet, so operations on it do not need this pre-check. `createdTables` is
 // shared across top-level statements and executed DO/EXECUTE bodies so the
-// exemption follows migration execution order.
+// exemption follows migration execution order. `allowCreate` is false while
+// scanning a conditional or exception-handled body: tables created there may
+// already exist with production rows and must not enter the shared set.
 function collectDataPrecheckFindings(
   code,
   lineOf,
   inCodeBody = false,
   findings = [],
-  createdTables = new Set()
+  createdTables = new Set(),
+  allowCreate = true
 ) {
   const { masked, bodies } = maskForRenameScan(code, inCodeBody);
   // SQL-standard BEGIN ATOMIC bodies are stored in pg_proc, not executed by
@@ -3080,7 +3098,7 @@ function collectDataPrecheckFindings(
           keywordEnd,
           stmtEnd
         );
-        if (key) createdTables.add(key);
+        if (key && allowCreate) createdTables.add(key);
       }
 
       const uniqueIndex = /\bCREATE\s+UNIQUE\s+INDEX\b/gi;
@@ -3190,7 +3208,8 @@ function collectDataPrecheckFindings(
             : (index) => lineOf(body.map[Math.min(index, last)]),
           true,
           findings,
-          createdTables
+          createdTables,
+          allowCreate
         );
         continue;
       }
@@ -3205,12 +3224,21 @@ function collectDataPrecheckFindings(
         ? (index) =>
             lineOf(body.start + decoded.map[Math.min(index, decoded.map.length - 1)])
         : (index) => lineOf(body.start + index);
+      // A conditional, looped or exception-handled DO body may not execute its
+      // CREATE TABLE on every path, so its tables must not inherit or add the
+      // row-free exemption. Non-DO (function) bodies already use a private set.
+      const bodyAllowCreate = statementIsDo
+        ? allowCreate &&
+          !body.unresolvedEscapeClause &&
+          !codeBodyHasConditionalFlow(bodyCode)
+        : allowCreate;
       collectDataPrecheckFindings(
         bodyCode,
         bodyLineOf,
         true,
         findings,
-        statementIsDo ? createdTables : new Set()
+        statementIsDo ? createdTables : new Set(),
+        bodyAllowCreate
       );
     }
   }
@@ -3230,7 +3258,8 @@ function collectDataPrecheckFindings(
           : (index) => lineOf(body.map[Math.min(index, last)]),
         true,
         findings,
-        createdTables
+        createdTables,
+        allowCreate
       );
       continue;
     }
@@ -3244,7 +3273,18 @@ function collectDataPrecheckFindings(
       ? (index) =>
           lineOf(body.start + decoded.map[Math.min(index, decoded.map.length - 1)])
       : (index) => lineOf(body.start + index);
-    collectDataPrecheckFindings(bodyCode, bodyLineOf, true, findings, createdTables);
+    const bodyAllowCreate =
+      allowCreate &&
+      !body.unresolvedEscapeClause &&
+      !codeBodyHasConditionalFlow(bodyCode);
+    collectDataPrecheckFindings(
+      bodyCode,
+      bodyLineOf,
+      true,
+      findings,
+      createdTables,
+      bodyAllowCreate
+    );
   }
 
   return findings;

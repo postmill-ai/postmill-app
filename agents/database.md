@@ -80,7 +80,8 @@ pre-check** findings for `CREATE UNIQUE INDEX`, `ALTER COLUMN ... SET DATA TYPE|
 `ALTER TABLE ... ADD [CONSTRAINT ...] FOREIGN KEY` when they target an existing table (a table
 created earlier in the same migration is exempt only when its `CREATE TABLE` is unconditional and
 row-free — `IF NOT EXISTS` and `AS SELECT`/CTAS targets count as existing — and the exemption follows
-migration execution order through executed `DO`/`EXECUTE` bodies and decoded `U&"..."` relation
+migration execution order through executed `DO`/`EXECUTE` bodies (a table created inside a
+conditional, looped or exception-handled DO/EXECUTE body is not exempt) and decoded `U&"..."` relation
 names; SQL-standard `BEGIN ATOMIC` function bodies are not treated as executed). Prisma's diff spells a rename as `DROP` + `ADD`,
 so the rename rules only matter for hand-written migration SQL. The ADD COLUMN and SET NOT NULL
 rules are evaluated per clause, not per statement: Prisma folds many changes into one
