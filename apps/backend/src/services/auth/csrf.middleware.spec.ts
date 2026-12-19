@@ -74,6 +74,52 @@ describe('CsrfMiddleware', () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
+  it.each(['api-key', 'oauth'])(
+    'skips when PublicAuthMiddleware selected header auth (%s) despite an ambient auth cookie',
+    (authSource) => {
+      const req = mockReq({
+        cookies: { auth: 'jwt' },
+        headers: { authorization: 'Bearer pos_valid_grant' },
+        authSource,
+      });
+      const res = mockRes();
+
+      middleware.use(req, res, next);
+
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(res.status).not.toHaveBeenCalled();
+    },
+  );
+
+  it('enforces when PublicAuthMiddleware selected the cookie session', () => {
+    const req = mockReq({
+      cookies: { auth: 'jwt' },
+      headers: { authorization: 'Bearer pos_valid_grant' },
+      authSource: 'cookie',
+    });
+    const res = mockRes();
+
+    middleware.use(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('does not treat an unused Authorization header as exempt on app routes', () => {
+    // App AuthMiddleware reads only headers.auth || cookies.auth, so with an
+    // auth cookie and no stamped public authSource the session is cookie-based.
+    const req = mockReq({
+      cookies: { auth: 'jwt' },
+      headers: { authorization: 'Bearer pos_valid_grant' },
+    });
+    const res = mockRes();
+
+    middleware.use(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('passes when cookie auth carries a matching x-csrf-token header', () => {
     const req = mockReq({
       cookies: { auth: 'jwt', csrf_token: 'token-a' },

@@ -23,6 +23,20 @@ export class UploadSimpleBodyDto {
   })
   preventSave?: boolean;
 
+  // Microphone voiceover recordings need a persistent Files notice: the
+  // Designer can unmount (or switch designs) before the upload finishes, which
+  // suppresses its toasts. The server records the uploader-addressed notice at
+  // save time, matching the synchronous TTS path.
+  @IsOptional()
+  @IsBoolean()
+  @Transform(({ value }) => {
+    if (value === undefined || value === null || value === '') {
+      return false;
+    }
+    return value === true || value === 'true';
+  })
+  voiceoverRecording?: boolean;
+
   @IsOptional()
   @IsIn(['design-preview', 'design-asset'])
   // System-artifact stamp. Preview thumbnails and composed design assets must
