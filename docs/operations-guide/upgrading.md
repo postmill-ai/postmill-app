@@ -512,6 +512,15 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 - **Larger default image uploads.** The default per-image upload limit rose from 10 MB to 50 MB;
   `UPLOAD_IMAGE_MAX_BYTES` still overrides it. A reverse proxy with a smaller body limit returns 413
   on large images. The bundled nginx allows 2 GB.
+- **Legacy TIFF files are converted to PNG on first boot without deleting the originals.** TIFF
+  uploads stored before the upload MIME map learned `.tif` are `document` rows, and legacy inline
+  Designer TIFF assets are `image` rows containing TIFF bytes; the `BackfillService` converts
+  single-page files to PNG so browsers and pickers can display them and updates the rows to the new
+  PNG paths. The original TIFF objects stay in storage, so multi-page scans, layered files and CMYK
+  masters remain recoverable from the uploads volume or bucket. Multi-page document-row TIFFs are
+  left untouched as documents rather than flattened to a first-page image, and TIFFs larger than
+  the image upload limit (`UPLOAD_IMAGE_MAX_BYTES`, default 50 MB) are skipped before reading and
+  left unchanged. No manual step or environment variable is required.
 - **Permission changes.**
   - `GET /posts/inbox`, `GET /posts/inbox/unread-count`, `GET /posts/:id/social-comments` and
     `GET /posts/:id/social-comments/unread-count` now require `comments:read`. Custom roles without
