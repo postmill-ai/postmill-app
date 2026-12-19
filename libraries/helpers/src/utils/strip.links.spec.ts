@@ -83,6 +83,19 @@ describe('stripLinks', () => {
   it('removes URLs with short top-level domains', () => {
     expect(stripLinks('Read https://example.com/path now')).toBe('Read now');
   });
+
+  it('keeps non-ASCII text directly after a URL', () => {
+    expect(
+      stripLinks('詳細はhttps://example.com/pageをご覧ください')
+    ).toBe('詳細はをご覧ください');
+    expect(
+      stripLinks('请访问https://example.com/page查看详情')
+    ).toBe('请访问查看详情');
+  });
+
+  it('keeps an emoji directly after a URL', () => {
+    expect(stripLinks('Check https://example.com/page😀')).toBe('Check 😀');
+  });
 });
 
 describe('extractLinks', () => {
@@ -107,6 +120,15 @@ describe('extractLinks', () => {
   it('does not leak the global regex state between calls', () => {
     const text = 'https://example.com and https://example.org';
     expect(extractLinks(text)).toEqual(extractLinks(text));
+  });
+
+  it('stops at non-ASCII text and emoji directly after the URL', () => {
+    expect(
+      extractLinks('詳細はhttps://example.com/pageをご覧ください')
+    ).toEqual(['https://example.com/page']);
+    expect(extractLinks('Check https://example.com/page😀')).toEqual([
+      'https://example.com/page',
+    ]);
   });
 });
 
@@ -177,6 +199,15 @@ describe('permissive links', () => {
         () => 'SHORT'
       )
     ).toBe('Check (SHORT).');
+  });
+
+  it('stops at non-ASCII text and emoji directly after the URL', () => {
+    expect(
+      extractPermissiveLinks('詳細はhttps://example.com/pageをご覧ください')
+    ).toEqual(['https://example.com/page']);
+    expect(extractPermissiveLinks('Check https://example.com/page😀')).toEqual(
+      ['https://example.com/page']
+    );
   });
 
   it('returns a fresh global permissive regex on every call', () => {
