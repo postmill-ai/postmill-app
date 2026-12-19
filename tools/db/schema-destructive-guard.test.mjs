@@ -954,6 +954,39 @@ test('decodes U& Unicode escape string bodies and UESCAPE clauses in DO blocks',
   }
 });
 
+test('accepts dollar-quoted UESCAPE clauses in U& code bodies and stays conservative when unresolved', () => {
+  const variants = [
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE $$!$$;`,
+    String.raw`DO U&'BEGIN EXECUTE ''DROP!0020TABLE gone''; END' UESCAPE $esc$!$esc$;`,
+    String.raw`DO U&'BEGIN EXECUTE ''DISCARD!0020TEMP''; END' UESCAPE $$!$$;`,
+  ];
+  for (const statement of variants) {
+    const result = runGuard(
+      'CREATE TEMP TABLE gone (id int);\n' +
+        `${statement}\n` +
+        'DROP TABLE gone;'
+    );
+    assert.equal(result.status, 1, `${statement}: ${result.stderr}`);
+    assert.match(result.stderr, /\[DROP TABLE\] \(line 3\)/, statement);
+  }
+
+  const untouched = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      String.raw`DO U&'BEGIN NULL; END' UESCAPE $$!$$;` +
+      '\nDROP TABLE gone;'
+  );
+  assert.equal(untouched.status, 0, untouched.stderr);
+  assert.match(untouched.stdout, /no destructive statements found/);
+
+  const unresolved = runGuard(
+    'CREATE TEMP TABLE gone (id int);\n' +
+      String.raw`DO U&'BEGIN NULL; END' UESCAPE $$!!$$;` +
+      '\nDROP TABLE gone;'
+  );
+  assert.equal(unresolved.status, 1, unresolved.stderr);
+  assert.match(unresolved.stderr, /\[DROP TABLE\] \(line 3\)/);
+});
+
 test('ignores DROP keywords in SQL comments', () => {
   const sql =
     '-- DROP TABLE is only a comment\n' +

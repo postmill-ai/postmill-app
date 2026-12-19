@@ -443,6 +443,12 @@ function unicodeEscapedIdentifierEnd(sql, index) {
   const word = IDENTIFIER_WORD.exec(sql.slice(at, at + 128));
   if (!word || word[0].toUpperCase() !== 'UESCAPE') return end;
   let quote = skipWhitespaceAndComments(sql, at + word[0].length);
+  const tag = dollarTagAt(sql, quote);
+  if (tag) {
+    const bodyStart = quote + tag[0].length;
+    const close = sql.indexOf(tag[0], bodyStart);
+    return close === -1 ? sql.length : close + tag[0].length;
+  }
   let escapes = false;
   if (/[Ee]/.test(sql[quote] ?? '') && sql[quote + 1] === "'") {
     escapes = true;
@@ -923,6 +929,13 @@ function findTemporaryTableDropExemptions(sql) {
     if (/^\s*DO\b/i.test(scannable)) {
       for (const body of bodies) {
         if (body.start < span.start || body.end > span.end) continue;
+        if (body.unresolvedEscapeClause) {
+          // A U& DO body whose UESCAPE clause cannot be decoded might contain
+          // a DROP or DISCARD that changes the live temporary-table set.
+          liveTemporaryTables.clear();
+          onCommitDropTables.clear();
+          continue;
+        }
         const code = decodeCodeBody(sql, body);
         if (code.length === 0) continue;
         const nested = maskForRenameScan(code, true);
@@ -1210,6 +1223,13 @@ function skipCollationName(sql, index, limit = sql.length) {
     if (!word || word[0].toUpperCase() !== 'UESCAPE') return from;
     let quote = skipTrivia(at + word[0].length);
     if (quote >= limit) return from;
+    const tag = dollarTagAt(sql, quote);
+    if (tag) {
+      const bodyStart = quote + tag[0].length;
+      const close = sql.indexOf(tag[0], bodyStart);
+      if (close === -1 || close + tag[0].length > limit) return limit;
+      return close + tag[0].length;
+    }
     let escapes = false;
     if (/[Ee]/.test(sql[quote]) && quote + 1 < limit && sql[quote + 1] === "'") {
       escapes = true;
@@ -1447,9 +1467,10 @@ function readExecuteExpression(
       let clauseEnd = Math.min(j + 1, limit);
       if (unicodeEscapes && j < limit) {
         const clause = unicodeEscapeClauseAfter(sql, j + 1);
-        if (clause && clause.end <= limit) {
-          escapeChar = clause.escapeChar;
-          clauseEnd = clause.end;
+        if (clause) {
+          if (clause.escapeChar) escapeChar = clause.escapeChar;
+          else unresolved = true;
+          clauseEnd = Math.min(clause.end, limit);
         }
       }
       appendDecoded(
@@ -1933,10 +1954,12 @@ function maskForRenameScan(sql, inCodeBody = false) {
       const bodyEnd = Math.min(j, sql.length);
       let escapeCharacter = '\\';
       let clauseEnd = bodyEnd + 1;
+      let unresolvedEscapeClause = false;
       if (unicodeEscapes && j < sql.length) {
         const clause = unicodeEscapeClauseAfter(sql, j + 1);
         if (clause) {
-          escapeCharacter = clause.escapeChar;
+          if (clause.escapeChar) escapeCharacter = clause.escapeChar;
+          else unresolvedEscapeClause = true;
           clauseEnd = clause.end;
         }
       }
@@ -1947,6 +1970,7 @@ function maskForRenameScan(sql, inCodeBody = false) {
         escapes,
         unicodeEscapes,
         escapeCharacter,
+        unresolvedEscapeClause,
       };
       if (opensCodeBody(chars, prefixStart)) {
         bodies.push(body);
@@ -2410,7 +2434,11 @@ function findClauseFindings(sql, findings, inCodeBody = false) {
 }
 
 // Read an optional `UESCAPE 'c'` clause following a U&'...' literal starting at
-// `afterQuote`, returning the escape character and the offset after the clause.
+// `afterQuote`, returning the escape character (or null when the clause cannot
+// be resolved) and the offset after the clause. PostgreSQL accepts plain and
+// E/e-escaped single-quoted simple string literals as well as dollar-quoted
+// literals ($tag$...$tag$). A clause that is present but unresolvable still
+// returns its span so callers can mask it and stay conservative.
 function unicodeEscapeClauseAfter(sql, afterQuote) {
   let i = skipWhitespaceAndComments(sql, afterQuote);
   const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 16));
@@ -2425,28 +2453,40 @@ function unicodeEscapeClauseAfter(sql, afterQuote) {
     escapes = true;
     i++;
   }
-  if (sql[i] !== "'") return null;
-  let j = i + 1;
-  while (j < sql.length) {
-    if (escapes && sql[j] === '\\') {
-      j += 2;
-      continue;
-    }
-    if (sql[j] === "'") {
-      if (sql[j + 1] === "'") {
+  if (sql[i] === "'") {
+    let j = i + 1;
+    while (j < sql.length) {
+      if (escapes && sql[j] === '\\') {
         j += 2;
         continue;
       }
-      break;
+      if (sql[j] === "'") {
+        if (sql[j + 1] === "'") {
+          j += 2;
+          continue;
+        }
+        break;
+      }
+      j++;
     }
-    j++;
+    if (sql[j] !== "'") return { escapeChar: null, end: sql.length };
+    const raw = sql.slice(i + 1, j);
+    const decoded = escapes ? decodeEWithMap(raw).code : raw.replaceAll("''", "'");
+    const chars = Array.from(decoded);
+    return { escapeChar: chars.length === 1 ? chars[0] : null, end: j + 1 };
   }
-  if (sql[j] !== "'") return null;
-  const raw = sql.slice(i + 1, j);
-  const decoded = escapes ? decodeEWithMap(raw).code : raw.replaceAll("''", "'");
-  const chars = Array.from(decoded);
-  if (chars.length !== 1) return null;
-  return { escapeChar: chars[0], end: j + 1 };
+  const tag = dollarTagAt(sql, i);
+  if (tag) {
+    const bodyStart = i + tag[0].length;
+    const close = sql.indexOf(tag[0], bodyStart);
+    if (close === -1) return { escapeChar: null, end: sql.length };
+    const chars = Array.from(sql.slice(bodyStart, close));
+    return {
+      escapeChar: chars.length === 1 ? chars[0] : null,
+      end: close + tag[0].length,
+    };
+  }
+  return { escapeChar: null, end: i };
 }
 
 // Decode a PostgreSQL E'...' string body. Returns the decoded text plus a map
