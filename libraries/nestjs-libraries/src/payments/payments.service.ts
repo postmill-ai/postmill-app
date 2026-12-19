@@ -1124,7 +1124,31 @@ export class PaymentsService {
     const binding = await this._bind(org);
     const customerRef = this._requireCustomer(binding);
     const result = await this._require(binding, 'refund')(customerRef, chargeIds);
-    if (!cancelSubscription || result.refunded.length === 0) {
+    if (result.refunded.length === 0) {
+      return { ...result, cancelled: false };
+    }
+    // Record the per-charge decision before any vendor/local teardown so the
+    // asynchronous charge.refunded webhook (which Stripe can emit before this
+    // request finishes) can honor an explicit opt-out or recognize the
+    // operator-requested cancellation.
+    const recordDecision = (
+      cancelled: boolean,
+      cancellationError: string | null = null
+    ) =>
+      Promise.all(
+        result.refunded.map((chargeId) =>
+          this._paymentEventRepository.recordRefundDecision({
+            provider: binding.providerId,
+            chargeId,
+            organizationId: org.id,
+            cancelSubscription,
+            cancelled,
+            cancellationError,
+          })
+        )
+      );
+    if (!cancelSubscription) {
+      await recordDecision(false);
       return { ...result, cancelled: false };
     }
     const cancelNow = binding.capability.cancelNow;
@@ -1133,10 +1157,12 @@ export class PaymentsService {
         `Refunded ${result.refunded.join(', ')} but ${binding.providerId} cannot cancel the subscription. Cancel it manually.`
       );
     }
+    await recordDecision(false);
     try {
       await cancelNow.call(binding.capability, customerRef);
     } catch (err) {
       const message = (err as Error)?.message ?? String(err);
+      await recordDecision(false, message).catch(() => undefined);
       this._logger.warn(
         `Refunded ${result.refunded.join(', ')} for org ${organizationId} but ${
           binding.providerId
@@ -1150,6 +1176,10 @@ export class PaymentsService {
     if (org) {
       await this._auditSubscriptionChanged(org.id, 'deleted');
     }
+    await this._paymentEventRepository.markRefundDecisionCancelled(
+      binding.providerId,
+      result.refunded
+    );
     return { ...result, cancelled: true };
   }
 
@@ -2233,19 +2263,49 @@ export class PaymentsService {
         const refundEvent = event.type === 'payment.refunded' ? event : null;
         const disputeEvent = event.type === 'payment.disputed' ? event : null;
         const isDisputed = !!disputeEvent;
-        // Policy: a full refund or an opened dispute revokes the entitlement
-        // immediately; a partial refund only alerts an operator to decide.
-        const shouldRevoke = isDisputed || refundEvent?.fullRefund === true;
         const dbSub = org ? await this._subscriptionService.getSubscription(org.id) : null;
         const canRevokeLocally = !!org && dbSub?.provider === providerId && !dbSub.deletedAt;
         const chargeId = refundEvent?.providerChargeRef ?? disputeEvent?.providerChargeRef;
+        const refundDecision =
+          !isDisputed && refundEvent?.providerChargeRef
+            ? await this._paymentEventRepository.getRefundDecision(
+                providerId,
+                refundEvent.providerChargeRef
+              )
+            : null;
+        // The operator refund HTTP path records whether it intentionally kept
+        // the subscription active or already cancelled it. Only the async
+        // refund webhook for that same provider+charge honors that decision;
+        // disputes always revoke.
+        const operatorKeptActive =
+          !!refundDecision && !refundDecision.cancelSubscription;
+        const operatorCancelled =
+          !!refundDecision &&
+          refundDecision.cancelSubscription &&
+          (refundDecision.cancelled || !canRevokeLocally);
+        // Policy: a full refund or an opened dispute revokes the entitlement
+        // immediately unless the operator refund path explicitly kept it
+        // active; a partial refund only alerts an operator to decide.
+        const shouldRevoke =
+          !operatorKeptActive && (isDisputed || refundEvent?.fullRefund === true);
         const disputeId = disputeEvent?.providerDisputeRef;
         const amountCents = refundEvent?.amountCents ?? disputeEvent?.amountCents;
         const currency = refundEvent?.currency ?? disputeEvent?.currency;
         const reason = disputeEvent?.reason;
         let autoRevoked = false;
         let cancellationError: string | undefined;
-        if (shouldRevoke && canRevokeLocally) {
+        let operatorDecision: 'keep' | 'cancelled' | undefined;
+        if (operatorKeptActive) {
+          operatorDecision = 'keep';
+        } else if (operatorCancelled) {
+          operatorDecision = 'cancelled';
+          if (canRevokeLocally && org) {
+            // The HTTP refund path already cancelled at the vendor; finish any
+            // local teardown that an interrupted request left behind.
+            await this._subscriptionService.deleteSubscription(event.customerRef, providerId);
+            await this._auditSubscriptionChanged(org.id, 'deleted');
+          }
+        } else if (shouldRevoke && canRevokeLocally) {
           const cancelNow = cap.cancelNow;
           if (!cancelNow) {
             cancellationError = `${providerId} does not support immediate cancellation`;
@@ -2287,9 +2347,13 @@ export class PaymentsService {
           fullRefund: refundEvent?.fullRefund,
           reason,
           autoRevoked,
+          ...(operatorDecision ? { operatorDecision } : {}),
           ...(cancellationError ? { cancellationError } : {}),
         });
-        return { ok: true, revoked: autoRevoked };
+        return {
+          ok: true,
+          revoked: autoRevoked || operatorDecision === 'cancelled',
+        };
       }
       case 'subscription.renewal_upcoming':
         return this._sendUpcomingReminder(providerId, event, org);
@@ -2792,13 +2856,18 @@ export class PaymentsService {
     fullRefund?: boolean;
     reason?: string;
     autoRevoked: boolean;
+    operatorDecision?: 'keep' | 'cancelled';
     cancellationError?: string;
   }) {
     const outcome = params.autoRevoked
       ? 'subscription revoked immediately'
       : params.cancellationError
         ? `subscription NOT revoked: ${params.cancellationError}`
-        : 'subscription left active; operator action required';
+        : params.operatorDecision === 'cancelled'
+          ? 'subscription already cancelled by the operator refund'
+          : params.operatorDecision === 'keep'
+            ? 'subscription kept active by operator refund decision'
+            : 'subscription left active; operator action required';
     this._logger.warn(
       `Billing operator alert (${params.action}) for ${params.providerId} customer ${
         params.customerRef
@@ -2827,6 +2896,9 @@ export class PaymentsService {
             fullRefund: params.fullRefund ?? null,
             reason: params.reason ?? null,
             autoRevoked: params.autoRevoked,
+            ...(params.operatorDecision
+              ? { operatorDecision: params.operatorDecision }
+              : {}),
             ...(params.cancellationError
               ? { cancellationError: params.cancellationError }
               : {}),
@@ -2866,7 +2938,11 @@ export class PaymentsService {
       ? 'cancelled immediately'
       : params.cancellationError
         ? `cancellation failed: ${escapeHtml(params.cancellationError)}`
-        : 'left active — review and cancel if needed'
+        : params.operatorDecision === 'cancelled'
+          ? 'already cancelled by the operator refund'
+          : params.operatorDecision === 'keep'
+            ? 'kept active by operator refund decision (cancelSubscription=false)'
+            : 'left active — review and cancel if needed'
   }</li>
   <li><strong>Time:</strong> ${new Date().toISOString()}</li>
 </ul>`;

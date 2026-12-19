@@ -1679,7 +1679,7 @@ export const stripePaymentsModule: ProviderModule<any, any> = {
     platformConnect: 'env',
     docsUrl: 'https://docs.stripe.com/billing/subscriptions/overview',
     webhookInstructions:
-      'Stripe Dashboard → Developers → Webhooks → add `https://<backend>/payments/webhooks/stripe` for customer.subscription.created/updated/deleted/trial_will_end and invoice.upcoming/payment_succeeded/payment_failed; paste the signing secret into STRIPE_SIGNING_KEY. Set Billing → Subscriptions and emails → Upcoming renewal events to 7 days.',
+      'Stripe Dashboard → Developers → Webhooks → add `https://<backend>/payments/webhooks/stripe` for customer.subscription.created, customer.subscription.updated, customer.subscription.deleted, customer.subscription.trial_will_end, invoice.upcoming, invoice.payment_succeeded, invoice.payment_failed, charge.refunded, and charge.dispute.created; paste the signing secret into STRIPE_SIGNING_KEY. Set Billing → Subscriptions and emails → Upcoming renewal events to 7 days.',
   },
   create: () => new StripePaymentsAdapter(),
 };

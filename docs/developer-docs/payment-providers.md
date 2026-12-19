@@ -92,7 +92,7 @@ vendor's but not yours (another app on the same account, the other store environ
 | `subscription.past_due` / `payment.failed` | Open the 7-day dunning grace window (and notify the org) |
 | `subscription.canceled` | The **base** subscription ended: cancel every remaining add-on (`cancelAddons`), then tear the subscription down (limits fall back to Starter). An add-on's own end is `addons.changed`, never this event |
 | `payment.succeeded` | Track the purchase; apply a pending downgrade if one is due |
-| `payment.refunded` | An owned charge was refunded (`fullRefund: true` for the whole charge): alert the operator and immediately tear down the subscription on a full refund (`cancelNow`); a partial refund only alerts |
+| `payment.refunded` | An owned charge was refunded (`fullRefund: true` for the whole charge): alert the operator and immediately tear down the subscription on a full refund (`cancelNow`); a partial refund only alerts. Honors the operator refund endpoint's durable per-charge `cancelSubscription` decision (opt-out skips auto-revocation; an already-completed HTTP cancel is reported as cancelled) |
 | `payment.disputed` | A chargeback/dispute opened against an owned charge: alert the operator and immediately tear down the subscription (`cancelNow`) |
 | `addons.changed` | Re-read add-on quantities from the vendor |
 | `subscription.renewal_upcoming` | Email the organization's owners a trial-ending or annual-renewal reminder (`kind` `trial_end`/`renewal`, `amountCents`, `currency`, `chargeDate`, `tier`, `period`); each reminder is claimed once in the payment-event ledger |

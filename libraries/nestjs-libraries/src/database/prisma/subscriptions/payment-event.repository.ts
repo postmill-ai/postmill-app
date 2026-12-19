@@ -14,6 +14,18 @@ export interface PaymentEventEffectClaim {
   result: string | null;
 }
 
+/** Durable record of the operator refund path's decision for one vendor charge. */
+export interface PaymentRefundDecisionRecord {
+  provider: string;
+  chargeId: string;
+  organizationId: string | null;
+  cancelSubscription: boolean;
+  cancelled: boolean;
+  cancellationError: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 /**
  * Billing-webhook persistence for every payment provider. Keeps Prisma access
  * inside a repository (layering law):
@@ -41,6 +53,14 @@ export class PaymentEventRepository {
         paymentEventEffect: PrismaRepository<'paymentEventEffect'>['model']['paymentEventEffect'];
       }
     ).paymentEventEffect;
+  }
+
+  private get _refundDecisionModel() {
+    return (
+      this._paymentEvent.model as unknown as {
+        paymentRefundDecision: PrismaRepository<'paymentRefundDecision'>['model']['paymentRefundDecision'];
+      }
+    ).paymentRefundDecision;
   }
 
   async exists(id: string): Promise<boolean> {
@@ -290,6 +310,68 @@ export class PaymentEventRepository {
   async release(id: string, leaseUntil?: Date): Promise<void> {
     await this._paymentEvent.model.paymentEvent.deleteMany({
       where: leaseUntil ? { id, leaseUntil } : { id },
+    });
+  }
+
+  /**
+   * Persist the operator refund path's per-charge cancellation choice. Upserts
+   * on `(provider, chargeId)` so a repeated operator refund for the same charge
+   * records the latest decision. This is read by the asynchronous
+   * `payment.refunded` webhook handler, never by the vendor adapter.
+   */
+  async recordRefundDecision(data: {
+    provider: string;
+    chargeId: string;
+    organizationId: string | null;
+    cancelSubscription: boolean;
+    cancelled: boolean;
+    cancellationError?: string | null;
+  }): Promise<PaymentRefundDecisionRecord> {
+    return this._refundDecisionModel.upsert({
+      where: {
+        provider_chargeId: {
+          provider: data.provider,
+          chargeId: data.chargeId,
+        },
+      },
+      create: {
+        provider: data.provider,
+        chargeId: data.chargeId,
+        organizationId: data.organizationId,
+        cancelSubscription: data.cancelSubscription,
+        cancelled: data.cancelled,
+        cancellationError: data.cancellationError ?? null,
+      },
+      update: {
+        organizationId: data.organizationId,
+        cancelSubscription: data.cancelSubscription,
+        cancelled: data.cancelled,
+        cancellationError: data.cancellationError ?? null,
+      },
+    });
+  }
+
+  async getRefundDecision(
+    provider: string,
+    chargeId: string
+  ): Promise<PaymentRefundDecisionRecord | null> {
+    return this._refundDecisionModel.findUnique({
+      where: {
+        provider_chargeId: { provider, chargeId },
+      },
+    });
+  }
+
+  async markRefundDecisionCancelled(
+    provider: string,
+    chargeIds: string[]
+  ): Promise<void> {
+    if (chargeIds.length === 0) {
+      return;
+    }
+    await this._refundDecisionModel.updateMany({
+      where: { provider, chargeId: { in: chargeIds } },
+      data: { cancelled: true, cancellationError: null },
     });
   }
 

@@ -316,9 +316,12 @@ redeliveries of the same `event.id` are ignored.
 
 A full `charge.refunded` or an opened `charge.dispute.created` for a Postmill-owned charge
 immediately cancels the organization's subscription and falls back to the Starter limits; a partial
-`charge.refunded` leaves the subscription active for an operator to judge. Every refund/dispute
-webhook raises an operator alert (logged warning, audit row when the organization resolves, and an
-email to `ADMIN_NOTIFICATIONS_EMAIL` when configured).
+`charge.refunded` leaves the subscription active for an operator to judge. When the refund came
+from `POST /billing/refund-charges`, the endpoint's recorded `cancelSubscription` choice is honored
+by the resulting `charge.refunded` webhook: `false` keeps the subscription active, while the
+default `true` path recognizes that the operator request already cancelled it instead of reporting
+it as left active. Every refund/dispute webhook raises an operator alert (logged warning, audit
+row when the organization resolves, and an email to `ADMIN_NOTIFICATIONS_EMAIL` when configured).
 
 ## Subscription lifecycle
 
@@ -410,7 +413,8 @@ This path is intended for special deals, migration credits, or operator-granted 
 - `POST /billing/refund-charges` refunds specific charge IDs and, by default, immediately cancels
   the vendor subscription so a refunded customer cannot keep renewing. Body
   `{ "chargeIds": ["ch_…"], "cancelSubscription": true }`; pass `"cancelSubscription": false` to
-  keep the subscription active for a goodwill or partial refund. The response is
+  keep the subscription active for a goodwill or partial refund (the later `charge.refunded`
+  webhook honors that choice and only alerts/audits). The response is
   `{ refunded, failed, cancelled }`. **Operator-only:** the caller must be a super-admin
   (`User.isSuperAdmin`); a tenant org owner gets 403. If the refund succeeds but vendor
   cancellation fails, the request answers 400 with the refunded charge IDs and the operator can

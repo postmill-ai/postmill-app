@@ -466,6 +466,27 @@ model PaymentEventEffect {
   @@id([paymentEventId, effectKey])
 }
 
+// Durable per-charge record of the operator refund path's cancellation choice.
+// Written for every refunded charge before the asynchronous charge.refunded
+// webhook arrives, so the webhook can honor cancelSubscription=false and can
+// recognize a default-path cancellation instead of reporting the subscription
+// as left active. Not tied to an organization FK: the decision concerns the
+// vendor charge and must survive org deletion.
+model PaymentRefundDecision {
+  id                 String   @id @default(cuid())
+  provider           String
+  chargeId           String
+  organizationId     String?
+  cancelSubscription Boolean
+  cancelled          Boolean  @default(false)
+  cancellationError  String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@unique([provider, chargeId])
+  @@index([organizationId])
+}
+
 model Integration {
   id                    String                 @id @default(cuid())
   internalId            String

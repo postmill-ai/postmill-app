@@ -49,7 +49,7 @@ vi.mock('stripe', () => ({
 
 let mockStripe = stripeMockState.current;
 
-import { StripePaymentsAdapter } from '../payments.adapter';
+import { StripePaymentsAdapter, stripePaymentsModule } from '../payments.adapter';
 import { PaymentsWebhookVerificationError } from '@postmill-ai/provider-kernel';
 
 const PLAN = { tier: 'PRO' as const, monthlyCents: 2900, yearlyCents: 29000, currency: 'usd' };
@@ -102,6 +102,25 @@ describe('config', () => {
     expect(adapter.publicConfig()).toMatchObject({ providerId: 'stripe', checkoutMode: 'embedded', publicKey: 'pk_test' });
     delete process.env.STRIPE_PUBLISHABLE_KEY;
     expect(adapter.isConfigured()).toBe(false);
+  });
+});
+
+describe('manifest webhook instructions', () => {
+  it('lists every Stripe event required by receiveWebhook and the docs', () => {
+    const instructions = stripePaymentsModule.manifest.webhookInstructions || '';
+    for (const event of [
+      'customer.subscription.created',
+      'customer.subscription.updated',
+      'customer.subscription.deleted',
+      'customer.subscription.trial_will_end',
+      'invoice.upcoming',
+      'invoice.payment_succeeded',
+      'invoice.payment_failed',
+      'charge.refunded',
+      'charge.dispute.created',
+    ]) {
+      expect(instructions).toContain(event);
+    }
   });
 });
 
