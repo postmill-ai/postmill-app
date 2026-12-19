@@ -445,64 +445,7 @@ function isValidUescapeValue(value) {
 // other escaped character literally) plus doubled single quotes. Used for the
 // UESCAPE value, which must be validated after decoding.
 function decodeEString(text) {
-  let value = '';
-  for (let i = 0; i < text.length; ) {
-    if (text[i] === "'" && text[i + 1] === "'") {
-      value += "'";
-      i += 2;
-      continue;
-    }
-    if (text[i] !== '\\') {
-      value += text[i];
-      i++;
-      continue;
-    }
-    const next = text[i + 1];
-    if (next === undefined) {
-      value += '\\';
-      i++;
-      continue;
-    }
-    if (next === 'b' || next === 'f' || next === 'n' || next === 'r' || next === 't') {
-      value += { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }[next];
-      i += 2;
-      continue;
-    }
-    if (next >= '0' && next <= '7') {
-      let digits = next;
-      let j = i + 2;
-      while (j < text.length && digits.length < 3 && text[j] >= '0' && text[j] <= '7') {
-        digits += text[j++];
-      }
-      value += String.fromCharCode(Number.parseInt(digits, 8));
-      i = j;
-      continue;
-    }
-    if (next === 'x' && /[0-9a-fA-F]/.test(text[i + 2] ?? '')) {
-      let digits = text[i + 2];
-      let j = i + 3;
-      if (/[0-9a-fA-F]/.test(text[j] ?? '')) digits += text[j++];
-      value += String.fromCharCode(Number.parseInt(digits, 16));
-      i = j;
-      continue;
-    }
-    if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) {
-      value += String.fromCodePoint(Number.parseInt(text.slice(i + 2, i + 6), 16));
-      i += 6;
-      continue;
-    }
-    if (next === 'U' && /^[0-9a-fA-F]{8}$/.test(text.slice(i + 2, i + 10))) {
-      const codePoint = Number.parseInt(text.slice(i + 2, i + 10), 16);
-      if (codePoint <= 0x10ffff) {
-        value += String.fromCodePoint(codePoint);
-        i += 10;
-        continue;
-      }
-    }
-    value += next;
-    i += 2;
-  }
-  return value;
+  return decodeEWithMap(text).code;
 }
 
 // Skip whitespace and comments from `start`, reporting whether the skipped
@@ -546,30 +489,15 @@ function skipStringGap(sql, start, limit = sql.length) {
 // Decode a Unicode-escaped quoted string body with `escapeChar` (backslash by
 // default, or a custom `UESCAPE` character).
 function decodeUnicodeStringBody(raw, escapeChar) {
-  let value = '';
-  for (let k = 0; k < raw.length; ) {
-    if (raw[k] === escapeChar) {
-      if (raw[k + 1] === escapeChar) {
-        value += escapeChar;
-        k += 2;
-        continue;
-      }
-      const hexLen = raw[k + 1] === '+' ? 6 : 4;
-      const hexStart = k + (raw[k + 1] === '+' ? 2 : 1);
-      const hex = raw.slice(hexStart, hexStart + hexLen);
-      if (hex.length === hexLen && /^[0-9a-fA-F]+$/.test(hex)) {
-        const codePoint = parseInt(hex, 16);
-        if (codePoint <= 0x10ffff) {
-          value += String.fromCodePoint(codePoint);
-          k = hexStart + hexLen;
-          continue;
-        }
-      }
-    }
-    value += raw[k];
-    k++;
-  }
-  return value;
+  return decodeUnicodeEscapesWithMap(raw, escapeChar).code;
+}
+
+// Decode a Unicode-escaped quoted identifier body (`U&"..."`) with `escapeChar`
+// (backslash by default, or a custom `UESCAPE` character). Uses the same escape
+// decoder as string literals, with doubled double-quotes instead of single
+// quotes.
+function decodeUnicodeIdentifierBody(raw, escapeChar) {
+  return decodeUnicodeEscapesWithMap(raw, escapeChar, '"').code;
 }
 
 // Read a single PostgreSQL string constant token starting at `start` — `'...'`,
@@ -613,7 +541,7 @@ function readUescapeStringToken(sql, start, limit = sql.length) {
     while (j < limit) {
       if (sql[j] === "'") {
         if (j + 1 < limit && sql[j + 1] === "'") {
-          raw += "'";
+          raw += "''";
           j += 2;
         } else {
           j++;
@@ -628,23 +556,12 @@ function readUescapeStringToken(sql, start, limit = sql.length) {
     if (!closed) return null;
     let end = j;
     let escapeChar = '\\';
-    // A U& string constant may carry its own UESCAPE clause; the clause value
-    // is itself any PostgreSQL Sconst, including a nested U& escaped literal,
-    // N-prefixed literal, E-prefixed literal, dollar-quoted literal or
-    // newline continuation.
-    const gap = skipStringGap(sql, end, limit);
-    if (gap.end < limit) {
-      const word = IDENTIFIER_WORD.exec(sql.slice(gap.end, Math.min(limit, gap.end + 128)));
-      if (word && word[0].toUpperCase() === 'UESCAPE') {
-        const quote = skipStringGap(sql, gap.end + word[0].length, limit);
-        if (quote.end < limit) {
-          const constant = readUescapeString(sql, quote.end, limit);
-          if (constant && isValidUescapeValue(constant.value)) {
-            escapeChar = constant.value;
-            end = constant.end;
-          }
-        }
-      }
+    // A U& string constant may carry its own UESCAPE clause; use the same
+    // clause reader as identifiers, COLLATE names and EXECUTE fragments.
+    const clause = unicodeEscapeClauseAfter(sql, end, limit);
+    if (clause && clause.escapeChar) {
+      escapeChar = clause.escapeChar;
+      end = clause.end;
     }
     return { value: decodeUnicodeStringBody(raw, escapeChar), end };
   }
@@ -689,14 +606,9 @@ function unicodeEscapedIdentifierEnd(sql, index) {
   ) {
     return -1;
   }
-  let end = quotedIdentifierEnd(sql, index + 2);
-  const at = skipWhitespaceAndComments(sql, end);
-  const word = IDENTIFIER_WORD.exec(sql.slice(at, at + 128));
-  if (!word || word[0].toUpperCase() !== 'UESCAPE') return end;
-  const quote = skipWhitespaceAndComments(sql, at + word[0].length);
-  const constant = readUescapeString(sql, quote);
-  if (constant && isValidUescapeValue(constant.value)) return constant.end;
-  return end;
+  const end = quotedIdentifierEnd(sql, index + 2);
+  const clause = unicodeEscapeClauseAfter(sql, end);
+  return clause && clause.escapeChar ? clause.end : end;
 }
 
 // The next token at or after `index` in the original SQL, skipping whitespace
@@ -1449,14 +1361,57 @@ function readQuotedIdentifierName(sql, start, limit) {
   return null;
 }
 
+// Read a PostgreSQL Unicode-escaped quoted identifier (`U&"..."`, with an
+// optional `UESCAPE '...'` clause) starting at `start`, decoding its escapes
+// for comparison with function names. Returns { name, end } or null when the
+// identifier is not closed within `limit`.
+function readUnicodeQuotedIdentifierName(sql, start, limit) {
+  if (
+    (sql[start] !== 'U' && sql[start] !== 'u') ||
+    sql[start + 1] !== '&' ||
+    sql[start + 2] !== '"'
+  ) {
+    return null;
+  }
+  let raw = '';
+  let i = start + 3;
+  let closed = false;
+  while (i < limit) {
+    if (sql[i] === '"') {
+      if (i + 1 < limit && sql[i + 1] === '"') {
+        raw += '""';
+        i += 2;
+      } else {
+        i++;
+        closed = true;
+        break;
+      }
+    } else {
+      raw += sql[i];
+      i++;
+    }
+  }
+  if (!closed) return null;
+
+  let escapeChar = '\\';
+  const clause = unicodeEscapeClauseAfter(sql, i, limit);
+  if (clause && clause.escapeChar) {
+    escapeChar = clause.escapeChar;
+    i = clause.end;
+  }
+  return { name: decodeUnicodeIdentifierBody(raw, escapeChar), end: i };
+}
+
 // Parse a possibly schema-qualified function name starting at `start`, where
-// each dot-separated segment is an unquoted or double-quoted identifier.
-// Returns the final segment's unescaped name and the offset just after it, or
-// null when no identifier starts at `start`.
+// each dot-separated segment is an unquoted, double-quoted, or Unicode-escaped
+// quoted identifier. Returns the final segment's unescaped name and the offset
+// just after it, or null when no identifier starts at `start`.
 function readQualifiedFunctionName(sql, start, limit) {
   const readSegment = (at) => {
     if (at >= limit) return null;
     if (sql[at] === '"') return readQuotedIdentifierName(sql, at, limit);
+    const unicode = readUnicodeQuotedIdentifierName(sql, at, limit);
+    if (unicode) return unicode;
     const word = /^[\p{L}_][\p{L}\p{N}_$]*/u.exec(
       sql.slice(at, Math.min(limit, at + 128))
     );
@@ -1668,14 +1623,8 @@ function skipCollationName(sql, index, limit = sql.length) {
   // token, not a separate expression value. PostgreSQL accepts any Sconst,
   // including dollar-quoted literals.
   const skipUescapeClause = (from) => {
-    const at = skipTrivia(from);
-    if (at >= limit) return from;
-    const word = IDENTIFIER_WORD.exec(sql.slice(at, limit));
-    if (!word || word[0].toUpperCase() !== 'UESCAPE') return from;
-    const quote = skipTrivia(at + word[0].length);
-    if (quote >= limit) return from;
-    const constant = readUescapeString(sql, quote, limit);
-    return constant && isValidUescapeValue(constant.value) ? constant.end : from;
+    const clause = unicodeEscapeClauseAfter(sql, from, limit);
+    return clause && clause.escapeChar ? clause.end : from;
   };
   const readName = (from) => {
     const at = skipTrivia(from);
@@ -3061,13 +3010,14 @@ function findClauseFindings(sql, findings, inCodeBody = false) {
 // (plain, E/e-escaped, U&-escaped, or dollar-quoted). A clause that is present
 // but unresolvable still returns its span so callers can mask it and stay
 // conservative.
-function unicodeEscapeClauseAfter(sql, afterQuote) {
-  let i = skipWhitespaceAndComments(sql, afterQuote);
-  const word = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i, i + 16));
+function unicodeEscapeClauseAfter(sql, afterQuote, limit = sql.length) {
+  let i = skipWhitespaceAndComments(sql, afterQuote, limit);
+  if (i >= limit) return null;
+  const word = IDENTIFIER_WORD.exec(sql.slice(i, Math.min(limit, i + 128)));
   if (!word || word[0].toUpperCase() !== 'UESCAPE') return null;
-  i = skipWhitespaceAndComments(sql, i + word[0].length);
-  if (i >= sql.length) return { escapeChar: null, end: i };
-  const constant = readUescapeString(sql, i);
+  i = skipWhitespaceAndComments(sql, i + word[0].length, limit);
+  if (i >= limit) return { escapeChar: null, end: limit };
+  const constant = readUescapeString(sql, i, limit);
   if (!constant) {
     const startsString =
       sql[i] === "'" ||
@@ -3076,7 +3026,7 @@ function unicodeEscapeClauseAfter(sql, afterQuote) {
         sql[i + 1] === '&' &&
         sql[i + 2] === "'") ||
       Boolean(dollarTagAt(sql, i));
-    return { escapeChar: null, end: startsString ? sql.length : i };
+    return { escapeChar: null, end: startsString ? limit : i };
   }
   return {
     escapeChar: isValidUescapeValue(constant.value) ? constant.value : null,
@@ -3180,9 +3130,11 @@ function decodeEWithMap(text) {
 }
 
 // Decode a PostgreSQL U&'...' string body (default escape character `\`):
-// `\\` for the escape character itself, `\XXXX` or `\+XXXXXX` Unicode escapes,
-// and doubled quotes. Returns the same `{ code, map }` shape as decodeEWithMap.
-function decodeUnicodeEscapesWithMap(text, escapeChar = '\\') {
+// doubled escape character for the escape character itself, `<escape>XXXX` or
+// `<escape>+XXXXXX` Unicode escapes, and doubled quotes (`quote` is `'` for
+// string literals and `"` for quoted identifiers). Handles surrogate pairs.
+// Returns the same `{ code, map }` shape as decodeEWithMap.
+function decodeUnicodeEscapesWithMap(text, escapeChar = '\\', quote = "'") {
   let code = '';
   const map = [];
   const append = (value, sourceIndex) => {
@@ -3191,51 +3143,56 @@ function decodeUnicodeEscapesWithMap(text, escapeChar = '\\') {
       map.push(sourceIndex);
     }
   };
+  const readEscape = (at) => {
+    const next = at + escapeChar.length;
+    if (text.startsWith(escapeChar, next)) {
+      return { kind: 'escaped', length: escapeChar.length * 2 };
+    }
+    const plus = text[next] === '+';
+    const hexStart = next + (plus ? 1 : 0);
+    const digits = plus ? 6 : 4;
+    const hex = text.slice(hexStart, hexStart + digits);
+    if (hex.length !== digits || !/^[0-9A-Fa-f]+$/.test(hex)) return null;
+    const cp = parseInt(hex, 16);
+    if (cp > 0x10ffff) return null;
+    return { kind: 'codepoint', cp, length: hexStart + digits - at };
+  };
   for (let i = 0; i < text.length; ) {
-    const char = text[i];
-    if (char === "'" && text[i + 1] === "'") {
-      append("'", i);
-      i += 2;
+    if (quote && text.startsWith(quote + quote, i)) {
+      append(quote, i);
+      i += quote.length * 2;
       continue;
     }
-    if (char !== escapeChar) {
-      append(char, i);
+    if (!text.startsWith(escapeChar, i)) {
+      append(text[i], i);
       i++;
       continue;
     }
-    if (i + 1 >= text.length) {
-      append(char, i);
-      i++;
-      continue;
-    }
-    const next = text[i + 1];
-    if (next === escapeChar) {
+    const escape = readEscape(i);
+    if (escape?.kind === 'escaped') {
       append(escapeChar, i);
-      i += 2;
+      i += escape.length;
       continue;
     }
-    let digits = 0;
-    let start = i + 1;
-    if (next === '+') {
-      digits = 6;
-      start = i + 2;
-    } else if (/[0-9A-Fa-f]/.test(next)) {
-      digits = 4;
-    }
-    if (digits > 0) {
-      const hex = text.slice(start, start + digits);
-      if (hex.length === digits && /^[0-9A-Fa-f]+$/.test(hex)) {
-        const cp = parseInt(hex, 16);
-        if (cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) {
-          append(String.fromCodePoint(cp), i);
-          i = start + digits;
-          continue;
+    if (escape?.kind === 'codepoint') {
+      let cp = escape.cp;
+      let consumed = escape.length;
+      if (cp >= 0xd800 && cp <= 0xdbff && text.startsWith(escapeChar, i + consumed)) {
+        const low = readEscape(i + consumed);
+        if (low?.kind === 'codepoint' && low.cp >= 0xdc00 && low.cp <= 0xdfff) {
+          cp = 0x10000 + ((cp - 0xd800) << 10) + (low.cp - 0xdc00);
+          consumed += low.length;
         }
+      }
+      if (!(cp >= 0xd800 && cp <= 0xdfff)) {
+        append(String.fromCodePoint(cp), i);
+        i += consumed;
+        continue;
       }
     }
     // Not a valid escape sequence; keep the escape character so no text hides.
-    append(char, i);
-    i++;
+    append(escapeChar, i);
+    i += escapeChar.length;
   }
   return { code, map };
 }
