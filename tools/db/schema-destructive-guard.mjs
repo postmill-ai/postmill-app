@@ -505,14 +505,85 @@ function decodeEString(text) {
   return value;
 }
 
-// Read a PostgreSQL Sconst starting at `start` (`'...'`, `E'...'`, `U&'...'`,
-// `$$...$$` or `$tag$...$tag$`), returning its decoded value and end offset, or
-// null when it is not a closed string constant.
-function readUescapeString(sql, start, limit = sql.length) {
+// Skip whitespace and comments from `start`, reporting whether the skipped
+// whitespace contained a newline (PostgreSQL concatenates adjacent string
+// constants only when they are separated by a newline).
+function skipStringGap(sql, start, limit = sql.length) {
+  let i = start;
+  let newline = false;
+  for (;;) {
+    while (i < limit && /\s/.test(sql[i])) {
+      if (sql[i] === '\n' || sql[i] === '\r') newline = true;
+      i++;
+    }
+    if (i + 1 < limit && sql.startsWith('--', i)) {
+      i += 2;
+      while (i < limit && sql[i] !== '\n' && sql[i] !== '\r') i++;
+      continue;
+    }
+    if (i + 1 < limit && sql.startsWith('/*', i)) {
+      let nest = 1;
+      i += 2;
+      while (i < limit && nest > 0) {
+        if (i + 1 < limit && sql.startsWith('/*', i)) {
+          nest++;
+          i += 2;
+        } else if (i + 1 < limit && sql.startsWith('*/', i)) {
+          nest--;
+          i += 2;
+        } else {
+          if (sql[i] === '\n' || sql[i] === '\r') newline = true;
+          i++;
+        }
+      }
+      continue;
+    }
+    break;
+  }
+  return { end: i, newline };
+}
+
+// Decode a Unicode-escaped quoted string body with `escapeChar` (backslash by
+// default, or a custom `UESCAPE` character).
+function decodeUnicodeStringBody(raw, escapeChar) {
+  let value = '';
+  for (let k = 0; k < raw.length; ) {
+    if (raw[k] === escapeChar) {
+      if (raw[k + 1] === escapeChar) {
+        value += escapeChar;
+        k += 2;
+        continue;
+      }
+      const hexLen = raw[k + 1] === '+' ? 6 : 4;
+      const hexStart = k + (raw[k + 1] === '+' ? 2 : 1);
+      const hex = raw.slice(hexStart, hexStart + hexLen);
+      if (hex.length === hexLen && /^[0-9a-fA-F]+$/.test(hex)) {
+        const codePoint = parseInt(hex, 16);
+        if (codePoint <= 0x10ffff) {
+          value += String.fromCodePoint(codePoint);
+          k = hexStart + hexLen;
+          continue;
+        }
+      }
+    }
+    value += raw[k];
+    k++;
+  }
+  return value;
+}
+
+// Read a single PostgreSQL string constant token starting at `start` — `'...'`,
+// `N'...'`, `E'...'`, `U&'...'` (including its own optional `UESCAPE` clause)
+// or a dollar-quoted `$$...$$`/`$tag$...$tag$` — returning its decoded value
+// and the offset just past the token, or null when it is not closed.
+function readUescapeStringToken(sql, start, limit = sql.length) {
   const char = sql[start];
-  if (char === "'" || (/[Ee]/.test(char ?? '') && sql[start + 1] === "'")) {
-    const escapes = char !== "'";
-    const bodyStart = start + (escapes ? 2 : 1);
+  const next = start + 1 < limit ? sql[start + 1] : undefined;
+  const escapePrefix = (char === 'E' || char === 'e') && next === "'";
+  const nationalPrefix = (char === 'N' || char === 'n') && next === "'";
+  if (char === "'" || escapePrefix || nationalPrefix) {
+    const escapes = escapePrefix;
+    const bodyStart = start + (escapePrefix || nationalPrefix ? 2 : 1);
     let j = bodyStart;
     let closed = false;
     while (j < limit) {
@@ -532,7 +603,8 @@ function readUescapeString(sql, start, limit = sql.length) {
   }
   if (
     (char === 'U' || char === 'u') &&
-    sql[start + 1] === '&' &&
+    next === '&' &&
+    start + 2 < limit &&
     sql[start + 2] === "'"
   ) {
     let raw = '';
@@ -554,27 +626,27 @@ function readUescapeString(sql, start, limit = sql.length) {
       }
     }
     if (!closed) return null;
-    let value = '';
-    for (let k = 0; k < raw.length; ) {
-      if (raw[k] === '\\') {
-        if (raw[k + 1] === '\\') {
-          value += '\\';
-          k += 2;
-          continue;
-        }
-        const hexLen = raw[k + 1] === '+' ? 6 : 4;
-        const hexStart = k + (raw[k + 1] === '+' ? 2 : 1);
-        const hex = raw.slice(hexStart, hexStart + hexLen);
-        if (hex.length === hexLen && /^[0-9a-fA-F]+$/.test(hex)) {
-          value += String.fromCodePoint(parseInt(hex, 16));
-          k = hexStart + hexLen;
-          continue;
+    let end = j;
+    let escapeChar = '\\';
+    // A U& string constant may carry its own UESCAPE clause; the clause value
+    // is itself any PostgreSQL Sconst, including a nested U& escaped literal,
+    // N-prefixed literal, E-prefixed literal, dollar-quoted literal or
+    // newline continuation.
+    const gap = skipStringGap(sql, end, limit);
+    if (gap.end < limit) {
+      const word = IDENTIFIER_WORD.exec(sql.slice(gap.end, Math.min(limit, gap.end + 128)));
+      if (word && word[0].toUpperCase() === 'UESCAPE') {
+        const quote = skipStringGap(sql, gap.end + word[0].length, limit);
+        if (quote.end < limit) {
+          const constant = readUescapeString(sql, quote.end, limit);
+          if (constant && isValidUescapeValue(constant.value)) {
+            escapeChar = constant.value;
+            end = constant.end;
+          }
         }
       }
-      value += raw[k];
-      k++;
     }
-    return { value, end: j };
+    return { value: decodeUnicodeStringBody(raw, escapeChar), end };
   }
   const tag = dollarTagAt(sql, start);
   if (tag) {
@@ -585,6 +657,25 @@ function readUescapeString(sql, start, limit = sql.length) {
   return null;
 }
 
+// Read a PostgreSQL Sconst starting at `start` (`'...'`, `N'...'`, `E'...'`,
+// `U&'...'`, `$$...$$` or `$tag$...$tag$`), including adjacent string constants
+// separated by whitespace with a newline, returning its decoded value and end
+// offset, or null when it is not a closed string constant.
+function readUescapeString(sql, start, limit = sql.length) {
+  const first = readUescapeStringToken(sql, start, limit);
+  if (!first) return null;
+  let value = first.value;
+  let end = first.end;
+  for (;;) {
+    const gap = skipStringGap(sql, end, limit);
+    if (!gap.newline || gap.end >= limit) break;
+    const next = readUescapeStringToken(sql, gap.end, limit);
+    if (!next) break;
+    value += next.value;
+    end = next.end;
+  }
+  return { value, end };
+}
 // The offset just after a PostgreSQL Unicode-escaped quoted identifier
 // `U&"..."` (with an optional `UESCAPE '...'` clause) at `index`, or -1 when
 // no such identifier starts there. The clause is part of the same identifier
