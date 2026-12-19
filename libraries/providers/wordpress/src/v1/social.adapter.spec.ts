@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   setSocialFetchPorts,
   SocialCommentAmbiguousError,
+  SocialRateLimitError,
 } from '@postmill-ai/provider-kernel';
 import { WordpressProvider } from './social.adapter';
 
@@ -569,7 +570,7 @@ describe('WordpressProvider.fetchComments', () => {
   });
 });
 
-describe('WordpressProvider.replyToComment invalid id regression', () => {
+describe('WordpressProvider.replyToComment KAN-2529 regression', () => {
   const token = encodeCallback({
     domain: 'https://example.com',
     username: 'admin',
@@ -626,5 +627,33 @@ describe('WordpressProvider.replyToComment invalid id regression', () => {
       expect(err).toBeInstanceOf(SocialCommentAmbiguousError);
       expect(err.message).toContain('Check WordPress before retrying');
     }
+  });
+
+  it('propagates rate-limit errors unchanged', async () => {
+    const provider = new WordpressProvider();
+    const rateLimit = new SocialRateLimitError(
+      'wordpress',
+      429,
+      'Too many requests'
+    );
+    (provider as any).fetch = vi.fn(async () => {
+      throw rateLimit;
+    });
+
+    await expect(
+      provider.replyToComment('id', token, '123', '55', 'hello', integration)
+    ).rejects.toBe(rateLimit);
+  });
+
+  it('propagates refresh-token errors unchanged', async () => {
+    const provider = new WordpressProvider();
+    const refreshError = new TestRefreshTokenError('Reconnect WordPress');
+    (provider as any).fetch = vi.fn(async () => {
+      throw refreshError;
+    });
+
+    await expect(
+      provider.replyToComment('id', token, '123', '55', 'hello', integration)
+    ).rejects.toBe(refreshError);
   });
 });
