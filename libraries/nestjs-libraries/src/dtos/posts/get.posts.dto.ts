@@ -97,14 +97,27 @@ export class GetPostsDto {
 
   @ApiPropertyOptional({
     description:
-      'Opaque offset cursor returned by a previous page (public API). Start of the next slice.',
+      'Legacy numeric offset cursor for the next page (public API). Start of the next slice; up to 10,000.',
     minimum: 0,
+    type: Number,
   })
   @IsOptional()
   @IsNumber()
   @Min(0)
   @Transform(({ value }) => parseInt(value, 10))
   cursor?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Opaque keyset cursor returned as `nextCursor` by a previous page (public API).',
+    type: String,
+  })
+  @IsOptional()
+  @IsString()
+  @Transform(({ value }) =>
+    typeof value === 'number' ? String(value) : value
+  )
+  nextCursor?: string;
 
   // The calendar always sends `display` (week/month/day/list) on /posts — without a
   // decorator the global forbidNonWhitelisted pipe rejects it ("property display should

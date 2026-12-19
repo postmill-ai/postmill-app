@@ -19,12 +19,13 @@ import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from
 import { Organization, User } from '@prisma/client';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiCreatedResponse, ApiTags } from '@nestjs/swagger';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
 import { StockMediaService } from '@postmill-ai/nestjs-libraries/media/stock/stock-media.service';
 import { resolveIconifyIcon } from '@postmill-ai/nestjs-libraries/media/designer-doc/icon-resolver';
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { RemoveBackgroundDto } from '@postmill-ai/nestjs-libraries/dtos/ai/remove.background.dto';
+import { GeneratedImageFileDto } from '@postmill-ai/nestjs-libraries/dtos/ai/generated-image-file.dto';
 import { DetectFocalPointDto } from '@postmill-ai/nestjs-libraries/dtos/ai/detect-focal-point.dto';
 import { UpscaleImageDto } from '@postmill-ai/nestjs-libraries/dtos/ai/upscale.image.dto';
 import { InpaintImageDto } from '@postmill-ai/nestjs-libraries/dtos/ai/inpaint.image.dto';
@@ -354,6 +355,7 @@ export class MediaController {
   }
 
   @Post('/generate-image-with-prompt')
+  @ApiCreatedResponse({ type: GeneratedImageFileDto })
   // The route always persists the generated image, so the hosted storage meter
   // is part of the billing gate: an org with no storage headroom must be
   // refused here, before the provider call is billed and the artifact is
@@ -367,7 +369,7 @@ export class MediaController {
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
     @Body('prompt') prompt: string
-  ) {
+  ): Promise<GeneratedImageFileDto> {
     // The generated image is saved to platform/root storage (saveUrlToFile
     // writes through the platform base and no folder), so it is always a
     // hosted write. Refuse a capped org before the provider is billed.

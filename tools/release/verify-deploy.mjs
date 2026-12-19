@@ -6,7 +6,9 @@
  * unit tests:
  *
  *   1. The Podman render image exists (optionally build it first).
- *   2. The running backend process has SENTRY_RELEASE set.
+ *   2. Unless --skip-sentry is set, the backend unit is active (running), its
+ *      process started after the repo .env and backend dist were last written,
+ *      and it has SENTRY_RELEASE set.
  *   3. Import chunks up to the DTO's 12 MiB character bound validate cleanly on
  *      this host's Node runtime, through the same ValidationPipe options the
  *      backend uses.
@@ -30,7 +32,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +40,10 @@ import { fileURLToPath } from 'node:url';
 export const DEFAULT_RENDER_IMAGE = 'localhost/postmill-render:latest';
 export const DEFAULT_BACKEND_UNIT = 'postmill-backend.service';
 export const IMPORT_CHUNK_MAX_BASE64_LENGTH = 12 * 1024 * 1024;
+
+const LINUX_CLOCK_TICKS_PER_SECOND = 100;
+const BACKEND_DIST_RELATIVE_PATH = 'apps/backend/dist';
+const BACKEND_ENTRY_RELATIVE_PATH = 'apps/backend/dist/apps/backend/src/main.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const IMPORT_DTO_PATH = join(
@@ -64,6 +70,7 @@ export function parseArgs(argv) {
     backendPid: undefined,
     backendUnit: DEFAULT_BACKEND_UNIT,
     renderImage: process.env.VIDEO_RENDER_IMAGE || DEFAULT_RENDER_IMAGE,
+    renderImageExplicit: false,
     skipRender: false,
     skipSentry: false,
     skipImport: false,
@@ -103,6 +110,7 @@ export function parseArgs(argv) {
         break;
       case '--render-image':
         options.renderImage = requireValue(argv, ++i, arg);
+        options.renderImageExplicit = true;
         break;
       case '--env-file':
         options.envFile = requireValue(argv, ++i, arg);
@@ -131,10 +139,12 @@ Options:
   --expect-sha <sha>     Fail unless SENTRY_RELEASE matches this git SHA/tag.
   --backend-pid <pid>    Backend PID to inspect (default: the user unit's MainPID).
   --backend-unit <unit>  systemd --user unit (default: ${DEFAULT_BACKEND_UNIT}).
-  --render-image <name>  Render image to check (default: ${DEFAULT_RENDER_IMAGE}).
-  --env-file <path>      Read backend env from a file instead of /proc/<pid>/environ.
+  --render-image <name>  Render image to check (default: backend VIDEO_RENDER_IMAGE,
+                         then verifier VIDEO_RENDER_IMAGE, then ${DEFAULT_RENDER_IMAGE}).
+  --env-file <path>      Read backend env from a file instead of the running
+                         process (skips the unit/process freshness checks).
   --skip-render          Do not check the render image.
-  --skip-sentry          Do not check SENTRY_RELEASE.
+  --skip-sentry          Do not check SENTRY_RELEASE or backend process freshness.
   --skip-import          Do not check import chunk validation.
   --json                 Print a machine-readable summary.
   -h, --help             Show this help.
@@ -169,6 +179,37 @@ export function parseEnvBlock(input) {
   return env;
 }
 
+export function parseSystemctlShow(output) {
+  const properties = {};
+  for (const line of String(output ?? '').split(/\r?\n/)) {
+    const equals = line.indexOf('=');
+    if (equals <= 0) continue;
+    properties[line.slice(0, equals).trim()] = line.slice(equals + 1).trim();
+  }
+  return properties;
+}
+
+/**
+ * Read field 22 (starttime in clock ticks since boot) from /proc/<pid>/stat.
+ * The comm field is parenthesised and may contain spaces or parentheses, so
+ * parse from the last ')' instead of splitting the whole line.
+ */
+export function parseProcStartTicks(statText) {
+  const text = String(statText ?? '');
+  const commEnd = text.lastIndexOf(')');
+  if (commEnd < 0) return undefined;
+  const fields = text.slice(commEnd + 1).trim().split(/\s+/);
+  const ticks = Number(fields[19]);
+  return Number.isFinite(ticks) ? ticks : undefined;
+}
+
+export function parseProcUptimeSeconds(uptimeText) {
+  const first = String(uptimeText ?? '').trim().split(/\s+/)[0];
+  if (!first) return undefined;
+  const seconds = Number(first);
+  return Number.isFinite(seconds) ? seconds : undefined;
+}
+
 const MIN_SHA_ABBREVIATION_LENGTH = 7;
 const HEX_SHA_PATTERN = /^[0-9a-f]+$/i;
 
@@ -197,6 +238,13 @@ export function sentryReleaseMatches(release, expected) {
  * with the deployed release.
  */
 export function evaluateSentryEnv(env, { expectSha } = {}) {
+  if (env.DEV_DISABLE_SENTRY === 'true' || env.DEV_DISABLE_SENTRY === '1') {
+    return {
+      status: 'skip',
+      detail: `Sentry is disabled (DEV_DISABLE_SENTRY=${env.DEV_DISABLE_SENTRY}); no release to verify.`,
+    };
+  }
+
   if (!env.NEXT_PUBLIC_SENTRY_DSN) {
     return {
       status: 'skip',
@@ -289,18 +337,32 @@ function runCommand(command, args, { cwd = REPO_ROOT, env = process.env } = {}) 
   };
 }
 
+/**
+ * Resolve the render image the backend actually uses. An explicit
+ * --render-image always wins; otherwise the merged backend environment's
+ * VIDEO_RENDER_IMAGE is authoritative, with the verifier environment/default
+ * as the fallback when no backend image is configured or resolvable.
+ */
+export function resolveRenderImage(options, backendEnv) {
+  if (options.renderImageExplicit) return options.renderImage;
+  const backendImage = String(backendEnv?.backend?.env?.VIDEO_RENDER_IMAGE ?? '').trim();
+  if (backendImage) return backendImage;
+  return options.renderImage || process.env.VIDEO_RENDER_IMAGE || DEFAULT_RENDER_IMAGE;
+}
+
 async function checkRenderImage(options, deps, backendEnv) {
   if (options.skipRender) {
     return { status: 'skip', detail: 'Render image check skipped (--skip-render).' };
   }
 
+  if (backendEnv.error) {
+    return {
+      status: 'fail',
+      detail: `Could not resolve backend render configuration: ${backendEnv.error.message}`,
+    };
+  }
+
   if (!options.buildRenderImage) {
-    if (backendEnv.error) {
-      return {
-        status: 'fail',
-        detail: `Could not resolve backend render configuration: ${backendEnv.error.message}`,
-      };
-    }
     if (!isPodmanRenderEnabled(backendEnv.backend.env)) {
       return {
         status: 'skip',
@@ -311,7 +373,7 @@ async function checkRenderImage(options, deps, backendEnv) {
     }
   }
 
-  const image = options.renderImage;
+  const image = resolveRenderImage(options, backendEnv);
   const exists = deps.run('podman', ['image', 'exists', image]);
   if (exists.error) {
     return { status: 'fail', detail: `podman is not available: ${exists.error.message}` };
@@ -390,6 +452,81 @@ async function checkRenderImage(options, deps, backendEnv) {
   };
 }
 
+function readMtimeMs(deps, path) {
+  try {
+    const stats = typeof deps.stat === 'function' ? deps.stat(path) : undefined;
+    return Number.isFinite(stats?.mtimeMs) ? stats.mtimeMs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fail closed when the live backend process predates the env or build files
+ * it is supposed to be running. dotenv values do not appear in /proc environ,
+ * so a just-edited .env could otherwise make a stale process look current.
+ */
+function assertBackendProcessCurrent({ pid, envFile, envFileRead, options, deps }) {
+  const monitored = [];
+
+  if (envFileRead) {
+    const mtimeMs = readMtimeMs(deps, envFile);
+    if (mtimeMs !== undefined) {
+      monitored.push({ label: envFile, path: envFile, mtimeMs });
+    }
+  }
+
+  for (const relativePath of [BACKEND_DIST_RELATIVE_PATH, BACKEND_ENTRY_RELATIVE_PATH]) {
+    const path = join(deps.repoRoot, relativePath);
+    const mtimeMs = readMtimeMs(deps, path);
+    if (mtimeMs !== undefined) {
+      monitored.push({ label: relativePath, path, mtimeMs });
+    }
+  }
+
+  if (monitored.length === 0) return;
+
+  let statText;
+  try {
+    statText = deps.readFile(`/proc/${pid}/stat`);
+  } catch (error) {
+    throw new Error(
+      `Could not read /proc/${pid}/stat to verify the running backend process: ${error.message}`,
+    );
+  }
+  const startTicks = parseProcStartTicks(statText);
+
+  let uptimeText;
+  try {
+    uptimeText = deps.readFile('/proc/uptime');
+  } catch (error) {
+    throw new Error(
+      `Could not read /proc/uptime to verify the running backend process: ${error.message}`,
+    );
+  }
+  const uptimeSeconds = parseProcUptimeSeconds(uptimeText);
+  if (startTicks === undefined || uptimeSeconds === undefined) {
+    throw new Error(
+      `Could not determine the start time of backend process ${pid} from /proc/${pid}/stat.`,
+    );
+  }
+
+  const nowMs = typeof deps.now === 'function' ? deps.now() : Date.now();
+  const processStartMs =
+    nowMs - (uptimeSeconds - startTicks / LINUX_CLOCK_TICKS_PER_SECOND) * 1000;
+  const stale = monitored
+    .filter((file) => file.mtimeMs > processStartMs)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
+
+  if (stale) {
+    throw new Error(
+      `Backend process ${pid} started at ${new Date(processStartMs).toISOString()}, before ` +
+        `${stale.label} was updated at ${new Date(stale.mtimeMs).toISOString()}. ` +
+        `Restart ${options.backendUnit} and re-run; the running process does not have the latest environment/build.`,
+    );
+  }
+}
+
 function resolveBackendEnv(options, deps) {
   if (options.envFile) {
     return {
@@ -400,11 +537,38 @@ function resolveBackendEnv(options, deps) {
 
   let pid = options.backendPid;
   if (!pid) {
-    const mainPid = deps.run('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', options.backendUnit]);
-    if (mainPid.error) {
-      throw new Error(`Could not query ${options.backendUnit}: ${mainPid.error.message}`);
+    const show = deps.run('systemctl', [
+      '--user',
+      'show',
+      '-p',
+      'MainPID',
+      '-p',
+      'ActiveState',
+      '-p',
+      'SubState',
+      options.backendUnit,
+    ]);
+    if (show.error) {
+      throw new Error(`Could not query ${options.backendUnit}: ${show.error.message}`);
     }
-    pid = (mainPid.stdout || '').trim();
+    if (show.status !== 0) {
+      throw new Error(
+        `Could not query ${options.backendUnit} (exit ${show.status}): ` +
+          `${(show.stderr || show.stdout).trim().slice(-1200)}`,
+      );
+    }
+
+    const properties = parseSystemctlShow(show.stdout);
+    const activeState = properties.ActiveState || 'unknown';
+    const subState = properties.SubState || 'unknown';
+    if (activeState !== 'active' || subState !== 'running') {
+      throw new Error(
+        `${options.backendUnit} is not active (running): ActiveState=${activeState}, ` +
+          `SubState=${subState}. Start or restart it and re-run.`,
+      );
+    }
+
+    pid = (properties.MainPID || '').trim();
     if (!pid || pid === '0') {
       throw new Error(
         `${options.backendUnit} has no MainPID. Is the user unit running? ` +
@@ -426,6 +590,8 @@ function resolveBackendEnv(options, deps) {
   return {
     source: envFileRead ? `/proc/${pid}/environ + ${envFile}` : `/proc/${pid}/environ`,
     pid: Number(pid),
+    envFile,
+    envFileRead,
     // dotenv does not override the process environment, and dotenv-cli spawns
     // node as a child, so values loaded from .env never appear in /proc.
     env: { ...fileEnv, ...parseEnvBlock(deps.readFile(`/proc/${pid}/environ`)) },
@@ -441,6 +607,23 @@ async function checkSentryRelease(options, deps, backendEnv) {
     return { status: 'fail', detail: backendEnv.error.message };
   }
   const backend = backendEnv.backend;
+
+  // This freshness assertion belongs to release verification, not render
+  // configuration: the documented pre-restart render-image build runs while
+  // the previous backend process is still live and the new files are fresh.
+  if (backend.pid) {
+    try {
+      assertBackendProcessCurrent({
+        pid: backend.pid,
+        envFile: backend.envFile,
+        envFileRead: backend.envFileRead,
+        options,
+        deps,
+      });
+    } catch (error) {
+      return { status: 'fail', detail: error.message };
+    }
+  }
 
   const result = evaluateSentryEnv(backend.env, { expectSha: options.expectSha });
   return {
@@ -518,8 +701,7 @@ function gitRevision(deps) {
 }
 
 export async function verifyDeploy(options, deps = createDefaultDeps()) {
-  const needsBackendEnv =
-    !options.skipSentry || (!options.skipRender && !options.buildRenderImage);
+  const needsBackendEnv = !options.skipSentry || !options.skipRender;
   let backendEnv = {};
   if (needsBackendEnv) {
     try {
@@ -555,6 +737,8 @@ export function createDefaultDeps() {
   return {
     run: runCommand,
     readFile: readFileSync,
+    stat: statSync,
+    now: () => Date.now(),
     require: createRequire(import.meta.url),
     env: process.env,
     repoRoot: REPO_ROOT,

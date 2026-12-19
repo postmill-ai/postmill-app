@@ -659,6 +659,7 @@ export class AiSettingsService {
       inputJson?: string | null;
       extraArtifactsJson?: string | null;
       extraBatchPending?: boolean;
+      postCompletionState?: string | null;
       creditType?: string | null;
       updatedAt?: Date;
     },
@@ -713,6 +714,7 @@ export class AiSettingsService {
       error?: string | null;
       inputJson?: string | null;
       folderId?: string | null;
+      extraArtifactsJson?: string | null;
     },
   ) {
     return this._repository.claimMediaJobStatus(organizationId, id, from, to, patch);
@@ -761,6 +763,28 @@ export class AiSettingsService {
     return this._repository.clearExtraArtifactBatch(organizationId, id);
   }
 
+  getPendingPostCompletionJobs(limit = 20) {
+    return this._repository.getPendingPostCompletionJobs(limit);
+  }
+
+  claimPostCompletionState(
+    organizationId: string,
+    id: string,
+    expectedState: string,
+    nextState: string,
+  ) {
+    return this._repository.claimPostCompletionState(
+      organizationId,
+      id,
+      expectedState,
+      nextState,
+    );
+  }
+
+  clearPostCompletionState(organizationId: string, id: string) {
+    return this._repository.clearPostCompletionState(organizationId, id);
+  }
+
   // §3.1 crash-recovery: list rows stranded in the transient `landing` state the
   // lifecycle service resumes (reuse a stored artifact / re-drive a local render / poll).
   getStaleLandingJobs(cutoff: Date, limit = 100) {
@@ -774,8 +798,19 @@ export class AiSettingsService {
     id: string,
     from: string[],
     artifactUrl: string,
+    patch?: {
+      extraArtifactsJson?: string;
+      extraBatchPending?: boolean;
+      postCompletionState?: string;
+    },
   ) {
-    return this._repository.completeMediaJobFromArtifact(organizationId, id, from, artifactUrl);
+    return this._repository.completeMediaJobFromArtifact(
+      organizationId,
+      id,
+      from,
+      artifactUrl,
+      patch,
+    );
   }
 
   // §3.1 crash-recovery: atomically fail a stale landing row that cannot be resumed.

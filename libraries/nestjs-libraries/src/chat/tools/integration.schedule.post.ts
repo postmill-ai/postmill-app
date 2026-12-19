@@ -53,8 +53,11 @@ export class IntegrationSchedulePostTool implements AgentToolInterface {
     inputData: any,
     userId: string,
     organizationId: string
-  ) {
-    if (!Array.isArray(inputData?.socialPost)) return inputData;
+  ): Promise<{ args: any; guarded: boolean }> {
+    if (!Array.isArray(inputData?.socialPost)) {
+      return { args: inputData, guarded: false };
+    }
+    let guarded = false;
     const socialPost = [];
     for (const post of inputData.socialPost) {
       if (!post || !Array.isArray(post.postsAndComments)) {
@@ -67,6 +70,7 @@ export class IntegrationSchedulePostTool implements AgentToolInterface {
           postsAndComments.push(item);
           continue;
         }
+        guarded = true;
         postsAndComments.push({
           ...item,
           content: await guardOutbound(
@@ -78,7 +82,7 @@ export class IntegrationSchedulePostTool implements AgentToolInterface {
       }
       socialPost.push({ ...post, postsAndComments });
     }
-    return { ...inputData, socialPost };
+    return { args: { ...inputData, socialPost }, guarded };
   }
 
   run() {
@@ -191,7 +195,13 @@ If the tools return errors, you would need to rerun it with the right parameters
         const guardedInput =
           (context as any)?.confirmedAction?.approvalPrepared === true
             ? inputData
-            : await this._applyOutputGuardrails(inputData, userId, organizationId);
+            : (
+                await this._applyOutputGuardrails(
+                  inputData,
+                  userId,
+                  organizationId
+                )
+              ).args;
 
         const integrations = {} as Record<string, Integration>;
         for (const platform of guardedInput.socialPost) {
@@ -334,7 +344,15 @@ If the tools return errors, you would need to rerun it with the right parameters
       prepareApprovalArgs: async (inputData: any, context: any) => {
         const org = parseOrg(context);
         const userId = parseUser(context).id;
-        return this._applyOutputGuardrails(inputData, userId, org.id);
+        const prepared = await this._applyOutputGuardrails(
+          inputData,
+          userId,
+          org.id
+        );
+        return {
+          args: prepared.args,
+          approvalPrepared: prepared.guarded,
+        };
       },
     });
   }

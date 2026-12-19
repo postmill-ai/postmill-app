@@ -58,7 +58,7 @@ Pluggable provider system with 6 adapters: Resend, SendGrid, Mailgun, Postmark, 
 | `EMAIL_SES_ACCESS_KEY_ID` | — | SES IAM access key (falls back to `AWS_*` env vars) |
 | `EMAIL_SES_SECRET_ACCESS_KEY` | — | SES IAM secret key (falls back to `AWS_*` env vars) |
 | `EMAIL_SMTP_HOST` | — | SMTP server hostname (required for `smtp`) |
-| `ADMIN_NOTIFICATIONS_EMAIL` | — | Operator address that receives one alert per new tenant signup (the first/primary user who creates an org). Unset = no admin alerts |
+| `ADMIN_NOTIFICATIONS_EMAIL` | — | Operator address that receives one alert per new tenant signup (the first/primary user who creates an org) and billing alerts for refunds and chargeback disputes. Unset = no operator emails (refunds/disputes still log warnings and audit rows) |
 | `EMAIL_SMTP_PORT` | `587` | SMTP server port |
 | `EMAIL_SMTP_SECURE` | `false` | Use TLS for SMTP |
 | `EMAIL_SMTP_USER` | — | SMTP authentication username (optional for open relays) |
@@ -139,7 +139,7 @@ AI budgets are configured per-organization in **Settings → AI**: an organizati
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `AI_PROVIDER_BUDGET_ENFORCE` | `true` (unset = on) | When `true`, `BudgetService.checkBudget` enforces the organization-wide ceiling (`Organization.aiBudget*`) and the per-provider monthly/daily caps from `AIOrgProviderConfig`. When `false`, budget checks always allow the call (alerts and spend logging continue). Set to `false` to roll back enforcement during an incident without losing cap configuration or alerts. |
-| `AI_BUDGET_RESERVATION_USD` | `1` | Conservative USD headroom leased per in-flight AI call while its real spend is unknown; the lease is clamped to the remaining headroom, so a cap smaller than this still admits a call. Concurrent calls, on any instance, cannot allocate the same remaining headroom. Raise it if calls routinely cost more than the default; lower it to admit more parallel calls. |
+| `AI_BUDGET_RESERVATION_USD` | `1` | Fallback conservative USD headroom leased per in-flight AI call when the caller supplies no estimate; media calls lease `OPERATION_COST_USD[operation]` and text/image wrappers lease token-based or per-image estimates, so this default rarely applies. The lease is clamped to the remaining headroom, so a cap smaller than the estimate still admits a call. Concurrent calls, on any instance, cannot allocate the same remaining headroom. |
 | `AI_BUDGET_RESERVATION_TTL_MS` | `1800000` (30 min) | How long an abandoned in-flight lease (crashed caller or provider hang) keeps counting against the cap before it is reclaimed. |
 
 ## API
@@ -409,7 +409,7 @@ they were previously silent.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `AI_DESIGNER_MESH_STORE` | `redis` | Agent-mesh session/breaker store: `redis` (default) or `postgres` (opt-in, runs its own DDL) |
+| `AI_DESIGNER_MESH_STORE` | `redis` | Agent-mesh session/breaker store: `redis` (default, auto-migrates legacy unscoped keys preserving TTLs) or `postgres` (opt-in, runs idempotent additive `ensureSchema` DDL/backfill) |
 | `AI_DESIGNER_MESH_DATABASE_URL` | — | Dedicated Postgres URL for the opt-in mesh Postgres store. Never the Prisma `DATABASE_URL` |
 | `AI_DESIGNER_MESH_CONNECTION_LIMIT` | `10` | Connection pool size for the opt-in mesh Postgres store |
 | `AI_DESIGNER_AGENT_REGISTRY` | — | Directory of per-agent YAML files overriding the bundled registry |
@@ -419,10 +419,10 @@ they were previously silent.
 | `AI_DESIGNER_STUCK_SESSION_MINUTES` | `15` | Planning/executing sessions untouched longer than this roll back to awaiting_plan |
 | `TRUST_PROXY_HOPS` | (disabled) | Number of XFF-appending reverse proxies in front of the backend. Unset/invalid = key on the socket peer address (safe default, not spoofable). When set, per-IP rate buckets key on the Nth-from-right `x-forwarded-for` entry. Applies to the `/ai-designer` connect-rate bucket **and** the HTTP throttler's per-IP buckets (login/register/enterprise/public-report) and the MCP rate limits. Operators behind a proxy **must** set it to the exact number of appending proxies — overestimating lands in attacker-controlled left-most XFF entries and makes the limits spoofable |
 | `SESSION_TTL_MINUTES` | — | agent-mesh package env var — no Postmill effect (see caveat below) |
-| `ENABLE_CIRCUIT_BREAKER` | — | agent-mesh package env var — forced off (see caveat below) |
+| `ENABLE_CIRCUIT_BREAKER` | — | agent-mesh package env var — per tenant+agent breaker (default enabled; see caveat below) |
 | `MCP_MAX_RETRIES` | — | agent-mesh package env var — no Postmill effect (see caveat below) |
 
-`SESSION_TTL_MINUTES`, `ENABLE_CIRCUIT_BREAKER`, and `MCP_MAX_RETRIES` belong to the bundled `@reaatech/agent-mesh` package's env schema, not to Postmill itself. `agent-mesh-env.stash.ts` reads, neutralizes, and restores them around the package's import-time env parse: out-of-range values are stashed aside so they cannot crash the boot, and `ENABLE_CIRCUIT_BREAKER` is forced off because the package's global breaker is keyed by agent id only — Postmill uses the conductor's per-`(org, agent)` breaker instead. Setting these vars does not configure Postmill behaviour.
+`SESSION_TTL_MINUTES`, `ENABLE_CIRCUIT_BREAKER`, and `MCP_MAX_RETRIES` belong to the bundled `@reaatech/agent-mesh` package's env schema, not to Postmill itself. agent-mesh 2.0 validates the whole environment lazily on first `env` access (throwing instead of exiting at import), but Postmill's agent-mesh-importing modules still evaluate `env` at load time; `agent-mesh-env.stash.ts` neutralizes out-of-range/incompatible generic values and the shim restores them after the one-time parse so they cannot crash the boot. `ENABLE_CIRCUIT_BREAKER` is honored (exact `true`/`false`): dispatches pass the org id as `tenantId`, so the package breaker is scoped per tenant+agent. Postmill's conductor also keeps its own per-`(org, agent)` breaker with its explicit 60s half-open/10-minute failure window; `SESSION_TTL_MINUTES` affects only the (currently unused by Postmill) agent-mesh session service, and `MCP_MAX_RETRIES` only the MCP transport (Postmill uses in-process agents).
 
 ## Local development feature flags
 

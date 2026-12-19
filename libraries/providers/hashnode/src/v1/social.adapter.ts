@@ -17,6 +17,7 @@ import {
   isRefreshTokenError,
   makeId,
   makeOauthState,
+  SocialCommentAmbiguousError,
   SocialRateLimitError,
 } from '@postmill-ai/provider-kernel';
 import { Tool } from '@postmill-ai/provider-kernel';
@@ -210,7 +211,8 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
       // unsafe until the post is checked.
       if (
         isRefreshTokenError(err) ||
-        err instanceof SocialRateLimitError
+        err instanceof SocialRateLimitError ||
+        err instanceof SocialCommentAmbiguousError
       ) {
         throw err;
       }
@@ -221,24 +223,36 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
           // accepted the mutation. Replace the generic failure text with
           // check-before-retrying guidance, but keep the HTTP status for
           // diagnostics.
-          throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage, status);
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousMessage,
+            status
+          );
         }
         // Definite rejection (4xx) or a pre-dispatch failure with no status:
         // rethrow unchanged.
         throw err;
       }
-      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousMessage
+      );
     }
 
     let json: any;
     try {
       json = await response.json();
     } catch {
-      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousMessage
+      );
     }
 
-    if (Array.isArray(json?.errors) && json.errors.length > 0) {
-      const detail = json.errors
+    const graphqlErrors = Array.isArray(json?.errors) ? json.errors : [];
+    const commentPayload = json?.data?.addComment;
+    if (graphqlErrors.length > 0 && commentPayload == null) {
+      const detail = graphqlErrors
         .map((entry: any) => (typeof entry?.message === 'string' ? entry.message : ''))
         .filter(Boolean)
         .join('; ');
@@ -246,17 +260,16 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
         this.identifier,
         JSON.stringify(json ?? {}),
         '{}',
-        `Hashnode rejected the comment${detail ? `: ${detail}` : ''}. Check the post on Hashnode before trying again.`
+        `Hashnode rejected the comment${detail ? `: ${detail}` : ''}`,
+        400
       );
     }
 
-    const comment = json?.data?.addComment?.comment;
+    const comment = commentPayload?.comment;
     const commentId = typeof comment?.id === 'string' ? comment.id.trim() : '';
     if (!commentId) {
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        JSON.stringify(json ?? {}),
-        '{}',
         'Hashnode did not return the new comment id. Check the post on Hashnode before trying again.'
       );
     }
@@ -321,22 +334,44 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
       if (
         isRefreshTokenError(err) ||
         err instanceof SocialRateLimitError ||
-        (err instanceof Error && err.name === 'BadBodyError')
+        err instanceof SocialCommentAmbiguousError
       ) {
         throw err;
       }
-      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+      if (err instanceof Error && err.name === 'BadBodyError') {
+        const status = (err as { status?: unknown }).status;
+        if (typeof status === 'number' && status >= 500) {
+          // A 5xx response can arrive after Hashnode accepted the reply.
+          // Replace the generic failure text with check-before-retrying
+          // guidance, but keep the HTTP status for diagnostics.
+          throw new SocialCommentAmbiguousError(
+            this.identifier,
+            ambiguousMessage,
+            status
+          );
+        }
+        throw err;
+      }
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousMessage
+      );
     }
 
     let json: any;
     try {
       json = await response.json();
     } catch {
-      throw new BadBody(this.identifier, '{}', '{}', ambiguousMessage);
+      throw new SocialCommentAmbiguousError(
+        this.identifier,
+        ambiguousMessage
+      );
     }
 
-    if (Array.isArray(json?.errors) && json.errors.length > 0) {
-      const detail = json.errors
+    const graphqlErrors = Array.isArray(json?.errors) ? json.errors : [];
+    const replyPayload = json?.data?.addReply;
+    if (graphqlErrors.length > 0 && replyPayload == null) {
+      const detail = graphqlErrors
         .map((entry: any) => (typeof entry?.message === 'string' ? entry.message : ''))
         .filter(Boolean)
         .join('; ');
@@ -344,17 +379,16 @@ export class HashnodeProvider extends SocialAbstract implements SocialProvider {
         this.identifier,
         JSON.stringify(json ?? {}),
         '{}',
-        `Hashnode rejected the reply${detail ? `: ${detail}` : ''}. Check the comment on Hashnode before trying again.`
+        `Hashnode rejected the reply${detail ? `: ${detail}` : ''}`,
+        400
       );
     }
 
-    const reply = json?.data?.addReply?.reply;
+    const reply = replyPayload?.reply;
     const replyId = typeof reply?.id === 'string' ? reply.id.trim() : '';
     if (!replyId) {
-      throw new BadBody(
+      throw new SocialCommentAmbiguousError(
         this.identifier,
-        JSON.stringify(json ?? {}),
-        '{}',
         'Hashnode did not return the new reply id. Check the comment on Hashnode before trying again.'
       );
     }

@@ -4,7 +4,7 @@ import {
   registerInProcessAgent,
   type InProcessHandler,
 } from '@reaatech/agent-mesh-router';
-import type { AgentResponse, ContextPacket } from '@reaatech/agent-mesh';
+import type { AgentConfig, AgentResponse, ContextPacket } from '@reaatech/agent-mesh';
 import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provider';
 import { BrandsService } from '@postmill-ai/nestjs-libraries/brands/brands.service';
 import { RagService } from '@postmill-ai/nestjs-libraries/ai/governance/rag.service';
@@ -41,7 +41,9 @@ export class StrategistService implements OnModuleInit {
   }
 
   private _handler: InProcessHandler = async (
-    context: ContextPacket
+    context: ContextPacket,
+    _agent: AgentConfig,
+    signal?: AbortSignal
   ): Promise<AgentResponse> => {
     let input: StrategistInput;
     try {
@@ -79,6 +81,7 @@ export class StrategistService implements OnModuleInit {
         system,
         orgId,
         userId,
+        signal,
       });
       const plan = this._parsePlan(raw, input.platforms);
       return {

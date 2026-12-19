@@ -111,16 +111,20 @@ export const PlanningWorkspace: FC<{
   const handleApprove = useCallback(
     async (postId: string) => {
       if (!canUpdate) return;
-      const res = await fetch(`/campaigns/${campaignId}/drafts/${postId}/approve`, {
-        method: 'POST',
-      });
-      if (!res.ok) {
+      try {
+        const res = await fetch(`/campaigns/${campaignId}/drafts/${postId}/approve`, {
+          method: 'POST',
+        });
+        if (!res.ok) {
+          toast.show(t('approve_failed', 'Failed to approve draft'), 'warning');
+          return;
+        }
+        toast.show(t('draft_approved', 'Draft approved'), 'success');
+        mutate();
+        onMutate();
+      } catch {
         toast.show(t('approve_failed', 'Failed to approve draft'), 'warning');
-        return;
       }
-      toast.show(t('draft_approved', 'Draft approved'), 'success');
-      mutate();
-      onMutate();
     },
     [campaignId, canUpdate, fetch, mutate, onMutate, t, toast]
   );
@@ -128,16 +132,20 @@ export const PlanningWorkspace: FC<{
   const handleReject = useCallback(
     async (postId: string) => {
       if (!canUpdate) return;
-      const res = await fetch(`/campaigns/${campaignId}/drafts/${postId}/reject`, {
-        method: 'POST',
-      });
-      if (!res.ok) {
+      try {
+        const res = await fetch(`/campaigns/${campaignId}/drafts/${postId}/reject`, {
+          method: 'POST',
+        });
+        if (!res.ok) {
+          toast.show(t('reject_failed', 'Failed to reject draft'), 'warning');
+          return;
+        }
+        toast.show(t('draft_rejected', 'Draft rejected'), 'success');
+        mutate();
+        onMutate();
+      } catch {
         toast.show(t('reject_failed', 'Failed to reject draft'), 'warning');
-        return;
       }
-      toast.show(t('draft_rejected', 'Draft rejected'), 'success');
-      mutate();
-      onMutate();
     },
     [campaignId, canUpdate, fetch, mutate, onMutate, t, toast]
   );
@@ -145,36 +153,41 @@ export const PlanningWorkspace: FC<{
   const runPromote = useCallback(async (postIds: string[]) => {
     if (!canUpdate || !postIds.length) return;
     setPromoting(true);
-    const res = await fetch(`/campaigns/${campaignId}/promote`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ postIds }),
-    });
-    setPromoting(false);
-    if (!res.ok) {
-      toast.show(t('promote_failed', 'Failed to promote drafts'), 'warning');
-      return;
-    }
-    const results = (await res.json()) as Array<{
-      id: string;
-      status: 'promoted' | 'blocked' | 'not_found';
-      reason?: string;
-    }>;
-    const promoted = results.filter((r) => r.status === 'promoted');
-    const blocked = results
-      .filter((r) => r.status !== 'promoted')
-      .map((r) => ({ id: r.id, status: r.status as 'blocked' | 'not_found', reason: r.reason }));
+    try {
+      const res = await fetch(`/campaigns/${campaignId}/promote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ postIds }),
+      });
+      if (!res.ok) {
+        toast.show(t('promote_failed', 'Failed to promote drafts'), 'warning');
+        return;
+      }
+      const results = (await res.json()) as Array<{
+        id: string;
+        status: 'promoted' | 'blocked' | 'not_found';
+        reason?: string;
+      }>;
+      const promoted = results.filter((r) => r.status === 'promoted');
+      const blocked = results
+        .filter((r) => r.status !== 'promoted')
+        .map((r) => ({ id: r.id, status: r.status as 'blocked' | 'not_found', reason: r.reason }));
 
-    if (promoted.length) {
-      toast.show(
-        t('promoted_n_drafts', 'Promoted {{count}} drafts', { count: promoted.length }),
-        'success'
-      );
+      if (promoted.length) {
+        toast.show(
+          t('promoted_n_drafts', 'Promoted {{count}} drafts', { count: promoted.length }),
+          'success'
+        );
+      }
+      setBlockedResults(blocked);
+      setSelectedIds((prev) => prev.filter((id) => !postIds.includes(id)));
+      mutate();
+      onMutate();
+    } catch {
+      toast.show(t('promote_failed', 'Failed to promote drafts'), 'warning');
+    } finally {
+      setPromoting(false);
     }
-    setBlockedResults(blocked);
-    setSelectedIds((prev) => prev.filter((id) => !postIds.includes(id)));
-    mutate();
-    onMutate();
   }, [campaignId, canUpdate, fetch, mutate, onMutate, t, toast]);
 
   const handlePromote = useCallback(() => runPromote(validSelectedIds), [runPromote, validSelectedIds]);

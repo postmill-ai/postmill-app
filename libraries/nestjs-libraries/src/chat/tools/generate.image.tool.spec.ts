@@ -61,7 +61,10 @@ describe('GenerateImageTool', () => {
     getLocalAdapterForOrg: ReturnType<typeof vi.fn>;
     assertWithinQuota: ReturnType<typeof vi.fn>;
   };
-  let notificationService: { notifyGeneratedImageNotSaved: ReturnType<typeof vi.fn> };
+  let notificationService: {
+    notifyGeneratedImageSaved: ReturnType<typeof vi.fn>;
+    notifyGeneratedImageNotSaved: ReturnType<typeof vi.fn>;
+  };
   let tool: GenerateImageTool;
 
   beforeEach(() => {
@@ -70,7 +73,11 @@ describe('GenerateImageTool', () => {
     safeFetchMock.mockReset();
     aiDefaults = { textToImage: vi.fn().mockResolvedValue('https://cdn/img.png') };
     fileService = {
-      saveFile: vi.fn().mockResolvedValue({ id: 'file-1', path: '/uploads/x.png' }),
+      saveFile: vi.fn().mockResolvedValue({
+        id: 'file-1',
+        name: 'generated-image-123.png',
+        path: '/uploads/x.png',
+      }),
       findBySaveAttemptKey: vi.fn().mockResolvedValue(null),
     };
     writeBuffer = vi.fn().mockResolvedValue('/uploads/x.png');
@@ -79,7 +86,10 @@ describe('GenerateImageTool', () => {
       assertWithinQuota: vi.fn().mockResolvedValue(undefined),
       getLocalAdapterForOrg: vi.fn().mockResolvedValue({ writeBuffer, removeFile }),
     };
-    notificationService = { notifyGeneratedImageNotSaved: vi.fn().mockResolvedValue(undefined) };
+    notificationService = {
+      notifyGeneratedImageSaved: vi.fn().mockResolvedValue(undefined),
+      notifyGeneratedImageNotSaved: vi.fn().mockResolvedValue(undefined),
+    };
     tool = new GenerateImageTool(
       aiDefaults as any,
       fileService as any,
@@ -114,7 +124,38 @@ describe('GenerateImageTool', () => {
     expect(fileService.saveFile.mock.calls[0][6]).toEqual({
       saveAttemptKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
+    expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      {
+        id: 'file-1',
+        name: 'generated-image-123.png',
+        path: '/uploads/x.png',
+      },
+    );
     expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
+  });
+
+  it('still returns the saved image when the saved notice fails', async () => {
+    safeFetchMock.mockResolvedValue(okResponse());
+    notificationService.notifyGeneratedImageSaved.mockRejectedValue(
+      new Error('notifications down'),
+    );
+
+    await expect(run()).resolves.toEqual({
+      id: 'file-1',
+      path: '/uploads/x.png',
+    });
+
+    expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      {
+        id: 'file-1',
+        name: 'generated-image-123.png',
+        path: '/uploads/x.png',
+      },
+    );
   });
 
   it('checks storage admission before writing and records the real byte count', async () => {
@@ -148,6 +189,7 @@ describe('GenerateImageTool', () => {
     expect(writeBuffer).not.toHaveBeenCalled();
     expect(fileService.saveFile).not.toHaveBeenCalled();
     expect(removeFile).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageSaved).not.toHaveBeenCalled();
     expect(notificationService.notifyGeneratedImageNotSaved).toHaveBeenCalledWith(
       org.id,
       user.id,
@@ -177,6 +219,7 @@ describe('GenerateImageTool', () => {
     fileService.saveFile.mockRejectedValue(new Error('response lost after commit'));
     fileService.findBySaveAttemptKey.mockResolvedValue({
       id: 'file-committed',
+      name: 'generated-image-123.png',
       path: '/uploads/x.png',
     });
 
@@ -188,6 +231,15 @@ describe('GenerateImageTool', () => {
     const saveAttemptKey = fileService.saveFile.mock.calls[0][6].saveAttemptKey;
     expect(fileService.findBySaveAttemptKey).toHaveBeenCalledWith(org.id, saveAttemptKey);
     expect(removeFile).not.toHaveBeenCalled();
+    expect(notificationService.notifyGeneratedImageSaved).toHaveBeenCalledWith(
+      org.id,
+      user.id,
+      {
+        id: 'file-committed',
+        name: 'generated-image-123.png',
+        path: '/uploads/x.png',
+      },
+    );
     expect(notificationService.notifyGeneratedImageNotSaved).not.toHaveBeenCalled();
   });
 

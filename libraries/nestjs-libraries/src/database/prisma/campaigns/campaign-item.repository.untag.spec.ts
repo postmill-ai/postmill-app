@@ -40,7 +40,7 @@ describe('CampaignItemRepository.getPostCampaignId', () => {
 
     expect(findFirst).toHaveBeenCalledWith({
       where: { id: 'p1', organizationId: 'org1', deletedAt: null },
-      select: { campaignId: true },
+      select: { campaignId: true, state: true },
     });
   });
 

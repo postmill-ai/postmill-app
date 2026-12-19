@@ -103,7 +103,7 @@ export class GenerateImageTool implements AgentToolInterface {
           const path = await adapter.writeBuffer(buffer, ct);
           written = { adapter, path };
           const fileName = `generated-image-${Date.now()}.${ext}`;
-          return await this._fileService.saveFile(
+          const saved = await this._fileService.saveFile(
             org.id,
             fileName,
             path,
@@ -112,6 +112,8 @@ export class GenerateImageTool implements AgentToolInterface {
             buffer.byteLength,
             { saveAttemptKey },
           );
+          await this._notifySaved(org.id, user.id, saved);
+          return saved;
         } catch (err) {
           if (written) {
             const reconciled = await this._reconcileSaveAttempt(
@@ -122,6 +124,7 @@ export class GenerateImageTool implements AgentToolInterface {
             // the durable File so its object is preserved and the caller sees
             // the saved image instead of a false loss.
             if (reconciled.status === 'committed') {
+              await this._notifySaved(org.id, user.id, reconciled.file);
               return reconciled.file;
             }
             // Delete only when a successful lookup proved no row landed. If the
@@ -169,6 +172,30 @@ export class GenerateImageTool implements AgentToolInterface {
         `Failed to reconcile generated image save attempt: ${(lookupErr as Error)?.message}`,
       );
       return { status: 'inconclusive' as const };
+    }
+  }
+
+  /**
+   * A provider-billed image was saved to Files. The chat card may have
+   * unmounted or its approval response may have been lost, so leave the
+   * requester a durable in-app notice pointing at the file. Best-effort:
+   * never fail a save that already happened.
+   */
+  private async _notifySaved(
+    orgId: string,
+    userId: string,
+    file: { id: string; name: string; path?: string }
+  ) {
+    try {
+      await this._notificationService.notifyGeneratedImageSaved(
+        orgId,
+        userId,
+        file
+      );
+    } catch (notifyErr) {
+      this._logger.warn(
+        `Generated image saved notification failed: ${(notifyErr as Error).message}`,
+      );
     }
   }
 

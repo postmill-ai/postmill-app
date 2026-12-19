@@ -178,6 +178,7 @@ The one-paragraph version of the conventions — details and recipes in the link
   repositories touch Prisma. Logic lives in `libraries/nestjs-libraries`, not `apps/backend`.
   Sanctioned exceptions (seeders; `// layering: sanctioned leaf-read` sites) — keep them, don't
   "fix" them. Recipes and the full exception list: [`agents/backend.md`](./agents/backend.md).
+- **Dependency overrides:** live only in `pnpm-workspace.yaml`. Do not add `pnpm.overrides` to root `package.json`: pnpm 10 applies it *instead of* the workspace overrides, silently disabling the security floors there.
 - **Frontend:** bespoke primitives first — `Button`/`Input` from `@postmill-ai/react/form/*`,
   `useModals()` for modals; Mantine only for Autocomplete/dates/hooks; no new UI kits; no
   `--color-custom*` tokens; SWR via `useFetch`, one hook per resource, never eslint-disable a hook.

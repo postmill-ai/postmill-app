@@ -337,6 +337,27 @@ export class SocialRateLimitError extends Error {
 }
 
 /**
+ * Thrown when a comment write may have reached the provider but the outcome
+ * could not be confirmed (timeout/connection loss, 5xx after the request was
+ * sent, or a malformed/missing-id success response). The comment may already
+ * be public, so callers must check with the provider before retrying instead
+ * of issuing a second write. The comment-reply idempotency layer retains its
+ * claim for this error and replays the same guidance on a same-key retry.
+ */
+export class SocialCommentAmbiguousError extends Error {
+  readonly retryable = false;
+
+  constructor(
+    public readonly identifier: string,
+    message: string,
+    public readonly status?: number,
+  ) {
+    super(message);
+    this.name = 'SocialCommentAmbiguousError';
+  }
+}
+
+/**
  * Thrown when a fan-out provider write (for example a Reddit root comment on
  * multiple subreddits) has already created one or more platform-side results
  * and a later target failed. The already-created DTOs must be carried on the
@@ -750,14 +771,22 @@ export abstract class SocialAbstract {
     }
 
     const handleError = this.handleErrors(json || '{}', request.status);
-    const rateLimited = isRateLimited(request.status, json);
+    // HTTP 500 is ambiguous even when the body looks rate-limited or a provider
+    // maps it to a retryable error: the write may already have landed. Only
+    // idempotent methods may retry a 500, whether mapped, rate-limited, or
+    // unmapped. Non-500 provider retries keep their existing behaviour.
+    const rateLimited =
+      isRateLimited(request.status, json) &&
+      (request.status !== 500 || isIdempotentMethod(options.method));
+    const retryableServerError =
+      request.status === 500 &&
+      isIdempotentMethod(options.method) &&
+      (!handleError || handleError.type === 'retry');
 
     if (
       rateLimited ||
-      (request.status === 500 &&
-        !handleError &&
-        isIdempotentMethod(options.method)) ||
-      handleError?.type === 'retry'
+      retryableServerError ||
+      (request.status !== 500 && handleError?.type === 'retry')
     ) {
       if (totalRetries > 2) {
         // Throttling is transient. A BadBodyError is a NonRetriableError, which

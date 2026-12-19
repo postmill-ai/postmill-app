@@ -6,8 +6,10 @@ import { SWRConfig } from 'swr';
 vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT:
     () =>
-    (_key: string, fallback: string, vars?: Record<string, unknown>) =>
-      vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : fallback,
+    (key: string, fallback: string, vars?: Record<string, unknown>) => {
+      if (key === 'transcript_unavailable') return 'Transcript unavailable (translated)';
+      return vars ? fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => String(vars[k])) : fallback;
+    },
 }));
 
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
@@ -272,6 +274,153 @@ describe('CompactReplicate', () => {
 
     await waitFor(() => expect(screen.queryByText('stale transcript')).toBeNull());
     expect(screen.queryByText('Transcript')).toBeNull();
+  });
+
+  it('KAN-2579: polls a timed-out STT run and renders its transcript text', async () => {
+    syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
+    jobPayload = {
+      status: 'completed',
+      result: {
+        kind: 'text',
+        urls: [],
+        text: 'Slow transcript text',
+        segments: [{ text: 'Slow transcript text', start: 0, end: 2 }],
+      },
+      error: null,
+    };
+    const onGenerated = vi.fn();
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={onGenerated} />);
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    await waitFor(() => expect(callsTo('/media/replicate/run/sync')).toHaveLength(1));
+    expect(await screen.findByText('Slow transcript text')).toBeTruthy();
+    expect(callsTo('/media/replicate/jobs/j-stt')).toHaveLength(1);
+    expect(onGenerated).not.toHaveBeenCalled();
+    expect(callsTo('/media/replicate/save-url')).toHaveLength(0);
+  });
+
+  it('KAN-2579: keeps a completed timed-out STT transcript visible after job completion', async () => {
+    syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
+    jobPayload = {
+      status: 'completed',
+      result: {
+        kind: 'text',
+        urls: [],
+        text: 'Slow transcript text',
+        segments: [{ text: 'Slow transcript text', start: 0, end: 2 }],
+      },
+      error: null,
+    };
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={vi.fn()} />);
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    expect(await screen.findByText('Slow transcript text')).toBeTruthy();
+    // Flush the post-completion jobId update and its effects: the transcript
+    // must persist rather than being cleared by the selection-change effect.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(screen.getByText('Slow transcript text')).toBeTruthy();
+    expect(screen.queryByText('No speech was detected.')).toBeNull();
+  });
+
+  it('KAN-2579: ignores a timed-out STT transcript when the selection changed while pending', async () => {
+    syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
+    let resolveJob!: (value: Response) => void;
+    const jobResponse = new Promise<Response>((resolve) => {
+      resolveJob = resolve;
+    });
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/media/replicate/status')) return Promise.resolve(ok({ configured: true }));
+      if (url.includes('/media/replicate/categories/')) return Promise.resolve(ok(MODELS));
+      if (url.includes('/media/replicate/categories')) return Promise.resolve(ok(CATEGORIES));
+      if (url.includes('/media/replicate/models/')) return Promise.resolve(ok(MODEL_DETAIL));
+      if (url.includes('/media/replicate/run/sync')) return Promise.resolve(ok(syncPayload));
+      if (url.includes('/media/replicate/jobs/')) return jobResponse;
+      return Promise.resolve(ok({}));
+    });
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={vi.fn()} />);
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+    await waitFor(() => expect(callsTo('/media/replicate/jobs/j-stt')).toHaveLength(1));
+
+    // Selection changes while the server job is still pending.
+    act(() => {
+      useReplicateStore.getState().setSelectedModel({
+        ...MODEL_DETAIL,
+        id: 'other/transcriber',
+        name: 'Other transcriber',
+      });
+    });
+    await waitFor(() =>
+      expect(useReplicateStore.getState().selectedModel?.id).toBe('other/transcriber')
+    );
+
+    await act(async () => {
+      resolveJob(
+        ok({
+          status: 'completed',
+          result: {
+            kind: 'text',
+            urls: [],
+            text: 'previous model transcript',
+          },
+          error: null,
+        })
+      );
+    });
+
+    await waitFor(() => expect(callsTo('/media/replicate/jobs/j-stt')).toHaveLength(1));
+    expect(screen.queryByText('previous model transcript')).toBeNull();
+    expect(screen.queryByText('Transcript')).toBeNull();
+  });
+
+  it('KAN-2579: shows an error instead of an empty transcript when the transcript could not be loaded', async () => {
+    syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
+    jobPayload = {
+      status: 'completed',
+      result: { kind: 'text', urls: [] },
+      error: 'Transcript could not be loaded. Please try again.',
+      errorCode: 'transcript_unavailable',
+    };
+    const onError = vi.fn();
+    wrap(
+      <CompactReplicate operation="audio" prompt="transcribe me" onGenerated={vi.fn()} onError={onError} />
+    );
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain(
+        'Transcript unavailable (translated)'
+      )
+    );
+    expect(screen.queryByText('No speech was detected.')).toBeNull();
+    expect(onError).toHaveBeenCalledWith('Transcript unavailable (translated)');
+    // The form is no longer busy, keeping the Generate retry path available.
+    expect((screen.getByRole('button', { name: 'Generate' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('KAN-2579: renders a genuinely empty transcript as no speech detected', async () => {
+    syncPayload = { status: 'pending', kind: 'text', jobId: 'j-stt' };
+    jobPayload = {
+      status: 'completed',
+      result: { kind: 'text', urls: [], text: '' },
+      error: null,
+    };
+    wrap(<CompactReplicate operation="audio" prompt="transcribe me" onGenerated={vi.fn()} />);
+    await pickModel('stt');
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate' }));
+
+    expect(await screen.findByText('No speech was detected.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('polls async jobs and hands back file type and media metadata', async () => {

@@ -23,10 +23,13 @@ import {
 import { CommsDeliveryService } from '@postmill-ai/nestjs-libraries/comms/comms-delivery.service';
 import {
   redactError,
+  redactErrorFields,
   redactSecrets,
-  redactSecretsDeep,
 } from '@postmill-ai/provider-kernel';
-import { splitReleaseUrls } from '@postmill-ai/helpers/utils/release.urls';
+import {
+  formatReleaseUrlsWithDestinations,
+  splitReleaseUrls,
+} from '@postmill-ai/helpers/utils/release.urls';
 import type { MetricFormat } from '@postmill-ai/nestjs-libraries/integrations/social/analytics.metrics';
 import {
   BroadcastNotificationDto,
@@ -412,14 +415,16 @@ export class NotificationService {
       html: rawHtml,
     } = options;
 
-    // Defense in depth: notification contents can embed provider error details
-    // and metadata is persisted/pushed/emailed. Never let credential literals
-    // escape through any delivery channel.
-    const title = redactSecrets(rawTitle);
-    const message = redactSecrets(rawMessage);
-    const link = rawLink ? redactSecrets(rawLink) : rawLink;
-    const metadata = rawMetadata ? redactSecretsDeep(rawMetadata) : rawMetadata;
-    const html = rawHtml ? redactSecrets(rawHtml) : rawHtml;
+    // Defense in depth for provider error fields only: explicit error metadata
+    // fields are still redacted. Title/message carry user-authored content
+    // (channel names, announcements, comment/digest text, post titles) that
+    // must pass through verbatim; failure senders redact provider error detail
+    // before composing their message.
+    const title = rawTitle;
+    const message = rawMessage;
+    const link = rawLink;
+    const metadata = rawMetadata ? redactErrorFields(rawMetadata) : rawMetadata;
+    const html = rawHtml;
 
     const allowedUserIds = targetUserIds ? new Set(targetUserIds) : null;
 
@@ -748,20 +753,41 @@ export class NotificationService {
     orgId: string,
     integrationName: string,
     postId: string,
-    errMessage?: string
+    errMessage?: string,
+    releaseURL?: string
   ) {
     const safeErrMessage = errMessage
       ? redactError(errMessage, 500)
       : errMessage;
+    const releaseUrls = splitReleaseUrls(releaseURL);
+    const resolvedSummary = formatReleaseUrlsWithDestinations(releaseURL);
+    const resolvedAlreadyMentioned =
+      releaseUrls.length > 0 &&
+      releaseUrls.every((url) => (safeErrMessage || '').includes(url));
+    const resolvedSentence =
+      resolvedSummary && !resolvedAlreadyMentioned
+        ? ` Already published: ${resolvedSummary}.`
+        : '';
     const detail = safeErrMessage ? ` ${safeErrMessage}` : '';
+    const baseMessage = releaseUrls.length
+      ? `The publish outcome for your post on ${integrationName} is unknown for at least one destination.${resolvedSentence} ` +
+        `Verify the channel to confirm whether the remaining destination was published before you retry or reschedule it.`
+      : `The publish outcome for your post on ${integrationName} is unknown. ` +
+        `Verify the channel to confirm whether it was published before you retry or reschedule it.`;
     await this.notify({
       orgId,
       category: 'post_failed',
       title: 'Post publish status needs verification',
-      message:
-        `The publish outcome for your post on ${integrationName} is unknown. ` +
-        `Verify the channel to confirm whether it was published before you retry or reschedule it.${detail}`,
-      metadata: { postId, integrationName, errMessage: safeErrMessage },
+      message: `${baseMessage}${detail}`,
+      ...(releaseUrls[0] ? { link: releaseUrls[0] } : {}),
+      metadata: {
+        postId,
+        integrationName,
+        errMessage: safeErrMessage,
+        ...(releaseUrls.length
+          ? { releaseURL, releaseURLs: releaseUrls }
+          : {}),
+      },
       channels: { email: true, push: true, inApp: true },
     });
   }
@@ -956,6 +982,35 @@ export class NotificationService {
         name: file.name,
         path: file.path,
         source: 'generated-image',
+      },
+      targetUserIds: [userId],
+      inAppTargetUserId: userId,
+      channels: { email: false, push: false, inApp: true, comms: false },
+    });
+  }
+
+  /**
+   * A microphone voiceover recording was uploaded to Files. The Designer may
+   * already be gone (navigated away or switched designs) before the upload
+   * completes, so its toast is suppressed; record an uploader-addressed,
+   * in-app-only notice mirroring the synchronous TTS voiceover notice.
+   */
+  async notifyRecordedVoiceoverSaved(
+    orgId: string,
+    userId: string,
+    file: { id: string; name?: string; path?: string }
+  ) {
+    await this.notify({
+      orgId,
+      category: 'media',
+      title: 'Recorded voiceover saved to Files',
+      message: 'Your recorded voiceover is saved in Files.',
+      link: '/files',
+      metadata: {
+        fileId: file.id,
+        ...(file.name ? { name: file.name } : {}),
+        ...(file.path ? { path: file.path } : {}),
+        operation: 'voiceover-recording',
       },
       targetUserIds: [userId],
       inAppTargetUserId: userId,
@@ -1191,7 +1246,9 @@ export class NotificationService {
       return;
     }
 
-    const detail = (params.detail || 'the save request was refused').slice(0, 300);
+    const detail = redactSecrets(
+      params.detail || 'the save request was refused'
+    ).slice(0, 300);
     const otherRemaining = remainingPaths.filter((value) => value !== path);
     // If cleanup of the reported path itself is also listed as remaining, the
     // notice must not claim it was removed.
@@ -1309,7 +1366,7 @@ export class NotificationService {
         ? `${visible}; +${refused.length - 3} more`
         : visible;
     };
-    const detail = (params.detail || '').trim().slice(0, 300);
+    const detail = redactSecrets((params.detail || '').trim()).slice(0, 300);
     const reason = detail ? ` (${escape(detail)})` : '';
     const savedClause =
       saved.length > 0 ? `Saved to Files: ${formatNames(saved)}.` : '';

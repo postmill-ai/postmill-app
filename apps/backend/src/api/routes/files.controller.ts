@@ -23,7 +23,7 @@ import { redactErrorForTelemetry } from '@postmill-ai/nestjs-libraries/utils/url
 import { NotificationService } from '@postmill-ai/nestjs-libraries/database/prisma/notifications/notification.service';
 import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/permissions.ability';
 import { AuthorizationActions, Sections } from '@postmill-ai/backend/services/auth/permissions/permission.exception.class';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiCreatedResponse, ApiTags } from '@nestjs/swagger';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CustomFileValidationPipe } from '@postmill-ai/nestjs-libraries/upload/custom.upload.validation';
 import { TempUploadCleanupInterceptor } from '@postmill-ai/nestjs-libraries/upload/temp-upload-cleanup.interceptor';
@@ -42,7 +42,7 @@ import { RenameMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/rename.m
 import { UpdateMediaTagsDto } from '@postmill-ai/nestjs-libraries/dtos/file/update.media.tags.dto';
 import { UpdateMediaDescriptionDto } from '@postmill-ai/nestjs-libraries/dtos/file/update.media.description.dto';
 import { BulkDeleteMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.delete.media.dto';
-import { BulkMoveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.move.media.dto';
+import { BulkMoveMediaDto, BulkMoveMediaResponseDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.move.media.dto';
 import { BulkSaveMediaDto } from '@postmill-ai/nestjs-libraries/dtos/file/bulk.save.media.dto';
 import { GetFilesByIdsQueryDto, GetFilesQueryDto } from '@postmill-ai/nestjs-libraries/dtos/file/get.files.query.dto';
 import { RecordFileUsageDto } from '@postmill-ai/nestjs-libraries/dtos/file/record.file-usage.dto';
@@ -263,7 +263,19 @@ export class FilesController {
     @Body() body: UploadServerBodyDto
   ) {
     const folderId = body.folderId;
+    const saveAttemptKey = body.saveAttemptKey;
     try {
+      // A retry of a committed upload (typically after a lost response) returns
+      // the existing row without storing or metering a second object.
+      if (saveAttemptKey) {
+        const existing = await this._fileService.findBySaveAttemptKey(
+          org.id,
+          saveAttemptKey
+        );
+        if (existing) {
+          return existing;
+        }
+      }
       const { adapter, configId } = await this._storageService.resolveAdapterForFolderWithConfigId(folderId, org.id, { forWrite: true });
       await this._storageService.assertWithinProviderQuota(adapter, org.id, file?.size || 0, configId);
       const originalName = file?.originalname || '';
@@ -276,6 +288,19 @@ export class FilesController {
         }
         throw err;
       });
+      const discardUploadedObject = async () => {
+        // M4: the object is already stored — on ANY post-write failure (402 quota,
+        // folder-ownership 404, DB error) best-effort delete it so a failed upload
+        // doesn't leak orphan bytes. A cleanup failure is logged, never rethrown —
+        // the original error must surface.
+        try {
+          await adapter.removeFile(uploadedFile.path);
+        } catch (cleanupErr) {
+          this._logger.warn(
+            `Failed to clean up stored object ${uploadedFile.path} after upload failure: ${(cleanupErr as Error).message}`
+          );
+        }
+      };
       try {
         const saved = await this._fileService.saveFile(
           org.id,
@@ -295,22 +320,29 @@ export class FilesController {
               : {}),
             mimeType: uploadedFile.mimetype || file?.mimetype,
             storageConfigId: configId,
+            ...(saveAttemptKey ? { saveAttemptKey } : {}),
           }
         );
         this._enqueueVideoThumbnail(org.id, file, saved.id);
         return saved;
       } catch (err) {
-        // M4: the object is already stored — on ANY post-write failure (402 quota,
-        // folder-ownership 404, DB error) best-effort delete it so a failed upload
-        // doesn't leak orphan bytes. A cleanup failure is logged, never rethrown —
-        // the original error must surface.
-        try {
-          await adapter.removeFile(uploadedFile.path);
-        } catch (cleanupErr) {
-          this._logger.warn(
-            `Failed to clean up stored object ${uploadedFile.path} after upload failure: ${(cleanupErr as Error).message}`
+        // A concurrent retry with the same attempt key can win the unique
+        // constraint race. Return that committed row and drop only this
+        // request's duplicate stored object.
+        if (
+          saveAttemptKey &&
+          (err as { code?: string })?.code === 'P2002'
+        ) {
+          const existing = await this._fileService.findBySaveAttemptKey(
+            org.id,
+            saveAttemptKey
           );
+          if (existing) {
+            await discardUploadedObject();
+            return existing;
+          }
         }
+        await discardUploadedObject();
         throw err;
       }
     } finally {
@@ -329,7 +361,8 @@ export class FilesController {
     @GetOrgFromRequest() org: Organization,
     // See uploadServer: the pipe belongs on the FILE param, not on the method.
     @UploadedFile(new CustomFileValidationPipe()) file: Express.Multer.File,
-    @Body() body: UploadSimpleBodyDto
+    @Body() body: UploadSimpleBodyDto,
+    @GetUserFromRequest() user?: User
   ) {
     const folderId = body.folderId;
     const preventSave = body.preventSave ?? false;
@@ -372,6 +405,9 @@ export class FilesController {
         }
       );
       this._enqueueVideoThumbnail(org.id, file, saved.id);
+      if (body.voiceoverRecording) {
+        await this._notifyRecordedVoiceoverSaved(org.id, user?.id, saved);
+      }
       return saved;
     } catch (err) {
       // M4: same delete-on-failure as uploadServer — the stored object must not
@@ -551,6 +587,29 @@ export class FilesController {
       saveAttemptKey
     );
     return { file: file ?? null };
+  }
+
+  /**
+   * The recording is already persisted, so a notification failure must not turn
+   * the upload into an error; the client still receives the saved File row.
+   */
+  private async _notifyRecordedVoiceoverSaved(
+    orgId: string,
+    userId: string | undefined,
+    file: { id: string; name?: string; path?: string }
+  ) {
+    if (!userId) return;
+    try {
+      await this._notificationService.notifyRecordedVoiceoverSaved(
+        orgId,
+        userId,
+        file
+      );
+    } catch (err) {
+      this._logger.warn(
+        `recorded voiceover notification failed for org=${orgId}: ${(err as Error).message}`
+      );
+    }
   }
 
   /**
@@ -800,12 +859,13 @@ export class FilesController {
   }
 
   @Post('/bulk/move')
+  @ApiCreatedResponse({ type: BulkMoveMediaResponseDto })
   @CheckPolicies([AuthorizationActions.Update, Sections.MEDIA])
   @RequirePermission('media', 'update')
   async bulkMove(
     @GetOrgFromRequest() org: Organization,
     @Body() body: BulkMoveMediaDto
-  ) {
+  ): Promise<BulkMoveMediaResponseDto> {
     // 1.2: the repository's bulkMove updateMany is NOT org-scoped, so restrict
     // the id set to files the caller's org actually owns before moving. Foreign
     // ids drop out here → they affect 0 rows.
@@ -1163,6 +1223,10 @@ export class FilesController {
       if (!capability) {
         throw new HttpException(`Unsupported content pack type: ${body.type}`, 400);
       }
+      // Validate the destination folder and its mount state before minting the
+      // licensed provider download, so a rejected import cannot consume the
+      // org's provider download quota.
+      await this._fileService.assertImportFolderWritable(org.id, body.folderId);
       try {
         const { url: licensedUrl, attribution } =
           await this._stockMediaService.importContentPackAsset(

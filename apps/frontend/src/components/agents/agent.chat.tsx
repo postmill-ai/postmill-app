@@ -954,27 +954,38 @@ export const ToolCallCard: FC<{
 // falling back to raw text then a generic label — so a 422 GuardrailViolation shows
 // its reason (from the JSON body, not the generic statusText) instead of "Action
 // failed" (3.1).
+const parseErrorResponse = async (
+  res: Response,
+  fallback: string,
+  codeMessages?: Record<string, string>,
+): Promise<{ message: string; code?: string }> => {
+  const text = await res.text().catch(() => '');
+  if (!text) return { message: fallback };
+  try {
+    const body = JSON.parse(text);
+    // A stable `code` lets the card show a translated message instead of the
+    // server's English text (e.g. an unsupported comment-reply channel) or
+    // distinguish a terminal idempotency conflict from retryable in-flight 409s.
+    const code = typeof body?.code === 'string' ? body.code : undefined;
+    if (code && codeMessages?.[code]) {
+      return { message: codeMessages[code], code };
+    }
+    const msg = body?.message ?? body?.error;
+    if (Array.isArray(msg)) return { message: msg.join(', ') || fallback, code };
+    if (typeof msg === 'string' && msg) return { message: msg, code };
+    return { message: text || fallback, code };
+  } catch {
+    /* not JSON — fall through to raw text */
+  }
+  return { message: text || fallback };
+};
+
 const errorMessageFromResponse = async (
   res: Response,
   fallback: string,
   codeMessages?: Record<string, string>,
-): Promise<string> => {
-  const text = await res.text().catch(() => '');
-  if (!text) return fallback;
-  try {
-    const body = JSON.parse(text);
-    // A stable `code` lets the card show a translated message instead of the
-    // server's English text (e.g. an unsupported comment-reply channel).
-    const code = typeof body?.code === 'string' ? body.code : undefined;
-    if (code && codeMessages?.[code]) return codeMessages[code];
-    const msg = body?.message ?? body?.error;
-    if (Array.isArray(msg)) return msg.join(', ') || fallback;
-    if (typeof msg === 'string' && msg) return msg;
-  } catch {
-    /* not JSON — fall through to raw text */
-  }
-  return text || fallback;
-};
+): Promise<string> =>
+  (await parseErrorResponse(res, fallback, codeMessages)).message;
 
 // Server error codes for the two comment-approval cards. Keep the code in sync
 // with COMMENT_REPLY_UNSUPPORTED_CODE in social.comments.service.ts.
@@ -1110,12 +1121,51 @@ const ApprovedActionResult: FC<{ toolId?: string; result: any }> = ({
   );
 };
 
+// A 4xx approval error (except in-flight/rate-limit timeouts) is a definitive
+// server answer: the one-shot confirmation is consumed/failed, so re-offering
+// Approve would only replay the same failure or 404. Ambiguous network/5xx
+// failures stay retryable with the same confirmation id + idempotency key.
+const isRetryableApprovalStatus = (status: number): boolean =>
+  !status ||
+  status === 408 ||
+  status === 409 ||
+  status === 425 ||
+  status === 429 ||
+  status >= 500;
+
+// Keep in sync with the codes exported by copilot.controller.ts. A response
+// carrying one of these definitive-outcome codes is terminal regardless of its
+// HTTP status:
+// - confirmation_idempotency_conflict: already used with a different key
+//   (e.g. another tab, or a remounted card), so retrying can only conflict.
+// - confirmation_outcome_failed: the server persisted a definitive tool
+//   failure and replays it on retry; retrying would repeat the same failure.
+// The in-flight 409 (confirmation_executing) and code-less ambiguous
+// network/proxy 5xx responses remain retryable with the same key.
+const CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE =
+  'confirmation_idempotency_conflict';
+const CONFIRMATION_OUTCOME_FAILED_CODE = 'confirmation_outcome_failed';
+
+const isTerminalApprovalError = (status: number, code?: string): boolean =>
+  !isRetryableApprovalStatus(status) ||
+  code === CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE ||
+  code === CONFIRMATION_OUTCOME_FAILED_CODE;
+
+class DefinitiveApprovalError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) => {
   const fetch = useFetch();
   const toaster = useToaster();
   const t = useT();
   const [loading, setLoading] = useState(false);
-  const [resolved, setResolved] = useState<'sent' | 'rejected' | null>(null);
+  const [resolved, setResolved] = useState<'sent' | 'rejected' | 'failed' | null>(
+    null
+  );
+  const [failureMessage, setFailureMessage] = useState<string | null>(null);
   const [approvedResult, setApprovedResult] = useState<any>(null);
   // One idempotency key per card: a retry after an ambiguous failure (the POST
   // succeeded server-side but the client saw a timeout) re-sends the SAME key, so
@@ -1183,9 +1233,17 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
           }
         );
         if (!res.ok) {
-          throw new Error(
-            await errorMessageFromResponse(res, t('action_failed', 'Action failed'))
+          const approvalError = await parseErrorResponse(
+            res,
+            t('action_failed', 'Action failed')
           );
+          if (isTerminalApprovalError(res.status, approvalError.code)) {
+            throw new DefinitiveApprovalError(
+              approvalError.message,
+              res.status
+            );
+          }
+          throw new Error(approvalError.message);
         }
         // Keep the tool result on the card (generated file, design, campaign,
         // scheduled posts) instead of only toasting and discarding it.
@@ -1199,7 +1257,12 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
       }
       setResolved('sent');
     } catch (err: any) {
-      toaster.show(err.message || t('action_failed', 'Action failed'), 'warning');
+      const message = err.message || t('action_failed', 'Action failed');
+      if (err instanceof DefinitiveApprovalError) {
+        setFailureMessage(message);
+        setResolved('failed');
+      }
+      toaster.show(message, 'warning');
     } finally {
       setLoading(false);
     }
@@ -1213,6 +1276,22 @@ export const PendingApprovalCard: FC<{ pending: PendingDraft }> = ({ pending }) 
             toolId={pending.draft.toolId}
             result={approvedResult}
           />
+        </div>
+      );
+    }
+    if (resolved === 'failed') {
+      return (
+        <div className="mt-[8px] rounded-[8px] border border-newTableBorder bg-newBgColorInner p-[10px] text-[11px] text-newTableText">
+          <div className="font-[600] text-textColor">
+            {t('action_failed', 'Action failed')}
+          </div>
+          {failureMessage && <div className="mt-[4px]">{failureMessage}</div>}
+          <div className="mt-[4px]">
+            {t(
+              'approval_new_draft_required',
+              'Ask the assistant to create a new draft to try again.'
+            )}
+          </div>
         </div>
       );
     }

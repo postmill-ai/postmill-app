@@ -290,6 +290,47 @@ describe('Editor media uploads', () => {
     expect(mocks.clear).not.toHaveBeenCalled();
   });
 
+  it('resets loading when a dropped file is rejected before upload starts', () => {
+    renderEditor({ appendImages: vi.fn() });
+    mocks.addFile.mockImplementationOnce(() => {
+      throw new Error('Cannot add the file because onBeforeFileAdded returned false.');
+    });
+
+    act(() => mocks.dropzoneOptions.current.onDrop([file]));
+    // A rejected addFile starts no upload run, so no onEnd arrives to clear the
+    // loading guard. The next drop must still be accepted.
+    act(() => mocks.dropzoneOptions.current.onDrop([file]));
+
+    expect(mocks.addFile).toHaveBeenCalledTimes(2);
+    expect(mocks.show).not.toHaveBeenCalledWith(
+      'Upload current in progress, please wait and then try again.',
+      'warning'
+    );
+  });
+
+  it('resets loading when a pasted file is rejected before upload starts', () => {
+    const { container } = renderEditor({ appendImages: vi.fn() });
+    const editable = container.querySelector('[contenteditable="true"]');
+    mocks.addFile.mockImplementationOnce(() => {
+      throw new Error('Cannot add the file because onBeforeFileAdded returned false.');
+    });
+
+    fireEvent.paste(editable as HTMLElement, {
+      clipboardData: {
+        items: [{ kind: 'file', getAsFile: () => file }],
+        types: [],
+        getData: () => '',
+      },
+    });
+    act(() => mocks.dropzoneOptions.current.onDrop([file]));
+
+    expect(mocks.addFile).toHaveBeenCalledTimes(2);
+    expect(mocks.show).not.toHaveBeenCalledWith(
+      'Upload current in progress, please wait and then try again.',
+      'warning'
+    );
+  });
+
   it('surfaces saved media when the host append handler throws', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     renderEditor({

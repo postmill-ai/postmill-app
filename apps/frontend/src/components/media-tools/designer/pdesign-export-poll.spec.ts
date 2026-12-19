@@ -218,6 +218,16 @@ describe('remembered .pdesign export jobs', () => {
     expect(recallPdesignExportJob('design-2', 1000, storage)?.jobId).toBe('job-2');
   });
 
+  it('stores the saved design revision with the remembered job', () => {
+    rememberPdesignExportJob('design-1', 'job-1', 1000, storage, 'rev-1');
+
+    expect(recallPdesignExportJob('design-1', 1000, storage)).toEqual({
+      jobId: 'job-1',
+      startedAt: 1000,
+      revision: 'rev-1',
+    });
+  });
+
   it('expires a job after the resume window so a stale id cannot wedge exports', () => {
     rememberPdesignExportJob('design-1', 'job-1', 1000, storage);
 

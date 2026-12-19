@@ -40,7 +40,9 @@ export class MetaCallbacksController {
       throw new BadRequestException('invalid signed_request');
     }
     this._logger.log(`meta deauthorize: verified via ${parsed.source} (user ${parsed.payload.user_id}, issued_at ${parsed.payload.issued_at})`);
-    const result = await this._meta.deauthorize(parsed.family, parsed.payload.user_id);
+    const result = parsed.scopes?.length
+      ? await this._meta.deauthorize(parsed.family, parsed.payload.user_id, parsed.scopes)
+      : await this._meta.deauthorize(parsed.family, parsed.payload.user_id);
     return { ok: true, channels: result.channels };
   }
 
@@ -55,7 +57,9 @@ export class MetaCallbacksController {
       throw new BadRequestException('invalid signed_request');
     }
     this._logger.log(`meta data-deletion: verified via ${parsed.source} (user ${parsed.payload.user_id}, issued_at ${parsed.payload.issued_at})`);
-    const result = await this._meta.requestDeletion(parsed.family, parsed.payload.user_id);
+    const result = parsed.scopes?.length
+      ? await this._meta.requestDeletion(parsed.family, parsed.payload.user_id, parsed.scopes)
+      : await this._meta.requestDeletion(parsed.family, parsed.payload.user_id);
     // Exactly the shape Meta expects back.
     return { url: result.url, confirmation_code: result.confirmation_code };
   }

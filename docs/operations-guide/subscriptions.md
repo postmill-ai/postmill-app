@@ -305,11 +305,28 @@ Subscribe to these events:
 - `invoice.upcoming`
 - `invoice.payment_succeeded`
 - `invoice.payment_failed`
+- `charge.refunded`
+- `charge.dispute.created`
 
 Copy the webhook signing secret into `STRIPE_SIGNING_KEY`. The controller rejects events whose
-`metadata.service !== 'postmill'` (except for the invoice events, which are inspected per
-subscription). Events are recorded in the payment-event ledger (the `StripeEvent` table, shared by
-every provider) for idempotency; redeliveries of the same `event.id` are ignored.
+`metadata.service !== 'postmill'` (except for the invoice and charge-refund/dispute events, which
+are inspected through their subscription or payment intent). Events are recorded in the
+payment-event ledger (the `StripeEvent` table, shared by every provider) for idempotency;
+redeliveries of the same `event.id` are ignored.
+
+A full `charge.refunded` or an opened `charge.dispute.created` for a Postmill-owned charge
+immediately cancels the organization's subscription and falls back to the Starter limits; a partial
+`charge.refunded` leaves the subscription active for an operator to judge. When the refund came
+from `POST /billing/refund-charges`, the endpoint records that choice before calling Stripe, so the
+resulting `charge.refunded` webhook honors it even when it arrives while the refund request is still
+in flight: `false` keeps the subscription active, while the default `true` path recognizes that the
+operator request already cancelled it instead of reporting it as left active. A delayed webhook for
+an already-cancelled operator refund never tears down a later resubscription (the recorded row id,
+vendor ref and purchase identifier must still match, including legacy rows with a null vendor ref),
+and a failed or partial retry preserves any decision already recorded for a charge — finalized or
+pending for an earlier attempt — without overwriting it. Every refund/dispute webhook raises an
+operator alert (logged warning, audit row when the organization resolves, and an email to
+`ADMIN_NOTIFICATIONS_EMAIL` when configured).
 
 ## Subscription lifecycle
 
@@ -386,7 +403,10 @@ Redeem a code with `POST /billing/lifetime` and body `{ "code": "v2:…" }`. The
 with `AuthService.fixedDecryption`, applies the `AGENCY` plan permanently (`isLifetime: true`), and
 records the decrypted plaintext in `UsedCodes` so the same code cannot be reused and in
 `RedeemedLifetimeCode` as a permanent tombstone. The tombstone has no organization link, so deleting
-the redeeming org (or its owner user) cannot free the code for a second redemption. Redemption is
+the redeeming org (or its owner user) cannot free the code for a second redemption. `UsedCodes` is
+kept as a detached legacy-visible receipt (`orgId` becomes `NULL`) so v1.7.0 replicas still reject
+the code during a rolling upgrade, and an insert trigger mirrors legacy-written receipts into
+`RedeemedLifetimeCode` before detached rows can be cleaned up. Redemption is
 tenant self-service for members with `billing:manage` (the `/billing/lifetime` page); only minting
 is operator-only.
 
@@ -395,8 +415,15 @@ This path is intended for special deals, migration credits, or operator-granted 
 ## Charges, refunds, and cancellation
 
 - `GET /billing/charges` lists succeeded charges and links to Stripe receipts/PDFs.
-- `POST /billing/refund-charges` refunds specific charge IDs. **Operator-only:** the caller must
-  be a super-admin (`User.isSuperAdmin`); a tenant org owner gets 403.
+- `POST /billing/refund-charges` refunds specific charge IDs and, by default, immediately cancels
+  the vendor subscription so a refunded customer cannot keep renewing. Body
+  `{ "chargeIds": ["ch_…"], "cancelSubscription": true }`; pass `"cancelSubscription": false` to
+  keep the subscription active for a goodwill or partial refund (the later `charge.refunded`
+  webhook honors that choice and only alerts/audits). The response is
+  `{ refunded, failed, cancelled }`. **Operator-only:** the caller must be a super-admin
+  (`User.isSuperAdmin`); a tenant org owner gets 403. If the refund succeeds but vendor
+  cancellation fails, the request answers 400 with the refunded charge IDs and the operator can
+  retry cancellation with `POST /billing/cancel-subscription`.
 - `POST /billing/add-subscription` grants a manual plan and is likewise **operator-only**
   (super-admin). Tenants cannot grant themselves a paid plan.
 - `POST /billing/cancel` schedules cancellation at period end and emails the operator-defined

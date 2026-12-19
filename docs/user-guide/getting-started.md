@@ -36,12 +36,12 @@ channels across social media, chat platforms, blogging platforms, and email:
 
 | # | Channel            | Identifier           | Auth Method               |
 |---|--------------------|----------------------|---------------------------|
-| 1 | X                  | `x`                  | OAuth 2.0                 |
+| 1 | X                  | `x`                  | OAuth 1.0a (Consumer Keys) |
 | 2 | LinkedIn           | `linkedin`           | OAuth 2.0                 |
 | 3 | LinkedIn Page      | `linkedin-page`      | OAuth 2.0                 |
 | 4 | Reddit             | `reddit`             | OAuth 2.0                 |
 | 5 | Instagram Business | `instagram`          | Facebook OAuth            |
-| 6 | Instagram Standalone | `instagram-standalone` | Username + Password   |
+| 6 | Instagram Standalone | `instagram-standalone` | OAuth 2.0 (Instagram Login) |
 | 7 | Facebook Page      | `facebook`           | OAuth 2.0                 |
 | 8 | Threads            | `threads`            | OAuth 2.0                 |
 | 9 | YouTube            | `youtube`            | OAuth 2.0                 |

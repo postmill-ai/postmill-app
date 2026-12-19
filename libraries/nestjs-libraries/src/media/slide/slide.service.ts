@@ -140,8 +140,9 @@ export class SlideService {
       return finished?.artifactUrl || job.id;
     } catch (err) {
       if (err instanceof UnknownCompletionError) {
-        // Completion is ambiguous; the stored artifact is preserved for
-        // reconciliation. Never overwrite a possible success with failed.
+        // The stored artifact/job state is ambiguous; never fail/refund a possible
+        // success. Report the artifact if the completion landed, else the job id
+        // so the recovered row can still be observed.
         this._logger.warn(
           `Slide job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
         );

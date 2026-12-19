@@ -165,6 +165,22 @@ export type NormalizedPaymentEvent =
       /** Add-on failures notify the billing contact without entering organization dunning. */
       isAddon?: boolean;
     })
+  | (NormalizedEventBase & {
+      type: 'payment.refunded';
+      providerChargeRef?: string;
+      amountCents?: number;
+      currency?: string;
+      /** True when the vendor reports the whole charge refunded (not a partial refund). */
+      fullRefund: boolean;
+    })
+  | (NormalizedEventBase & {
+      type: 'payment.disputed';
+      providerChargeRef?: string;
+      providerDisputeRef?: string;
+      amountCents?: number;
+      currency?: string;
+      reason?: string;
+    })
   | (NormalizedEventBase & { type: 'addons.changed' })
   | (NormalizedEventBase & {
       type: 'subscription.renewal_upcoming';
@@ -358,6 +374,17 @@ export interface PaymentsCapability {
   ): Promise<{ cancelAt: Date | null; cancelAtPeriodEnd: boolean; canceledNow: boolean }>;
   /** Immediate teardown; reports whether the vendor still had anything to cancel. */
   cancelNow?(customerRef: string): Promise<PaymentsCancelResult>;
+  /**
+   * Cancel one specific subscription at the vendor without touching the org's
+   * other subscriptions on the same customer (used to stop a duplicate
+   * subscription created by a second completed checkout). Reports whether the
+   * vendor still had anything to cancel; absent on providers whose vendors
+   * cannot cancel server-side (the native stores).
+   */
+  cancelSubscription?(
+    customerRef: string,
+    providerSubscriptionRef: string,
+  ): Promise<PaymentsCancelResult>;
   finishTrial?(customerRef: string): Promise<void>;
   checkDiscount?(customerRef: string): Promise<boolean>;
   applyDiscount?(customerRef: string): Promise<boolean>;

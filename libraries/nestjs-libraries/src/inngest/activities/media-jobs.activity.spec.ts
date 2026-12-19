@@ -25,6 +25,7 @@ function makeActivity(opts: {
 }) {
   const lifecycle = {
     reclaimStaleLandingJobs: vi.fn().mockResolvedValue(0),
+    reconcilePendingPostCompletions: vi.fn().mockResolvedValue(0),
     resumePendingExtraArtifactBatches: vi.fn().mockResolvedValue(0),
     processJob: vi.fn().mockResolvedValue('pending'),
   };
@@ -117,6 +118,17 @@ describe('MediaJobsActivity', () => {
     await activity.processPendingMediaJobs();
 
     expect(lifecycle.reclaimStaleLandingJobs).toHaveBeenCalled();
+  });
+
+  it('reconciles outstanding post-completion side effects on the sweep', async () => {
+    const { activity, lifecycle } = makeActivity({ pending: [] });
+    lifecycle.reconcilePendingPostCompletions.mockResolvedValue(1);
+
+    const result = await activity.processPendingMediaJobs();
+
+    expect(lifecycle.reconcilePendingPostCompletions).toHaveBeenCalledTimes(1);
+    expect(result.processed).toBe(1);
+    expect(result.completed).toBe(1);
   });
 
   it('resumes unfinished extra-artifact batches whose primary already completed', async () => {

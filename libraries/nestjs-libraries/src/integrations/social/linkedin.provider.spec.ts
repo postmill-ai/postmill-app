@@ -114,11 +114,14 @@ describe('LinkedIn - comment capabilities', () => {
       expect(result.author.name).toBe('Test User');
     });
 
-    it('handles API error gracefully (returns fallback with empty platformCommentId)', async () => {
+    it('rejects with check-before-retrying guidance on an API error', async () => {
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('API error'));
-      const result = await provider.replyToComment('user-123', 'tok', 'post-123', 'parent-1', 'Thanks!', mockIntegration);
-      expect(result.platformCommentId).toBe('');
-      expect(result.content).toBe('Thanks!');
+      await expect(
+        provider.replyToComment('user-123', 'tok', 'post-123', 'parent-1', 'Thanks!', mockIntegration),
+      ).rejects.toMatchObject({
+        name: 'BadBodyError',
+        message: expect.stringContaining('Check the post on LinkedIn before trying again'),
+      });
     });
 
     it('sends POST to the parent comment URN for a nested reply', async () => {

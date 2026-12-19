@@ -889,6 +889,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getPostsByGroup: vi.fn().mockResolvedValue([]),
     getGroupCreationMethods: vi.fn().mockResolvedValue([]),
     deletePost: vi.fn().mockResolvedValue({ count: 0, post: null, posts: [] }),
+    deletePostsForGroups: vi.fn().mockResolvedValue({ count: 0, posts: [] }),
     deleteImportedPostsByGroup: vi.fn().mockResolvedValue({ count: 0, ids: [] }),
     getPostRootsByGroup: vi.fn(),
     getCampaignDrafts: vi.fn().mockResolvedValue([]),
@@ -898,6 +899,7 @@ function makePostsService(overrides: Record<string, any> = {}) {
     getErrorsByPostIds: vi.fn(),
     changeState: vi.fn().mockResolvedValue(undefined),
     changePostStatus: vi.fn().mockResolvedValue(1),
+    updateApprovalStatus: vi.fn().mockResolvedValue({ count: 1 }),
     changeDate: vi.fn().mockResolvedValue({ date: '2030-01-01' }),
     markPostPaused: vi.fn().mockResolvedValue(1),
     changeGroupDate: vi.fn().mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]),
@@ -2079,6 +2081,56 @@ describe('1.2 — changePostStatus approval gate', () => {
   });
 });
 
+describe('approveDraft campaign membership gate', () => {
+  it('rejects approving a detached draft without updating approval status', async () => {
+    const { service, postRepository, auditService } = makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'DRAFT',
+      campaignId: null,
+      content: 'Detached draft',
+    });
+
+    await expect(
+      service.approveDraft('org-1', 'p1', 'user-1')
+    ).rejects.toThrow('Draft is not attached to a campaign');
+    expect(postRepository.updateApprovalStatus).not.toHaveBeenCalled();
+    expect(auditService.create).not.toHaveBeenCalled();
+  });
+
+  it('approves a campaign draft and records the audit event', async () => {
+    const { service, postRepository, campaignsRepository, auditService } =
+      makePostsService();
+    postRepository.getPostById.mockResolvedValue({
+      id: 'p1',
+      state: 'DRAFT',
+      campaignId: 'camp-1',
+      content: 'Campaign draft',
+    });
+    campaignsRepository.findById.mockResolvedValue({
+      id: 'camp-1',
+      name: 'Launch',
+    });
+
+    await expect(
+      service.approveDraft('org-1', 'p1', 'user-1')
+    ).resolves.toEqual({ id: 'p1', approvalStatus: 'approved' });
+    expect(postRepository.updateApprovalStatus).toHaveBeenCalledWith(
+      'p1',
+      'org-1',
+      'approved',
+      'user-1'
+    );
+    expect(auditService.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'campaign.draft.approve',
+        entityId: 'camp-1',
+        entityName: 'Launch',
+      })
+    );
+  });
+});
+
 describe('1.2b — scheduling revalidates stored drafts', () => {
   const validResult = (overrides: Record<string, any> = {}) => ({
     id: 'int-1',
@@ -2129,6 +2181,42 @@ describe('1.2b — scheduling revalidates stored drafts', () => {
     expect(validateSpy).not.toHaveBeenCalled();
     expect(postRepository.changePostStatus).not.toHaveBeenCalled();
   });
+
+  it.each(['ERROR', 'QUEUE'] as const)(
+    're-queues a past-dated %s post without running the draft scheduling gate',
+    async (state) => {
+      const { service, postRepository } = makePostsService();
+      postRepository.getPostById.mockResolvedValue(
+        futurePost({
+          state,
+          publishDate: dayjs.utc().subtract(1, 'day').toDate(),
+        })
+      );
+      const validateSpy = vi
+        .spyOn(service, 'validatePosts')
+        .mockRejectedValue(new Error('draft validation must not run'));
+      const startSpy = vi
+        .spyOn(service, 'startWorkflow')
+        .mockResolvedValue(undefined);
+
+      await expect(
+        service.changePostStatus('org-1', 'p1', 'schedule')
+      ).resolves.toEqual({ id: 'p1', state: 'QUEUE' });
+      expect(validateSpy).not.toHaveBeenCalled();
+      expect(postRepository.changePostStatus).toHaveBeenCalledWith(
+        'p1',
+        'QUEUE',
+        'org-1'
+      );
+      expect(startSpy).toHaveBeenCalledWith(
+        'youtube',
+        'p1',
+        'org-1',
+        State.QUEUE,
+        undefined
+      );
+    }
+  );
 
   it('rejects a draft whose provider validation fails, with the provider error', async () => {
     const { service, postRepository } = makePostsService();
@@ -4646,6 +4734,17 @@ describe('imported post mutation guards', () => {
 });
 
 describe('PostsService.deletePostsForChannel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.mocked(isInngestEnabled).mockReturnValue(true);
+    vi.mocked(inngest.send).mockResolvedValue(undefined);
+  });
+
   it('deletes ordinary groups and deliberately preserves imported snapshots', async () => {
     const { service, integrationService, postRepository } = makePostsService({
       integrationService: {
@@ -4663,10 +4762,9 @@ describe('PostsService.deletePostsForChannel', () => {
           { group: 'imported-1', creationMethod: CreationMethod.IMPORT },
           { group: 'ordinary-2', creationMethod: CreationMethod.WEB },
         ]),
-        deletePost: vi.fn().mockResolvedValue({
-          count: 1,
-          post: null,
-          posts: [],
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 2,
+          posts: [{ id: 'parent-1' }, { id: 'parent-2' }],
         }),
       },
     });
@@ -4686,17 +4784,23 @@ describe('PostsService.deletePostsForChannel', () => {
     );
     expect(postRepository.getPostsByGroup).not.toHaveBeenCalled();
     expect(deletePostSpy).not.toHaveBeenCalled();
-    expect(postRepository.deletePost.mock.calls).toEqual([
-      ['org-1', 'ordinary-1'],
-      ['org-1', 'ordinary-2'],
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledWith(
+      'org-1',
+      ['ordinary-1', 'ordinary-2']
+    );
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith([
+      { name: 'post/cancel', data: { postId: 'parent-1' } },
+      { name: 'post/cancel', data: { postId: 'parent-2' } },
     ]);
   });
 
-  it('batches the creation-method guard into one query for large channels', async () => {
-    const groups = Array.from({ length: 50 }, (_, index) => ({
+  it('soft-deletes 1,000 posts with bounded queries and one batched cancel send', async () => {
+    const groups = Array.from({ length: 1_000 }, (_, index) => ({
       group: `group-${index}`,
     }));
-    const { service, postRepository } = makePostsService({
+    const parents = groups.map((_, index) => ({ id: `post-${index}` }));
+    const { service, integrationService, postRepository } = makePostsService({
       integrationService: {
         getPostsForChannel: vi.fn().mockResolvedValue(groups),
       },
@@ -4707,10 +4811,9 @@ describe('PostsService.deletePostsForChannel', () => {
             creationMethod: CreationMethod.WEB,
           }))
         ),
-        deletePost: vi.fn().mockResolvedValue({
-          count: 1,
-          post: null,
-          posts: [],
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 1_000,
+          posts: parents,
         }),
       },
     });
@@ -4719,9 +4822,22 @@ describe('PostsService.deletePostsForChannel', () => {
       service.deletePostsForChannel('org-1', 'channel-1')
     ).resolves.toBeUndefined();
 
+    expect(integrationService.getPostsForChannel).toHaveBeenCalledTimes(1);
     expect(postRepository.getGroupCreationMethods).toHaveBeenCalledTimes(1);
     expect(postRepository.getPostsByGroup).not.toHaveBeenCalled();
-    expect(postRepository.deletePost).toHaveBeenCalledTimes(50);
+    expect(postRepository.deletePost).not.toHaveBeenCalled();
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledTimes(1);
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledWith(
+      'org-1',
+      groups.map(({ group }) => group)
+    );
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(inngest.send).toHaveBeenCalledWith(
+      parents.map(({ id }) => ({
+        name: 'post/cancel',
+        data: { postId: id },
+      }))
+    );
   });
 
   it('returns without querying posts when the channel has no groups', async () => {
@@ -4740,31 +4856,45 @@ describe('PostsService.deletePostsForChannel', () => {
       'channel-1'
     );
     expect(postRepository.getGroupCreationMethods).not.toHaveBeenCalled();
-    expect(postRepository.deletePost).not.toHaveBeenCalled();
+    expect(postRepository.deletePostsForGroups).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
   });
 
-  it('attempts every eligible group and surfaces cleanup failures', async () => {
+  it('does nothing when every group is an imported snapshot', async () => {
+    const { service, postRepository } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'imported-1' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'imported-1', creationMethod: CreationMethod.IMPORT },
+        ]),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(postRepository.deletePostsForGroups).not.toHaveBeenCalled();
+    expect(inngest.send).not.toHaveBeenCalled();
+  });
+
+  it('surfaces cleanup failures so the channel delete is blocked', async () => {
     const { service, postRepository } = makePostsService({
       integrationService: {
         getPostsForChannel: vi
           .fn()
-          .mockResolvedValue([
-            { group: 'fails' },
-            { group: 'succeeds' },
-            { group: 'misses' },
-          ]),
+          .mockResolvedValue([{ group: 'fails' }, { group: 'other' }]),
       },
       postRepository: {
         getGroupCreationMethods: vi.fn().mockResolvedValue([
           { group: 'fails', creationMethod: CreationMethod.WEB },
-          { group: 'succeeds', creationMethod: CreationMethod.WEB },
-          { group: 'misses', creationMethod: CreationMethod.WEB },
+          { group: 'other', creationMethod: CreationMethod.WEB },
         ]),
-        deletePost: vi
+        deletePostsForGroups: vi
           .fn()
-          .mockRejectedValueOnce(new Error('database unavailable'))
-          .mockResolvedValueOnce({ count: 1, post: null, posts: [] })
-          .mockResolvedValueOnce({ count: 0, post: null, posts: [] }),
+          .mockRejectedValue(new Error('database unavailable')),
       },
     });
     const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => {});
@@ -4773,9 +4903,88 @@ describe('PostsService.deletePostsForChannel', () => {
       service.deletePostsForChannel('org-1', 'channel-1')
     ).rejects.toMatchObject({ status: 500 });
 
-    expect(postRepository.deletePost).toHaveBeenCalledTimes(3);
-    expect(errorSpy).toHaveBeenCalledTimes(2);
+    expect(postRepository.deletePostsForGroups).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(inngest.send).not.toHaveBeenCalled();
     errorSpy.mockRestore();
+  });
+
+  it('treats a zero-row soft-delete as a cleanup failure', async () => {
+    const { service, postRepository } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'misses' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'misses', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi
+          .fn()
+          .mockResolvedValue({ count: 0, posts: [] }),
+      },
+    });
+    const errorSpy = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).rejects.toMatchObject({ status: 500 });
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(inngest.send).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it('logs a warning but completes when the batched cancel send fails', async () => {
+    const warnSpy = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
+    vi.mocked(inngest.send).mockRejectedValue(new Error('Inngest down'));
+    const { service } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'ordinary-1' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'ordinary-1', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 1,
+          posts: [{ id: 'parent-1' }],
+        }),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(inngest.send).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to send post/cancel events for 1 post')
+    );
+    warnSpy.mockRestore();
+  });
+
+  it('skips the batched cancel send when Inngest is disabled', async () => {
+    vi.mocked(isInngestEnabled).mockReturnValue(false);
+    const { service } = makePostsService({
+      integrationService: {
+        getPostsForChannel: vi.fn().mockResolvedValue([{ group: 'ordinary-1' }]),
+      },
+      postRepository: {
+        getGroupCreationMethods: vi.fn().mockResolvedValue([
+          { group: 'ordinary-1', creationMethod: CreationMethod.WEB },
+        ]),
+        deletePostsForGroups: vi.fn().mockResolvedValue({
+          count: 1,
+          posts: [{ id: 'parent-1' }],
+        }),
+      },
+    });
+
+    await expect(
+      service.deletePostsForChannel('org-1', 'channel-1')
+    ).resolves.toBeUndefined();
+
+    expect(inngest.send).not.toHaveBeenCalled();
   });
 });
 

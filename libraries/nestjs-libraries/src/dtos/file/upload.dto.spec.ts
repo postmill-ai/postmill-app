@@ -67,6 +67,24 @@ describe.each([
   });
 });
 
+describe('UploadServerBodyDto saveAttemptKey', () => {
+  it('accepts a stable client-generated attempt identifier', () => {
+    const dto = plainToInstance(UploadServerBodyDto, {
+      saveAttemptKey: '5b0c0f0e-2e0c-4e55-9d6d-6a7c9c6e2f11',
+    });
+    expect(dto.saveAttemptKey).toBe('5b0c0f0e-2e0c-4e55-9d6d-6a7c9c6e2f11');
+    expect(validateSync(dto as object)).toHaveLength(0);
+  });
+
+  it.each(['has space', 'slash/key', 'x'.repeat(129), 42])(
+    'rejects invalid attempt key %o',
+    (saveAttemptKey) => {
+      const dto = plainToInstance(UploadServerBodyDto, { saveAttemptKey });
+      expect(validateSync(dto as object)).not.toHaveLength(0);
+    },
+  );
+});
+
 describe('UploadSimpleBodyDto preventSave', () => {
   // Guards the sibling @Transform on the same DTO against collateral damage.
   it('coerces the multipart string "true"', () => {
@@ -77,6 +95,20 @@ describe('UploadSimpleBodyDto preventSave', () => {
   it('coerces any other multipart string to false', () => {
     const dto = plainToInstance(UploadSimpleBodyDto, { preventSave: 'no' });
     expect(dto.preventSave).toBe(false);
+  });
+});
+
+describe('UploadSimpleBodyDto voiceoverRecording', () => {
+  it('coerces the multipart string "true"', () => {
+    const dto = plainToInstance(UploadSimpleBodyDto, { voiceoverRecording: 'true' });
+    expect(dto.voiceoverRecording).toBe(true);
+    expect(validateSync(dto as object)).toHaveLength(0);
+  });
+
+  it('coerces any other multipart string to false', () => {
+    const dto = plainToInstance(UploadSimpleBodyDto, { voiceoverRecording: 'no' });
+    expect(dto.voiceoverRecording).toBe(false);
+    expect(validateSync(dto as object)).toHaveLength(0);
   });
 });
 

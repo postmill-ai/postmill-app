@@ -7,9 +7,10 @@ import {
   Res,
   Query,
   Param,
+  Headers,
   HttpException,
   HttpStatus,
-  BadRequestException,
+  ConflictException,
   NotFoundException,
   ForbiddenException,
 } from '@nestjs/common';
@@ -19,6 +20,7 @@ import {
   copilotRuntimeNestEndpoint,
 } from '@copilotkit/runtime';
 import { BuiltInAgent } from '@copilotkit/runtime/v2';
+import { ApiHeader } from '@nestjs/swagger';
 import { GetOrgFromRequest } from '@postmill-ai/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@postmill-ai/nestjs-libraries/user/user.from.request';
 import { Organization, User } from '@prisma/client';
@@ -33,7 +35,18 @@ import { AIModelProvider } from '@postmill-ai/nestjs-libraries/ai/ai-model.provi
 import { BudgetExceeded, GuardrailViolation } from '@postmill-ai/nestjs-libraries/ai/governance/errors';
 import { FeatureFlagsService } from '@postmill-ai/nestjs-libraries/feature-flags';
 import { RolesService } from '@postmill-ai/nestjs-libraries/database/prisma/roles/roles.service';
-import { CommsConfirmationGate } from '@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate';
+import {
+  CommsConfirmationGate,
+  type UiExecutionError,
+} from '@postmill-ai/nestjs-libraries/chat/tools/comms-confirmation.gate';
+
+/** Stable machine code for a confirmation already used with a different idempotency key. */
+export const CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE =
+  'confirmation_idempotency_conflict';
+/** Stable machine code for a confirmation that is currently executing. */
+export const CONFIRMATION_EXECUTING_CODE = 'confirmation_executing';
+/** Stable machine code for a persisted failed outcome (original response and replays). */
+export const CONFIRMATION_OUTCOME_FAILED_CODE = 'confirmation_outcome_failed';
 
 export type AgentRequestContext = {
   // Set by @ag-ui/mastra from the CopilotKit readables, never by this controller.
@@ -234,20 +247,66 @@ export class CopilotController {
     }
   }
 
+  private _throwFailedOutcome(error: UiExecutionError): never {
+    const statusCode = error.statusCode || HttpStatus.BAD_REQUEST;
+    throw new HttpException(
+      {
+        statusCode,
+        code: CONFIRMATION_OUTCOME_FAILED_CODE,
+        message: error.message,
+      },
+      statusCode,
+    );
+  }
+
+  private _describeExecutionFailure(err: unknown): UiExecutionError {
+    if (err instanceof HttpException) {
+      const status = err.getStatus();
+      const response = err.getResponse() as any;
+      const raw =
+        typeof response === 'string'
+          ? response
+          : response?.message ?? response?.error ?? err.message;
+      const message = Array.isArray(raw)
+        ? raw.join(', ')
+        : typeof raw === 'string' && raw
+        ? raw
+        : err.message || 'The approved action failed';
+      return { statusCode: status, message };
+    }
+    return {
+      statusCode: HttpStatus.BAD_REQUEST,
+      message: (err as Error)?.message || 'The approved action failed',
+    };
+  }
+
   /**
    * Approve a browser-agent action parked by `CommsConfirmationGate` in UI mode.
    * The human click is the trust boundary: the unguessable confirmation id is
-   * consumed one-shot (org/user-scoped) before the parked tool call is re-run
+   * claimed one-shot (org/user-scoped) before the parked tool call is re-run
    * server-side, so a model-initiated call can never execute an outward or
    * destructive tool on its own.
+   *
+   * The claim persists an `executing` / `completed` / `failed` outcome under the
+   * confirmation id; retries replay that outcome (including generated-artifact
+   * result data and definitive errors) instead of returning 404 for a consumed
+   * record. The optional X-Idempotency-Key is bound to the outcome so a
+   * retry with a different key is refused rather than replaying.
    */
   @Post('/confirmations/:id')
   @RequirePermission('posts', 'create')
   @CheckPolicies([AuthorizationActions.Create, Sections.MCP])
+  @ApiHeader({
+    name: 'x-idempotency-key',
+    required: false,
+    description:
+      'Optional. A retry after an ambiguous failure should repeat the same key; the persisted outcome (result or definitive error) is replayed instead of executing the action twice.',
+  })
   async confirmAgentAction(
     @GetOrgFromRequest() organization: Organization,
     @GetUserFromRequest() user: User,
     @Param('id') id: string,
+    @Headers('x-idempotency-key') idempotencyKey?: string,
   ) {
     if (this._featureFlagsService.isDisabled('agent')) {
       throw new HttpException(
@@ -277,14 +336,37 @@ export class CopilotController {
     // tool registry the gate re-invokes through is populated BEFORE consuming
     // the one-shot record.
     await this._mastraService.mastra();
-    const pending = await this._confirmationGate.consumeUiPending(
+    const claim = await this._confirmationGate.claimUiPending(
       id,
       organization.id,
       user.id,
+      idempotencyKey,
     );
-    if (!pending) {
+    if (claim.state === 'missing') {
       throw new NotFoundException('Confirmation not found or expired');
     }
+    if (claim.state === 'conflict') {
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        code: CONFIRMATION_IDEMPOTENCY_CONFLICT_CODE,
+        message:
+          'Confirmation was already used with a different idempotency key',
+      });
+    }
+    if (claim.state === 'executing') {
+      throw new ConflictException({
+        statusCode: HttpStatus.CONFLICT,
+        code: CONFIRMATION_EXECUTING_CODE,
+        message: 'This action is already being processed. Please try again.',
+      });
+    }
+    if (claim.state === 'completed') {
+      return claim.result;
+    }
+    if (claim.state === 'failed') {
+      this._throwFailedOutcome(claim.error);
+    }
+    const pending = claim.pending;
 
     const requestContext = new RequestContext<AgentRequestContext>();
     requestContext.set('organization', JSON.stringify(organization));
@@ -303,29 +385,52 @@ export class CopilotController {
       }),
     );
 
+    let result: any;
     try {
-      const result = (await this._confirmationGate.executeConfirmed(
+      result = (await this._confirmationGate.executeConfirmed(
         pending,
         requestContext,
       )) as any;
-      // Tools return model-facing error objects for recoverable failures
-      // (quota, validation, disconnected channel). Surface them as a real 4xx
-      // so the approval card shows the reason instead of a success.
-      if (result && typeof result === 'object') {
-        if (typeof result.errors === 'string') {
-          throw new BadRequestException(result.errors);
-        }
-        if (typeof result.error === 'string') {
-          throw new BadRequestException(result.error);
-        }
-      }
-      return result;
     } catch (err) {
-      if (err instanceof HttpException) throw err;
-      throw new BadRequestException(
-        (err as Error)?.message || 'The approved action failed',
+      const failure = this._describeExecutionFailure(err);
+      await this._confirmationGate.failUiPending(
+        pending,
+        failure,
+        idempotencyKey,
       );
+      this._throwFailedOutcome(failure);
     }
+
+    // Tools return model-facing error objects for recoverable failures
+    // (quota, validation, disconnected channel). Surface them as a real 4xx
+    // so the approval card shows the reason instead of a success — and persist
+    // that failure so an ambiguous retry replays the same response.
+    if (result && typeof result === 'object') {
+      const modelError =
+        typeof result.errors === 'string'
+          ? result.errors
+          : typeof result.error === 'string'
+          ? result.error
+          : null;
+      if (modelError !== null) {
+        const failure: UiExecutionError = {
+          statusCode: HttpStatus.BAD_REQUEST,
+          message: modelError,
+        };
+        await this._confirmationGate.failUiPending(
+          pending,
+          failure,
+          idempotencyKey,
+        );
+        this._throwFailedOutcome(failure);
+      }
+    }
+    await this._confirmationGate.completeUiPending(
+      pending,
+      result,
+      idempotencyKey,
+    );
+    return result;
   }
 
   @Get('/:thread/list')

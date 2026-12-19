@@ -365,8 +365,9 @@ export class MediaStudioService {
         return { jobId: job.id };
       } catch (err) {
         if (err instanceof UnknownCompletionError) {
-          // The terminal completion is ambiguous; the row is parked for stale
-          // reconciliation or already completed. Never fail/refund it here.
+          // The terminal completion is ambiguous (the row may already be completed
+          // or recoverable from its stored artifact). Never fail/refund it here;
+          // return the job id so the caller can observe the reconciled state.
           this._logger.warn(
             `Media studio job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
           );

@@ -340,7 +340,9 @@ export class AnalyticsDetailService {
       // by their in-window contribution against the pre-window baseline
       // (absent ⇒ 0) instead of by raw lifetime value. Percent metrics rank by
       // their latest level, matching aggregatePostSnapshotTotal.
-      let topPostsSnapshots;
+      let topPostsSnapshots: Awaited<
+        ReturnType<AnalyticsRepository['getMetricDetailTopPosts']>
+      >;
       let topPostBaselines: Map<string, number>;
       if (scoped) {
         topPostBaselines = baselines;
@@ -369,8 +371,8 @@ export class AnalyticsDetailService {
         .slice(0, 10)
         .map(({ row, value }) => ({
           postId: row.postId,
-          content: (row.post as any)?.content?.substring(0, 200) || '',
-          publishedAt: (row.post as any)?.publishDate?.toISOString() || '',
+          content: row.post?.content?.substring(0, 200) || '',
+          publishedAt: row.post?.publishDate?.toISOString() || '',
           value,
           integrationId: row.integrationId,
         }));

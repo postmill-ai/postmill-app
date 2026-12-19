@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 
 const fetchMock = vi.fn();
+const toasterShowMock = vi.fn();
 const mutateFilesMock = vi.fn();
 const onMutateMock = vi.fn();
 const openModalMock = vi.fn();
@@ -22,7 +23,7 @@ vi.mock('@postmill-ai/react/translation/get.transation.service.client', () => ({
   useT: () => (_key: string, fallback: string) => fallback,
 }));
 vi.mock('@postmill-ai/react/toaster/toaster', () => ({
-  useToaster: () => ({ show: vi.fn() }),
+  useToaster: () => ({ show: toasterShowMock }),
 }));
 vi.mock('@postmill-ai/react/helpers/use.media.directory', () => ({
   useMediaDirectory: () => ({ set: (path: string) => path }),
@@ -121,6 +122,7 @@ beforeEach(() => {
   pickerOptions = null;
   fetchMock.mockReset();
   fetchMock.mockResolvedValue({ ok: true, json: async () => ({}) });
+  toasterShowMock.mockReset();
   mutateFilesMock.mockReset();
   onMutateMock.mockReset();
   openModalMock.mockReset();
@@ -244,6 +246,26 @@ describe('CampaignFilesSection permissions', () => {
     await openedConfirm([{ fileId: 'f1' }]);
     await pickerOptions.onConfirm([{ fileId: 'f1' }]);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('settles a mixed attachment batch, refreshes, warns, and returns only confirmed ids', async () => {
+    permissionMap = { 'posts:create': false, 'posts:update': true };
+    renderSection();
+    expect(pickerOptions.onConfirm).toBeTypeOf('function');
+    fetchMock
+      .mockResolvedValueOnce({ ok: true })
+      .mockRejectedValueOnce(new Error('network down'));
+
+    const outcome = await pickerOptions.onConfirm([{ fileId: 'f1' }, { fileId: 'f2' }]);
+
+    expect(outcome).toEqual(['f1']);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(toasterShowMock).toHaveBeenCalledWith(
+      '{{count}} of {{total}} files could not be attached',
+      'warning'
+    );
+    expect(mutateFilesMock).toHaveBeenCalledTimes(1);
+    expect(onMutateMock).toHaveBeenCalledTimes(1);
   });
 
   it('shows neutral empty-state copy to read-only roles without referencing Add files', () => {

@@ -20,7 +20,21 @@ import { decryptPostIntegrationTokens } from '@postmill-ai/nestjs-libraries/data
 import { isVideoPath } from '@postmill-ai/helpers/utils/video.extensions';
 import { redactSecrets } from '@postmill-ai/provider-kernel';
 import type { PostRelease, SocialPublishedPost } from '@postmill-ai/provider-kernel';
-import { DETACHED_CAMPAIGN_APPROVAL_RESET } from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
+import {
+  ATTACHED_CAMPAIGN_APPROVAL_RESET,
+  campaignAssignmentApprovalReset,
+  DETACHED_CAMPAIGN_APPROVAL_RESET,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/campaign-approval';
+import {
+  comparePublicPostIds,
+  comparePublicPostsKeys,
+  decodePublicPostsCursor,
+  parseLegacyPublicPostsOffset,
+  publicPostsKey,
+  PUBLIC_POSTS_LEGACY_CHUNK_SIZE,
+  PUBLIC_POSTS_MAX_LIMIT,
+  PublicPostsCursor,
+} from './public.posts.cursor';
 
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
@@ -56,6 +70,92 @@ export interface StalePublishingRecovery {
   reset: number;
   flagged: StalePublishingFlag[];
 }
+
+interface OccurrenceStream {
+  post: any;
+  iterator: Generator<Date>;
+  nextDate: Date;
+}
+
+function compareOccurrenceStreams(a: OccurrenceStream, b: OccurrenceStream) {
+  const diff = a.nextDate.getTime() - b.nextDate.getTime();
+  return diff !== 0 ? diff : comparePublicPostIds(a.post.id, b.post.id);
+}
+
+// Small binary min-heap ordered by (occurrence publishDate, base post id). It
+// merges the per-base-row occurrence streams without expanding whole windows.
+class OccurrenceHeap {
+  private _items: OccurrenceStream[] = [];
+
+  get size() {
+    return this._items.length;
+  }
+
+  peek(): OccurrenceStream | undefined {
+    return this._items[0];
+  }
+
+  push(item: OccurrenceStream) {
+    this._items.push(item);
+    let index = this._items.length - 1;
+    while (index > 0) {
+      const parent = Math.floor((index - 1) / 2);
+      if (compareOccurrenceStreams(this._items[parent], this._items[index]) <= 0) {
+        break;
+      }
+      [this._items[parent], this._items[index]] = [
+        this._items[index],
+        this._items[parent],
+      ];
+      index = parent;
+    }
+  }
+
+  pop(): OccurrenceStream | undefined {
+    if (!this._items.length) {
+      return undefined;
+    }
+    const root = this._items[0];
+    const last = this._items.pop()!;
+    if (this._items.length) {
+      this._items[0] = last;
+      let index = 0;
+      while (true) {
+        const left = index * 2 + 1;
+        const right = left + 1;
+        let smallest = index;
+        if (
+          left < this._items.length &&
+          compareOccurrenceStreams(this._items[left], this._items[smallest]) < 0
+        ) {
+          smallest = left;
+        }
+        if (
+          right < this._items.length &&
+          compareOccurrenceStreams(this._items[right], this._items[smallest]) < 0
+        ) {
+          smallest = right;
+        }
+        if (smallest === index) {
+          break;
+        }
+        [this._items[index], this._items[smallest]] = [
+          this._items[smallest],
+          this._items[index],
+        ];
+        index = smallest;
+      }
+    }
+    return root;
+  }
+}
+
+// KAN-2598: claim at most this many stale PUBLISHING rows per hourly sweep. A
+// large outage backlog is drained across sweeps instead of creating one
+// unbounded burst of durable cancel/notification steps. Rows are processed
+// oldest-first and leave PUBLISHING as they are handled, so later sweeps
+// continue from the remaining backlog without a separate stored cursor.
+export const STALE_PUBLISHING_BATCH_SIZE = 50;
 
 @Injectable()
 export class PostsRepository {
@@ -218,6 +318,318 @@ export class PostsRepository {
     });
   }
 
+  private _mapPostPayload(post: any) {
+    // Derive a compact media type from the (heavy) image JSON and the per-post
+    // heading colour from `settings`, then strip the raw `image`/`settings` so the
+    // calendar payload stays lean.
+    const { image, settings, campaign, ...rest } = post;
+    let color: string | null = null;
+    if (settings) {
+      try {
+        color = JSON.parse(settings)?.color ?? null;
+      } catch {
+        color = null;
+      }
+    }
+    return {
+      ...rest,
+      mediaType: this._computeMediaType(image),
+      color,
+      campaignColor: campaign && !campaign.deletedAt ? campaign.color ?? null : null,
+      thumb: this._computeThumb(image),
+    };
+  }
+
+  // Lazily yield one base post's occurrences in the window starting from the
+  // SQL-computed first occurrence (already after the keyset cursor).
+  private *_iterPostOccurrences(
+    post: any,
+    firstOccurrence: Date,
+    endDate: Date
+  ): Generator<Date> {
+    const end = dayjs.utc(endDate);
+    let current = dayjs.utc(firstOccurrence);
+    const interval = post.intervalInDays;
+    const recurring =
+      interval != null && Number.isInteger(interval) && interval > 0;
+
+    if (!recurring) {
+      if (!current.isAfter(end)) {
+        yield current.toDate();
+      }
+      return;
+    }
+
+    while (!current.isAfter(end)) {
+      yield current.toDate();
+      current = current.add(interval, 'days');
+    }
+  }
+
+  private _sqlUtcTimestamp(date: Date): string {
+    return date.toISOString().replace('T', ' ').replace(/Z$/, '');
+  }
+
+  private _parseOccurrenceDate(value: Date | string): Date {
+    if (value instanceof Date) return value;
+    const iso = value.includes('T') ? value : value.replace(' ', 'T');
+    return new Date(/[zZ]|[+-]\d\d:\d\d$/.test(iso) ? iso : `${iso}Z`);
+  }
+
+  /**
+   * Return at most `take` base posts that can contribute an occurrence in the
+   * requested window, ordered by their *first occurrence* key rather than the
+   * base row's publishDate. That lets the heap fetch only rows whose next
+   * occurrence can reach the requested page + lookahead, even when thousands
+   * of old recurring series exist.
+   *
+   * Non-recurring rows must fall inside [lowerDate, endDate]. Recurring rows
+   * use SQL date arithmetic to advance their publishDate to the first
+   * occurrence at/after lowerDate; a same-timestamp cursor tie advances a
+   * recurring row by one interval (or excludes a non-recurring row) so the
+   * result key is strictly after the cursor. All id ordering uses COLLATE "C"
+   * to match the JS code-point comparator and avoid database-collation drift.
+   */
+  private _queryPublicPostCandidates(
+    orgId: string,
+    lowerDate: Date,
+    endDate: Date,
+    cursor: PublicPostsCursor | null,
+    afterFirstKey: PublicPostsCursor | null,
+    take: number
+  ): Promise<Array<{ id: string; firstOccurrence: Date | string }>> {
+    const lowerSql = this._sqlUtcTimestamp(lowerDate);
+    const endSql = this._sqlUtcTimestamp(endDate);
+    const cursorDateSql = cursor
+      ? this._sqlUtcTimestamp(new Date(cursor.publishDateMs))
+      : null;
+    const cursorId = cursor?.id ?? null;
+    const afterDateSql = afterFirstKey
+      ? this._sqlUtcTimestamp(new Date(afterFirstKey.publishDateMs))
+      : null;
+    const afterId = afterFirstKey?.id ?? null;
+
+    return this._post.$queryRaw<
+      Array<{ id: string; firstOccurrence: Date | string }>
+    >`
+      WITH base AS (
+        SELECT
+          p."id",
+          p."publishDate",
+          p."intervalInDays",
+          CASE
+            WHEN p."intervalInDays" IS NOT NULL AND p."intervalInDays" > 0 THEN
+              p."publishDate" + make_interval(
+                days => (
+                  CASE
+                    WHEN ${lowerSql}::timestamp <= p."publishDate" THEN 0
+                    ELSE (
+                      (
+                        ROUND(EXTRACT(EPOCH FROM (${lowerSql}::timestamp - p."publishDate")) * 1000)::bigint
+                        + (p."intervalInDays"::bigint * 86400000) - 1
+                      ) / (p."intervalInDays"::bigint * 86400000)
+                    )::int * p."intervalInDays"
+                  END
+                )
+              )
+            ELSE p."publishDate"
+          END AS "nextOccurrence"
+        FROM "Post" p
+        INNER JOIN "Integration" i ON i."id" = p."integrationId"
+        WHERE p."deletedAt" IS NULL
+          AND p."parentPostId" IS NULL
+          AND p."organizationId" = ${orgId}
+          AND p."publishDate" IS NOT NULL
+          AND i."deletedAt" IS NULL
+          AND i."organizationId" = ${orgId}
+          AND p."publishDate" <= ${endSql}::timestamp
+          AND (
+            (p."intervalInDays" IS NOT NULL AND p."intervalInDays" > 0)
+            OR p."publishDate" >= ${lowerSql}::timestamp
+          )
+      ),
+      resolved AS (
+        SELECT
+          b."id",
+          CASE
+            WHEN ${cursorDateSql}::timestamp IS NOT NULL
+              AND b."intervalInDays" IS NOT NULL AND b."intervalInDays" > 0
+              AND b."nextOccurrence" = ${cursorDateSql}::timestamp
+              AND (b."id" COLLATE "C") <= (${cursorId}::text COLLATE "C")
+            THEN b."nextOccurrence" + make_interval(days => b."intervalInDays")
+            ELSE b."nextOccurrence"
+          END AS "firstOccurrence"
+        FROM base b
+      )
+      SELECT r."id", r."firstOccurrence"
+      FROM resolved r
+      WHERE r."firstOccurrence" <= ${endSql}::timestamp
+        AND (
+          ${cursorDateSql}::timestamp IS NULL
+          OR r."firstOccurrence" > ${cursorDateSql}::timestamp
+          OR (
+            r."firstOccurrence" = ${cursorDateSql}::timestamp
+            AND (r."id" COLLATE "C") > (${cursorId}::text COLLATE "C")
+          )
+        )
+        AND (
+          ${afterDateSql}::timestamp IS NULL
+          OR r."firstOccurrence" > ${afterDateSql}::timestamp
+          OR (
+            r."firstOccurrence" = ${afterDateSql}::timestamp
+            AND (r."id" COLLATE "C") > (${afterId}::text COLLATE "C")
+          )
+        )
+      ORDER BY r."firstOccurrence" ASC, (r."id" COLLATE "C") ASC
+      LIMIT ${take}
+    `;
+  }
+
+  /**
+   * Bounded public listing: walks base rows in first-occurrence keyset chunks
+   * and merges their recurrence occurrences lazily via a min-heap. The SQL
+   * query filters old recurring series to ones whose next occurrence at/after
+   * the cursor is inside the window and orders by that occurrence, so app work
+   * is bounded to the requested page + one lookahead entry.
+   */
+  private async _getPublicPostsPage(
+    orgId: string,
+    query: GetPostsDto,
+    startDate: Date,
+    endDate: Date,
+    postSelect: Prisma.PostSelect
+  ): Promise<any[]> {
+    const limit = Math.min(
+      Math.max(1, query.limit ?? PUBLIC_POSTS_MAX_LIMIT),
+      PUBLIC_POSTS_MAX_LIMIT
+    );
+    const rawCursor = query.cursor as string | number | null | undefined;
+    const rawNextCursor = query.nextCursor;
+    let afterCursor: PublicPostsCursor | null = null;
+    let legacyOffset = 0;
+    if (rawNextCursor != null) {
+      afterCursor = decodePublicPostsCursor(String(rawNextCursor));
+    } else if (rawCursor != null) {
+      const offset = parseLegacyPublicPostsOffset(rawCursor);
+      if (offset != null) {
+        legacyOffset = offset;
+      } else {
+        afterCursor = decodePublicPostsCursor(String(rawCursor));
+      }
+    }
+
+    const lowerDate = afterCursor
+      ? new Date(Math.max(startDate.getTime(), afterCursor.publishDateMs))
+      : startDate;
+
+    // Legacy numeric offsets discard entries one at a time; fetch them in
+    // larger fixed chunks so a deep offset cannot trigger one query per row.
+    const chunkSize =
+      legacyOffset > 0
+        ? Math.max(limit + 1, PUBLIC_POSTS_LEGACY_CHUNK_SIZE)
+        : limit + 1;
+    const needed = limit + 1;
+    const heap = new OccurrenceHeap();
+    const results: any[] = [];
+    let lastFetchedKey: PublicPostsCursor | null = null;
+    let exhausted = false;
+    let skipRemaining = legacyOffset;
+
+    while (results.length < needed) {
+      // Only emit the heap minimum once the last fetched base row's first
+      // occurrence key is at/after it: every occurrence from an un-fetched
+      // row has a key >= that row's first occurrence, so nothing can precede
+      // the heap minimum.
+      while (!exhausted) {
+        const min = heap.peek();
+        if (
+          min &&
+          lastFetchedKey &&
+          comparePublicPostsKeys(
+            publicPostsKey({ publishDate: min.nextDate, id: min.post.id }),
+            lastFetchedKey
+          ) <= 0
+        ) {
+          break;
+        }
+
+        const candidates = await this._queryPublicPostCandidates(
+          orgId,
+          lowerDate,
+          endDate,
+          afterCursor,
+          lastFetchedKey,
+          chunkSize
+        );
+        if (!candidates.length) {
+          exhausted = true;
+          break;
+        }
+
+        const ids = candidates.map((candidate) => candidate.id);
+        const posts = await this._post.model.post.findMany({
+          where: {
+            id: { in: ids },
+            organizationId: orgId,
+            deletedAt: null,
+            parentPostId: null,
+          },
+          select: postSelect,
+        });
+        const byId = new Map(posts.map((post) => [post.id, post]));
+
+        for (const candidate of candidates) {
+          const post = byId.get(candidate.id);
+          if (!post) continue;
+          const firstOccurrence = this._parseOccurrenceDate(
+            candidate.firstOccurrence
+          );
+          const iterator = this._iterPostOccurrences(
+            post,
+            firstOccurrence,
+            endDate
+          );
+          const first = iterator.next();
+          if (!first.done) {
+            heap.push({ post, iterator, nextDate: first.value });
+          }
+        }
+
+        const lastCandidate = candidates[candidates.length - 1];
+        lastFetchedKey = publicPostsKey({
+          publishDate: this._parseOccurrenceDate(
+            lastCandidate.firstOccurrence
+          ),
+          id: lastCandidate.id,
+        });
+        if (candidates.length < chunkSize) {
+          exhausted = true;
+        }
+      }
+
+      const stream = heap.pop();
+      if (!stream) {
+        break;
+      }
+      const item = {
+        ...stream.post,
+        publishDate: stream.nextDate,
+        actualDate: stream.post.publishDate,
+      };
+      const next = stream.iterator.next();
+      if (!next.done) {
+        heap.push({ ...stream, nextDate: next.value });
+      }
+      if (skipRemaining > 0) {
+        skipRemaining -= 1;
+        continue;
+      }
+      results.push(item);
+    }
+
+    return results;
+  }
+
   async getPosts(
     orgId: string,
     query: GetPostsDto,
@@ -233,6 +645,60 @@ export class PostsRepository {
     const requestedEnd = dayjs.utc(query.endDate);
     const maxEnd = dayjs.utc(startDate).add(MAX_WINDOW_DAYS, 'day');
     const endDate = (requestedEnd.isAfter(maxEnd) ? maxEnd : requestedEnd).toDate();
+
+    const postSelect = {
+      id: true,
+      content: true,
+      publishDate: true,
+      releaseURL: true,
+      releaseId: true,
+      state: true,
+      error: true,
+      pausedAt: true,
+      intervalInDays: true,
+      group: true,
+      creationMethod: true,
+      campaignId: true,
+      campaign: { select: { color: true, deletedAt: true } },
+      approvalStatus: true,
+      image: true,
+      settings: true,
+      lastViews: true,
+      lastLikes: true,
+      lastComments: true,
+      commentCount: true,
+      tags: {
+        select: {
+          tag: true,
+        },
+      },
+      integration: {
+        select: {
+          id: true,
+          providerIdentifier: true,
+          providerConfigId: true,
+          refreshNeeded: true,
+          name: true,
+          picture: true,
+          // Channel handle — the calendar's mini-post cards render it as @handle.
+          profile: true,
+        },
+      },
+    } satisfies Prisma.PostSelect;
+
+    if (options.complete) {
+      const page = await this._getPublicPostsPage(
+        orgId,
+        query,
+        startDate,
+        endDate,
+        postSelect
+      );
+      if (userId) {
+        await this._enrichWithUnreadComments(page, userId);
+      }
+      return page.map((post) => this._mapPostPayload(post));
+    }
 
     const list = await this._post.model.post.findMany({
       where: {
@@ -275,51 +741,8 @@ export class PostsRepository {
         deletedAt: null,
         parentPostId: null,
       },
-      // The public API paginates after expansion and therefore needs the full
-      // window; retain the internal calendar's bounded base query.
-      orderBy: options.complete
-        ? [{ publishDate: 'asc' as const }, { id: 'asc' as const }]
-        : undefined,
-      take: options.complete ? undefined : 1000,
-      select: {
-        id: true,
-        content: true,
-        publishDate: true,
-        releaseURL: true,
-        releaseId: true,
-        state: true,
-        error: true,
-        pausedAt: true,
-        intervalInDays: true,
-        group: true,
-        creationMethod: true,
-        campaignId: true,
-        campaign: { select: { color: true, deletedAt: true } },
-        approvalStatus: true,
-        image: true,
-        settings: true,
-        lastViews: true,
-        lastLikes: true,
-        lastComments: true,
-        commentCount: true,
-        tags: {
-          select: {
-            tag: true,
-          },
-        },
-        integration: {
-          select: {
-            id: true,
-            providerIdentifier: true,
-            providerConfigId: true,
-            refreshNeeded: true,
-            name: true,
-            picture: true,
-            // Channel handle — the calendar's mini-post cards render it as @handle.
-            profile: true,
-          },
-        },
-      },
+      take: 1000,
+      select: postSelect,
     });
 
     const posts = list.reduce((all, post) => {
@@ -358,39 +781,11 @@ export class PostsRepository {
       return [...all, ...addMorePosts];
     }, [] as any[]);
 
-    if (options.complete) {
-      posts.sort(
-        (a, b) =>
-          dayjs.utc(a.publishDate).valueOf() - dayjs.utc(b.publishDate).valueOf() ||
-          a.id.localeCompare(b.id),
-      );
-    }
-
     if (userId) {
       await this._enrichWithUnreadComments(posts, userId);
     }
 
-    // Derive a compact media type from the (heavy) image JSON and the per-post
-    // heading colour from `settings`, then strip the raw `image`/`settings` so the
-    // calendar payload stays lean.
-    return posts.map((post) => {
-      const { image, settings, campaign, ...rest } = post;
-      let color: string | null = null;
-      if (settings) {
-        try {
-          color = JSON.parse(settings)?.color ?? null;
-        } catch {
-          color = null;
-        }
-      }
-      return {
-        ...rest,
-        mediaType: this._computeMediaType(image),
-        color,
-        campaignColor: campaign && !campaign.deletedAt ? campaign.color ?? null : null,
-        thumb: this._computeThumb(image),
-      };
-    });
+    return posts.map((post) => this._mapPostPayload(post));
   }
 
   async getUndatedDrafts(orgId: string) {
@@ -648,6 +1043,41 @@ export class PostsRepository {
     });
 
     return { count, post: posts[0] ?? null, posts };
+  }
+
+  /**
+   * Soft-delete every active group for a channel in a single statement and
+   * return all parent (channel-root) post ids so the caller can cancel their
+   * pending publish runs. Parent ids are read before the soft-delete, matching
+   * deletePost's ordering.
+   */
+  async deletePostsForGroups(orgId: string, groups: string[]) {
+    if (!groups.length) {
+      return { count: 0, posts: [] as Array<{ id: string }> };
+    }
+
+    const posts = await this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        group: { in: groups },
+        parentPostId: null,
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    const { count } = await this._post.model.post.updateMany({
+      where: {
+        organizationId: orgId,
+        group: { in: groups },
+      },
+      data: {
+        deletedAt: new Date(),
+      },
+    });
+
+    return { count, posts };
   }
 
   /**
@@ -1078,25 +1508,197 @@ export class PostsRepository {
   // automatically. Surface them as a retryable failure so the user (who may have
   // re-posted by hand already) decides whether to publish; never dispatch an
   // unexpected months-old post on the first sweep after an outage or upgrade.
+  //
+  // KAN-2776: thread children (`parentPostId` set) need the same treatment as
+  // roots — the finder only dispatches root rows, so a stranded QUEUE child can
+  // never be published automatically — but their stored `publishDate` is the
+  // shared root schedule, not their actual due time. The root run waits each
+  // child's `delay` sequentially, so a long thread's later children can still be
+  // legitimately scheduled more than 2 days after the root date. Only age out a
+  // child once its own scheduled due time (the freshest publish date along its
+  // ancestor chain — the shared root date, or a retried child/ancestor's fresh
+  // publish date — plus the cumulative delays from there through the child) is
+  // more than 2 days overdue, and never while an ancestor is actively
+  // publishing under a fresh claim.
   async flagAgedOutQueueAsError(): Promise<number> {
-    const { count } = await this._post.model.post.updateMany({
+    const cutoff = dayjs.utc().subtract(2, 'day').toDate();
+    const queuedWhere = {
+      state: 'QUEUE' as const,
+      deletedAt: null,
+      integrationId: { not: null },
+      pausedAt: null,
+      organization: { pausedAt: null },
+    };
+
+    // Roots keep the original age window: their publishDate is their schedule.
+    const { count: rootCount } = await this._post.model.post.updateMany({
       where: {
-        state: 'QUEUE',
-        deletedAt: null,
-        integrationId: { not: null },
-        pausedAt: null,
-        organization: { pausedAt: null },
+        ...queuedWhere,
         parentPostId: null,
-        publishDate: {
-          lt: dayjs.utc().subtract(2, 'day').toDate(),
-        },
+        publishDate: { lt: cutoff },
       },
       data: {
         state: 'ERROR',
         error: AGED_OUT_QUEUE_ERROR,
       },
     });
-    return count;
+
+    const candidates = await this._post.model.post.findMany({
+      where: {
+        ...queuedWhere,
+        parentPostId: { not: null },
+        publishDate: { lt: cutoff },
+      },
+      select: {
+        id: true,
+        parentPostId: true,
+        publishDate: true,
+        delay: true,
+        group: true,
+        organizationId: true,
+      },
+    });
+
+    if (!candidates.length) {
+      return rootCount;
+    }
+
+    const groups = Array.from(
+      new Set(candidates.map((post: any) => post.group).filter(Boolean))
+    );
+    const threadRows = groups.length
+      ? await this._post.model.post.findMany({
+          where: { group: { in: groups }, deletedAt: null },
+          select: {
+            id: true,
+            parentPostId: true,
+            publishDate: true,
+            delay: true,
+            state: true,
+            updatedAt: true,
+            group: true,
+            organizationId: true,
+          },
+        })
+      : [];
+    const postsById = new Map<string, any>();
+    for (const row of threadRows) {
+      postsById.set(row.id, row);
+    }
+    // Always use the freshest candidate snapshot if the group query omitted a
+    // row (for example a mock/partial query), so the child itself is present.
+    for (const row of candidates) {
+      if (!postsById.has(row.id)) {
+        postsById.set(row.id, row);
+      }
+    }
+
+    const now = dayjs.utc();
+    const clampDelayMinutes = (value: unknown) => {
+      const minutes = Number(value ?? 0);
+      return Number.isFinite(minutes)
+        ? Math.min(1440, Math.max(0, minutes))
+        : 0;
+    };
+    const flagChildIds: string[] = [];
+
+    for (const child of candidates) {
+      if (!child.publishDate) {
+        continue;
+      }
+      const childPublishDate = dayjs.utc(child.publishDate);
+      let dueDate = childPublishDate.add(
+        clampDelayMinutes(child.delay),
+        'minute'
+      );
+
+      // Walk the thread chain up to its root to derive the child's actual
+      // scheduled due time. The root's `delay` is ignored by the publisher
+      // (only follow-ups sleep), and each subsequent item waits its own delay.
+      const chain: any[] = [];
+      const seen = new Set<string>();
+      let current: any = child;
+      let root: any = null;
+      while (current && !seen.has(current.id)) {
+        seen.add(current.id);
+        chain.unshift(current);
+        if (!current.parentPostId) {
+          root = current;
+          break;
+        }
+        const parent = postsById.get(current.parentPostId);
+        if (!parent) {
+          break;
+        }
+        current = parent;
+      }
+
+      if (root?.publishDate) {
+        // An ancestor (root or retried child) currently publishing with a fresh
+        // claim is alive; its later children are about to be scheduled/waited
+        // for by that run, even if the shared root publishDate is old (for
+        // example a recovered/post-now run or a resumed retry).
+        const hasActivePublishingAncestor = chain.some(
+          (ancestor: any) =>
+            ancestor.state === 'PUBLISHING' &&
+            ancestor.updatedAt &&
+            dayjs.utc(ancestor.updatedAt).isAfter(now.subtract(3, 'hour'))
+        );
+        if (hasActivePublishingAncestor) {
+          continue;
+        }
+
+        // The live schedule starts from the freshest publishDate along the
+        // ancestor chain: normally the shared root publishDate, but a retried
+        // child/ancestor has its own fresh publishDate set by retryPost and its
+        // resumed run waits its delay (then every later child's delay) from
+        // there. Ignore the root's own delay (only follow-ups sleep), and count
+        // the delay of the fresh node itself when it is a follow-up.
+        let baseIndex = 0;
+        let baseDate = dayjs.utc(chain[0].publishDate);
+        for (let index = 1; index < chain.length; index++) {
+          const candidateDate = chain[index]?.publishDate;
+          if (candidateDate && dayjs.utc(candidateDate).isAfter(baseDate)) {
+            baseIndex = index;
+            baseDate = dayjs.utc(candidateDate);
+          }
+        }
+        let cumulativeDelay = 0;
+        for (
+          let index = baseIndex === 0 ? 1 : baseIndex;
+          index < chain.length;
+          index++
+        ) {
+          cumulativeDelay += clampDelayMinutes(chain[index]?.delay);
+        }
+        dueDate = baseDate.add(cumulativeDelay, 'minute');
+      }
+
+      if (dueDate.isBefore(dayjs.utc(cutoff))) {
+        flagChildIds.push(child.id);
+      }
+    }
+
+    if (!flagChildIds.length) {
+      return rootCount;
+    }
+
+    const { count: childCount } = await this._post.model.post.updateMany({
+      where: {
+        ...queuedWhere,
+        parentPostId: { not: null },
+        id: { in: flagChildIds },
+        // Re-check the age predicate so a child retried/rescheduled between
+        // the read and this write is not flipped to ERROR.
+        publishDate: { lt: cutoff },
+      },
+      data: {
+        state: 'ERROR',
+        error: AGED_OUT_QUEUE_ERROR,
+      },
+    });
+
+    return rootCount + childCount;
   }
 
   // KAN-1084: older PUBLISHING rows fall outside recoverStalePublishing's 2-day
@@ -1154,7 +1756,11 @@ export class PostsRepository {
   //
   // Partition:
   //   - claimed but never attempted (publishClaimedAt set, publishAttemptedAt
-  //     null) -> reset to QUEUE so the finder retries
+  //     null) on a root row -> reset to QUEUE so the finder retries
+  //   - claimed but never attempted on a thread child (parentPostId set) -> the
+  //     root-only finder can never dispatch it and Retry only accepts ERROR, so
+  //     resetting to QUEUE would strand it; flag ERROR for manual retry instead
+  //     (KAN-2776)
   //   - attempted or unstamped (no claim marker at all, e.g. rows already
   //     PUBLISHING at deploy) -> outcome unknown; flag ERROR for review
   // The flagging pass moves the row out of PUBLISHING, so it is idempotent.
@@ -1182,17 +1788,27 @@ export class PostsRepository {
       select: {
         id: true,
         organizationId: true,
+        parentPostId: true,
         publishClaimedAt: true,
         publishAttemptedAt: true,
         integration: { select: { name: true } },
       },
+      // KAN-2598: bound each sweep and keep a stable oldest-first order so
+      // remaining backlog rows are picked up by later sweeps as this batch
+      // leaves PUBLISHING.
+      orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
+      take: STALE_PUBLISHING_BATCH_SIZE,
     });
 
     const resetIds: string[] = [];
     const flagRows: StalePublishingFlag[] = [];
 
     for (const post of stale) {
-      if (post.publishClaimedAt && !post.publishAttemptedAt) {
+      if (
+        post.publishClaimedAt &&
+        !post.publishAttemptedAt &&
+        !post.parentPostId
+      ) {
         resetIds.push(post.id);
       } else {
         flagRows.push({
@@ -2588,15 +3204,62 @@ export class PostsRepository {
     const operations: Prisma.PrismaPromise<any>[] = [];
 
     if (campaignId !== undefined) {
-      operations.push(
-        this._post.model.post.updateMany({
-          where: { organizationId: orgId, group: root.group, deletedAt: null },
-          data: {
-            campaignId,
-            ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
-          },
-        })
-      );
+      const groupWhere = {
+        organizationId: orgId,
+        group: root.group,
+        deletedAt: null,
+      };
+      if (campaignId === null) {
+        operations.push(
+          this._post.model.post.updateMany({
+            where: groupWhere,
+            data: {
+              campaignId: null,
+              ...DETACHED_CAMPAIGN_APPROVAL_RESET,
+            },
+          })
+        );
+      } else {
+        // A group can mix campaigns and DRAFT/non-draft rows, so approval is
+        // compared per row. Any DRAFT coming from a different campaign (or
+        // detached) starts a fresh destination-campaign review; non-draft rows
+        // moving between campaigns clear approval state to null instead of
+        // becoming pending approval. Rows already in the destination and
+        // detached non-draft rows attaching keep their approval state.
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              state: State.DRAFT,
+              OR: [{ campaignId: null }, { campaignId: { not: campaignId } }],
+            },
+            data: { campaignId, ...ATTACHED_CAMPAIGN_APPROVAL_RESET },
+          })
+        );
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              state: { not: State.DRAFT },
+              campaignId: { not: null },
+              NOT: { campaignId },
+            },
+            data: { campaignId, ...DETACHED_CAMPAIGN_APPROVAL_RESET },
+          })
+        );
+        operations.push(
+          this._post.model.post.updateMany({
+            where: {
+              ...groupWhere,
+              OR: [
+                { campaignId },
+                { campaignId: null, state: { not: State.DRAFT } },
+              ],
+            },
+            data: { campaignId },
+          })
+        );
+      }
     }
 
     if (tagIds !== undefined) {
@@ -2622,11 +3285,22 @@ export class PostsRepository {
   }
 
   async setPostCampaign(id: string, orgId: string, campaignId: string | null) {
+    const current =
+      campaignId === null
+        ? null
+        : await this._post.model.post.findFirst({
+            where: { id, organizationId: orgId },
+            select: { campaignId: true, state: true },
+          });
     return this._post.model.post.updateMany({
       where: { id, organizationId: orgId },
       data: {
         campaignId,
-        ...(campaignId === null ? DETACHED_CAMPAIGN_APPROVAL_RESET : {}),
+        ...campaignAssignmentApprovalReset(
+          current?.campaignId,
+          campaignId,
+          current?.state
+        ),
       },
     });
   }

@@ -192,7 +192,7 @@ flow with no app registration — see [Postmill ID](./postmill-id.md). It does n
 | `mcp:posts:write` | Create and manage posts via MCP |
 | `mcp:admin` | Administrative operations (reserved) |
 
-Scopes are requested during the authorization flow and enforced on every authenticated MCP request. The authorization server metadata only advertises `mcp:read` and `mcp:posts:write`.
+Scopes are requested during the authorization flow and enforced on every authenticated MCP request. The authorization server metadata only advertises `mcp:read` and `mcp:posts:write`. At approval time (`POST /oauth/authorize`) the requested scope is clamped to the approving user's current role: only a system `owner`/`admin` (or a role-less platform super-admin) can persist `mcp:posts:write`; other roles persist at most `mcp:read`.
 
 ## Token resolution (for MCP)
 
@@ -200,8 +200,8 @@ In the MCP server, token resolution works as follows:
 
 1. The token is extracted from the `Authorization: Bearer <token>` header.
 2. If the token starts with `pos_`, it is resolved via `OAuthService.getOrgByOAuthToken()` → returns the org and user.
-3. OAuth-resolved tokens get scopes from the granted authorization, floored at `mcp:read`.
-4. Write operations via OAuth require `mcp:posts:write` in the granted scope.
+3. OAuth-resolved tokens get scopes from the granted authorization, floored at `mcp:read`, then intersected with the granting user's current organization role ceiling (the same owner/admin rule as API keys).
+4. Write operations via OAuth require `mcp:posts:write` in the resulting scope, so a viewer/member token cannot call write tools even when its stored consent carries the scope.
 
 ## Security notes
 

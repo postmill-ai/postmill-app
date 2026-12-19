@@ -49,10 +49,14 @@ describe('AiDesignerConversationalistService intake', () => {
 
   it('does no billable work when the dispatch signal is already aborted', async () => {
     await expect(
-      (service as any)._handler({
-        raw_input: makeInput(CONFIDENT_BRIEF),
-        metadata: { orgId: 'org1', signal: AbortSignal.abort() },
-      })
+      (service as any)._handler(
+        {
+          raw_input: makeInput(CONFIDENT_BRIEF),
+          metadata: { orgId: 'org1' },
+        },
+        undefined,
+        AbortSignal.abort()
+      )
     ).rejects.toThrow('Cancelled');
     expect(ai.generateText).not.toHaveBeenCalled();
   });
@@ -60,10 +64,14 @@ describe('AiDesignerConversationalistService intake', () => {
   it('threads the dispatch signal into the classification generateText call', async () => {
     const controller = new AbortController();
 
-    await (service as any)._handler({
-      raw_input: makeInput(CONFIDENT_BRIEF),
-      metadata: { orgId: 'org1', signal: controller.signal },
-    });
+    await (service as any)._handler(
+      {
+        raw_input: makeInput(CONFIDENT_BRIEF),
+        metadata: { orgId: 'org1' },
+      },
+      undefined,
+      controller.signal
+    );
 
     expect(ai.generateText.mock.calls[0][2].signal).toBe(controller.signal);
   });

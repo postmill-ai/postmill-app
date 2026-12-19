@@ -16,6 +16,7 @@ import { withCaptionClips } from './captions';
 import {
   canSplitClipAt,
   splitClipAnimation,
+  splitClipBeats,
   splitClipTransitions,
 } from './timeline-split';
 
@@ -170,14 +171,22 @@ export const freezeFrameAt = (
   const frozenAppearance = original.keyframes?.length || original.motionPath
     ? interpolateClipWithMotionPath(original, cutOffsetMs)
     : undefined;
+  // Beats are clip-local too: destructure them so the spreads cannot copy the
+  // original grid onto the hold, then give the first and resumed parts their
+  // own windows through the same rule Split uses.
+  const beatSplit = Array.isArray(original.beats)
+    ? splitClipBeats(original.beats, cutOffsetMs)
+    : undefined;
+  const { beats: _beats, ...clipWithoutBeats } = original;
 
   // One timed-text rule for Split and Freeze Frame: the first segment is
   // Split's first half, the hold keeps the cut's reveal/caption state for its
   // whole length (a speed-0 clip samples timed text at 0 plus wordsOffsetMs),
   // and the resumed segment continues from the cut like a split continuation.
   const first: VideoClip = {
-    ...original,
+    ...clipWithoutBeats,
     ...splitTimedText(original, cutOffsetMs).first,
+    ...(beatSplit ? { beats: beatSplit.first } : {}),
     id: genId(),
     endMs: splitPoint,
     keyframes: firstKeyframes,
@@ -198,7 +207,7 @@ export const freezeFrameAt = (
         : {}),
   };
   const freeze: VideoClip = {
-    ...original,
+    ...clipWithoutBeats,
     ...splitTimedText(original, cutOffsetMs).second,
     id: genId(),
     // Only the first half keeps the generating job's id; collaboration dedupes
@@ -229,8 +238,9 @@ export const freezeFrameAt = (
     freezeAtMs: undefined,
   };
   const resumed: VideoClip = {
-    ...original,
+    ...clipWithoutBeats,
     ...splitTimedText(original, cutOffsetMs).second,
+    ...(beatSplit ? { beats: beatSplit.second } : {}),
     id: genId(),
     jobId: undefined,
     startMs: splitPoint + freezeDuration,

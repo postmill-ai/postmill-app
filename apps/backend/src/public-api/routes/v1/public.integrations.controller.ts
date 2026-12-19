@@ -37,6 +37,10 @@ import { CheckPolicies } from '@postmill-ai/backend/services/auth/permissions/pe
 import { RequirePermission } from '@postmill-ai/backend/services/auth/rbac/require-permission.decorator';
 import { ChannelOAuthGuard } from '@postmill-ai/backend/services/auth/rbac/channel-oauth.guard';
 import { PostsService } from '@postmill-ai/nestjs-libraries/database/prisma/posts/posts.service';
+import {
+  encodePublicPostsCursor,
+  parseLegacyPublicPostsOffset,
+} from '@postmill-ai/nestjs-libraries/database/prisma/posts/public.posts.cursor';
 import { CreatePostDto } from '@postmill-ai/nestjs-libraries/dtos/posts/create.post.dto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { StorageService } from '@postmill-ai/nestjs-libraries/database/prisma/storage/storage.service';
@@ -303,22 +307,26 @@ export class PublicIntegrationsController {
     status: 200,
     description:
       'Posts in the requested publish-date window, capped at `limit` (default/max 100). ' +
-      '`cursor` is the offset for the next page; it is null when the last page is reached.',
+      '`cursor` is the legacy numeric offset for the next page and is null on the last page or when paging with `nextCursor`; ' +
+      '`nextCursor` is the opaque keyset cursor for the next page and is null on the last page.',
   })
   async getPosts(
     @GetOrgFromRequest() org: Organization,
     @Query() query: GetPostsDto
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    const all = (
-      await this._postsService.getPosts(org.id, query, { complete: true })
-    ).filter((post) => post.integration);
+    // The repository returns at most `limit + 1` entries: the requested page
+    // plus one lookahead row used to tell whether a next page exists.
+    const result = await this._postsService.getPosts(org.id, query, {
+      complete: true,
+    });
+    const all = result.filter((post) => post.integration);
 
     // J2 — bound the previously-unbounded array: always the paged shape, capped
     // at the hard max when no paging params are sent.
-    const offset = query.cursor ?? 0;
     const limit = query.limit ?? PUBLIC_POSTS_MAX_LIMIT;
-    const posts = all.slice(offset, offset + limit).map((post) => {
+    const page = all.slice(0, limit);
+    const posts = page.map((post) => {
       const releaseURLs = splitReleaseUrls(post.releaseURL);
       // Multi-destination posts store a comma-joined releaseURL. Keep the
       // singular field a usable URL and expose the full list additively.
@@ -326,12 +334,24 @@ export class PublicIntegrationsController {
       return { ...post, releaseURL: releaseURLs[0], releaseURLs };
     });
 
-    const nextOffset = offset + limit;
-    const cursor = nextOffset < all.length ? nextOffset : null;
+    const hasMore = all.length > limit;
+    // Keep the v1.6.0 numeric offset in `cursor` for existing clients and
+    // expose the opaque keyset position additively as `nextCursor`. A page
+    // fetched with `nextCursor` has no reliable offset, so leave `cursor` null
+    // rather than returning a misleading page-size value.
+    const cursor =
+      query.nextCursor == null && hasMore && page.length
+        ? (parseLegacyPublicPostsOffset(query.cursor) ?? 0) + page.length
+        : null;
+    const nextCursor =
+      hasMore && page.length
+        ? encodePublicPostsCursor(page[page.length - 1])
+        : null;
 
     return {
       posts,
       cursor,
+      nextCursor,
       // comments,
     };
   }

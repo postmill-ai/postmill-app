@@ -93,11 +93,13 @@ export const CommentInbox: FC = () => {
   // accumulates instead of swapping (the cursor never enters the SWR key).
   const [extraPages, setExtraPages] = useState<InboxResponse[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false);
   const filterGeneration = useRef(0);
 
   const updateFilters = useCallback((patch: Partial<ReplyFilters>) => {
     filterGeneration.current += 1;
     setExtraPages([]);
+    setLoadMoreFailed(false);
     setFilters((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -117,6 +119,7 @@ export const CommentInbox: FC = () => {
     setSearch('');
     filterGeneration.current += 1;
     setExtraPages([]);
+    setLoadMoreFailed(false);
     setFilters((prev) => ({
       integrationIds: [],
       campaignIds: [],
@@ -171,6 +174,7 @@ export const CommentInbox: FC = () => {
   // A fresh page-1 payload (filters changed / revalidation) resets accumulated pages.
   useEffect(() => {
     setExtraPages([]);
+    setLoadMoreFailed(false);
   }, [data]);
 
   // Keep the sortBy filter in sync with the priority-sort toggle.
@@ -257,13 +261,23 @@ export const CommentInbox: FC = () => {
   const loadMore = useCallback(async () => {
     if (!moreCursor || loadingMore) return;
     const generation = filterGeneration.current;
+    setLoadMoreFailed(false);
     setLoadingMore(true);
     try {
       const res = await fetch(`/posts/inbox?${buildParams(moreCursor, moreCursorId)}`);
-      if (res.ok) {
-        const page: InboxResponse = await res.json();
-        if (generation !== filterGeneration.current) return;
-        setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId }]);
+      if (generation !== filterGeneration.current) return;
+      if (!res.ok) {
+        // Never decode the error body as a page; keep the cursor so the user
+        // can retry the same request explicitly.
+        setLoadMoreFailed(true);
+        return;
+      }
+      const page: InboxResponse = await res.json();
+      if (generation !== filterGeneration.current) return;
+      setExtraPages((prev) => [...prev, { comments: page.comments || [], nextCursor: page.nextCursor, nextCursorId: page.nextCursorId }]);
+    } catch {
+      if (generation === filterGeneration.current) {
+        setLoadMoreFailed(true);
       }
     } finally {
       setLoadingMore(false);
@@ -598,13 +612,24 @@ export const CommentInbox: FC = () => {
       </div>
 
       {moreCursor && (
-        <button
-          onClick={loadMore}
-          disabled={loadingMore}
-          className="self-center px-[20px] py-[8px] bg-btnPrimary text-white text-[13px] font-medium rounded-[8px] transition-colors hover:bg-btnPrimary/90 disabled:opacity-50"
-        >
-          {loadingMore ? t('loading', 'Loading') : t('comment_inbox.load_more', 'Load more')}
-        </button>
+        <div className="flex flex-col items-center gap-[8px]">
+          {loadMoreFailed && (
+            <p role="alert" className="text-[13px] text-dangerText">
+              {t('comment_inbox.load_more_failed', "Couldn't load more comments")}
+            </p>
+          )}
+          <button
+            onClick={loadMore}
+            disabled={loadingMore}
+            className="self-center px-[20px] py-[8px] bg-btnPrimary text-white text-[13px] font-medium rounded-[8px] transition-colors hover:bg-btnPrimary/90 disabled:opacity-50"
+          >
+            {loadingMore
+              ? t('loading', 'Loading')
+              : loadMoreFailed
+                ? t('try_again', 'Try again')
+                : t('comment_inbox.load_more', 'Load more')}
+          </button>
+        </div>
       )}
     </div>
   );

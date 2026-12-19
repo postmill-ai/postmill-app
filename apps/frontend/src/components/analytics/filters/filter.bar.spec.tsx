@@ -118,6 +118,68 @@ describe('AnalyticsFilterBar', () => {
     expect(view.getByText('vs 12 окт. – 31 окт. 2026 г.')).toBeTruthy();
   });
 
+  it('re-infers the window when controlled dates change (browser Back)', () => {
+    const onRangeChange = vi.fn();
+    const view = render(
+      <AnalyticsFilterBar
+        {...props}
+        from="2026-11-01"
+        to="2026-11-07"
+        onRangeChange={onRangeChange}
+      />
+    );
+    fireEvent.click(view.getByRole('button', { name: 'Filter (1 applied)' }));
+
+    // Browser Back restores a Day URL owned by the parent, without clicking a
+    // window button in this component.
+    view.rerender(
+      <AnalyticsFilterBar
+        {...props}
+        from="2026-11-04"
+        to="2026-11-04"
+        onRangeChange={onRangeChange}
+      />
+    );
+
+    fireEvent.click(view.getByRole('button', { name: 'Previous period' }));
+    expect(onRangeChange).toHaveBeenLastCalledWith({
+      from: '2026-11-03',
+      to: '2026-11-03',
+      compare: false,
+    });
+
+    fireEvent.click(view.getByRole('button', { name: 'Next period' }));
+    expect(onRangeChange).toHaveBeenLastCalledWith({
+      from: '2026-11-05',
+      to: '2026-11-05',
+      compare: false,
+    });
+  });
+
+  it('keeps the custom picker open across rerenders with unchanged controlled dates', () => {
+    const view = render(
+      <AnalyticsFilterBar
+        {...props}
+        from="2026-11-04"
+        to="2026-11-04"
+      />
+    );
+    fireEvent.click(view.getByRole('button', { name: 'Filter (1 applied)' }));
+    fireEvent.click(view.getByRole('button', { name: 'Custom' }));
+    expect(document.body.querySelector('table')).toBeTruthy();
+
+    // An unrelated parent rerender must not collapse an in-progress selection.
+    view.rerender(
+      <AnalyticsFilterBar
+        {...props}
+        from="2026-11-04"
+        to="2026-11-04"
+        selectedChannels={['i1']}
+      />
+    );
+    expect(document.body.querySelector('table')).toBeTruthy();
+  });
+
   it('enables Clear all for a date-only filter and uses the atomic reset', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2024, 0, 31, 12));

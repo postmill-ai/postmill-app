@@ -470,9 +470,16 @@ export class AiMediaService {
   private async _assertMediaBudget(
     orgId: string | undefined,
     providerId: string,
+    operation: MediaOperation,
   ): Promise<string | undefined> {
     if (!this._budget) return undefined;
-    const check = await this._budget.checkBudget('media', orgId, providerId);
+    const check = await this._budget.checkBudget('media', orgId, providerId, {
+      // Lease the operation's known flat cost, not the 1 USD default: with a
+      // small remaining headroom the default lets the first in-flight call take
+      // all of it and rejects every concurrent call that is collectively under
+      // the cap (KAN-2724).
+      reservationUsd: OPERATION_COST_USD[operation],
+    });
     if (!check.allowed) {
       throw new BudgetExceeded(check.reason || 'Budget exceeded', 'media', orgId);
     }
@@ -1536,6 +1543,7 @@ export class AiMediaService {
       const reservationId = await this._assertMediaBudget(
         options?.orgId,
         candidate.adapter.identifier,
+        'image',
       );
       let providerAccepted = false;
       let spendRecorded = true;
@@ -1665,6 +1673,7 @@ export class AiMediaService {
       const reservationId = await this._assertMediaBudget(
         options?.orgId,
         candidate.adapter.identifier,
+        operation,
       );
       let providerAccepted = false;
       let spendRecorded = true;
@@ -1777,6 +1786,8 @@ export class AiMediaService {
               await this._lifecycle.completeJob(job, submission.artifactUrl, submission.metadata);
             } catch (err) {
               if (err instanceof UnknownCompletionError) {
+                // The terminal state is ambiguous: do not fail/refund or fall back to a
+                // second provider. The row is parked for stale-landing reconciliation.
                 this._logger.warn(
                   `Media job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
                 );
@@ -1901,6 +1912,7 @@ export class AiMediaService {
       const reservationId = await this._assertMediaBudget(
         options?.orgId,
         candidate.adapter.identifier,
+        'tts',
       );
       let providerAccepted = false;
       let spendRecorded = true;
@@ -1961,6 +1973,7 @@ export class AiMediaService {
       const reservationId = await this._assertMediaBudget(
         options?.orgId,
         candidate.adapter.identifier,
+        'stt',
       );
       let providerAccepted = false;
       let spendRecorded = true;
@@ -2054,6 +2067,7 @@ export class AiMediaService {
       const reservationId = await this._assertMediaBudget(
         options?.orgId,
         candidate.adapter.identifier,
+        'stt',
       );
       let providerAccepted = false;
       let spendRecorded = true;
@@ -2234,6 +2248,7 @@ export class AiMediaService {
         const reservationId = await this._assertMediaBudget(
           options?.orgId,
           candidate.adapter.identifier,
+          'upscale',
         );
         let providerAccepted = false;
         let spendRecorded = true;
@@ -2298,6 +2313,7 @@ export class AiMediaService {
         const reservationId = await this._assertMediaBudget(
           options?.orgId,
           candidate.adapter.identifier,
+          'bg-remove',
         );
         let providerAccepted = false;
         let spendRecorded = true;
@@ -2379,6 +2395,7 @@ export class AiMediaService {
         const reservationId = await this._assertMediaBudget(
           options?.orgId,
           candidate.adapter.identifier,
+          'inpaint',
         );
         let providerAccepted = false;
         let spendRecorded = true;
@@ -2641,6 +2658,7 @@ export class AiMediaService {
         const reservationId = await this._assertMediaBudget(
           options?.orgId,
           candidate.adapter.identifier,
+          'outpaint',
         );
         let providerAccepted = false;
         let spendRecorded = true;
@@ -2699,6 +2717,7 @@ export class AiMediaService {
       const reservationId = await this._assertMediaBudget(
         orgId,
         candidate.adapter.identifier,
+        'video-upscale',
       );
       let providerAccepted = false;
       let spendRecorded = true;
@@ -2774,7 +2793,8 @@ export class AiMediaService {
                 this._logger.warn(
                   `Media job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
                 );
-                return job.id;
+                const finished = await lifecycle.getJob(job.id, orgId).catch(() => null);
+                return finished?.artifactUrl || job.id;
               }
               throw err;
             }
@@ -2829,6 +2849,7 @@ export class AiMediaService {
       const reservationId = await this._assertMediaBudget(
         orgId,
         candidate.adapter.identifier,
+        'video-bg',
       );
       let providerAccepted = false;
       let spendRecorded = true;
@@ -2903,7 +2924,8 @@ export class AiMediaService {
                 this._logger.warn(
                   `Media job ${job.id} completion state unknown; leaving it for reconciliation: ${err.message}`,
                 );
-                return job.id;
+                const finished = await lifecycle.getJob(job.id, orgId).catch(() => null);
+                return finished?.artifactUrl || job.id;
               }
               throw err;
             }

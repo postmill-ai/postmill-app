@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import useSWR from 'swr';
 import { useFetch } from '@postmill-ai/helpers/utils/custom.fetch';
 import { createFetchError } from '@postmill-ai/frontend/components/settings/shared/fetch-error';
+import { shouldRetryReadError } from '@postmill-ai/frontend/components/shared/swr-read-retry';
+import { PaymentRequiredError } from '@postmill-ai/frontend/components/layout/payment-required';
 import { useT } from '@postmill-ai/react/translation/get.transation.service.client';
 import { Button } from '@postmill-ai/react/form/button';
 import {
@@ -157,7 +159,14 @@ const useMediaDefaults = () => {
   const load = useCallback(async () => {
     const res = await fetch('/settings/content/media-defaults');
     if (!res.ok) {
-      throw createFetchError('failed_to_load_media_defaults', 'Failed to load media defaults');
+      if (res.status === 402) {
+        throw new PaymentRequiredError('UPGRADE_REQUIRED');
+      }
+      throw createFetchError(
+        'failed_to_load_media_defaults',
+        'Failed to load media defaults',
+        res.status
+      );
     }
     return res.json() as Promise<MediaDefaultsResponse>;
   }, [fetch]);
@@ -167,6 +176,7 @@ const useMediaDefaults = () => {
     revalidateIfStale: false,
     refreshWhenHidden: false,
     refreshWhenOffline: false,
+    shouldRetryOnError: shouldRetryReadError,
   });
 };
 

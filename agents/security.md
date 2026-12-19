@@ -412,8 +412,11 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
 - `email_verified` is an **explicit stored proof** (`User.emailVerified`), never
   `User.activated`: OAuth users are created activated, LOCAL users auto-activate when email
   delivery is off, and an email-less provider lets the user type any address. True only after
-  an activation-link click or a provider-asserted verified address; placeholder
-  (`*.login.postmill.local`, wallet/Farcaster) addresses are never verified.
+  an activation-link click, a provider-asserted verified address, or the authenticated
+  re-verification flow (Account settings → Security → `POST /user/email-verification`, then
+  the purpose-scoped emailed link consumed by `POST /auth/verify-email`); placeholder
+  (`*.login.postmill.local`, wallet/Farcaster) addresses are never verified. Pre-upgrade
+  accounts are not backfilled from `activated` for this reason.
 - **Discovery uses the entered public app host.** `apps/frontend/src/proxy.ts` rewrites the exact
   `/.well-known/postmill-identity` path to `BACKEND_INTERNAL_URL` before auth redirects; both
   bundled nginx configurations route it directly to NestJS as a fast path. Advertised endpoints
@@ -520,7 +523,10 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   value must be `same-origin`/`none` when no URL source is present, and form content
   types with no browser source metadata fail closed. JSON without fetch metadata stays
   valid for non-browser clients; the frontend native-auth proxy forwards the browser's
-  original `Origin`, so its JSON submission passes the same check.
+  original `Origin`, so its JSON submission passes the same check. The native-auth proxy
+  itself requires same-origin browser evidence (`Sec-Fetch-Site: same-origin`, or a validated
+  same-origin `Origin`/`Referer` fallback) and rejects header-less form submissions before
+  calling the auth API or relaying `Set-Cookie`.
 - `/collaboration` WebSocket handshakes must include an `Origin` exactly matching
   `FRONTEND_URL` or `MAIN_URL`; missing and foreign origins are closed with `4003`
   before authentication (`CollaborationGateway.initialize`).
@@ -604,12 +610,15 @@ enforcement point (exact file/symbol). Cross-refs: `agents/backend.md`,
   `recordSpend` writes the real spend and drops that lease in the same locked transaction. This
   makes concurrent callers on any instance share headroom instead of each spending the same
   remaining budget. A caller is rejected only once spend plus in-flight leases reaches the cap
-  (minus the reservation buffer), not merely because the default estimate exceeds a small
-  remaining headroom. Pre-flight/whole-run gates pass `{ checkOnly: true }` and must never be used
-  immediately before a provider call. Abandoned leases expire after
-  `AI_BUDGET_RESERVATION_TTL_MS`; the default lease is `AI_BUDGET_RESERVATION_USD`. Every lease
-  site must release in a `finally` (streams also on error/cancel), because a leaked lease holds
-  cap headroom until it expires.
+  (minus the reservation buffer), not merely because its estimate exceeds a small remaining
+  headroom. Callers that know the cost pass `reservationUsd`: media paths lease
+  `OPERATION_COST_USD[operation]` (the flat per-operation estimate), AI text wrappers lease a
+  token-based estimate from the prompt and requested/max output tokens, and the AI image wrapper
+  leases `OPERATION_COST_USD.image`; `AI_BUDGET_RESERVATION_USD` is only the fallback when a
+  caller supplies no estimate. Pre-flight/whole-run gates pass `{ checkOnly: true }` and must never
+  be used immediately before a provider call. Abandoned leases expire after
+  `AI_BUDGET_RESERVATION_TTL_MS`. Every lease site must release in a `finally` (streams also on
+  error/cancel), because a leaked lease holds cap headroom until it expires.
 
 ## Disk-spooled uploads
 
@@ -657,7 +666,7 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   masking. Raw errors never reach chat; credentials, attachment contents and stacks must not be logged or
   sent to Sentry.
 
-## MCP scopes — `allowedScopes` is a ceiling
+## MCP scopes — `allowedScopes` and the user's role are ceilings
 
 - Every MCP request must hold `mcp:read` (`DEFAULT_MCP_SCOPES`); that is the only required
   scope. `mcpsettings.allowedScopes` is an allow-list **ceiling**: `createMcpScopeStrategy`
@@ -669,6 +678,16 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
   MCP entirely. The MCP entrypoints and the strategy read `mcpsettings` from
   `AiSettingsManager` per request (never capture it at boot), so disabling MCP or
   revoking a scope applies without a restart.
+- The granting user's **current organization role** is a second ceiling shared by both
+  credential types (`orgApiKeyMcpScopes` / `clampMcpScopesToRole` in
+  `libraries/nestjs-libraries/src/chat/mcp-scopes.ts`): only a system `owner`/`admin` role
+  (or a role-less platform super-admin) may hold `mcp:posts:write`; `viewer`, `member`,
+  `editor`, and custom roles are capped at `mcp:read`. `resolveAuthContext` intersects
+  OAuth `pos_` token scopes with that ceiling on every request, so a consent scope alone
+  never grants write tools and a demotion takes effect immediately. `POST /oauth/authorize`
+  (`apps/backend/src/api/routes/oauth.controller.ts`) resolves the approver's effective
+  role through `RolesService` and clamps the persisted scope with
+  `clampConsentScopeToRole` at consent time; a missing enabled membership fails closed.
 - Cookie-authenticated web-agent (`access.mode = 'user'`) and comms (`'comms'`) turns are
   **not** authorized by mode. `CopilotController` / `CommsAgentActivity` resolve the member's
   effective role permissions once per turn; every registered tool enforces the exact
@@ -757,6 +776,16 @@ new disk-spooled route must apply the interceptor alongside `FileInterceptor`.
 - Use Nest `Logger`, scrub values before logging; never log decrypted credentials,
   tokens, or request bodies. (Email service logs a sha256-truncated recipient id, not
   the address — `email.service.ts:174-176`.)
+- `TelemetryService.logGenAi` (`ai/governance/telemetry.service.ts`) logs structured
+  provider-call fields through `createLogger` from
+  `@reaatech/a2a-reference-observability`. As of 0.2.1 that logger recursively redacts
+  structured fields whose normalized key is a credential name (`password`,
+  `authorization`, `token`, `accessToken`, `refreshToken`, `idToken`, `apiKey`,
+  `apiKeys`, `apiKeyIdentitiesJson`, `credential`, `credentials`, `clientSecret`,
+  `secret`). Redaction applies to structured fields only, not message strings, so keep
+  credentials out of messages/URLs and do not rely on `logGenAi` to scrub free text.
+  The provider-call fields we log (`domain`, `providerId`, `version`, `ok`,
+  `latencyMs`, `costUsd`, `error`) are unaffected.
 - Short-link failure diagnostics reduce destination URLs — and any URLs echoed in provider
   error bodies — to scheme + host before logging (`short-linking/url-log-sanitizer.ts`).
   Never log the original path, query, fragment or userinfo; they can carry reset tokens,

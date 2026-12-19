@@ -317,11 +317,11 @@ Inngest is the **only** orchestrator — there is no poll loop and no `continueA
   and `isInngestEnabled()` (gated by `USE_INNGEST=true|1`).
 - Module: `inngest.module.ts` registers 12 activity classes (`PostActivity`,
   `AnalyticsActivity`, `CommentsActivity`, `EmailActivity`, `IntegrationsActivity`,
-  `AutopostActivity`, `MediaJobsActivity`, `DigestActivity`, `CampaignActivity`,
-  `RetentionActivity`, `AgentDigestActivity`, `InngestRunService`) — the **activities
-  pattern**: functions in `apps/backend/src/inngest/functions/` contain only `step.run`
-  orchestration; all side effects live in injected activity classes so steps stay durable
-  and retriable.
+  `AutopostActivity`, `MediaJobsActivity`, `DesignExportActivity`, `DigestActivity`,
+  `CampaignActivity`, `RetentionActivity`, `AgentDigestActivity`) plus
+  `InngestRunService` — the **activities pattern**: functions in
+  `apps/backend/src/inngest/functions/` contain only `step.run` orchestration; all side
+  effects live in injected activity classes so steps stay durable and retriable.
 - `InngestService` builds the function list in its constructor (before `InngestController`
   reads it) via `createFunctions(...)` from `apps/backend/src/inngest/functions/index.ts`.
 - Serving: `InngestController` (`apps/backend/src/api/controllers/inngest.controller.ts`,

@@ -1,5 +1,9 @@
 import { PrismaRepository } from '@postmill-ai/nestjs-libraries/database/prisma/prisma.service';
-import { decryptIntegrationTokens } from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
+import {
+  decryptIntegrationTokens,
+  decryptStoredSecret,
+} from '@postmill-ai/nestjs-libraries/database/prisma/integrations/integration-token.utils';
+import { getEnvClientInfo } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
 import { splitReleaseIds } from '@postmill-ai/provider-kernel';
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { PARENT_COMMENT_PROVIDER_IDS } from '@postmill-ai/provider-kernel';
@@ -12,6 +16,29 @@ import {
 // type-only: the service value-imports this repository, so a runtime import here would
 // close a circular require. InboxFilterOptions is only a type, so import it as such.
 import type { InboxFilterOptions } from '@postmill-ai/nestjs-libraries/database/prisma/social-comments/social.comments.service';
+
+interface UpsertCommentInput {
+  organizationId: string;
+  postId: string;
+  integrationId: string;
+  platformCommentId: string;
+  parentPlatformCommentId?: string;
+  authorId: string;
+  authorName: string;
+  authorUsername?: string;
+  authorPicture?: string;
+  content: string;
+  likeCount?: number;
+  replyCount?: number;
+  likedByMe?: boolean;
+  isOwn?: boolean;
+  // Optional on purpose: the provider may not return a usable timestamp ('' or
+  // missing). On update, an absent value must leave the stored one untouched so
+  // a provider that never returns a time isn't re-stamped with "now" on every
+  // sync. On create it still needs a value, so fall back to the current time.
+  platformCreatedAt?: Date;
+  raw?: string;
+}
 
 @Injectable()
 export class SocialCommentsRepository {
@@ -240,29 +267,19 @@ export class SocialCommentsRepository {
   // comment that disappeared and later reappears upstream may be un-pruned.
   // Action-driven upserts (e.g. a like toggle) must leave `deletedAt` untouched
   // so they can never resurrect a retention-pruned row.
+  private _commentCreateData(data: UpsertCommentInput) {
+    return {
+      ...data,
+      platformCreatedAt: data.platformCreatedAt ?? new Date(),
+      likeCount: data.likeCount ?? 0,
+      replyCount: data.replyCount ?? 0,
+      likedByMe: data.likedByMe ?? false,
+      isOwn: data.isOwn ?? false,
+    };
+  }
+
   async upsertComment(
-    data: {
-      organizationId: string;
-      postId: string;
-      integrationId: string;
-      platformCommentId: string;
-      parentPlatformCommentId?: string;
-      authorId: string;
-      authorName: string;
-      authorUsername?: string;
-      authorPicture?: string;
-      content: string;
-      likeCount?: number;
-      replyCount?: number;
-      likedByMe?: boolean;
-      isOwn?: boolean;
-      // Optional on purpose: the provider may not return a usable timestamp ('' or
-      // missing). On update, an absent value must leave the stored one untouched so
-      // a provider that never returns a time isn't re-stamped with "now" on every
-      // sync. On create it still needs a value, so fall back to the current time.
-      platformCreatedAt?: Date;
-      raw?: string;
-    },
+    data: UpsertCommentInput,
     options?: { restoreDeleted?: boolean },
   ) {
     const row = await this._socialComment.model.socialComment.upsert({
@@ -272,14 +289,7 @@ export class SocialCommentsRepository {
           platformCommentId: data.platformCommentId,
         },
       },
-      create: {
-        ...data,
-        platformCreatedAt: data.platformCreatedAt ?? new Date(),
-        likeCount: data.likeCount ?? 0,
-        replyCount: data.replyCount ?? 0,
-        likedByMe: data.likedByMe ?? false,
-        isOwn: data.isOwn ?? false,
-      },
+      create: this._commentCreateData(data),
       // Only overwrite fields the caller actually provided. A partial update
       // (e.g. a like toggle that passes only likeCount/likedByMe) must not reset
       // replyCount/isOwn/etc. to their defaults and clobber synced data.
@@ -329,6 +339,31 @@ export class SocialCommentsRepository {
     return row;
   }
 
+  /**
+   * Upsert a comment and report whether this call performed the insert. The
+   * unique `(integrationId, platformCommentId)` constraint is the arbiter:
+   * when two replicas race on the same platform comment, exactly one `create`
+   * wins and every loser falls back to the update path. Callers gate
+   * `comment.new` webhooks on `created` so a comment is announced only once.
+   */
+  async upsertCommentWithCreated(
+    data: UpsertCommentInput,
+    options?: { restoreDeleted?: boolean },
+  ): Promise<{ comment: any; created: boolean }> {
+    try {
+      const comment = await this._socialComment.model.socialComment.create({
+        data: this._commentCreateData(data),
+      });
+      return { comment, created: true };
+    } catch (err: any) {
+      if (err?.code !== 'P2002') {
+        throw err;
+      }
+      const comment = await this.upsertComment(data, options);
+      return { comment, created: false };
+    }
+  }
+
   getKnownCommentIds(
     integrationId: string,
     platformCommentIds: string[],
@@ -365,21 +400,87 @@ export class SocialCommentsRepository {
     });
   }
 
-  // Candidate integrations that share the bot credential a comment queue drain
-  // read. The platform env bot is shared by every unbound integration
-  // (`providerConfigId: null`), while a BYO bot config is only used by
-  // integrations bound to that config id. Callers pass `undefined` when the
-  // bot identity is unknown so the lookup stays unscoped rather than dropping
-  // legitimate targets.
+  // Candidate integrations whose resolved bot token is the one a comment queue
+  // drain read. One bot token can be saved in several config rows (two orgs, or
+  // two named configs in one org) and can also match the platform env app
+  // (`TELEGRAM_TOKEN`), which powers every unbound integration
+  // (`providerConfigId: null`). A config row with no own token (`clientId`
+  // empty/null) also resolves the platform env app when one is set, so an
+  // integration bound to that keyless row shares the env bot too. A
+  // scoped-by-config-id lookup misses the other configs/env rows sharing the
+  // token, so a reply for them is dropped when the cursor is acknowledged.
+  // Config `clientId` is v2:-encrypted with a random IV, so match after
+  // decrypting in memory; only config ids are returned. Callers pass `undefined`
+  // when the bot token is unknown so the lookup stays unscoped rather than
+  // dropping legitimate targets.
   async getCommentQueueIntegrationIds(
     providerIdentifier: string,
-    providerConfigId?: string | null
+    botToken?: string
   ): Promise<string[]> {
-    const rows = await this._integration.model.integration.findMany({
+    const normalizedToken = botToken?.trim();
+    const integrationModel = this._integration.model.integration;
+    if (!normalizedToken) {
+      const rows = await integrationModel.findMany({
+        where: { providerIdentifier, deletedAt: null },
+        select: { id: true },
+      });
+      return rows.map((row) => row.id);
+    }
+
+    const configModel = (
+      this._integration.model as unknown as {
+        orgProviderConfiguration?: {
+          findMany: (args: {
+            where: { identifier: string };
+            select: { id: true; clientId: true };
+          }) => Promise<Array<{ id: string; clientId: string | null }>>;
+        };
+      }
+    ).orgProviderConfiguration;
+    const configs = configModel
+      ? await configModel.findMany({
+          where: { identifier: providerIdentifier },
+          select: { id: true, clientId: true },
+        })
+      : [];
+    const envToken = getEnvClientInfo(providerIdentifier)?.token?.trim();
+    const includeEnvFallback = !!envToken && envToken === normalizedToken;
+    const matchingConfigIds: string[] = [];
+    for (const config of configs) {
+      // Keyless rows resolve the platform env app (the only credential source
+      // left for them), so include them only when this drain is for that env
+      // token — never widen a BYO-token scope.
+      if (!config.clientId) {
+        if (includeEnvFallback) matchingConfigIds.push(config.id);
+        continue;
+      }
+      try {
+        const decrypted = decryptStoredSecret(config.clientId)?.trim();
+        if (!decrypted) {
+          if (includeEnvFallback) matchingConfigIds.push(config.id);
+        } else if (decrypted === normalizedToken) {
+          matchingConfigIds.push(config.id);
+        }
+      } catch {
+        // A config row that cannot be decrypted is not a usable match.
+      }
+    }
+
+    const scopes: Array<Record<string, unknown>> = [];
+    if (matchingConfigIds.length) {
+      scopes.push({ providerConfigId: { in: matchingConfigIds } });
+    }
+    if (includeEnvFallback) {
+      scopes.push({ providerConfigId: null });
+    }
+    if (!scopes.length) {
+      return [];
+    }
+    const rows = await integrationModel.findMany({
       where: {
         providerIdentifier,
         deletedAt: null,
-        ...(providerConfigId !== undefined ? { providerConfigId } : {}),
+        OR: scopes,
       },
       select: { id: true },
     });

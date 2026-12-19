@@ -117,11 +117,41 @@ deploy boot) so the boot reconciliation materializes delivery rows for legacy ro
 the transition. It is idempotent and safe to run on every boot. See
 `agents/notifications.md` § Recipient-scoped in-app state.
 
+**Provider-identity migration.** Stop all pre-v2.0.0 replicas before applying
+`20261219120000_user_provider_identity_partial_unique`. Pre-v2 binaries write `User.providerId = ''`
+for LOCAL accounts; the migration replaces the unique `(providerName, providerId)` index with a
+partial unique index that ignores blank subjects, normalizes blank rows to `NULL`, and the
+repeatable boot reconciliation normalizes any blanks written by an old replica. Stopping old
+replicas first prevents them from continuing to serve or write against the new index contract.
+
 Digest delivery has its own mixed-version boundary: v2.0.0 moves claimed batches from
 `NotificationDigestQueue` into the additive `NotificationDigestDelivery` table so v1.7.0 workers
 never select a batch a v2.0.0 worker owns. To close the remaining select-before-move window,
 stop any pre-claim v1.7.0 digest workers and let their queued sends finish before the v2.0.0
 daily/weekly digest workers run.
+
+Lifetime codes also carry a legacy-visible compatibility receipt across the rolling boundary:
+`20261218130000_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable and installs
+triggers that turn a direct or cascaded delete of an attached receipt into a detach (`orgId` ->
+NULL) and mirror every `UsedCodes` insert into `RedeemedLifetimeCode` (`ON CONFLICT DO NOTHING`).
+The migration also backfills `RedeemedLifetimeCode` from existing `UsedCodes` rows, including
+receipts written by v1.7.0 replicas after `20261211170000_redeemed_lifetime_code`. Organization/
+account teardown therefore detaches the `UsedCodes` row instead of deleting it, so v1.7.0 replicas
+(which check only `UsedCodes`) still see the code as used after a v2.0.0 deletion; the unique
+`UsedCodes.code` index also rejects an old-replica insert that skips the pre-check.
+`RedeemedLifetimeCode` remains the permanent tombstone. Do not delete detached `UsedCodes` receipts
+until every v1.7.0 replica has drained. After that, clean up detached rows while keeping the
+tombstones (the explicit backfill is idempotent and also covers any receipt that predates the
+mirror trigger):
+
+```sql
+BEGIN;
+INSERT INTO "RedeemedLifetimeCode" ("code", "createdAt")
+SELECT "code", "createdAt" FROM "UsedCodes"
+ON CONFLICT ("code") DO NOTHING;
+DELETE FROM "UsedCodes" WHERE "orgId" IS NULL;
+COMMIT;
+```
 
 ### 6. Set new env vars
 
@@ -130,13 +160,18 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 
 ## v2.0.0
 
-- **Migrations.** v2.0.0 adds seventy-seven migrations since v1.6.0. They are schema-additive or
-  scoped data repairs/backfills; none drops tables, columns, or constraints, adds a required column
-  without a default, or needs `ALLOW_DESTRUCTIVE_SCHEMA`. The container applies them automatically
-  before it starts serving traffic; if one fails it exits rather than serving the v1.6.x schema.
-  Take a full backup before upgrading, run the duplicate release-id check below, review the data
-  migrations listed here, and see [Verify migrations](#_5-verify-migrations) for the log line and
-  manual recovery commands.
+- **Migrations.** v2.0.0 adds ninety-five migrations since v1.6.0. Stop old pre-v2.0.0 replicas
+  before migrating; they write blank `User.providerId` values that
+  `20261219120000_user_provider_identity_partial_unique` normalizes. They are schema-additive or
+  scoped data repairs/backfills; some data repairs delete rows, as called out in their entries
+  below. None drops tables or columns, adds a required column without a default, or needs
+  `ALLOW_DESTRUCTIVE_SCHEMA`. Migration `20261218130000_lifetime_code_legacy_receipt` itself
+  deletes no rows. The container applies them automatically before it starts serving traffic; if one
+  fails it exits rather than serving the v1.6.x schema.
+  Take a full backup before upgrading, stop the old backend (or its mail sending) before
+  `migrate deploy` as described under `EmailLog` below, run the duplicate release-id check below,
+  review the data migrations listed here, and see [Verify migrations](#_5-verify-migrations) for
+  the log line and manual recovery commands.
   - `20261204172758_template_store_pairing` creates `TemplateStoreRegistration` and
     `TemplateStorePairing` for Template Store pairing.
   - `20261204182512_template_store_submissions` creates `TemplateStoreSubmission` for Sell Design
@@ -217,6 +252,14 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     unlinks duplicate provider identities (keeping the oldest account linked and setting newer
     duplicates to `NULL`), and adds a unique `(providerName, providerId)` index. (Renamed from
     `20261212000000_user_provider_identity_unique` before release to avoid a timestamp collision.)
+    The plain unique index is replaced by the partial one in
+    `20261219120000_user_provider_identity_partial_unique`.
+  - `20261219120000_user_provider_identity_partial_unique` locks `User`, normalizes blank
+    `User.providerId` rows to `NULL`, unlinks duplicate real identities (keeping the oldest linked),
+    drops the plain unique `(providerName, providerId)` index, and creates a partial unique index
+    `WHERE "providerId" IS NOT NULL AND "providerId" <> ''` so pre-v2 replicas writing blank
+    subjects cannot collide. Stop old pre-v2.0.0 replicas before migrating; the repeatable boot
+    reconciliation also normalizes blank subjects to `NULL`.
   - `20261212020000_provider_config_single_active` locks `AIOrgProviderConfig`, `MediaProviderConfig`,
     and `OrgShortLinkConfig`, deactivates duplicate active configs per organization (keeping the most
     recently updated row), and adds partial unique indexes on active configs for each table.
@@ -250,8 +293,11 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261212120002_add_ai_budget_reservations` creates `AIBudgetReservation` for in-flight AI budget
     leases.
   - `20261212120003_template_store_submission_destination` adds nullable
-    `TemplateStoreSubmission.storeOrigin` and `storeAccountId`, backfilling them from each
-    organization's current `TemplateStorePairing`.
+    `TemplateStoreSubmission.storeOrigin` and `storeAccountId` and leaves existing rows unbound
+    (`NULL`); it does not backfill from each organization's mutable current
+    `TemplateStorePairing`, because that pairing may have changed since the row was created.
+    Legacy unbound submissions cannot upload or enrich and must be reconciled through a new
+    submission.
   - `20261212120004_remove_whisper_text_defaults` deletes stored `whisper-1` AI text defaults from
     `OrgDefaultModel` and clears `defaultModel`/`reasoningModel` on `AIOrgProviderConfig` rows that
     reference `whisper-1`.
@@ -278,13 +324,15 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `20261215120200_file_path_idx` and `20261215120300_file_thumbnail_idx` build concurrent indexes on
     `File.path` and `File.thumbnail`.
   - `20261216000000_file_storage_identity_keys_empty_idx` builds a concurrent partial index over rows
-    with an empty `storageIdentityKeys` array for the fail-closed legacy lookup.
+    with an empty `storageIdentityKeys` array for the fail-closed legacy lookup; it is dropped
+    concurrently by `20261218234500_drop_unused_file_storage_identity_keys_empty_idx`.
   - `20261216000001_media_job_extra_artifact_batch` adds nullable `AIMediaJob.extraArtifactsJson`,
     `extraBatchPending` (default `false`) and an `(extraBatchPending, updatedAt)` index for
     crash-recovery of extra-artifact fan-out.
-  - `20261217000000_file_save_attempt_key` adds nullable `File.saveAttemptKey` and a unique
-    `(organizationId, saveAttemptKey)` index so a retried save-media request reconciles to the same
-    row. Existing rows keep `NULL` (multiple `NULL` values are allowed) and are unaffected.
+  - `20261217000000_file_save_attempt_key` adds nullable `File.saveAttemptKey` so a retried
+    save-media request reconciles to the same row; the unique `(organizationId, saveAttemptKey)`
+    index is built concurrently by `20261219000000_file_save_attempt_key_concurrent_idx`. Existing
+    rows keep `NULL` (multiple `NULL` values are allowed) and are unaffected.
   - `20261217120000_subscription_pending_approval_period` adds nullable
     `Subscription.pendingPeriod`, `pendingApprovalTier` and `pendingApprovalPeriod` so PayPal plan
     revisions wait for the next billing cycle and an abandoned approval is not applied at renewal.
@@ -305,14 +353,64 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     is persisted before storage objects are deleted.
   - `20261217140200_social_comment_platform_comment_id_idx` builds a concurrent index on
     `SocialComment.platformCommentId` for bot-wide comment queue nested-reply lookups.
+  - `20261218090000_org_portability_export_claim_token` adds nullable
+    `OrgPortabilityJob.claimToken`, fencing organization export claims with a unique owner token so
+    a stale recovery cannot complete, fail, or share temporary files with a live worker.
   - `20261218100000_file_storage_identity_keys_v4_idx` builds the concurrent partial index
     `File_storageIdentityKeys_v4_current_idx` over rows whose `storageIdentityKeys` lack the v4
     marker; `20261218100100_drop_file_storage_identity_keys_legacy_idx` drops the superseded v2
     `File_storageIdentityKeys_current_idx` index and `20261218100200_drop_file_storage_identity_keys_v3_idx`
     drops any intermediate v3 index. Boot reconciliation rewrites legacy v2/v3 basename, suffix, and
     origin-scoped identities to the bucket- and per-object-provider-scoped v4 format.
-  - Fourteen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus one concurrent
-    `DROP INDEX`:
+  - `20261218130000_lifetime_code_legacy_receipt` relaxes `UsedCodes.orgId` to nullable, backfills
+    `RedeemedLifetimeCode` from existing `UsedCodes` receipts, and adds triggers that detach
+    attached receipts on delete and mirror every `UsedCodes` insert into `RedeemedLifetimeCode`,
+    so a v2.0.0 organization deletion leaves a legacy-visible `UsedCodes` row for v1.7.0 replicas
+    while the permanent tombstone survives cleanup of detached rows.
+  - `20261218140000_email_log_delivery_identity` normalizes legacy synthetic
+    `EmailLog.providerMessageId` sentinels (`'no-id'` and Mailgun's `'Queued. Thank you.'`) to
+    `NULL`, merges non-null metadata from duplicate rows onto the surviving row for each
+    `(provider, providerMessageId, toAddress)` delivery identity, and **deletes the duplicate
+    `EmailLog` rows** (a row-deleting step). The old backend (or its mail sending) must be stopped
+    before `migrate deploy`: a pre-v2.0.0 backend sending between this cleanup and
+    `20261218150000_email_log_delivery_identity_unique_idx` can insert new sentinel duplicates and
+    make the unique-index build fail.
+  - `20261218150000_email_log_delivery_identity_unique_idx` builds the unique index
+    `EmailLog_provider_providerMessageId_toAddress_key` on
+    `EmailLog(provider, providerMessageId, toAddress)` with
+    `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`. It is a separate single-statement migration
+    from the dedup above; do not merge the two into one transaction.
+  - `20261218170000_subscription_grant_intent` creates `SubscriptionGrantIntent` for durable recovery
+    of operator plan grants, with a unique `organizationId` index and a `status` index.
+  - `20261218180000_media_job_post_completion_state` adds nullable
+    `AIMediaJob.postCompletionState` and a `(postCompletionState, updatedAt)` index for durable
+    reconciliation of post-completion side effects.
+  - `20261218220000_add_payment_event_applied_at` adds nullable `StripeEvent.appliedAt`, marking that
+    a webhook event's side effects have committed.
+  - `20261218230000_add_payment_event_effect` creates `PaymentEventEffect`, a durable ledger of
+    completed webhook side effects keyed by `(paymentEventId, effectKey)`.
+  - `20261218233000_add_payment_event_effect_completed_at` adds nullable
+    `PaymentEventEffect.completedAt`, distinguishing a recorded effect intent from a completed
+    marker.
+  - `20261218234000_email_log_provider_message_idx_drop` drops the old non-unique
+    `EmailLog_provider_providerMessageId_idx` concurrently; the unique index from
+    `20261218150000_email_log_delivery_identity_unique_idx` covers its `(provider, providerMessageId)`
+    prefix lookups. If the unique index is invalid or skipped, keeping this old index is essential
+    until the unique index is rebuilt.
+  - `20261218234500_drop_unused_file_storage_identity_keys_empty_idx` drops the superseded
+    empty-array partial index `File_storageIdentityKeys_empty_idx` concurrently; lookups use the
+    v4 marker predicate instead, so the index had no reader but was maintained on every `File`
+    write.
+  - `20261219100000_file_ready_notice_pending_idx` builds the concurrent partial index
+    `File_readyNoticePending_createdAt_idx` on `File(createdAt)` for rows whose
+    `metadata.readyNoticePending` is `true` or a `'claimed:…'` lease, so the minutely ready-notice
+    sweep scans the index instead of the whole `File` table.
+  - `20261219120000_organization_deletion_intent` creates `OrganizationDeletionIntent` with a unique
+    `organizationId` index, a `status` index, and an `organizationId` foreign key to `Organization`
+    (`ON DELETE CASCADE`) for durable vendor-cancellation tracking before account or organization
+    teardown.
+  - Seventeen index-only migrations use `CREATE INDEX CONCURRENTLY`, plus four concurrent
+    `DROP INDEX` migrations:
     `20261207120001_post_paused_at_concurrent_idx` (`Post_pausedAt_idx`),
     `20261207210001_post_integration_release_concurrent_idx` (`Post_integrationId_releaseId_key`, a
     unique index), `20261208120001_file_org_last_used_concurrent_idx`
@@ -326,9 +424,22 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     `20261216000000_file_storage_identity_keys_empty_idx` (`File_storageIdentityKeys_empty_idx`),
     `20261217121000_file_storage_identity_keys_current_idx` (`File_storageIdentityKeys_current_idx`),
     `20261217140200_social_comment_platform_comment_id_idx`
-    (`SocialComment_platformCommentId_idx`) and
+    (`SocialComment_platformCommentId_idx`),
     `20261218100000_file_storage_identity_keys_v4_idx`
-    (`File_storageIdentityKeys_v4_current_idx`).
+    (`File_storageIdentityKeys_v4_current_idx`),
+    `20261218150000_email_log_delivery_identity_unique_idx`
+    (`EmailLog_provider_providerMessageId_toAddress_key`, a unique index),
+    `20261219000000_file_save_attempt_key_concurrent_idx`
+    (`File_organizationId_saveAttemptKey_key`, a unique index), and
+    `20261219100000_file_ready_notice_pending_idx`
+    (`File_readyNoticePending_createdAt_idx`). The concurrent drops are
+    `20261218100100_drop_file_storage_identity_keys_legacy_idx`
+    (`File_storageIdentityKeys_current_idx`), `20261218100200_drop_file_storage_identity_keys_v3_idx`
+    (`File_storageIdentityKeys_v3_current_idx`),
+    `20261218234000_email_log_provider_message_idx_drop`
+    (`EmailLog_provider_providerMessageId_idx`), and
+    `20261218234500_drop_unused_file_storage_identity_keys_empty_idx`
+    (`File_storageIdentityKeys_empty_idx`).
 - **Check for duplicate release ids before upgrading.**
   `20261207210001_post_integration_release_concurrent_idx` creates a unique index on
   `Post ("integrationId", "releaseId")` for every row whose `releaseId` is set and is not the
@@ -345,18 +456,20 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   for duplicate release ids, so
   [open an issue](https://github.com/postmill-ai/postmill-app/issues) with the query output before you
   upgrade.
-- **Concurrent index builds.** The thirteen index migrations do not block writes to `Post`, `File`,
-  `Design` or `SocialComment`, but they take longer on large tables (`Post` is usually the largest),
-  and the new container serves nothing until every migration, including these index builds, has
-  finished, so redeploy in a maintenance window. `CONCURRENTLY` cannot run inside a transaction, so
-  each is a single-statement migration that Prisma runs outside a transaction. If a build fails
-  or is interrupted, Postgres can leave an `INVALID` index behind. List any invalid indexes with:
+- **Concurrent index builds.** The seventeen concurrent `CREATE INDEX` migrations do not block
+  writes to `Post`, `File`, `Design`, `SocialComment` or `EmailLog`, but they take longer on large
+  tables (`Post` and `EmailLog` are usually the largest), and the new container serves nothing until
+  every migration, including these index builds, has finished, so redeploy in a maintenance window.
+  `CONCURRENTLY` cannot run inside a transaction, so each is a single-statement migration that Prisma
+  runs outside a transaction. If a build fails or is interrupted, Postgres can leave an `INVALID`
+  index behind. List any invalid indexes and check `pg_index.indisvalid` with:
   ```sql
-  SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
+  SELECT indexrelid::regclass AS index, indisvalid FROM pg_index WHERE NOT indisvalid;
   ```
-  Ten of the migrations use `IF NOT EXISTS`, so a plain retry would keep the invalid index; the
-  other three fail because the index already exists. In either case, drop the index named above,
-  mark the migration rolled back, then rerun [Verify migrations](#_5-verify-migrations). For example:
+  Fourteen of the seventeen `CREATE INDEX CONCURRENTLY` migrations use `IF NOT EXISTS`, so a plain
+  retry would keep the invalid index; the other three fail because the index already exists. In
+  either case, drop the invalid index named above, mark the migration rolled back, then rerun
+  [Verify migrations](#_5-verify-migrations). For example:
   ```bash
   docker exec postmill-postgres psql -U postmill-user postmill-db-local \
     -c 'DROP INDEX CONCURRENTLY IF EXISTS "File_organizationId_lastUsedAt_idx";'
@@ -366,6 +479,30 @@ Docker Compose environment, or deployment config, then redeploy if needed.
     --schema /app/libraries/nestjs-libraries/src/database/prisma/schema.prisma
   docker compose up -d postmill
   ```
+  The `EmailLog` delivery-identity unique index is also in that recovery list. Confirm it is valid
+  with:
+  ```sql
+  SELECT c.relname AS index, ix.indisvalid
+  FROM pg_index ix
+  JOIN pg_class c ON c.oid = ix.indexrelid
+  WHERE c.relname = 'EmailLog_provider_providerMessageId_toAddress_key';
+  ```
+  If it is `INVALID` (or missing after a failed build), drop it concurrently and mark
+  `20261218150000_email_log_delivery_identity_unique_idx` rolled back before retrying:
+  ```bash
+  docker exec postmill-postgres psql -U postmill-user postmill-db-local \
+    -c 'DROP INDEX CONCURRENTLY IF EXISTS "EmailLog_provider_providerMessageId_toAddress_key";'
+  docker compose stop postmill
+  docker compose run --rm --no-deps --entrypoint /app/node_modules/.bin/prisma postmill \
+    migrate resolve --rolled-back 20261218150000_email_log_delivery_identity_unique_idx \
+    --schema /app/libraries/nestjs-libraries/src/database/prisma/schema.prisma
+  docker compose up -d postmill
+  ```
+  The old backend (or its mail sending) must be stopped before `migrate deploy`, because a
+  pre-v2.0.0 backend can write sentinel `EmailLog` rows between `20261218140000` and
+  `20261218150000`, leaving the unique index `INVALID`; if `20261218234000` then drops the old
+  lookup index after `migrate resolve` skips the build, every delivery lookup becomes a sequential
+  scan. After rebuilding the unique index, verify it is valid before relying on it.
   See [Schema rollback](./schema-rollback.md#_2-recover-a-half-applied-failed-migration).
 - **Rolling back to v1.6.x needs dated drafts.** Older images declare `Post.publishDate` and
   `Post.integrationId` as required, so this query must return no rows before you roll back:
@@ -460,6 +597,15 @@ Docker Compose environment, or deployment config, then redeploy if needed.
 - **Larger default image uploads.** The default per-image upload limit rose from 10 MB to 50 MB;
   `UPLOAD_IMAGE_MAX_BYTES` still overrides it. A reverse proxy with a smaller body limit returns 413
   on large images. The bundled nginx allows 2 GB.
+- **Legacy TIFF files are converted to PNG on first boot without deleting the originals.** TIFF
+  uploads stored before the upload MIME map learned `.tif` are `document` rows, and legacy inline
+  Designer TIFF assets are `image` rows containing TIFF bytes; the `BackfillService` converts
+  single-page files to PNG so browsers and pickers can display them and updates the rows to the new
+  PNG paths. The original TIFF objects stay in storage, so multi-page scans, layered files and CMYK
+  masters remain recoverable from the uploads volume or bucket. Multi-page document-row TIFFs are
+  left untouched as documents rather than flattened to a first-page image, and TIFFs larger than
+  the image upload limit (`UPLOAD_IMAGE_MAX_BYTES`, default 50 MB) are skipped before reading and
+  left unchanged. No manual step or environment variable is required.
 - **Permission changes.**
   - `GET /posts/inbox`, `GET /posts/inbox/unread-count`, `GET /posts/:id/social-comments` and
     `GET /posts/:id/social-comments/unread-count` now require `comments:read`. Custom roles without
@@ -484,11 +630,17 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   - `GET /settings/team` now requires `members:read` instead of `settings:read`. Custom roles holding
     settings read but not member read lose the roster (and the teammate email/account metadata it
     returns); `members:manage` still implies read access.
-  - Public API API-key and OAuth credentials now enforce the granting member's current RBAC
-    permissions (and OAuth scopes) on every route that declares one; role changes apply without
-    reissuing credentials. Every `/public/v1` route outside `/public/v1/analytics/*` requires the
-    plan's API entitlement, as do API-key creation and rotation; keys remain listable and revocable.
-    Analytics keeps its throttled read parity with entitlement waived on reads.
+  - Public API breaking status-code changes. API-key and OAuth credentials now enforce the granting
+    member's current RBAC permissions (and OAuth scopes) on every permission-gated public route;
+    credentials created by a viewer or custom role without the required permission return `403`
+    (v1.6.0 only role-gated cookie sessions and allowed non-cookie credentials through), and role
+    changes apply without reissuing credentials. Every `/public/v1` route outside
+    `/public/v1/analytics/*` — including its GET/read routes — now requires the plan's API
+    entitlement, so existing Starter API keys and OAuth tokens return `402` on those reads as well
+    as writes (v1.6.0 gated only `POST /posts`, `GET /social/:integration` and
+    `PUT /posts/:id/status`). API-key creation and rotation require the same entitlement; keys
+    remain listable and revocable. Analytics keeps its throttled read parity with entitlement waived
+    on reads, while every mutating analytics route returns `402` without the entitlement.
   - Media Defaults and Content Packs require `media-config:manage`; stock-import controls require
     `media:create`; campaign Files controls and Designer brand overrides enforce their resource
     permissions, and agent/comms tools enforce per-tool RBAC.
@@ -533,6 +685,16 @@ Docker Compose environment, or deployment config, then redeploy if needed.
   `STORAGE_PROVIDER=local`). Hosted-storage quota is enforced before generated artifacts and
   synchronous voiceovers are written, and a BYO storage waiver applies only to files written into
   that connected bucket. See [Storage Setup](./storage.md).
+- **Auth origin check.** `/auth/login`, `/auth/register`, `/auth/activate`, and
+  `/auth/oauth/:provider/exists` reject requests whose browser `Origin` (or `Referer`) does not
+  match the origin of `FRONTEND_URL` or `MAIN_URL` with `403 Authentication requires a same-origin
+  request`. An older install that set `FRONTEND_URL=http://example.com` while users browse
+  `https://example.com` (or otherwise used a different scheme, host, or port) will stop being able
+  to sign in after upgrading. Each rejection now logs the rejected origin next to the expected
+  `FRONTEND_URL`/`MAIN_URL` origins, and the backend logs a configuration warning at boot when
+  `NODE_ENV=production` and `FRONTEND_URL` does not use `https://`. Before upgrading, set
+  `FRONTEND_URL` (and `MAIN_URL` if used) to the exact public origin users open in the browser. See
+  [Configuration](./configuration.md).
 - **Session invalidation.** Logout revokes all of the user's sessions; while a super-admin is
   impersonating another user, logout revokes only the administrator's current session (all of the
   administrator's sessions if the current one cannot be identified) and never touches the

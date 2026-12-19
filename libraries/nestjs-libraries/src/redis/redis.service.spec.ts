@@ -20,3 +20,17 @@ describe('RedisService.compareAndDelete', () => {
     );
   });
 });
+
+describe('RedisService.setIfAbsent', () => {
+  it('uses SET NX EX on a real Redis client and reports whether the claim won', async () => {
+    const service = Object.create(RedisService.prototype) as RedisService;
+    const setMock = vi.fn().mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+    (service as any)._client = { set: setMock };
+
+    await expect(service.setIfAbsent('key', 'value', 60)).resolves.toBe(true);
+    await expect(service.setIfAbsent('key', 'value', 60)).resolves.toBe(false);
+
+    expect(setMock).toHaveBeenNthCalledWith(1, 'key', 'value', 'EX', 60, 'NX');
+    expect(setMock).toHaveBeenNthCalledWith(2, 'key', 'value', 'EX', 60, 'NX');
+  });
+});

@@ -23,10 +23,19 @@ import {
 // submit (including `''`) versus `null` on cancel/dismiss — both Tiptap link
 // buttons branch on exactly that distinction to tell "clear the link" from
 // "leave the link alone".
+let closeAllModals: (() => void) | null = null;
+
 const Harness: FC<{ initialValue?: string; maxLength?: number }> = ({ initialValue = '', maxLength }) => {
   const prompt = usePromptModal();
+  const { closeAll } = useModals();
   // `undefined` = not resolved yet; JSON keeps null/'' distinguishable in the DOM.
   const [result, setResult] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    closeAllModals = closeAll;
+    return () => {
+      closeAllModals = null;
+    };
+  }, [closeAll]);
   return (
     <div>
       <button
@@ -193,7 +202,47 @@ describe('usePromptModal', () => {
   });
 });
 
-let closeAllModals: (() => void) | null = null;
+// A prompt can be removed by the store (`closeAll` from a completion flow) or
+// by its host unmounting, without Submit or Cancel being pressed. The awaiting
+// caller must still resolve with null rather than staying parked forever.
+describe('usePromptModal abandonment', () => {
+  afterEach(() => {
+    act(() => closeAllModals?.());
+    closeAllModals = null;
+  });
+
+  it('resolves null when the store closes all modals', async () => {
+    renderHarness('https://example.com');
+    await openPrompt();
+
+    act(() => closeAllModals?.());
+
+    await waitFor(() =>
+      expect(screen.getByTestId('result').textContent).toBe('null')
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('resolves null when the modal host unmounts', async () => {
+    const view = render(
+      <div>
+        <Harness />
+        <ModalManager />
+      </div>
+    );
+    await openPrompt();
+
+    view.rerender(
+      <div>
+        <Harness />
+      </div>
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('result').textContent).toBe('null')
+    );
+  });
+});
 
 const AskCloseHarness: FC<{ askClose: () => boolean }> = ({ askClose }) => {
   const { openModal, closeAll } = useModals();
