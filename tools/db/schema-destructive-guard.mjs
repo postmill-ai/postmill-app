@@ -1049,12 +1049,14 @@ function readExecuteExpression(
       atTokenStart && /[Ee]/.test(char) && next === "'";
     const unicodePrefix =
       atTokenStart && (char === 'U' || char === 'u') && next === '&' && sql[i + 2] === "'";
-    if (escapePrefix || unicodePrefix) {
-      // `E'...'` and `U&'...'` prefixes are literal syntax, not runtime
-      // operands. Consume the literal here so the prefix never becomes a
-      // placeholder between adjacent command-string fragments.
+    const nationalPrefix =
+      atTokenStart && (char === 'N' || char === 'n') && next === "'";
+    if (escapePrefix || unicodePrefix || nationalPrefix) {
+      // `E'...'`, `U&'...'` and `N'...'` prefixes are literal syntax, not
+      // runtime operands. Consume the literal here so the prefix never becomes
+      // a placeholder between adjacent command-string fragments.
       flush();
-      const quote = i + (escapePrefix ? 1 : 2);
+      const quote = i + (unicodePrefix ? 2 : 1);
       let j = quote + 1;
       while (j < limit) {
         if (escapePrefix && sql[j] === '\\') j += 2;
@@ -1664,6 +1666,11 @@ function maskForRenameScan(sql, inCodeBody = false) {
       let prefixStart = i;
       if (/[Ee]/.test(sql[i - 1] ?? '') && !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '')) {
         escapes = true;
+        prefixStart = i - 1;
+      } else if (
+        (sql[i - 1] === 'N' || sql[i - 1] === 'n') &&
+        !/[\p{L}\p{N}_$]/u.test(sql[i - 2] ?? '')
+      ) {
         prefixStart = i - 1;
       } else if (
         sql[i - 1] === '&' &&
