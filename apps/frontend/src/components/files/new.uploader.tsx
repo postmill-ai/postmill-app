@@ -1971,6 +1971,10 @@ export function useUppyUploader(props: {
         // Uppy appends allowed meta fields to the FormData verbatim, so
         // `undefined` would be sent as the literal string "undefined".
         folderId: folderIdRef.current ?? '',
+        // One durable identity per local upload file, reused by XHRUpload's
+        // automatic retries so a committed upload whose response was lost
+        // cannot create a second File row or stored object.
+        ...(isLocalUpload() ? { saveAttemptKey: createSaveAttemptKey() } : {}),
       });
     });
     // Remember which files each upload run owns, even if the run later aborts
