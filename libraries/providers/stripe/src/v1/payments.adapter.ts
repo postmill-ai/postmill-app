@@ -957,6 +957,40 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return { canceled: cancelled.some(Boolean) };
   }
 
+  async cancelSubscription(
+    customerRef: string,
+    providerSubscriptionRef: string,
+  ): Promise<PaymentsCancelResult> {
+    let sub: Stripe.Subscription;
+    try {
+      sub = await this.stripe.subscriptions.retrieve(providerSubscriptionRef);
+    } catch (err) {
+      if (this._isStripeNotFound(err)) {
+        return { canceled: false };
+      }
+      throw err;
+    }
+    const owner = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id;
+    // Only cancel a Postmill-owned subscription belonging to this customer that
+    // can still bill — never a foreign app's subscription or a terminal row.
+    if (
+      sub.metadata?.service !== SERVICE_TAG ||
+      (owner && owner !== customerRef) ||
+      !this._isCancelable(sub)
+    ) {
+      return { canceled: false };
+    }
+    try {
+      await this.stripe.subscriptions.cancel(providerSubscriptionRef);
+      return { canceled: true };
+    } catch (err) {
+      if (this._isStripeNotFound(err)) {
+        return { canceled: false };
+      }
+      throw err;
+    }
+  }
+
   private _isStripeNotFound(err: unknown): boolean {
     const error = err as { statusCode?: number; code?: string };
     return error?.statusCode === 404 || error?.code === 'resource_missing';
