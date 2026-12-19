@@ -1043,13 +1043,23 @@ export class BudgetService {
     inputTokens: number;
     outputTokens: number;
     costUsd: number;
+    /**
+     * Caller estimate used only when `costUsd` is 0 and the pricing engine has
+     * no entry for the provider/model (e.g. a newly released or unpriced model).
+     */
+    fallbackCostUsd?: number;
     reservationId?: string;
   }): Promise<void> {
-    const { reservationId, ...unresolved } = data;
+    const { reservationId, fallbackCostUsd, ...unresolved } = data;
+    const resolvedCostUsd = await this._resolveCost(unresolved);
+    const costUsd =
+      resolvedCostUsd === 0 && fallbackCostUsd && fallbackCostUsd > 0
+        ? fallbackCostUsd
+        : resolvedCostUsd;
     const spend = {
       ...unresolved,
       reservationId,
-      costUsd: await this._resolveCost(unresolved),
+      costUsd,
     };
     await this._persistSpend(spend);
     data = spend;

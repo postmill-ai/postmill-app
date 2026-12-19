@@ -2411,6 +2411,9 @@ export class AIModelProvider {
     }
   }
 
+  // Fallback only: BudgetService prices text spend by provider + model through
+  // @reaatech/agent-budget-pricing. This provider-level rate applies only when
+  // the pricing engine has no entry for the model.
   private _estimateCost(inputTokens: number, outputTokens: number, providerId?: string): number {
     const pricing = PROVIDER_PRICING[providerId || ''] || PROVIDER_PRICING.openai;
     return (inputTokens * pricing.inputPer1K + outputTokens * pricing.outputPer1K) / 1000;
@@ -2479,6 +2482,7 @@ export class AIModelProvider {
     args.span.setAttribute(TelemetryService.ATTR_GEN_AI_USAGE_OUTPUT_TOKENS, completionTokens);
 
     const estimated = this._estimateCost(promptTokens, completionTokens, args.providerId);
+    const fallbackCostUsd = Number.isFinite(estimated) ? estimated : 0;
     // Every retry of one call's spend write must reuse the same charge id: a
     // post-commit failure retries the write, and the duplicate-key path
     // reconciles it as the same charge instead of inserting a second row
@@ -2495,7 +2499,11 @@ export class AIModelProvider {
           scope: args.scope,
           inputTokens: promptTokens,
           outputTokens: completionTokens,
-          costUsd: Number.isFinite(estimated) ? estimated : 0,
+          // Let BudgetService._resolveCost price by provider + model. The flat
+          // per-provider estimate is only used if the pricing engine has no
+          // entry for this model.
+          costUsd: 0,
+          fallbackCostUsd,
           reservationId: args.reservationId,
         });
         return true;

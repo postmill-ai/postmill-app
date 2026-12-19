@@ -3339,7 +3339,10 @@ describe('AIModelProvider', () => {
       // mockDoGenerate returns usage: { inputTokens: 10, outputTokens: 20 }
       expect(spend.inputTokens).toBe(10);
       expect(spend.outputTokens).toBe(20);
-      expect(spend.costUsd).toBeGreaterThan(0);
+      // Model-aware pricing belongs to BudgetService's pricing engine; the
+      // provider's flat estimate is only the fallback for unknown models.
+      expect(spend.costUsd).toBe(0);
+      expect(spend.fallbackCostUsd).toBeCloseTo((10 * 0.00015 + 20 * 0.0006) / 1000);
     });
 
     it('records usage and still throws when an output guardrail blocks the response', async () => {
