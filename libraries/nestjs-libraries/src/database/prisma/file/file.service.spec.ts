@@ -3197,11 +3197,64 @@ describe('FileService — cross-provider move', () => {
       dstAdapter,
       'org-1',
       Buffer.from('bytes').length,
-      'dst-cfg'
+      'dst-cfg',
+      { excludeFileId: 'f-1' }
     );
     expect(dstAdapter.writeBuffer).not.toHaveBeenCalled();
     expect(model.file.update).not.toHaveBeenCalled();
     expect(srcAdapter.removeFile).not.toHaveBeenCalled();
+  });
+
+  it('move at the hosted cap succeeds when net usage is unchanged', async () => {
+    const { fileRepo, model } = makeRepo();
+    model.file.findUnique.mockResolvedValue({ id: 'f-1', folderId: 'src-folder', path: 'old-path' });
+    model.fileFolder.findFirst.mockResolvedValue({ id: 'dst-folder' });
+    model.file.update.mockResolvedValue({ id: 'f-1', folderId: 'dst-folder', path: 'new-path' });
+    const { srcAdapter, dstAdapter } = makeMoveAdapters();
+    const incoming = Buffer.from('bytes').length;
+    const capBytes = 10;
+    // The org sits exactly at its cap with f-1 already counted. Without
+    // discounting f-1, the destination check would count its bytes twice and
+    // refuse the move with 402 even though net usage does not change.
+    const assertWithinProviderQuota = vi.fn().mockImplementation(
+      async (
+        _adapter: unknown,
+        _org: string,
+        bytes: number,
+        _configId: string | null,
+        options?: { excludeFileId?: string }
+      ) => {
+        const used = options?.excludeFileId === 'f-1' ? capBytes - incoming : capBytes;
+        if (used + bytes > capBytes) {
+          throw new HttpException('Hosted storage limit reached', 402);
+        }
+      }
+    );
+    const service = makeMoveService(
+      fileRepo,
+      (folderId) =>
+        folderId === 'src-folder'
+          ? { adapter: srcAdapter, configId: 'src-cfg' }
+          : { adapter: dstAdapter, configId: 'dst-cfg' },
+      { assertWithinProviderQuota }
+    );
+
+    const result = await service.moveFile('org-1', 'f-1', 'dst-folder');
+
+    expect(assertWithinProviderQuota).toHaveBeenCalledWith(
+      dstAdapter,
+      'org-1',
+      incoming,
+      'dst-cfg',
+      { excludeFileId: 'f-1' }
+    );
+    expect(result).toEqual(expect.objectContaining({ path: 'new-path' }));
+    expect(dstAdapter.writeBuffer).toHaveBeenCalledWith(Buffer.from('bytes'));
+    expect(model.file.update).toHaveBeenCalledWith({
+      where: { id: 'f-1', organizationId: 'org-1' },
+      data: { folderId: 'dst-folder', path: 'new-path', storageProviderId: 'dst-cfg' },
+    });
+    expect(srcAdapter.removeFile).toHaveBeenCalledWith('old-path');
   });
 
   it('a failed source cleanup is warn-only — the move still succeeds', async () => {

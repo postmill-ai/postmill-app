@@ -957,6 +957,40 @@ export class StripePaymentsAdapter implements PaymentsCapability {
     return { canceled: cancelled.some(Boolean) };
   }
 
+  async cancelSubscription(
+    customerRef: string,
+    providerSubscriptionRef: string,
+  ): Promise<PaymentsCancelResult> {
+    let sub: Stripe.Subscription;
+    try {
+      sub = await this.stripe.subscriptions.retrieve(providerSubscriptionRef);
+    } catch (err) {
+      if (this._isStripeNotFound(err)) {
+        return { canceled: false };
+      }
+      throw err;
+    }
+    const owner = typeof sub.customer === 'string' ? sub.customer : sub.customer?.id;
+    // Only cancel a Postmill-owned subscription belonging to this customer that
+    // can still bill — never a foreign app's subscription or a terminal row.
+    if (
+      sub.metadata?.service !== SERVICE_TAG ||
+      (owner && owner !== customerRef) ||
+      !this._isCancelable(sub)
+    ) {
+      return { canceled: false };
+    }
+    try {
+      await this.stripe.subscriptions.cancel(providerSubscriptionRef);
+      return { canceled: true };
+    } catch (err) {
+      if (this._isStripeNotFound(err)) {
+        return { canceled: false };
+      }
+      throw err;
+    }
+  }
+
   private _isStripeNotFound(err: unknown): boolean {
     const error = err as { statusCode?: number; code?: string };
     return error?.statusCode === 404 || error?.code === 'resource_missing';
@@ -1084,24 +1118,51 @@ export class StripePaymentsAdapter implements PaymentsCapability {
       // stable whether the retry sees it incomplete or already canceled.
       await this.stripe.subscriptions.cancel(existing.id);
     } else if (existing) {
+      const currentQuantity = existing.items.data[0]?.quantity ?? 1;
       await this.stripe.subscriptions.update(existing.id, {
         cancel_at_period_end: false,
         items: [{ id: existing.items.data[0].id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
+        // Charge an increase immediately so added capacity is paid up front;
+        // a reduction is credited on the next invoice (deferred to period end).
+        ...(quantity > currentQuantity
+          ? { proration_behavior: 'always_invoice' as const }
+          : quantity < currentQuantity
+            ? { proration_behavior: 'create_prorations' as const }
+            : {}),
       });
       return;
     }
     const price = await this._getOrCreateAddonPrice(addon);
-    await this.stripe.subscriptions.create(
+    // A checkout-created base subscription carries the saved card on the
+    // subscription, not necessarily as the customer's default. Inherit it so
+    // the add-on's first invoice can be charged immediately.
+    const basePaymentMethodRef = base?.default_payment_method;
+    const defaultPaymentMethod =
+      typeof basePaymentMethodRef === 'string'
+        ? basePaymentMethodRef
+        : basePaymentMethodRef?.id;
+    const created = await this.stripe.subscriptions.create(
       {
         customer: customerRef,
         items: [{ price: price.id, quantity }],
         metadata: { service: SERVICE_TAG, addon: addon.type },
+        ...(defaultPaymentMethod ? { default_payment_method: defaultPaymentMethod } : {}),
       },
       {
         idempotencyKey: await this._addonCreateIdempotencyKey(customerRef, addon.type),
       },
     );
+    // `allow_incomplete` can return a created incomplete subscription instead
+    // of throwing when the first invoice cannot be paid. Without this check the
+    // endpoint would answer ok while listAddonQuantities grants no capacity.
+    if (created?.status !== 'active') {
+      throw new Error(
+        `Add-on subscription ${created?.id ?? addon.type} was created with status ${
+          created?.status ?? 'unknown'
+        }; expected active`
+      );
+    }
   }
 
   async cancelAddon(customerRef: string, type: string): Promise<void> {

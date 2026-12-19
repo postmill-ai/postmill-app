@@ -3,6 +3,7 @@ import {
   getEnvClientInfo,
   isEnvEnabled,
   getEnvEnabledIdentifiers,
+  isIdOnlyChannel,
 } from './channel-env-credentials';
 
 describe('channel-env-credentials', () => {
@@ -90,6 +91,15 @@ describe('channel-env-credentials', () => {
       client_secret: '',
       instanceUrl: '',
     });
+  });
+
+  it('identifies id-only OAuth channels without confusing token-only ones', () => {
+    expect(isIdOnlyChannel('vk')).toBe(true);
+    expect(isIdOnlyChannel('whop')).toBe(true);
+    expect(isIdOnlyChannel('telegram')).toBe(false);
+    expect(isIdOnlyChannel('line')).toBe(false);
+    expect(isIdOnlyChannel('facebook')).toBe(false);
+    expect(isIdOnlyChannel('unknown')).toBe(false);
   });
 
   it('returns undefined for unmapped providers', () => {

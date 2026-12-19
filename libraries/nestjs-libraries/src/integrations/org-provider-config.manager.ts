@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import type { Redis } from 'ioredis';
 import { OrgProviderConfigService } from '@postmill-ai/nestjs-libraries/database/prisma/provider-configs/org-provider-config.service';
 import { replaceCredentialsMap, clearOrgCredentials, type CredentialEntry } from '@postmill-ai/nestjs-libraries/integrations/credentials';
-import { CHANNEL_ENV_MAPPINGS, getEnvClientInfo } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
+import { CHANNEL_ENV_MAPPINGS, getEnvClientInfo, isIdOnlyChannel } from '@postmill-ai/nestjs-libraries/integrations/channel-env-credentials';
 import { ioRedis } from '@postmill-ai/nestjs-libraries/redis/redis.service';
 
 type DecryptedConfig = {
@@ -284,6 +284,10 @@ export class OrgProviderConfigManager implements OnModuleInit, OnModuleDestroy {
     }
     if (!config.clientId && !config.clientSecret) {
       if (!token) return undefined;
+    } else if (isIdOnlyChannel(config.identifier)) {
+      // Id-only OAuth channels (VK, Whop) use PKCE with only a clientId;
+      // there is no clientSecret to pair with it.
+      if (!config.clientId) return undefined;
     } else if (!config.clientId || !config.clientSecret) {
       return undefined;
     }

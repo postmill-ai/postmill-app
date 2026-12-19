@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
   assemblies: [] as string[],
   /** Fails the (unexpected) zero-file assembly request, if one was made. */
   failEmptyAssembly: null as null | (() => void),
+  /** Number of upcoming assembly-create requests to reject. */
+  failAssemblies: 0,
 }));
 
 // Keep the real @uppy/core and @uppy/transloadit plugins in this spec; only the
@@ -84,7 +86,7 @@ const descriptor = (name: string, type: string, size = 10) => ({
   data: new Blob([new Uint8Array(size)], { type }),
 });
 
-const renderUploader = () => {
+const renderUploader = (props: Record<string, unknown> = {}) => {
   const onUploadSuccess = vi.fn();
   const onStart = vi.fn();
   const onEnd = vi.fn();
@@ -94,6 +96,7 @@ const renderUploader = () => {
       onStart,
       onEnd,
       allowedFileTypes: 'image/*',
+      ...props,
     }),
   );
   return { uppy: result.current as any, onUploadSuccess, onStart, onEnd };
@@ -112,6 +115,7 @@ beforeEach(() => {
   h.locked = false;
   h.assemblies = [];
   h.failEmptyAssembly = null;
+  h.failAssemblies = 0;
   h.limits = {
     maxBytes: 1024 * MB,
     image: { maxBytes: 10 * MB },
@@ -134,6 +138,10 @@ beforeEach(() => {
             h.failEmptyAssembly = () =>
               reject(new Error('assembly request failed'));
           });
+        }
+        if (h.failAssemblies > 0) {
+          h.failAssemblies -= 1;
+          return Promise.reject(new Error('assembly request failed'));
         }
         // Hold the real-assembly run open so the test can inspect the queue.
         return new Promise(() => {});
@@ -266,5 +274,38 @@ describe('useUppyUploader / Transloadit empty runs', () => {
 
     expect(uppy.getFiles().map((file: any) => file.name)).toEqual(['a.png']);
     expect(h.assemblies).toEqual(['1']);
+  });
+
+  it('drops a file whose assembly request fails so the next drop uploads normally', async () => {
+    h.failAssemblies = 1;
+    const { uppy, onEnd } = renderUploader({
+      preserveFilesOnError: true,
+      notifySavedFilesOnPartialFailure: true,
+      removeFailedFilesOnComplete: true,
+    });
+    await settle();
+
+    await act(async () => {
+      uppy.addFiles([descriptor('a.png', 'image/png')]);
+    });
+    await settle();
+
+    // The failed assembly never emits `complete`; the composer still hides
+    // its queue and retry controls, so the failed file must leave Uppy.
+    expect(h.assemblies).toEqual(['1']);
+    expect(uppy.getFiles()).toEqual([]);
+    expect(h.locked).toBe(false);
+    expect(onEnd).toHaveBeenCalled();
+
+    // Dropping the same file again must start a fresh upload instead of
+    // colliding with the hidden failed entry in onBeforeFileAdded.
+    await act(async () => {
+      uppy.addFiles([descriptor('a.png', 'image/png')]);
+    });
+    await settle();
+
+    expect(h.assemblies).toEqual(['1', '1']);
+    expect(uppy.getFiles().map((file: any) => file.name)).toEqual(['a.png']);
+    expect(h.locked).toBe(true);
   });
 });
